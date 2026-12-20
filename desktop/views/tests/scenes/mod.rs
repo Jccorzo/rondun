@@ -1814,6 +1814,17 @@ pub fn plans() -> Scene {
     s
 }
 
+pub fn project_plans() -> Scene {
+    let mut s = plans();
+    let now = s.now;
+    s.send(Msg::OpenPlanFile {
+        project: api::ProjectId::new(PROJECT),
+        file: api::ProjectFileId::new("f11e0000-0000-4000-8000-000000000005"),
+        now,
+    });
+    s
+}
+
 /// Plans under the tool that wrote each one.
 pub fn plans_by_provider() -> Scene {
     let mut s = plans();
@@ -1880,6 +1891,7 @@ pub fn files_plan_start() -> Scene {
 pub fn all() -> Vec<(&'static str, Scene)> {
     vec![
         ("welcome", welcome()),
+        ("project-plans", project_plans()),
         ("files-big", files_big()),
         ("files-big-projects", files_big_projects()),
         ("files-big-picture", files_big_picture()),

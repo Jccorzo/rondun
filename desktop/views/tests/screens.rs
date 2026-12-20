@@ -935,6 +935,14 @@ fn continue_with_model() {
     );
 }
 
+fn project_plans() {
+    check(
+        "project-plans",
+        scenes::project_plans(),
+        &["Open full plan"],
+    );
+}
+
 fn files_plan_start() {
     let scene = scenes::files_plan_start();
     check(
@@ -2261,6 +2269,7 @@ const TESTS: &[(&str, fn())] = &[
     ("continue_picking", continue_picking),
     ("continue_with_model", continue_with_model),
     ("continue_with_named_model", continue_with_named_model),
+    ("project_plans", project_plans),
     ("files_plan_start", files_plan_start),
     ("continue_waiting", continue_waiting),
     ("continued", continued),

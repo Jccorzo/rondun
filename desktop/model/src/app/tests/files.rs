@@ -1498,3 +1498,84 @@ fn new_plan_only_lists_selects_and_writes_projects_in_this_workspace() {
     m.update(open);
     assert!(m.new_plan.project.is_none());
 }
+
+#[test]
+fn project_plans_use_file_identity_and_keep_docs_and_plan_order_independent() {
+    use crate::files::{FileOrder, ProjectTab};
+    let mut m = with_projects(&[], &[project("p1", "shop", &[], "ok")]);
+    let plan = |project: &str, id: &str, path: &str, title: &str, changed: i64| {
+        json!({
+            "project":{"id":project,"name":"shop"},"file":id,"path":path,"title":title,
+            "visibility":"team","changed_at":changed,
+            "summary":{"done":1,"pending":1,"in_progress":0,"dropped":0}
+        })
+    };
+    m.plans = Load::Idle.answer(
+        1,
+        Ok(serde_json::from_value(json!({"server_time":T0.0,"plans":[
+            plan("p1","f-0","plans/rollout.md","Alpha",100),
+            plan("p1","f-1","plans/b.md","Zulu",200),
+            plan("p2","f-2","plans/c.md","Other",300)
+        ]}))
+        .unwrap()),
+        T0,
+    );
+    let out = m.update(Msg::OpenProject {
+        project: ProjectId::new("p1"),
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/files"),
+        files_of(
+            "p1",
+            &[
+                ("plans/rollout.md", "synced"),
+                ("plans/b.md", "synced"),
+                ("plans/z.png", "synced"),
+                ("plans/a.png", "synced"),
+            ],
+        ),
+    );
+    let view = |m: &AppModel| files_props(m).open.unwrap();
+    let files = |m: &AppModel| {
+        view(m)
+            .tree
+            .into_iter()
+            .filter(|r| !r.is_folder)
+            .map(|r| r.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(view(&m).tab, ProjectTab::Plans);
+    assert_eq!(view(&m).plans.len(), 2);
+    assert_eq!(view(&m).plans[0].title, "Zulu");
+    m.update(Msg::SetFileOrder(FileOrder::Name));
+    assert_eq!(view(&m).plans[0].title, "Alpha");
+    let out = m.update(Msg::OpenFileHistory {
+        project: ProjectId::new("p1"),
+        file: api::ProjectFileId::new("f-0"),
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/f-0/content"),
+        content_of("# Rollout\n- [x] Prepare\n- [ ] Verify"),
+    );
+    let h = view(&m).history.unwrap();
+    assert_eq!(h.steps.len(), 2);
+    assert_eq!(h.steps[0].status, "done");
+    assert_eq!(h.steps[1].text, "Verify");
+    m.update(Msg::SetFileFullScreen(true));
+    m.update(Msg::DismissOverlay);
+    assert_eq!(view(&m).history.unwrap().file, "f-0");
+    m.update(Msg::SetProjectTab(ProjectTab::Docs));
+    assert_eq!(files(&m), ["a.png", "z.png"]);
+    assert!(!view(&m).tree[0].deletable);
+    m.update(Msg::SetFileOrder(FileOrder::Recent));
+    assert_eq!(files(&m), ["z.png", "a.png"]);
+    m.update(Msg::SetFileOrder(FileOrder::Oldest));
+    assert_eq!(files(&m), ["a.png", "z.png"]);
+    m.update(Msg::TogglePlanFiles);
+    assert_eq!(files(&m), ["a.png", "z.png", "b.md", "rollout.md"]);
+    assert_eq!(view(&m).browser.plans, FileOrder::Name);
+}

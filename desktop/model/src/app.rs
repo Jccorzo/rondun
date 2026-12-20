@@ -691,7 +691,10 @@ pub enum Msg {
         session: SessionId,
     },
     SetWorkTab(WorkTab),
-    /// Switch Option C Project sub-tab (`Docs` | `Sessions` | `Repositories`).
+    /// Sort the active project browser.
+    SetFileOrder(crate::files::FileOrder),
+    TogglePlanFiles,
+    ToggleCompletedSteps,
     SetProjectTab(crate::files::ProjectTab),
     SetPlansOrder(crate::plans::PlansOrder),
     /// Ticks or unticks a file to delete.
@@ -1818,6 +1821,14 @@ impl AppModel {
             None,
         );
         self.sessions_summary = std::mem::take(&mut self.sessions_summary).request(g, now);
+    }
+
+    fn project_has_plan(&self, project: &ProjectId, file: Option<&api::ProjectFileId>) -> bool {
+        self.plans.data().is_some_and(|list| {
+            list.plans
+                .iter()
+                .any(|p| &p.project.id == project && file.is_none_or(|f| f == &p.file))
+        })
     }
 
     fn read_plans(&mut self, out: &mut Vec<Out>, now: Millis) {
@@ -3129,6 +3140,11 @@ impl AppModel {
                 self.screen = Screen::Section(Section::Files);
                 self.files.history = None;
                 if self.files.open.as_ref() != Some(&project) {
+                    self.files.tab = if self.project_has_plan(&project, None) {
+                        crate::files::ProjectTab::Plans
+                    } else {
+                        crate::files::ProjectTab::Docs
+                    };
                     self.files.space = crate::free_space::Space::of(project.clone());
                     if self.files.view_mode == FilesViewMode::Deleted {
                         self.files.view_mode = FilesViewMode::Tree;
@@ -3142,6 +3158,7 @@ impl AppModel {
                 self.read_files(&mut out, project, now);
             }
             Msg::OpenFileHistory { project, file, now } => {
+                self.files.browser.completed = false;
                 if !self
                     .files
                     .history
@@ -3163,6 +3180,12 @@ impl AppModel {
                 }
             }
             Msg::OpenPlanFile { project, file, now } => {
+                self.files.tab = if self.project_has_plan(&project, Some(&file)) {
+                    crate::files::ProjectTab::Plans
+                } else {
+                    crate::files::ProjectTab::Docs
+                };
+                self.files.browser.completed = false;
                 self.screen = Screen::Section(Section::Files);
                 self.files.select_project(Some(project.clone()));
                 self.read_team_links(&mut out);
@@ -3421,7 +3444,26 @@ impl AppModel {
             }
             Msg::SetDemoPhase(phase) => self.ob_demo_phase = phase,
             Msg::ToggleOnboardingCli => self.ob_show_cli = !self.ob_show_cli,
+            Msg::SetFileOrder(order) => {
+                if self.files.tab == crate::files::ProjectTab::Plans {
+                    self.files.browser.plans = order;
+                } else {
+                    self.files.browser.documents = order;
+                }
+            }
+            Msg::TogglePlanFiles => {
+                self.files.browser.reveal_plans = !self.files.browser.reveal_plans;
+                if !self.files.browser.reveal_plans && !self.files.space.busy() {
+                    self.files.space.selected.clear();
+                }
+            }
+            Msg::ToggleCompletedSteps => {
+                self.files.browser.completed = !self.files.browser.completed
+            }
             Msg::SetProjectTab(tab) => {
+                if tab == crate::files::ProjectTab::Plans && !self.plans.is_waiting() {
+                    self.read_plans(&mut out, self.now);
+                }
                 self.files.tab = tab;
                 self.files.close_repo_picker();
                 if tab == crate::files::ProjectTab::Repositories {
@@ -3492,6 +3534,8 @@ impl AppModel {
                         .iter()
                         .filter(|f| {
                             self.files.space.selected.contains(&f.id)
+                                && (self.files.browser.reveal_plans
+                                    || !self.project_has_plan(&p, Some(&f.id)))
                                 && crate::free_space::deletable(f)
                         })
                         .collect();
@@ -3504,6 +3548,11 @@ impl AppModel {
             Msg::AskDeleteFolder(folder) => {
                 if let Some(p) = self.files.open.clone() {
                     let files = crate::free_space::in_folder(self.files.files(&p), &folder);
+                    if !self.files.browser.reveal_plans
+                        && files.iter().any(|f| self.project_has_plan(&p, Some(&f.id)))
+                    {
+                        return out;
+                    }
                     let what = format!("the folder {}", folder.trim_end_matches('/'));
                     if let Some(ask) = crate::free_space::delete_ask(what, &files) {
                         self.files.space.ask(ask);
@@ -4972,7 +5021,8 @@ impl AppModel {
                         self.new_plan.error = None;
                         self.screen = Screen::Section(Section::Files);
                         self.files.select_project(Some(project.clone()));
-                        self.files.tab = crate::files::ProjectTab::Docs;
+                        self.files.tab = crate::files::ProjectTab::Plans;
+                        self.read_plans(out, now);
                         self.read_files(out, project.clone(), now);
                         self.read_projects(out, now);
                         self.files.history = Some(FileHistory {
