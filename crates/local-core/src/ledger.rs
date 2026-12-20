@@ -83,9 +83,8 @@ pub fn week(facts: &LedgerFacts, week: &str) -> LedgerWeek {
         } += 1;
         if s.state == StopState::Continued
             && let Some(agent) = s.continued_with
-            && let Some(count) = continued(&mut out.continues_by_tool, agent)
         {
-            *count += 1;
+            *continued(&mut out.continues_by_tool, agent) += 1;
         }
     }
     for (_, kind, n) in facts.tallies.iter().filter(|(w, _, _)| w == week) {
@@ -100,14 +99,14 @@ pub fn week(facts: &LedgerFacts, week: &str) -> LedgerWeek {
     out
 }
 
-fn continued(c: &mut ContinueCounts, agent: Agent) -> Option<&mut u32> {
-    Some(match agent {
-        Agent::OpenCode => return None,
+fn continued(c: &mut ContinueCounts, agent: Agent) -> &mut u32 {
+    match agent {
+        Agent::OpenCode => &mut c.opencode,
         Agent::ClaudeCode => &mut c.claude_code,
         Agent::Codex => &mut c.codex,
         Agent::Antigravity => &mut c.antigravity,
         Agent::Cursor => &mut c.grok,
-    })
+    }
 }
 
 /// The pilot's restatement grades of a week: counts of each answer.
@@ -305,6 +304,29 @@ mod tests {
         assert_eq!(this.median_minutes_to_work, Some(12));
         assert_eq!(ledger.weeks[1].stops_by_kind, StopCounts::default());
         assert_eq!(ledger.weeks[1].median_minutes_to_work, None);
+    }
+
+    /// A stop that OpenCode went on with counts for OpenCode, as the other tools' do.
+    #[test]
+    fn a_continue_with_opencode_is_counted() {
+        let stop = |agent| store::StopFact {
+            kind: StopKind::Limit,
+            state: StopState::Continued,
+            stopped_at: T,
+            back_at: Some(T + Millis::minutes(3)),
+            continued_with: Some(agent),
+        };
+        let facts = LedgerFacts {
+            stops: vec![
+                stop(Agent::OpenCode),
+                stop(Agent::OpenCode),
+                stop(Agent::Codex),
+            ],
+            tallies: Vec::new(),
+        };
+        let counts = serde_json::to_value(week(&facts, &week_of(T)).continues_by_tool).unwrap();
+        assert_eq!(counts["opencode"], 2, "{counts}");
+        assert_eq!(counts["codex"], 1, "{counts}");
     }
 
     #[test]

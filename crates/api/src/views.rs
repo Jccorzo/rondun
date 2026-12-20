@@ -597,6 +597,9 @@ pub struct ContinueCounts {
     pub codex: u32,
     pub antigravity: u32,
     pub grok: u32,
+    /// Missing from the counts of a rondun older than this field: read as none.
+    #[serde(default)]
+    pub opencode: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -623,4 +626,18 @@ pub struct ReportRow {
     pub repository: RepositoryId,
     pub member: Option<UserId>,
     pub counts: LedgerWeek,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Counts from a rondun that doesn't know OpenCode's field still read, as none for it.
+    #[test]
+    fn continue_counts_without_opencode_read_as_none() {
+        let old = r#"{"claude_code":1,"codex":2,"antigravity":0,"grok":3}"#;
+        let c: ContinueCounts = serde_json::from_str(old).unwrap();
+        assert_eq!((c.codex, c.opencode), (2, 0));
+        assert!(serde_json::from_str::<ContinueCounts>(r#"{"claude_code":1,"other":1}"#).is_err());
+    }
 }

@@ -2139,6 +2139,13 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "opencode": {
+          "default": 0,
+          "description": "Missing from the counts of a rondun older than this field: read as none.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
