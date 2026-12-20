@@ -10,7 +10,7 @@
 //! they don't know instead of failing.
 
 use rules::session::Agent;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::Path;
 
 /// One kept entry.
@@ -131,7 +131,13 @@ impl Transcript {
 /// The shell command of a tool call, for the tools' shell tools.
 pub fn shell_command(name: &str, input: &Value) -> Option<String> {
     match name {
-        "Bash" | "run_shell_command" | "run_command" | "run_terminal_command" | "terminal" => input
+        // `bash` is OpenCode's.
+        "Bash"
+        | "bash"
+        | "run_shell_command"
+        | "run_command"
+        | "run_terminal_command"
+        | "terminal" => input
             .get("command")
             .or_else(|| input.get("CommandLine"))
             .and_then(Value::as_str)
@@ -222,6 +228,10 @@ fn is_private(input: &Value) -> bool {
         "/.grok/",
         "/.cursor/",
         "/.agents/",
+        "/.config/opencode/",
+        "/.local/share/opencode/",
+        "/.local/state/opencode/",
+        "/.cache/opencode/",
         "CLAUDE.md",
         "AGENTS.md",
         "GEMINI.md",
@@ -364,7 +374,7 @@ pub fn read(agent: Agent, path: &Path) -> Result<Transcript, String> {
         .map_err(|e| format!("the conversation file can't be read: {e}"))?;
     match agent {
         Agent::ClaudeCode => Ok(claude_code(&text)),
-        Agent::OpenCode => Err("OpenCode transcripts are not supported.".into()),
+        Agent::OpenCode => opencode(&text),
         Agent::Codex => Ok(codex(&text)),
         // Only its terminal's file is known: another (the desktop app's, if it ever names one)
         // is said not to be read rather than read as empty.
@@ -377,6 +387,215 @@ pub fn read(agent: Agent, path: &Path) -> Result<Transcript, String> {
             rules::ClosedList::label(agent)
         )),
     }
+}
+
+/// OpenCode's conversation as `opencode export --pure <id>` prints it, one JSON document:
+/// `{info, messages: [{info, parts}]}` (OpenCode 1.19.6, recorded in
+/// `crates/testkit/hooks/opencode/1.19.6`). OpenCode keeps conversations in its database, not
+/// in a file per conversation, so `rondun checkpoint save` keeps this export beside the
+/// session's checkpoints ([`crate::shelf::TOOL_CONVERSATION_FILE`]).
+///
+/// A compaction keeps the earlier messages: its marker and the summary the model wrote are
+/// dropped, as Claude Code's summary is. Messages undone with OpenCode's revert are dropped.
+/// A subagent's turns are a conversation of their own and aren't in the export; its result is
+/// the `task` call's. `Err` when the export isn't whole JSON: a cut export is not read as a
+/// shorter conversation.
+pub fn opencode(text: &str) -> Result<Transcript, String> {
+    let d: Value = serde_json::from_str(text)
+        .map_err(|e| format!("the OpenCode conversation can't be read: {e}"))?;
+    let messages = d
+        .get("messages")
+        .and_then(Value::as_array)
+        .ok_or("the OpenCode conversation has no messages")?;
+    let undone_from = d.pointer("/info/revert/messageID").and_then(Value::as_str);
+    let mut t = Transcript::default();
+    let mut undone = false;
+    for m in messages {
+        let info = m.get("info").unwrap_or(&Value::Null);
+        let parts = m
+            .get("parts")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        undone |= undone_from.is_some() && info.get("id").and_then(Value::as_str) == undone_from;
+        let role = info.get("role").and_then(Value::as_str).unwrap_or("");
+        let summary = info.get("summary").and_then(Value::as_bool) == Some(true)
+            || info.get("mode").and_then(Value::as_str) == Some("compaction");
+        let marker = parts
+            .iter()
+            .any(|p| p.get("type").and_then(Value::as_str) == Some("compaction"));
+        if undone || summary || marker || !matches!(role, "user" | "assistant") {
+            t.dropped += parts.len().max(1);
+            continue;
+        }
+        let at = millis_text(info.pointer("/time/created"));
+        if role == "user" {
+            let typed: Vec<&str> = parts
+                .iter()
+                .filter(|p| p.get("type").and_then(Value::as_str) == Some("text"))
+                .filter(|p| !flag(p, "synthetic") && !flag(p, "ignored"))
+                .filter_map(|p| p.get("text").and_then(Value::as_str))
+                .collect();
+            t.dropped += parts.len() - typed.len();
+            let said = strip_system(&typed.join("\n\n"));
+            if is_tool_text(&said) {
+                t.dropped += 1;
+            } else {
+                t.entries.push(Entry::User { text: said, at });
+            }
+            continue;
+        }
+        for p in parts {
+            match p.get("type").and_then(Value::as_str) {
+                Some("text") if !flag(p, "synthetic") => {
+                    let said = p.get("text").and_then(Value::as_str).unwrap_or("");
+                    if said.trim().is_empty() {
+                        t.dropped += 1;
+                    } else {
+                        t.entries.push(Entry::Agent {
+                            text: said.to_owned(),
+                            at: at.clone(),
+                        });
+                    }
+                }
+                Some("tool") => opencode_tool(p, &mut t),
+                _ => t.dropped += 1,
+            }
+        }
+    }
+    Ok(t)
+}
+
+/// Prints OpenCode's conversation `id` into `out` with `<program> export --pure <id>`, run in
+/// `folder` with this process's environment (the hook's, so the same database), and checks that
+/// it reads. `--pure` leaves plugins out, rondun's own too. Into a file: through a non-blocking
+/// pipe OpenCode 1.19.6 stops after 16 KiB. Only the reason goes into an error, never the output.
+pub fn print_opencode(program: &Path, folder: &Path, id: &str, out: &Path) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    if !rules::session::conversation_id_ok(Agent::OpenCode, id) {
+        return Err("this OpenCode conversation has no valid ID".into());
+    }
+    let file = std::fs::File::create(out).map_err(|e| format!("the export file: {e}"))?;
+    let mut child = std::process::Command::new(program)
+        .args(["export", "--pure", id])
+        .current_dir(folder)
+        .stdin(std::process::Stdio::null())
+        .stdout(file)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("OpenCode couldn't be started: {e}"))?;
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(status) => break status,
+            None if started.elapsed() < EXPORT_TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("OpenCode took too long to export the conversation".into());
+            }
+        }
+    };
+    if !status.success() {
+        let mut said = String::new();
+        if let Some(err) = child.stderr.as_mut() {
+            use std::io::Read;
+            let _ = err.take(4096).read_to_string(&mut said);
+        }
+        return Err(if said.contains("Session not found") {
+            "OpenCode no longer has this conversation".into()
+        } else {
+            format!("OpenCode couldn't export the conversation ({status})")
+        });
+    }
+    let text = std::fs::read_to_string(out).map_err(|e| format!("the export file: {e}"))?;
+    opencode(&text).map(|_| ())
+}
+
+/// How long `opencode export` may take. It took half a second for a short conversation.
+const EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// One `tool` part: the call, and its result once it finished. A shell command's exit code is
+/// beside its output (`metadata.exit`); a failing one is said in the result as other tools say it.
+fn opencode_tool(p: &Value, t: &mut Transcript) {
+    let state = p.get("state").unwrap_or(&Value::Null);
+    let input = state.get("input").cloned().unwrap_or_else(|| json!({}));
+    if is_private(&input) {
+        t.dropped += 1;
+        return;
+    }
+    let id = p
+        .get("callID")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    t.entries.push(Entry::Call {
+        id: id.clone(),
+        name: p
+            .get("tool")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        input,
+        at: millis_text(state.pointer("/time/start")),
+    });
+    let at = millis_text(state.pointer("/time/end"));
+    match state.get("status").and_then(Value::as_str) {
+        Some("completed") => {
+            let output = state.get("output").and_then(Value::as_str).unwrap_or("");
+            let text = match state.pointer("/metadata/exit").and_then(Value::as_i64) {
+                Some(code) if code != 0 => format!("Exit code: {code}\n{output}"),
+                _ => output.to_owned(),
+            };
+            t.entries.push(Entry::Result {
+                id,
+                text,
+                failed: false,
+                at,
+            });
+        }
+        Some("error") => t.entries.push(Entry::Result {
+            id,
+            text: state
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            failed: true,
+            at,
+        }),
+        _ => {}
+    }
+}
+
+fn flag(v: &Value, key: &str) -> bool {
+    v.get(key).and_then(Value::as_bool) == Some(true)
+}
+
+/// Milliseconds since 1970 as UTC text, `2026-12-20T18:09:12.345Z`, the form the other tools write.
+fn millis_text(v: Option<&Value>) -> Option<String> {
+    let ms = v?.as_i64()?;
+    let secs = ms.div_euclid(1000);
+    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Howard Hinnant's days-to-civil.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    Some(format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rest / 3_600,
+        (rest % 3_600) / 60,
+        rest % 60,
+        ms.rem_euclid(1000)
+    ))
 }
 
 /// Claude Code's transcript (`~/.claude/projects/…/<session>.jsonl`), or the same messages as
@@ -1056,5 +1275,117 @@ mod tests {
             json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"Fix the bug."}]}}}),
         ]);
         assert_eq!(codex(&text).user_messages(), ["Fix the bug."]);
+    }
+
+    fn opencode_sample(name: &str) -> std::path::PathBuf {
+        testkit::hooks::folder().join("opencode/1.19.6").join(name)
+    }
+
+    /// `opencode export` of OpenCode 1.19.6: what the person typed, what the agent said, its tool
+    /// calls with their results, and the exit code of a failing command, which OpenCode keeps
+    /// beside the output rather than in it. The subagent's own turns and the steps are dropped.
+    #[test]
+    fn opencode_exports_are_read() {
+        let t = read(Agent::OpenCode, &opencode_sample("export-basic.json")).unwrap();
+        assert_eq!(
+            t.user_messages(),
+            [
+                "Write the notes.",
+                "Show the notes.",
+                "Run the failing check.",
+                "Ask a helper.",
+                "This turn fails."
+            ]
+        );
+        assert_eq!(t.last_agent_message().as_deref(), Some("Done."));
+        let ran: Vec<_> = t
+            .commands()
+            .into_iter()
+            .map(|r| (r.command, r.exit))
+            .collect();
+        assert_eq!(
+            ran,
+            [
+                ("cat notes.txt".to_owned(), Some(0)),
+                ("sh -c 'exit 3'".to_owned(), Some(3))
+            ]
+        );
+        let calls: Vec<_> = t
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Call { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls, ["write", "bash", "bash", "task"]);
+        assert!(t.commands()[0].output.contains("one"));
+        let at = t.commands()[0].at.clone().unwrap();
+        assert!(crate::session_plan::parse_time(&at).is_some(), "{at}");
+        assert!(t.dropped > 0);
+    }
+
+    /// After a compaction OpenCode keeps the earlier messages. The marker and the summary the
+    /// model wrote are dropped, as Claude Code's summary is; the turns before and after stay.
+    #[test]
+    fn an_opencode_export_after_a_compaction_keeps_the_whole_conversation() {
+        let t = read(Agent::OpenCode, &opencode_sample("export-compacted.json")).unwrap();
+        let said = t.user_messages();
+        assert_eq!(said.first().map(String::as_str), Some("Write the notes."));
+        assert_eq!(
+            said.last().map(String::as_str),
+            Some("Edit after the summary.")
+        );
+        assert_eq!(said.len(), 6);
+        let all = format!("{:?}", t.entries);
+        assert!(!all.contains("Summary:"), "{all}");
+        assert_eq!(
+            t.last_action().map(|(what, _)| what).as_deref(),
+            Some("edit: filePath=notes.txt newString=two oldString=one")
+        );
+    }
+
+    /// An export cut short (OpenCode 1.19.6 stops after 16 KiB on a non-blocking pipe) or a
+    /// missing one says so instead of reading as an empty conversation.
+    #[test]
+    fn a_cut_or_missing_opencode_export_is_not_read() {
+        let dir = crate::testutil::TempDir::new("transcript-opencode-cut");
+        let whole = std::fs::read_to_string(opencode_sample("export-basic.json")).unwrap();
+        let cut = dir.path().join("conversation.json");
+        std::fs::write(&cut, &whole[..whole.len() / 2]).unwrap();
+        let e = read(Agent::OpenCode, &cut).unwrap_err();
+        assert!(e.contains("OpenCode"), "{e}");
+        std::fs::write(&cut, "").unwrap();
+        assert!(read(Agent::OpenCode, &cut).is_err());
+        assert!(read(Agent::OpenCode, &dir.path().join("none.json")).is_err());
+    }
+
+    /// Messages undone with OpenCode's revert are not part of the conversation any more, and a
+    /// call into OpenCode's own folders stays out with its result.
+    #[test]
+    fn opencode_reverted_messages_and_private_folders_stay_out() {
+        let message = |id: &str, role: &str, parts: Value| json!({"info":{"id":id,"role":role,"time":{"created":1_700_000_000_000_i64}},"parts":parts});
+        let text = json!({
+            "info": {"id":"ses_1","revert":{"messageID":"msg_3"}},
+            "messages": [
+                message("msg_1", "user", json!([{"type":"text","text":"Read the config."}])),
+                message("msg_2", "assistant", json!([
+                    {"type":"tool","callID":"c1","tool":"read","state":{"status":"completed",
+                     "input":{"filePath":"/Users/someone/.config/opencode/opencode.json"},"output":"secret settings"}},
+                    {"type":"text","text":"Read it."}
+                ])),
+                message("msg_3", "user", json!([{"type":"text","text":"Undone prompt."}])),
+                message("msg_4", "assistant", json!([{"type":"text","text":"Undone answer."}])),
+            ]
+        })
+        .to_string();
+        let t = opencode(&text).unwrap();
+        assert_eq!(t.user_messages(), ["Read the config."]);
+        assert_eq!(t.last_agent_message().as_deref(), Some("Read it."));
+        let all = format!("{:?}", t.entries);
+        assert!(
+            !all.contains("secret settings") && !all.contains("Undone"),
+            "{all}"
+        );
     }
 }

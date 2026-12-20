@@ -113,7 +113,11 @@ pub fn build(inputs: Inputs<'_>) -> Facts {
             }
         },
         None => {
-            conversation_note = Some("the tool gave no conversation file".into());
+            conversation_note = Some(if inputs.agent == Agent::OpenCode {
+                "OpenCode's conversation couldn't be exported".into()
+            } else {
+                "the tool gave no conversation file".into()
+            });
             None
         }
     };
