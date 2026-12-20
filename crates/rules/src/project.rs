@@ -158,26 +158,25 @@ pub fn project_actions(state: ProjectState, actor: &Actor) -> Vec<Allowed> {
     ]
 }
 
-/// Whether a name is a project's name: 1 to 63 characters of `a-z`, `0-9` and `-`, starting with
-/// a letter or a digit. The name is also the folder's name.
+/// Validate a display name independently of the project id and local folder.
 pub fn check_name(name: &str) -> Result<(), Refusal> {
-    let ok = !name.is_empty()
-        && name.len() <= 63
+    let ok = name.len() <= 63
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && !name.ends_with(' ')
         && name
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && !name.starts_with('-');
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-'));
     if ok {
         Ok(())
     } else {
         Err(Refusal::with_message(
             Code::BadInput,
-            "A project's name is 1 to 63 characters of a-z, 0-9 and -, and starts with a letter or a digit.",
+            "Use 1 to 63 letters (A-Z, a-z), digits, spaces or hyphens. Start with a letter or digit and end without a space.",
         ))
     }
 }
 
-/// A project's name made from any text, such as a repository's name: lower case, every other
+/// A folder or file slug made from any text: lower case, every other
 /// character becomes `-`, runs of `-` become one, no `-` at either end, at most 63 characters.
 /// An empty result is `project`. The result always passes [`check_name`].
 pub fn name_from(text: &str) -> String {
@@ -208,11 +207,8 @@ pub fn name_from(text: &str) -> String {
 /// still fits 63 characters.
 pub fn next_name(name: &str, n: u32) -> String {
     let suffix = format!("-{n}");
-    let mut base = name_from(name);
-    base.truncate(63 - suffix.len());
-    while base.ends_with('-') {
-        base.pop();
-    }
+    let base: String = name.chars().take(63 - suffix.len()).collect();
+    let base = base.trim_end_matches([' ', '-']);
     format!("{base}{suffix}")
 }
 
@@ -1266,7 +1262,9 @@ mod tests {
         assert_eq!(n.len(), 63);
         assert!(n.ends_with("-12"));
         assert!(check_name(&n).is_ok());
-        for bad in ["", "-a", "A", "a_b", &"c".repeat(64)] {
+        assert!(check_name("Mobile  App-2").is_ok());
+        assert_eq!(next_name("Mobile App", 2), "Mobile App-2");
+        for bad in ["", "-a", " A", "A ", "a/b", "a_b", &"c".repeat(64)] {
             assert!(check_name(bad).is_err(), "{bad}");
         }
     }
