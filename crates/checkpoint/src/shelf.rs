@@ -1046,7 +1046,7 @@ mod tests {
         );
         assert!(failed.is_err());
         let readings: Vec<_> = Shelf::readings(&dir).into_iter().map(|(p, _)| p).collect();
-        assert_eq!(readings, [fresh.clone()]);
+        assert_eq!(readings, std::slice::from_ref(&fresh));
         shelf.delete_session("sess-1").unwrap();
         assert!(!fresh.exists());
     }
