@@ -172,7 +172,7 @@ fn copy_tree(from: &Path, to: &Path) {
         if kind.is_dir() {
             copy_tree(&e.path(), &to.join(&name));
         } else if kind.is_symlink() {
-            std::os::unix::fs::symlink(fs::read_link(e.path()).unwrap(), to.join(&name)).unwrap();
+            platform::make_link(&fs::read_link(e.path()).unwrap(), &to.join(&name)).unwrap();
         } else {
             fs::copy(e.path(), to.join(&name)).unwrap();
         }
