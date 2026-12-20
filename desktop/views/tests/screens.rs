@@ -848,6 +848,19 @@ fn work_fence_refused() {
     );
 }
 
+fn continue_original_conversation() {
+    let mut scene = scenes::continue_picking();
+    scene.send(desktop_model::app::Msg::PickTool(
+        rules::session::Agent::ClaudeCode,
+    ));
+    check_without(
+        "continue-original",
+        scene,
+        &["Resume conversation", "Resume"],
+        &["Hand over session"],
+    );
+}
+
 fn continue_picking() {
     check(
         "continue-picking",
@@ -2241,6 +2254,10 @@ const TESTS: &[(&str, fn())] = &[
     ("work_stop_hero", work_stop_hero),
     ("work_launching", work_launching),
     ("work_fence_refused", work_fence_refused),
+    (
+        "continue_original_conversation",
+        continue_original_conversation,
+    ),
     ("continue_picking", continue_picking),
     ("continue_with_model", continue_with_model),
     ("continue_with_named_model", continue_with_named_model),

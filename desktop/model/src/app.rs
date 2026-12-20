@@ -2734,7 +2734,7 @@ impl AppModel {
                     .rows()
                     .into_iter()
                     .find(|r| r.session == session)
-                    .and_then(|r| r.session_view.agent.known());
+                    .and_then(|r| r.excluded_provider(self.now));
                 let preselected = self.default_continue_tool(current);
                 let sid = session.clone();
                 self.screen = Screen::Work(WorkScreen {
@@ -2757,7 +2757,7 @@ impl AppModel {
                             .rows()
                             .into_iter()
                             .find(|r| r.session == w.session)
-                            .and_then(|r| r.session_view.agent.known());
+                            .and_then(|r| r.excluded_provider(self.now));
                         self.default_continue_tool(current)
                     } else {
                         None
@@ -2798,7 +2798,7 @@ impl AppModel {
                         .rows()
                         .into_iter()
                         .find(|r| r.session == w.session)
-                        .and_then(|r| r.session_view.agent.known());
+                        .and_then(|r| r.excluded_provider(self.now));
                     self.default_continue_tool(current)
                 } else {
                     None
@@ -2832,7 +2832,7 @@ impl AppModel {
                         .rows()
                         .into_iter()
                         .find(|r| r.session == session)
-                        .and_then(|r| r.session_view.agent.known());
+                        .and_then(|r| r.excluded_provider(self.now));
                     let preselected = tool.or_else(|| self.default_continue_tool(current));
                     let sid = session.clone();
                     self.screen = Screen::Work(WorkScreen {
@@ -4528,7 +4528,7 @@ impl AppModel {
                 let r = parse::<Board>(result).map_err(|(f, _)| f);
                 let load = self.boards.remove(&repo).unwrap_or_default();
                 let load = load.answer(id, r, now);
-                let taken_over_at = if load.generation() == id
+                let continued_at = if load.generation() == id
                     && let Some(board) = load.data()
                     && let Screen::Work(w) = &self.screen
                     && matches!(
@@ -4536,14 +4536,20 @@ impl AppModel {
                         Continue::Launched { .. } | Continue::StartingLocal { .. }
                     )
                     && board.sessions.iter().any(|s| {
-                        s.id == w.session && s.word.known() == Some(SessionWord::TakenOver)
+                        s.id == w.session
+                            && (s.word.known() == Some(SessionWord::TakenOver)
+                                || (s.agent.known() == w.cont.tool()
+                                    && matches!(
+                                        s.word.known(),
+                                        Some(SessionWord::Working | SessionWord::Waiting)
+                                    )))
                     }) {
                     Some(board.server_time)
                 } else {
                     None
                 };
                 self.boards.insert(repo, load);
-                if let Some(at) = taken_over_at {
+                if let Some(at) = continued_at {
                     self.move_continue(ContinueMove::SessionContinued { at });
                 }
             }

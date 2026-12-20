@@ -1138,7 +1138,7 @@ pub(crate) fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
     });
     let workspace_line =
         summary.and_then(|s| format_workspace_line(&s.writing_projects, &s.reading_projects));
-    let current = r.session_view.agent.known();
+    let current = r.excluded_provider(now);
     let default_target = m.default_continue_tool(current);
     let suggested_target = default_target.map(|a| a.as_str().to_owned());
     let direct_continue = m
@@ -1516,6 +1516,7 @@ pub enum ContinuePhase {
 /// The Continue panel.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct ContinueProps {
+    pub resume: bool,
     pub phase: ContinuePhase,
     pub tools: Vec<ToolChoiceProps>,
     pub gets: Vec<String>,
@@ -2960,7 +2961,7 @@ impl AppModel {
                 }
             }
         }
-        let current = row.and_then(|r| r.session_view.agent.known());
+        let current = row.and_then(|r| r.excluded_provider(now));
         let take_over = row.and_then(|r| r.item_view.as_ref()).and_then(|i| {
             i.actions
                 .iter()
@@ -2980,6 +2981,9 @@ impl AppModel {
             None => (false, "This session is no longer on the board.".into()),
         };
         let picked = cont.tool();
+        let resume = picked.is_some()
+            && picked == row.and_then(|r| r.session_view.agent.known())
+            && current.is_none();
         let suggested_tool = self
             .default_continue_tool(current)
             .map(|a| (a.as_str().to_owned(), a.label().to_owned()));
@@ -3022,7 +3026,11 @@ impl AppModel {
                     name: a.label().into(),
                     selected: picked == Some(a),
                     enabled,
-                    reason: if Some(a) == current {
+                    reason: if enabled
+                        && row.is_some_and(|r| r.session_view.agent.known() == Some(a))
+                    {
+                        "Reopen original conversation".into()
+                    } else if Some(a) == current {
                         "Current provider".into()
                     } else if !ready {
                         "Not connected".into()
@@ -3169,6 +3177,11 @@ impl AppModel {
                 "Preparing to continue…".into(),
                 "Preparing…".into(),
             ),
+            Continue::StartingLocal { .. } if resume => (
+                ContinuePhase::Launching,
+                format!("Reopening the conversation in {tool_name}…"),
+                "Reopening…".into(),
+            ),
             Continue::StartingLocal { .. } => (
                 ContinuePhase::Launching,
                 format!("Preparing handoff for {tool_name}…"),
@@ -3178,6 +3191,11 @@ impl AppModel {
                 ContinuePhase::Launching,
                 format!("Opening {tool_name} in Terminal…"),
                 "Opening Terminal…".into(),
+            ),
+            Continue::Launched { opened: true, .. } if resume => (
+                ContinuePhase::Waiting,
+                format!("Send a message in {tool_name} to continue the original conversation."),
+                String::new(),
             ),
             Continue::Launched { opened: true, .. } => (
                 ContinuePhase::Waiting,
@@ -3267,7 +3285,10 @@ impl AppModel {
                 | ContinuePhase::Waiting
                 | ContinuePhase::Cancelling
         );
-        let can_continue = allowed && self.connection.may_write() && self.offers_continue();
+        let can_continue = (allowed
+            || row.is_some_and(|r| r.session_view.agent.known().is_some() && current.is_none()))
+            && self.connection.may_write()
+            && self.offers_continue();
         let back_label = match work.return_to {
             Section::History => "← History",
             Section::Plans => "← Plans",
@@ -3287,6 +3308,7 @@ impl AppModel {
             suggested_tool,
             facts,
             cont: ContinueProps {
+                resume,
                 phase,
                 tools,
                 gets,
@@ -3294,8 +3316,8 @@ impl AppModel {
                 command,
                 terminal_button: format!("Open {tool_name} in Terminal"),
                 message,
-                allowed,
-                refused,
+                allowed: allowed || resume,
+                refused: if resume { String::new() } else { refused },
                 picked_word: picked.map_or_else(String::new, |t| t.as_str().to_owned()),
                 picked_name: picked.map_or_else(String::new, |t| t.label().to_owned()),
                 worktree_folder,

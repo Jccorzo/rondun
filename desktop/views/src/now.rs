@@ -1289,7 +1289,7 @@ fn selected(
                         .child(value.clone()),
                 )
         }))
-        .child(pane_heading("Hand over to another agent", pal))
+        .child(pane_heading("Continue in", pal))
         .child(
             h_flex().flex_wrap().gap_2().children(
                 sel.hand_over
