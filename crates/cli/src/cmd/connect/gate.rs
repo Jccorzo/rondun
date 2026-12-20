@@ -451,6 +451,9 @@ mod tests {
         let f = check(&view(GateSetup::Required), &missing);
         assert_eq!(levels(&f), vec![Level::Good, Level::Warn]);
         assert!(texts(&f).contains("gh isn't installed"));
+        if !shell_scripts_run() {
+            return;
+        }
         let signed_out = fake_gh(&dir, &[], false);
         let f = check(&view(GateSetup::Required), &signed_out);
         assert_eq!(levels(&f), vec![Level::Good, Level::Warn]);
