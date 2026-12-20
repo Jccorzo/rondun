@@ -76,7 +76,7 @@ pub fn capture(agent: Agent, transcript: &Path, home: &Path) -> Option<SessionPl
     let plan = match agent {
         Agent::ClaudeCode => claude_code(&text, home),
         Agent::Codex => codex(&text),
-        Agent::Antigravity | Agent::Cursor => return None,
+        Agent::Antigravity | Agent::Cursor | Agent::OpenCode => return None,
     };
     (plan.text.is_some() || !plan.steps.is_empty()).then_some(plan)
 }

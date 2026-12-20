@@ -260,7 +260,7 @@ pub fn after_accept(
         Agent::ClaudeCode => crate::transcript::claude_code(&text),
         Agent::Codex => crate::transcript::codex(&text),
         Agent::Cursor => crate::transcript::grok(&text),
-        Agent::Antigravity => return None,
+        Agent::Antigravity | Agent::OpenCode => return None,
     };
     let commands = transcript.commands();
     let valid = commands.iter().filter(|c| {

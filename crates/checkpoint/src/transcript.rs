@@ -363,6 +363,7 @@ pub fn read(agent: Agent, path: &Path) -> Result<Transcript, String> {
         .map_err(|e| format!("the conversation file can't be read: {e}"))?;
     match agent {
         Agent::ClaudeCode => Ok(claude_code(&text)),
+        Agent::OpenCode => Err("OpenCode transcripts are not supported.".into()),
         Agent::Codex => Ok(codex(&text)),
         // Only its terminal's file is known: another (the desktop app's, if it ever names one)
         // is said not to be read rather than read as empty.

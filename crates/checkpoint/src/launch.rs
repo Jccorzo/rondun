@@ -53,6 +53,7 @@ pub fn program(agent: Agent) -> &'static str {
     match agent {
         Agent::ClaudeCode => "claude",
         Agent::Codex => "codex",
+        Agent::OpenCode => "opencode",
         Agent::Cursor => "grok",
         Agent::Antigravity => "agy",
     }
@@ -70,7 +71,7 @@ pub enum Access {
 /// Whether `agent` can be started in a mode that cannot edit files. Grok Build has no such
 /// mode that rondun knows of, so its review relies on the brief's words.
 pub fn read_only(agent: Agent) -> bool {
-    !matches!(agent, Agent::Cursor)
+    agent.can_launch() && !matches!(agent, Agent::Cursor)
 }
 
 /// The one place that says how each tool is started: its program, its flags for `access`, its
@@ -92,6 +93,7 @@ pub fn start(
     // The flag whose value is the prompt, for a tool that doesn't take it as a plain argument.
     let mut prompt_flag = None;
     match agent {
+        Agent::OpenCode => note = Some("OpenCode launch is unavailable.".into()),
         Agent::ClaudeCode => {
             if read {
                 args.extend(["--permission-mode".into(), "plan".into()]);
@@ -131,7 +133,7 @@ pub fn start(
         program: program(agent).into(),
         args,
         env,
-        starts: true,
+        starts: agent.can_launch(),
         note,
         fenced: false,
         script: folder.join(dir).join("start.sh"),
@@ -325,6 +327,7 @@ fn recipe(
         .push(("RONDUN_FENCE_SOCKET".into(), text(&spec.socket)?.into()));
     l.args.clear();
     match agent {
+        Agent::OpenCode => return Err(FenceRefusal::ProbeFailed),
         Agent::ClaudeCode => {
             l.args.extend([
                 "--strict-mcp-config".into(),
