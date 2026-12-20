@@ -1,18 +1,19 @@
-<!-- A per-user MSI (WiX 4): into %LOCALAPPDATA%\Programs\rondun, a Start menu entry, an
-     entry in "Installed apps", no administrator password (desktop/experience.md, 6.1).
-     Build: wix build -arch x64 -d Version=0.1.0 -d Bin=target\release\rondun-desktop.exe
-            desktop\packaging\windows\rondun.wxs -o target\dist\rondun.msi
-     Signing the .exe and the .msi with Authenticode is the owner's step (docs/owner-steps.md).
-     The MSI holds the app only; the app starts the command from %USERPROFILE%\.rondun\bin,
-     which install.ps1 puts there. Uninstalling leaves the HKCU Run value "rondun" when start at
-     login was on; the app removes it when the person turns that off. -->
+<!-- Per-user Windows beta. Keep UpgradeCode stable across releases. -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <!-- UpgradeCode is fixed for the product's life; a placeholder until the first release. -->
   <Package Name="rondun" Manufacturer="rondun" Version="$(Version)"
-           UpgradeCode="6f1d5f6e-3b7a-4c55-9d0e-6a3a2c7e9b10" Scope="perUser">
+           UpgradeCode="09688748-80FF-4CBB-AC23-24F18CA367F8" Scope="perUser">
     <MajorUpgrade DowngradeErrorMessage="A newer rondun is already installed." />
     <MediaTemplate EmbedCab="yes" />
+    <!-- The app looks for the command under the profile, just like install.ps1. -->
+    <SetDirectory Id="CommandFolder" Value="[%USERPROFILE]\.rondun\bin" />
     <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="CommandFolder" Name="bin">
+        <Component Id="Command" Guid="557aa9f2-6076-47d0-9cab-4bd14d611c30">
+          <File Id="CommandExe" Source="$(Command)" Name="rondun.exe" />
+          <RegistryValue Root="HKCU" Key="Software\rondun" Name="command" Type="integer" Value="1" KeyPath="yes" />
+          <RemoveFolder Id="RemoveBin" Directory="CommandFolder" On="uninstall" />
+        </Component>
+      </Directory>
       <Directory Id="Programs" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="rondun">
           <!-- A per-user component keeps its key path in HKCU and removes the folders it made
@@ -35,6 +36,7 @@
     </StandardDirectory>
     <Feature Id="Main">
       <ComponentRef Id="App" />
+      <ComponentRef Id="Command" />
       <ComponentRef Id="StartMenu" />
     </Feature>
   </Package>

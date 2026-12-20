@@ -7,23 +7,19 @@ the variables are not set, so an unsigned build works on the machine that made i
 | System | What | How |
 |---|---|---|
 | macOS | `rondun.app` in a `.dmg` | `desktop/packaging/macos/build.sh` |
-| Windows | a per-user MSI | `desktop/packaging/windows/rondun.wxs` (WiX 4) |
+| Windows | a per-user MSI | `desktop/packaging/windows/rondun.wxs` (WiX 5) |
 | Linux | a per-user tarball with an install script; a `.deb` later | `desktop/packaging/linux/` |
 
 All three start from `cargo desktop-release` (`target/release/rondun-desktop`).
 
 ## Windows
 
-`cargo desktop-release` on Windows makes `target\release\rondun-desktop.exe`, the file the MSI
-takes as `Bin`. The MSI installs the app only; the app starts the command from
-`%USERPROFILE%\.rondun\bin\rondun.exe`, which `scripts/install.ps1` installs. The exe carries no
-icon of ours yet (no `.ico` and no resource file), so the window, the taskbar and the tray show
-the system's application icon.
+The Windows beta workflow builds both programs for x64 and ARM64. Each native runner
+tests the per-user MSI and the standalone PowerShell installer in a clean profile.
+The MSI installs the app in `%LOCALAPPDATA%\Programs\rondun` and the command in
+`%USERPROFILE%\.rondun\bin`. The ZIP and PowerShell installer are for CLI-only setups.
+The MSI owns the installed command, so uninstalling the MSI removes it too.
 
-Not built here: WiX runs only on Windows. On Linux, `wix build` (the .NET tool, 5.0.2) stops
-with "Directory/@Name ... is not a relative path" for every folder name, after warning that it
-supports Windows only, and msitools' `wixl` reads only the WiX 3 schema. The app itself was
-built for Windows with `cargo build --target x86_64-pc-windows-gnu -p desktop`. No workflow
-builds the app or the MSI yet: release.yml builds the command only, for
-`x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`.
-
+Download both packages from the same successful workflow run into a single directory.
+Pass that directory as `RONDUN_WINDOWS_DIR` to `scripts/release-local.sh`. The Mac signs
+the update list locally. The MSI and EXEs have no Authenticode signature.
