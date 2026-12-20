@@ -63,7 +63,10 @@ Several agents build this repository and the private one at the same time. Each 
   Branch names are unique across both repositories (the private ones start with `server-`, or
   are `web`, `site`, `deploy`).
 - Never work in the main checkout (`rondun/`): `scripts/land.sh` moves `main` there.
-- There is no remote. Don't push, and don't add one.
+- The remote is `origin`, the public GitHub repository `Jccorzo/rondun`. Push `main` only
+  when the owner asks, and only after `hushrun ready` says it is ready. Never push other
+  branches, except a `windows-beta-<version>` branch for a release's Windows build, and never
+  force-push.
 
 ### Who owns what
 

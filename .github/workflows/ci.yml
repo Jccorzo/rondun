@@ -51,7 +51,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev mesa-vulkan-drivers
-      - uses: hushrun/hushrun/action/setup@0d6c719855fbae11fbf7495fa2d16b29ab0d8e31 # v0.9.0
+      - uses: hushrun/hushrun/action/setup@ecc3b12f18d0a1f0e27e316c298d96fa8a4e4619 # main, 2026-12-20: extracts the Windows zip without unzip
       - run: hushrun run --scope rust-fmt fmt -- cargo fmt --all --check
       - run: hushrun run --scope scopes scopes-check -- cargo xtask scopes --check
       - run: hushrun run --scope gen gen-check -- cargo xtask gen --check
@@ -100,7 +100,7 @@ jobs:
           tool: cargo-nextest
       - name: Install psql
         run: sudo apt-get update && sudo apt-get install -y postgresql-client
-      - uses: hushrun/hushrun/action/setup@0d6c719855fbae11fbf7495fa2d16b29ab0d8e31 # v0.9.0
+      - uses: hushrun/hushrun/action/setup@ecc3b12f18d0a1f0e27e316c298d96fa8a4e4619 # main, 2026-12-20: extracts the Windows zip without unzip
       - run: hushrun run --scope contract rules-pg -- cargo nextest run -p rules --test 'pg_*' --locked
 
   # Keychain, login item, the AppKit menu, GPUI on Metal, the bundle.
@@ -116,7 +116,7 @@ jobs:
       - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
         with:
           tool: cargo-nextest
-      - uses: hushrun/hushrun/action/setup@0d6c719855fbae11fbf7495fa2d16b29ab0d8e31 # v0.9.0
+      - uses: hushrun/hushrun/action/setup@ecc3b12f18d0a1f0e27e316c298d96fa8a4e4619 # main, 2026-12-20: extracts the Windows zip without unzip
       - run: hushrun run --scope platform platform-test-macos -- cargo nextest run -p platform --locked
       - run: hushrun run --scope platform platform-clippy-macos -- cargo clippy -p platform --all-targets --locked -- -D warnings
       # The bundle build follows this command when the app exists.
@@ -140,7 +140,7 @@ jobs:
       - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
         with:
           tool: cargo-nextest
-      - uses: hushrun/hushrun/action/setup@0d6c719855fbae11fbf7495fa2d16b29ab0d8e31 # v0.9.0
+      - uses: hushrun/hushrun/action/setup@ecc3b12f18d0a1f0e27e316c298d96fa8a4e4619 # main, 2026-12-20: extracts the Windows zip without unzip
       - run: hushrun run --scope platform platform-test-windows -- cargo nextest run -p platform --locked
       - run: hushrun run --scope platform platform-clippy-windows -- cargo clippy -p platform --all-targets --locked -- -D warnings
       - run: hushrun run --scope local local-test-windows -- cargo nextest run -p store -p local-core -p cli -p update -p release --locked
