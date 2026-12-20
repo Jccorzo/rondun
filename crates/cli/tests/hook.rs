@@ -732,10 +732,12 @@ fn only_the_two_tools_without_readable_transcripts_use_just_the_restatement() {
 /// OpenCode keeps its conversations in its database: the gate prints the new session's
 /// conversation with `opencode export` (a stand-in here) and reads the test run from it, as it
 /// reads the other tools' conversation files.
-#[cfg(unix)]
 #[test]
 fn an_opencode_takeover_waits_for_a_test_run_read_from_its_printed_conversation() {
-    use std::os::unix::fs::PermissionsExt as _;
+    // The stand-in is a shell script.
+    if !Path::new("/bin/sh").exists() {
+        return;
+    }
     let w = World::new("takeover-opencode");
     w.send("claude-code/session-start", "old");
     w.send("claude-code/post-tool-use-edit", "old");
@@ -755,7 +757,7 @@ fn an_opencode_takeover_waits_for_a_test_run_read_from_its_printed_conversation(
         format!("#!/bin/sh\nexec /bin/cat '{}'\n", export.display()),
     )
     .unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    platform::set_executable(&program, true).unwrap();
     let recorded = testkit::hooks::folder().join("opencode/1.19.6/export-basic.json");
     let recorded: Value =
         serde_json::from_str(&std::fs::read_to_string(recorded).unwrap()).unwrap();
