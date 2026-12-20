@@ -1,7 +1,7 @@
 {
   "info": {
     "id": "ses_1",
-    "slug": "shiny-cactus",
+    "slug": "witty-mountain",
     "projectID": "hash_1",
     "directory": "/repo",
     "path": "",
@@ -30,7 +30,7 @@
     },
     "time": {
       "created": 1700000000000,
-      "updated": 1700000053000
+      "updated": 1700000054000
     }
   },
   "messages": [
@@ -1112,7 +1112,7 @@
         "providerID": "stub",
         "time": {
           "created": 1700000050000,
-          "completed": 1700000052000
+          "completed": 1700000053000
         },
         "finish": "stop",
         "id": "msg_19",
@@ -1131,7 +1131,7 @@
           "text": "Done.",
           "time": {
             "start": 1700000051000,
-            "end": 1700000051000
+            "end": 1700000052000
           },
           "id": "prt_41",
           "sessionID": "ses_1",

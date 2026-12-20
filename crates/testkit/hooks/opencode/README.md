@@ -34,9 +34,12 @@ One restart with a missing model also produced an error before the patch run.
 of a plain conversation (a write, two shell commands, a failed command, a subagent and a
 failed turn), of the same one after a compaction, of one in plan mode (a `todowrite` list, the plan
 agent's answer, then the build agent), the server API's copy, an export of a
-deleted and of an unknown conversation, where the database is, and the plugin's events.
-Paths, IDs, ports and times are replaced. rondun reads the export
-(`checkpoint::transcript::opencode`, and the plan in `checkpoint::session_plan`).
+deleted and of an unknown conversation, where the database is, and the plugin's events. The
+events include a usage limit: OpenCode's retries (`session.status` with `retry`: once an hour
+off after a `retry-after` header, else five times, 3 to 36 seconds apart) and the failed turn
+that follows. Paths, IDs, ports and times are replaced. rondun reads the export
+(`checkpoint::transcript::opencode`, and the plan in `checkpoint::session_plan`), and the
+retries and failures as the plugin passes them on (`adapters::parse`).
 
 For a new OpenCode version, run `scripts/opencode-fixtures.sh <version>`: it compares the
 new version's shapes with the recorded ones, and `--write` records them. Then run

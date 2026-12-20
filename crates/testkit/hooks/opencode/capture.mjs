@@ -57,8 +57,8 @@ const model = http.createServer(async (req, res) => {
   if (tools.length && last?.role === "user" && steps.length) {
     const step = steps.shift()
     if (step.fail) {
-      res.writeHead(step.fail, { "content-type": "application/json" })
-      return res.end('{"error":{"message":"stub failure"}}')
+      res.writeHead(step.fail, { "content-type": "application/json", ...step.headers })
+      return res.end(JSON.stringify({ error: { message: step.message ?? "stub failure" } }))
     }
     if (step.text) delta = { content: step.text }
     else delta = { tool_calls: [{ index: 0, id: "call_" + randomBytes(6).toString("hex"), type: "function",
@@ -189,6 +189,22 @@ async function main() {
     await say(c, "Plan the notes.", "plan", [{ text: "# Notes\n\n1. Write notes.txt.\n2. Check it." }])
     await say(c, "Go ahead.", "build", [{ tool: "write", args: { filePath: "planned.txt", content: "planned\n" } }])
     const planned = exported(c)
+    // A usage limit: the provider answers 429. With a retry-after header OpenCode waits that
+    // long before it tries again (the turn is stopped once it says so); without one it tries
+    // five more times, up to 30 seconds apart, then the turn fails.
+    const limit = "Rate limit reached for requests. Please try again later."
+    const d = (await api("POST", "/session", { title: "limited" })).id
+    console.error(`${((Date.now() - started) / 1000).toFixed(1)}s Hit the limit.`)
+    steps.push({ fail: 429, headers: { "retry-after": "3600" }, message: limit })
+    const waiting = api("POST", `/session/${d}/message`, { parts: [{ type: "text", text: "Hit the limit." }] })
+    for (let i = 0; !fs.readFileSync(path.join(root, "events"), "utf8").includes(`"session":"${d}","status":"retry"`); i++) {
+      if (i > 300) throw Error("OpenCode didn't say it would retry")
+      await new Promise(r => setTimeout(r, 100))
+    }
+    await api("POST", `/session/${d}/abort`)
+    await waiting
+    steps.length = 0
+    await prompt(d, "Hit it again.", ...Array.from({ length: 6 }, () => ({ fail: 429, message: limit })))
     const b = (await api("POST", "/session", { title: "gone" })).id
     await prompt(b, "Say something.")
     await api("DELETE", `/session/${b}`)

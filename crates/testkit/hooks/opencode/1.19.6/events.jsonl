@@ -61,7 +61,7 @@
 {"type":"session.status","keys":["sessionID","status"],"session":"ses_1","status":"busy"}
 {"type":"session.status","keys":["sessionID","status"],"session":"ses_1","status":"busy"}
 {"type":"system","session":"ses_1"}
-{"type":"session.error","keys":["sessionID","error"],"session":"ses_1"}
+{"type":"session.error","keys":["sessionID","error"],"session":"ses_1","error":{"name":"APIError","keys":["message","statusCode","isRetryable","responseHeaders","responseBody","metadata"],"message":"stub failure","status":400}}
 {"type":"session.status","keys":["sessionID","status"],"session":"ses_1","status":"idle"}
 {"type":"session.idle","keys":["sessionID"],"session":"ses_1"}
 {"type":"session.status","keys":["sessionID","status"],"session":"ses_1","status":"idle"}
@@ -119,8 +119,40 @@
 {"type":"session.status","keys":["sessionID","status"],"session":"ses_3","status":"busy"}
 {"type":"session.status","keys":["sessionID","status"],"session":"ses_3","status":"idle"}
 {"type":"session.idle","keys":["sessionID"],"session":"ses_3"}
+{"type":"session.created","keys":["sessionID","info"],"session":"ses_6","id":"ses_6"}
+{"type":"prompt","session":"ses_6","id":"msg_29"}
+{"type":"session.status","keys":["sessionID","status"],"session":"ses_6","status":"busy"}
+{"type":"session.status","keys":["sessionID","status"],"session":"ses_6","status":"busy"}
+{"type":"system","session":"ses_6"}
+{"type":"session.status","keys":["sessionID","status"],"session":"ses_6","status":"retry","retry":{"keys":["type","attempt","message","action","next"],"attempt":1,"message":"Rate limit reached for requests. Please try again later.","in":3600}}
+{"type":"session.status","keys":["sessionID","status"],"session":"ses_6","status":"idle"}
+{"type":"session.idle","keys":["sessionID"],"session":"ses_6"}
+{"type":"prompt","session":"ses_6","id":"msg_30"}
+{"type":"session.status","keys":["sessionID","status"],"session":"ses_6","status":"busy"}
+{"type":"session.status","keys":["sessionID","status"],"session":"ses_6","status":"busy"}
+{"type":"system","session":"ses_6"}
+{"type":"session.status","keys":["sessionID","status"],"session":"ses_6","status":"retry","retry":{"keys":["type","attempt","message","action","next"],"attempt":1,"message":"Rate limit reached for requests. Please try again later.","in":2}}
+{"type":"session.status","keys":["sessionID","status"],"session":"ses_6","status":"busy"}
+{"type":"system","session":"ses_6"}
+{"type":"session.status","keys":["sessionID","status"],"session":"ses_6","status":"retry","retry":{"keys":["type","attempt","message","action","next"],"attempt":2,"message":"Rate limit reached for requests. Please try again later.","in":5}}
+{"type":"session.status","keys":["sessionID","status"],"session":"ses_6","status":"busy"}
+{"type":"system","session":"ses_6"}
+{"type":"session.status","keys":["sessionID","status"],"session":"ses_6","status":"retry","retry":{"keys":["type","attempt","message","action","next"],"attempt":3,"message":"Rate limit reached for requests. Please try again later.","in":9}}
+{"type":"session.status","keys":["sessionID","status"],"session":"ses_6","status":"busy"}
+{"type":"system","session":"ses_6"}
+{"type":"session.status","keys":["sessionID","status"],"session":"ses_6","status":"retry","retry":{"keys":["type","attempt","message","action","next"],"attempt":4,"message":"Rate limit reached for requests. Please try again later.","in":17}}
+{"type":"session.status","keys":["sessionID","status"],"session":"ses_6","status":"busy"}
+{"type":"system","session":"ses_6"}
+{"type":"session.status","keys":["sessionID","status"],"session":"ses_6","status":"retry","retry":{"keys":["type","attempt","message","action","next"],"attempt":5,"message":"Rate limit reached for requests. Please try again later.","in":37}}
+{"type":"session.status","keys":["sessionID","status"],"session":"ses_6","status":"busy"}
+{"type":"system","session":"ses_6"}
+{"type":"session.error","keys":["sessionID","error"],"session":"ses_6","error":{"name":"APIError","keys":["message","statusCode","isRetryable","responseHeaders","responseBody","metadata"],"message":"Rate limit reached for requests. Please try again later.","status":429}}
+{"type":"session.status","keys":["sessionID","status"],"session":"ses_6","status":"idle"}
+{"type":"session.idle","keys":["sessionID"],"session":"ses_6"}
+{"type":"session.status","keys":["sessionID","status"],"session":"ses_6","status":"idle"}
+{"type":"session.idle","keys":["sessionID"],"session":"ses_6"}
 {"type":"session.created","keys":["sessionID","info"],"session":"ses_4","id":"ses_4"}
-{"type":"prompt","session":"ses_4","id":"msg_29"}
+{"type":"prompt","session":"ses_4","id":"msg_31"}
 {"type":"session.status","keys":["sessionID","status"],"session":"ses_4","status":"busy"}
 {"type":"session.status","keys":["sessionID","status"],"session":"ses_4","status":"busy"}
 {"type":"system","session":"ses_4"}

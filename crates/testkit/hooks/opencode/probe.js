@@ -14,6 +14,13 @@ export const probe = async ({ directory }) => {
         session: p.sessionID ?? p.info?.id,
         parent: p.info?.parentID,
         status: p.status?.type,
+        // A retry OpenCode makes by itself: its fields, its message, and how far off it is.
+        retry: p.status?.type === "retry"
+          ? { keys: Object.keys(p.status), attempt: p.status.attempt, message: p.status.message,
+              in: Math.round((p.status.next - Date.now()) / 1000) }
+          : undefined,
+        error: p.error ? { name: p.error.name, keys: Object.keys(p.error.data ?? {}),
+          message: p.error.data?.message, status: p.error.data?.statusCode } : undefined,
         id: p.info?.id,
         file: p.file,
       })

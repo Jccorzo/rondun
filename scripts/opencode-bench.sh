@@ -1,8 +1,9 @@
 #!/bin/sh
 # Runs the OpenCode cases of the real-tool suite (crates/cli/tests/real_limits.rs) against one
 # OpenCode version: handover from Claude Code and Codex to OpenCode, and from OpenCode to them,
-# with and without OpenCode's conversation. macOS arm64 only; Claude Code and Codex must be
-# installed. Every tool runs in a throwaway home with a loopback model (scripts/limit-bench.sh).
+# with and without OpenCode's conversation, and from OpenCode stopped on a usage limit. macOS
+# arm64 only; Claude Code and Codex must be installed. Every tool runs in a throwaway home with a
+# loopback model (scripts/limit-bench.sh).
 #
 #   scripts/opencode-bench.sh <version> [--prefix <npm prefix>] [extra nextest arguments]
 #

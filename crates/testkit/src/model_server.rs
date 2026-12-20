@@ -165,6 +165,13 @@ async fn respond(
                 .headers_mut()
                 .insert("retry-after", hyper::header::HeaderValue::from_static("1"));
         }
+        // OpenCode waits as long as a provider's limit says before it tries again.
+        if opencode {
+            response.headers_mut().insert(
+                "retry-after",
+                hyper::header::HeaderValue::from_static("3600"),
+            );
+        }
         return Ok(response);
     }
     // Grok can approve one exact script in headless mode. It rejects redirection.
