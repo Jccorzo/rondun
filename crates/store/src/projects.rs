@@ -151,7 +151,7 @@ fn insert_seen(
     folder: &dyn Fn(&str) -> String,
 ) -> Result<()> {
     let id = view.id.as_str();
-    let folder = free_folder(tx, &view.name, folder)?;
+    let folder = free_folder(tx, &name_from(&view.name), folder)?;
     tx.execute(
         "INSERT INTO projects (id, name, home, team_id, follow, folder)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -978,7 +978,8 @@ mod tests {
         let r = repo(&mut s);
         // This machine's own project already has the folder "app".
         s.ensure_project(&r.id, &folder, "p-mine", T0).unwrap();
-        let first = s.seen_project(&view("p-team", "app"), &folder).unwrap();
+        let first = s.seen_project(&view("p-team", "App"), &folder).unwrap();
+        assert_eq!(first.name, "App");
         assert_eq!(first.home, Home::Team);
         assert_eq!(first.follow, Follow::On);
         assert_eq!(first.folder, "app-2");
