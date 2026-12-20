@@ -160,10 +160,15 @@ impl StoreLocal {
 
     fn item_view(&self, repository: &str, item: &str, call: &ApiCall<'_>) -> Option<Current> {
         let board = self.board(repository, call).ok()?;
+        // A joined repository uses the team's item ids on its cached board.
+        let shared = self
+            .with(|s, now| s.shared_id(repository, item, now))
+            .ok()
+            .flatten();
         board
             .items
             .into_iter()
-            .find(|i| i.id.as_str() == item)
+            .find(|i| i.id.as_str() == item || shared.as_deref() == Some(i.id.as_str()))
             .map(Current::Item)
     }
 
@@ -817,7 +822,7 @@ impl crate::local::LocalApi for StoreLocal {
         repository: &RepositoryId,
         text: &str,
     ) -> LocalResult<Option<api::ItemId>> {
-        match self.with(|s, now| s.item_by_ref(repository.as_str(), text, now)) {
+        match self.with(|s, now| s.team_item(repository.as_str(), text, now)) {
             Ok(item) => Ok(Some(api::ItemId::new(item.id))),
             Err(e) if e.code() == Some(Code::NotFound) => Ok(None),
             Err(e) => Err(local_err(e)),
