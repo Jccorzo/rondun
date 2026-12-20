@@ -36,7 +36,10 @@ pub fn find(start: &Path) -> Option<Repo> {
         .filter(|dir| dir.ends_with(".git"))
         .and_then(Path::parent)
         .unwrap_or(&root);
-    let root_text = identity.to_string_lossy().replace('\\', "/");
+    // The key is the folder's real path, so a link or a Windows short name (`RUNNER~1`) on the
+    // way in gives the same key. `root` stays as it was reached: event paths are cut against it.
+    let real = platform::canonical_path(identity).unwrap_or_else(|_| identity.to_path_buf());
+    let root_text = real.to_string_lossy().replace('\\', "/");
     let name = match &key {
         Some(k) => k.rsplit('/').next().unwrap_or(k).to_string(),
         None => identity
@@ -248,6 +251,34 @@ mod tests {
         assert!(plain.root_key.starts_with("path:"), "{}", plain.root_key);
         assert!(plain.root_key.ends_with("/plain"));
         assert!(!plain.root_key.contains('\\'));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A checkout with no origin has one key however its folder is reached: through a link, or
+    /// on Windows by a short name such as `RUNNER~1`, as a tool's event or a shell can give it.
+    #[test]
+    fn a_folder_reached_another_way_has_the_same_key() {
+        let dir = std::env::temp_dir().join(format!("rondun-repo-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("plain/.git")).unwrap();
+        let real = find(&dir.join("plain")).unwrap();
+        assert_eq!(
+            real.root_key,
+            format!(
+                "path:{}",
+                platform::canonical_path(&dir.join("plain"))
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            )
+        );
+        // Windows makes links only with Developer Mode or the right to; the short name case is
+        // covered there by the cli's files_alone test.
+        if platform::make_link(&dir.join("plain"), &dir.join("link")).is_ok() {
+            let linked = find(&dir.join("link")).unwrap();
+            assert_eq!(linked.root, dir.join("link"));
+            assert_eq!(linked.root_key, real.root_key);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
