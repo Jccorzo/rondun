@@ -29,6 +29,7 @@ impl Home {
             .stdin(Stdio::null())
             .env("PATH", format!("{bin}:/usr/bin:/bin:/usr/sbin:/sbin"))
             .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
             .env("TMPDIR", &self.0)
             .env("SHELL", "/bin/bash")
             .env("LANG", "en_US.UTF-8")
@@ -266,7 +267,7 @@ async fn exercise(from: Agent, to: Agent) {
     )
     .unwrap();
     let folder = Path::new(&started.folder);
-    assert_eq!(folder, repo.canonicalize().unwrap());
+    assert_eq!(folder, platform::canonical_path(&repo).unwrap());
     let target = ModelServer::completing().await;
     fs::write(
         folder.join("limit-test.sh"),

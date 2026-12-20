@@ -1,25 +1,34 @@
-<!-- A per-user MSI (WiX 4): into %LOCALAPPDATA%\Programs\rondun, a Start menu entry, an
-     entry in "Installed apps", no administrator password (desktop/experience.md, 6.1).
-     Build: wix build -arch x64 -d Version=0.1.0 -d Bin=target\release\rondun-desktop.exe
-            desktop\packaging\windows\rondun.wxs -o target\dist\rondun.msi
-     Signing the .exe and the .msi with Authenticode is the owner's step (docs/owner-steps.md). -->
+<!-- Per-user Windows beta. Keep UpgradeCode stable across releases. -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <!-- UpgradeCode is fixed for the product's life; a placeholder until the first release. -->
   <Package Name="rondun" Manufacturer="rondun" Version="$(Version)"
-           UpgradeCode="6f1d5f6e-3b7a-4c55-9d0e-6a3a2c7e9b10" Scope="perUser">
+           UpgradeCode="09688748-80FF-4CBB-AC23-24F18CA367F8" Scope="perUser">
     <MajorUpgrade DowngradeErrorMessage="A newer rondun is already installed." />
     <MediaTemplate EmbedCab="yes" />
+    <!-- The app looks for the command under the profile, just like install.ps1. -->
+    <SetDirectory Id="CommandFolder" Value="[%USERPROFILE]\.rondun\bin" />
     <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="CommandFolder" Name="bin">
+        <Component Id="Command" Guid="557aa9f2-6076-47d0-9cab-4bd14d611c30">
+          <File Id="CommandExe" Source="$(Command)" Name="rondun.exe" />
+          <RegistryValue Root="HKCU" Key="Software\rondun" Name="command" Type="integer" Value="1" KeyPath="yes" />
+          <RemoveFolder Id="RemoveBin" Directory="CommandFolder" On="uninstall" />
+        </Component>
+      </Directory>
       <Directory Id="Programs" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="rondun">
-          <Component Id="App" Guid="*">
-            <File Id="AppExe" Source="$(Bin)" Name="rondun-desktop.exe" KeyPath="yes" />
+          <!-- A per-user component keeps its key path in HKCU and removes the folders it made
+               (Windows Installer's ICE38 and ICE64); the folders go only when empty. -->
+          <Component Id="App" Guid="89B76069-5526-4239-AED2-4DFAC497D2F7">
+            <File Id="AppExe" Source="$(Bin)" Name="rondun-desktop.exe" />
+            <RegistryValue Root="HKCU" Key="Software\rondun" Name="app" Type="integer" Value="1" KeyPath="yes" />
+            <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+            <RemoveFolder Id="RemovePrograms" Directory="Programs" On="uninstall" />
           </Component>
         </Directory>
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
-      <Component Id="StartMenu" Guid="*">
+      <Component Id="StartMenu" Guid="2953E20E-5034-4739-BB0B-9C066D2CB317">
         <Shortcut Id="StartMenuShortcut" Name="rondun" Target="[INSTALLFOLDER]rondun-desktop.exe"
                   WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKCU" Key="Software\rondun" Name="installed" Type="integer" Value="1" KeyPath="yes" />
@@ -27,6 +36,7 @@
     </StandardDirectory>
     <Feature Id="Main">
       <ComponentRef Id="App" />
+      <ComponentRef Id="Command" />
       <ComponentRef Id="StartMenu" />
     </Feature>
   </Package>

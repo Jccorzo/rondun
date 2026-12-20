@@ -10,7 +10,7 @@
 //! and team sync.
 
 use super::blobs::sha256_hex;
-use super::cloud::{self, FILES_DIR, FilesPlace};
+use super::cloud::{self, FilesPlace};
 use super::scan;
 use super::sync::write_whole;
 use super::{FilesError, folder_of, lock_project, project_of_repository, ready_folder};
@@ -63,12 +63,11 @@ struct DiskFile {
 
 /// The repo-local mirror directory for `project_folder` inside `checkout`.
 pub fn workspace_project_dir(checkout: &Path, project_folder: &str) -> PathBuf {
-    checkout.join(FILES_DIR).join(project_folder)
+    cloud::files_dir(checkout).join(project_folder)
 }
 
 fn state_file_path(checkout: &Path, project_folder: &str) -> PathBuf {
-    checkout
-        .join(FILES_DIR)
+    cloud::files_dir(checkout)
         .join(STATE_DIR)
         .join(format!("{project_folder}.json"))
 }
@@ -83,12 +82,9 @@ pub fn ensure_git_hidden(folders: &Folders, checkout: &Path) -> bool {
     if !checkout.is_dir() {
         return false;
     }
-    let canon_checkout = checkout
-        .canonicalize()
-        .unwrap_or_else(|_| checkout.to_path_buf());
-    let projects_root = folders
-        .projects()
-        .canonicalize()
+    let canon_checkout =
+        platform::canonical_path(checkout).unwrap_or_else(|_| checkout.to_path_buf());
+    let projects_root = platform::canonical_path(folders.projects())
         .unwrap_or_else(|_| folders.projects().to_path_buf());
     if canon_checkout.starts_with(&projects_root) {
         return false;

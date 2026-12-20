@@ -282,7 +282,7 @@ impl Shelf {
         // Whatever a crash left half written goes first.
         for (_, st, path) in self.entries(t.session) {
             if st != CheckpointState::Stored {
-                std::fs::remove_dir_all(path)?;
+                platform::remove_tree(path)?;
             }
         }
         let prev = self.newest(t.session, t.now);
@@ -553,7 +553,7 @@ impl Shelf {
             if st == CheckpointState::Stored {
                 out.push(self.withdraw(session, seq, now)?);
             } else {
-                std::fs::remove_dir_all(path)?;
+                platform::remove_tree(path)?;
             }
         }
         Ok(out)
@@ -612,7 +612,7 @@ impl Shelf {
             }
             Err(e) => return Err(e),
         }
-        std::fs::remove_dir_all(&deleting)?;
+        platform::remove_tree(&deleting)?;
         Ok(true)
     }
 
@@ -625,7 +625,7 @@ impl Shelf {
                     n += 1;
                 }
             } else {
-                std::fs::remove_dir_all(path)?;
+                platform::remove_tree(path)?;
             }
         }
         Ok(n)
@@ -652,7 +652,7 @@ impl Shelf {
             }
             for (seq, st, path) in self.entries(&session) {
                 if st != CheckpointState::Stored {
-                    std::fs::remove_dir_all(path)?;
+                    platform::remove_tree(path)?;
                     continue;
                 }
                 match self.load(&session, seq) {

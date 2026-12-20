@@ -86,6 +86,8 @@ impl World {
             .env("RONDUN_HOME", self.dir.join("home/.rondun"))
             .env("RONDUN_SECRETS", "file")
             .env("HOME", self.dir.join("home"))
+            // Windows reads the home folder from USERPROFILE.
+            .env("USERPROFILE", self.dir.join("home"))
             .envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .envs(more.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::piped())
@@ -112,14 +114,24 @@ impl World {
         let s = sample(name);
         let root = self.repo().to_string_lossy().into_owned();
         let old = s.expect["session"].as_str().unwrap_or_default().to_owned();
-        let moved = |t: &str| {
-            t.replace("/Users/someone/work/shop", &root)
+        let moved = |t: &str, root: &str| {
+            t.replace("/Users/someone/work/shop", root)
                 .replace(&old, session)
         };
-        let mut input: Value =
-            serde_json::from_str(&moved(&String::from_utf8(s.input.clone()).unwrap())).unwrap();
+        // Inside JSON text the root is written escaped: a Windows path has backslashes.
+        let root_in_json = serde_json::to_string(&root).unwrap();
+        let root_in_json = &root_in_json[1..root_in_json.len() - 1];
+        let mut input: Value = serde_json::from_str(&moved(
+            &String::from_utf8(s.input.clone()).unwrap(),
+            root_in_json,
+        ))
+        .unwrap();
         edit(&mut input);
-        let env: Vec<(String, String)> = s.env.iter().map(|(k, v)| (k.clone(), moved(v))).collect();
+        let env: Vec<(String, String)> = s
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), moved(v, &root)))
+            .collect();
         let ran = self.run(
             &["hook", &s.event_arg, "--agent", &s.agent_flag],
             input.to_string().as_bytes(),
@@ -389,6 +401,8 @@ fn local(w: &World) -> (store::Store, platform::Folders) {
     let vars = platform::Vars {
         home: Some(w.dir.join("home")),
         rondun_home: Some(w.dir.join("home/.rondun")),
+        // Windows names the core's pipe after the user; the store's folder doesn't depend on it.
+        user_id: Some("S-1-5-21-1-2-3-1001".into()),
         ..platform::Vars::default()
     };
     let folders = platform::Folders::resolve(platform::Os::current(), &vars).unwrap();

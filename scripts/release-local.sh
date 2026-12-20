@@ -13,6 +13,8 @@
 #     with Developer ID and submit both programs to Apple.
 #   - rondun for x86_64-unknown-linux-musl, with cargo-zigbuild (`cargo install cargo-zigbuild`,
 #     `brew install zig`, `rustup target add x86_64-unknown-linux-musl`).
+#   - With RONDUN_WINDOWS_DIR, include both tested Windows beta artifacts from the
+#     matching GitHub Actions build (ZIP, MSI and target.version for each architecture).
 # Then it writes, in <out folder>:
 #   download/<version>/  rondun-<target> (the program the updater and install.sh take),
 #                        rondun-<target>.tar.gz (what the cloud install script takes),
@@ -54,6 +56,17 @@ elif [ -z "$identity" ] || [ -z "$profile" ]; then
 fi
 
 case $version in ''|*[!0-9.]*|.*|*.|*..*) die "\"$version\" isn't a version such as 1.2.3" ;; esac
+
+windows=${RONDUN_WINDOWS_DIR:-}
+win_targets="x86_64-pc-windows-msvc aarch64-pc-windows-msvc"
+if [ -n "$windows" ]; then
+  for target in $win_targets; do
+    [ "$(cat "$windows/$target.version")" = "$version" ] || die "wrong Windows release for $target"
+    [ -s "$windows/rondun-$target.msi" ] || die "missing MSI for $target"
+    unzip -tq "$windows/rondun-$target.zip" >/dev/null || die "bad archive for $target"
+  done
+  say "including Windows x64 and ARM64 from $windows"
+fi
 
 if [ "$dry" = 1 ]; then
   conf="$root/crates/release/src/release.conf"
@@ -164,17 +177,34 @@ for f in install.sh; do
   ! grep -n '@DOWNLOAD_BASE@\|@UPDATE_KEY@' "$stage/$f" || die "$f still has a placeholder"
 done
 
+targets="$mac,$linux"
+if [ -n "$windows" ]; then
+  for target in $win_targets; do
+    name="rondun-$target"
+    cp "$windows/$name.zip" "$windows/$name.msi" "$stage/"
+    unzip -p "$stage/$name.zip" rondun.exe > "$stage/$name.exe"
+    case "$target" in
+      x86_64-*) machine="x86-64" ;;
+      aarch64-*) machine="Aarch64|ARM64" ;;
+    esac
+    file "$stage/$name.exe" | grep -Ei "PE32.*($machine)" >/dev/null || die "unexpected program for $target"
+    targets="$targets,$target"
+  done
+  # This release is hosted only on the product domain. Do not fall back to an unrelated mirror.
+  sed -e "s|@DOWNLOAD_BASE@|$base|g" -e 's|@GITHUB_REPOSITORY@||g' "$root/scripts/install.ps1" > "$stage/install.ps1"
+fi
+
 # The signed list. The key goes in through the environment only.
 (
   cd "$root"
   UPDATE_SIGNING_KEY=$(tr -d ' \r\n' < "$key_file")
   export UPDATE_SIGNING_KEY
-  cargo xtask versions-list "$stage" "$version" --targets "$mac,$linux"
+  cargo xtask versions-list "$stage" "$version" --targets "$targets"
 )
 
 (
   cd "$stage"
-  shasum -a 256 rondun-* install.sh versions.json versions.json.sig > SHA256SUMS
+  shasum -a 256 rondun-* rondun.app-* install.* versions.json versions.json.sig > SHA256SUMS
 )
 
 # The version folder, whole, then what points at it.
@@ -186,6 +216,7 @@ put() { # source destination
 put "$final/versions.json.sig" "$out/download/versions.json.sig"
 put "$final/versions.json" "$out/download/versions.json"
 put "$final/install.sh" "$out/install.sh"
+if [ -n "$windows" ]; then put "$final/install.ps1" "$out/install.ps1"; fi
 printf '%s\n' "$version" > "$out/download/latest.part.$$"
 mv -f "$out/download/latest.part.$$" "$out/download/latest"
 

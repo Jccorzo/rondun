@@ -322,6 +322,43 @@ fn codex_event_snake(event: &str) -> String {
     out
 }
 
+/// One quoted TOML key as text: a literal key (`'C:\x'`) as it is, a basic key (`"C:\\x"`)
+/// with its escapes read, so a Windows path matches the hooks file's path.
+fn toml_key(quoted: &str) -> Option<String> {
+    if let Some(literal) = quoted.strip_prefix('\'') {
+        return literal.strip_suffix('\'').map(str::to_owned);
+    }
+    let body = quoted.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::with_capacity(body.len());
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next()? {
+            'b' => out.push('\u{8}'),
+            't' => out.push('\t'),
+            'n' => out.push('\n'),
+            'f' => out.push('\u{c}'),
+            'r' => out.push('\r'),
+            'e' => out.push('\u{1b}'),
+            'u' => out.push(hex_char(&mut chars, 4)?),
+            'U' => out.push(hex_char(&mut chars, 8)?),
+            other => out.push(other),
+        }
+    }
+    Some(out)
+}
+
+fn hex_char(chars: &mut std::str::Chars<'_>, digits: usize) -> Option<char> {
+    let hex: String = chars.by_ref().take(digits).collect();
+    if hex.len() != digits {
+        return None;
+    }
+    char::from_u32(u32::from_str_radix(&hex, 16).ok()?)
+}
+
 /// Checks whether a Codex `config.toml` text contains `trusted_hash = "sha256:..."` entries
 /// under `[hooks.state."<hooks_file>:<snake_event>:..."]` for every hook in `hooks`.
 pub fn codex_config_trusts_hooks(
@@ -335,8 +372,12 @@ pub fn codex_config_trusts_hooks(
     let mut candidates = vec![hooks_file.to_string_lossy().into_owned()];
     if let Ok(canon) = std::fs::canonicalize(hooks_file) {
         let c = canon.to_string_lossy().into_owned();
-        if !candidates.contains(&c) {
-            candidates.push(c);
+        // Windows gives `\\?\C:\…`; Codex writes the path without that prefix.
+        let short = c.strip_prefix(r"\\?\").map(str::to_owned);
+        for c in [Some(c), short].into_iter().flatten() {
+            if !candidates.contains(&c) {
+                candidates.push(c);
+            }
         }
     }
     let mut trusted_keys: Vec<String> = Vec::new();
@@ -345,10 +386,7 @@ pub fn codex_config_trusts_hooks(
         let line = raw.trim();
         if line.starts_with('[') && line.ends_with(']') {
             let inner = &line[1..line.len() - 1];
-            current_key = inner
-                .strip_prefix("hooks.state.\"")
-                .and_then(|rest| rest.strip_suffix('"'))
-                .map(str::to_owned);
+            current_key = inner.strip_prefix("hooks.state.").and_then(toml_key);
             continue;
         }
         if let Some(key) = &current_key
@@ -899,6 +937,21 @@ mod codex_trust_tests {
     use super::*;
 
     #[test]
+    fn a_quoted_toml_key_is_read_as_codex_wrote_it() {
+        assert_eq!(
+            toml_key(r#""C:\\Users\\ana\\.codex\\hooks.json:stop:0:0""#).as_deref(),
+            Some(r"C:\Users\ana\.codex\hooks.json:stop:0:0")
+        );
+        assert_eq!(
+            toml_key(r"'C:\Users\ana\hooks.json:stop:0:0'").as_deref(),
+            Some(r"C:\Users\ana\hooks.json:stop:0:0")
+        );
+        assert_eq!(toml_key(r#""a\u00e9\"b""#).as_deref(), Some("a\u{e9}\"b"));
+        assert_eq!(toml_key(r#""broken\""#), None);
+        assert_eq!(toml_key("bare"), None);
+    }
+
+    #[test]
     fn codex_config_trusts_all_seven_hook_events() {
         let m = Machine {
             home: PathBuf::from("/home/ana"),
@@ -908,6 +961,9 @@ mod codex_trust_tests {
             claude_config_dir: None,
         };
         let t = &targets(Agent::Codex, &m)[0];
+        // The hooks file's path as Codex writes it in a TOML key: on Windows the separators
+        // are backslashes, escaped.
+        let file = t.file.display().to_string().replace('\\', "\\\\");
         let mut toml = String::new();
         for ev in [
             "session_start",
@@ -919,7 +975,7 @@ mod codex_trust_tests {
             "session_end",
         ] {
             toml.push_str(&format!(
-                "[hooks.state.\"/home/ana/.codex/hooks.json:{ev}:0:0\"]\ntrusted_hash = \"sha256:abc\"\n\n"
+                "[hooks.state.\"{file}:{ev}:0:0\"]\ntrusted_hash = \"sha256:abc\"\n\n"
             ));
         }
         assert!(codex_config_trusts_hooks(&toml, &t.file, t.hooks));

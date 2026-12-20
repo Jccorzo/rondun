@@ -155,7 +155,15 @@ fn open_store() -> Result<store::Store, Failure> {
 
 fn here_repo() -> Result<Repo, Failure> {
     let cwd = std::env::current_dir().map_err(unexpected)?;
-    Repo::discover(&cwd).map_err(|_| wrong("this folder is not inside a git repository"))
+    Repo::discover(&cwd).map_err(|e| {
+        // No status: git never ran (not installed, or not on PATH), which is not the folder's
+        // fault. Discover's own "not a work tree" has no status either, but names `rev-parse`.
+        if e.status.is_none() && e.args != "rev-parse" {
+            unexpected(format!("git could not be started: {}", e.stderr))
+        } else {
+            wrong("this folder is not inside a git repository")
+        }
+    })
 }
 
 fn show(json: bool) -> Done {
@@ -500,13 +508,25 @@ fn continue_work(
         }
         return Ok(Exit::Done);
     };
-    if let Some(note) = l.note {
+    if let Some(note) = &l.note {
         println!("{note}");
     }
-    let result = std::process::Command::new("/bin/sh")
-        .arg(l.script)
-        .current_dir(folder)
-        .status();
+    let result = if platform::Os::current() == platform::Os::Windows {
+        // No `sh` to run the script: the tool's program is started the way the script would,
+        // with its arguments and environment, in the folder.
+        match tool.and_then(continue_work::find_executable) {
+            Some(exe) => start_program(&exe, &l, folder),
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("{} was not found on this computer", l.program),
+            )),
+        }
+    } else {
+        std::process::Command::new("/bin/sh")
+            .arg(&l.script)
+            .current_dir(folder)
+            .status()
+    };
     if let Some(id) = work.launch {
         local.with(|s, t| {
             let _ = s.move_launch(id.as_str(), rules::launch::LaunchMove::End, t);
@@ -522,6 +542,54 @@ fn continue_work(
             status.code().unwrap_or(1)
         )))
     }
+}
+
+/// Starts the tool's program `exe` the way its start script would, for Windows, which has no
+/// `sh`: the script's arguments, each through `Command::arg` (never a command line built here),
+/// its environment, in `folder`. std starts a batch file (`.cmd`, as npm installs tools)
+/// through cmd.exe and escapes every argument for it; it refuses an argument it can't escape,
+/// a line break. The prompt's line breaks only separate paragraphs, so a batch file gets them as
+/// spaces ([`one_line`]); any other refusal says how to start the tool by hand.
+fn start_program(
+    exe: &Path,
+    l: &checkpoint::launch::Launch,
+    folder: &Path,
+) -> std::io::Result<std::process::ExitStatus> {
+    let batch = platform::is_batch_file(exe);
+    let args = l
+        .args
+        .iter()
+        .map(|a| if batch { one_line(a) } else { a.clone() });
+    let started = std::process::Command::new(exe)
+        .args(args)
+        .envs(l.env.iter().map(|(k, v)| (k, v)))
+        .current_dir(folder)
+        .status();
+    match started {
+        Err(e) if batch && e.kind() == std::io::ErrorKind::InvalidInput => {
+            Err(std::io::Error::new(
+                e.kind(),
+                format!(
+                    "{} is installed as the batch file {}, and Windows can't pass it this \
+                     prompt safely. Start {} yourself in {}; the prompt is in {}.",
+                    l.program,
+                    exe.display(),
+                    l.program,
+                    folder.display(),
+                    folder.join(handover::DIR).join("prompt.txt").display()
+                ),
+            ))
+        }
+        other => other,
+    }
+}
+
+/// `text` on one line: each run of line breaks becomes one space.
+fn one_line(text: &str) -> String {
+    text.split(['\r', '\n'])
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// This folder's repository in the store, when its home is a team's.
@@ -573,4 +641,16 @@ fn confirm() -> Done {
         .map_err(wrong)?;
     println!("Takeover {} confirmed: edits are allowed now.", t.id);
     Ok(Exit::Done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::one_line;
+
+    #[test]
+    fn line_breaks_become_one_space() {
+        assert_eq!(one_line("a.\n\nRead b.\r\nThen c."), "a. Read b. Then c.");
+        assert_eq!(one_line("no breaks"), "no breaks");
+        assert_eq!(one_line("\nedge\n"), "edge");
+    }
 }

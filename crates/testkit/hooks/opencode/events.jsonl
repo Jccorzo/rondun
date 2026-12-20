@@ -1,0 +1,155 @@
+{"type": "load", "directory": "/repo"}
+{"type": "session.created", "keys": ["sessionID", "info"], "session": "ses_1", "id": "ses_1"}
+{"type": "prompt", "session": "ses_1", "id": "msg_2"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "system", "session": "ses_1"}
+{"type": "before", "tool": "write", "sessionID": "ses_1", "callID": "call_4", "keys": ["filePath", "content"], "file": "protected.txt"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "system", "session": "ses_1"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "idle"}
+{"type": "session.idle", "keys": ["sessionID"], "session": "ses_1"}
+{"type": "load", "directory": "/repo"}
+{"type": "prompt", "session": "ses_1", "id": "msg_6"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "system", "session": "ses_1"}
+{"type": "before", "tool": "write", "sessionID": "ses_1", "callID": "call_8", "keys": ["filePath", "content"], "file": "warn.txt"}
+{"type": "file.edited", "keys": ["file"], "file": "/repo/warn.txt"}
+{"type": "after", "tool": "write", "session": "ses_1", "call": "call_8", "keys": ["diagnostics", "filepath", "exists", "truncated"]}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "system", "session": "ses_1"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "idle"}
+{"type": "session.idle", "keys": ["sessionID"], "session": "ses_1"}
+{"type": "prompt", "session": "ses_1", "id": "msg_10"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "system", "session": "ses_1"}
+{"type": "before", "tool": "edit", "sessionID": "ses_1", "callID": "call_12", "keys": ["filePath", "oldString", "newString"], "file": "warn.txt"}
+{"type": "file.edited", "keys": ["file"], "file": "/repo/warn.txt"}
+{"type": "after", "tool": "edit", "session": "ses_1", "call": "call_12", "keys": ["diagnostics", "diff", "filediff", "truncated"]}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "system", "session": "ses_1"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "idle"}
+{"type": "session.idle", "keys": ["sessionID"], "session": "ses_1"}
+{"type": "prompt", "session": "ses_1", "id": "msg_14"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "system", "session": "ses_1"}
+{"type": "before", "tool": "bash", "sessionID": "ses_1", "callID": "call_16", "keys": ["command", "description"]}
+{"type": "after", "tool": "bash", "session": "ses_1", "call": "call_16", "keys": ["output", "exit", "truncated"]}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "system", "session": "ses_1"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "idle"}
+{"type": "session.idle", "keys": ["sessionID"], "session": "ses_1"}
+{"type": "prompt", "session": "ses_1", "id": "msg_18"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "system", "session": "ses_1"}
+{"type": "before", "tool": "invalid", "sessionID": "ses_1", "callID": "call_20", "keys": ["tool", "error"]}
+{"type": "after", "tool": "invalid", "session": "ses_1", "call": "call_20", "keys": ["truncated"]}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "system", "session": "ses_1"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "idle"}
+{"type": "session.idle", "keys": ["sessionID"], "session": "ses_1"}
+{"type": "session.created", "keys": ["sessionID", "info"], "session": "ses_22", "id": "ses_22"}
+{"type": "prompt", "session": "ses_1", "id": "msg_38"}
+{"type": "prompt", "session": "ses_22", "id": "msg_39"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_22", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "system", "session": "ses_1"}
+{"type": "before", "tool": "probe_board", "sessionID": "ses_1", "callID": "call_42", "keys": ["handle"]}
+{"type": "after", "tool": "probe_board", "session": "ses_1", "call": "call_42", "keys": []}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_22", "status": "busy"}
+{"type": "system", "session": "ses_22"}
+{"type": "before", "tool": "probe_board", "sessionID": "ses_22", "callID": "call_43", "keys": ["handle"]}
+{"type": "after", "tool": "probe_board", "session": "ses_22", "call": "call_43", "keys": []}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "system", "session": "ses_1"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_22", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_22", "status": "busy"}
+{"type": "system", "session": "ses_22"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "idle"}
+{"type": "session.idle", "keys": ["sessionID"], "session": "ses_1"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_22", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_22", "status": "idle"}
+{"type": "session.idle", "keys": ["sessionID"], "session": "ses_22"}
+{"type": "prompt", "session": "ses_22", "id": "msg_46"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_22", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_22", "status": "busy"}
+{"type": "system", "session": "ses_22"}
+{"type": "session.error", "keys": ["sessionID", "error"], "session": "ses_22"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_22", "status": "idle"}
+{"type": "session.idle", "keys": ["sessionID"], "session": "ses_22"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_22", "status": "idle"}
+{"type": "session.idle", "keys": ["sessionID"], "session": "ses_22"}
+{"type": "prompt", "session": "ses_1", "id": "msg_48"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "system", "session": "ses_1"}
+{"type": "session.error", "keys": ["sessionID", "error"], "session": "ses_1"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "idle"}
+{"type": "session.idle", "keys": ["sessionID"], "session": "ses_1"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "idle"}
+{"type": "session.idle", "keys": ["sessionID"], "session": "ses_1"}
+{"type": "prompt", "session": "ses_1", "id": "msg_50"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "system", "session": "ses_1"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "idle"}
+{"type": "session.idle", "keys": ["sessionID"], "session": "ses_1"}
+{"type": "prompt", "session": "ses_1", "id": "msg_52"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "system", "session": "ses_1"}
+{"type": "before", "tool": "task", "sessionID": "ses_1", "callID": "call_54", "keys": ["description", "prompt", "subagent_type"]}
+{"type": "session.created", "keys": ["sessionID", "info"], "session": "ses_55", "parent": "ses_1", "id": "ses_55"}
+{"type": "prompt", "session": "ses_55", "id": "msg_56"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_55", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_55", "status": "busy"}
+{"type": "system", "session": "ses_55"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_55", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_55", "status": "idle"}
+{"type": "session.idle", "keys": ["sessionID"], "session": "ses_55"}
+{"type": "after", "tool": "task", "session": "ses_1", "call": "call_54", "keys": ["parentSessionId", "sessionId", "model", "truncated"]}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "system", "session": "ses_1"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "idle"}
+{"type": "session.idle", "keys": ["sessionID"], "session": "ses_1"}
+{"type": "load", "directory": "/repo"}
+{"type": "prompt", "session": "ses_1", "id": "msg_59"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.error", "keys": ["sessionID", "error"], "session": "ses_1"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "idle"}
+{"type": "session.idle", "keys": ["sessionID"], "session": "ses_1"}
+{"type": "load", "directory": "/repo"}
+{"type": "prompt", "session": "ses_1", "id": "msg_60"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "system", "session": "ses_1"}
+{"type": "before", "tool": "apply_patch", "sessionID": "ses_1", "callID": "call_62", "keys": ["patchText"]}
+{"type": "file.edited", "keys": ["file"], "file": "/repo/a.txt"}
+{"type": "file.edited", "keys": ["file"], "file": "/repo/b.txt"}
+{"type": "after", "tool": "apply_patch", "session": "ses_1", "call": "call_62", "keys": ["diff", "files", "diagnostics", "truncated"]}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "system", "session": "ses_1"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "busy"}
+{"type": "session.status", "keys": ["sessionID", "status"], "session": "ses_1", "status": "idle"}
+{"type": "session.idle", "keys": ["sessionID"], "session": "ses_1"}

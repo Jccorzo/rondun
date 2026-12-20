@@ -20,7 +20,7 @@ pub struct InspectedFolder {
 /// repository's root and cleaned origin (or `path:<root>`); otherwise treats the folder itself as
 /// a plain non-git folder (`folder:<canonical_path>`).
 pub fn inspect_folder(folder: &Path) -> Result<InspectedFolder, String> {
-    let canon = std::fs::canonicalize(folder)
+    let canon = platform::canonical_path(folder)
         .map_err(|e| format!("Could not open folder {}: {e}", folder.display()))?;
     if !canon.is_dir() {
         return Err(format!("{} is not a folder.", canon.display()));
@@ -145,7 +145,7 @@ pub fn scan_home(
             }
             let path = entry.path();
             if path.join(".git").exists() {
-                let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                let canon = platform::canonical_path(&path).unwrap_or_else(|_| path.clone());
                 if !seen_paths.insert(canon.clone()) {
                     continue;
                 }

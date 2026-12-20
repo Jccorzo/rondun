@@ -1,0 +1,49 @@
+name: Windows beta
+on:
+  push:
+    branches: ['windows-beta-*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-latest, arch: x64, target: x86_64-pc-windows-msvc }
+          - { runner: windows-11-arm, arch: arm64, target: aarch64-pc-windows-msvc }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    env:
+      DOTNET_ROLL_FORWARD: Major
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Set up native toolchain
+        run: |
+          rustup target add ${{ matrix.target }}
+          dotnet tool install --tool-path "$env:RUNNER_TEMP\tools" wix --version 5.0.2
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          cache-workspace-crates: true
+      - name: Build the command and desktop
+        run: cargo build --locked --release --target ${{ matrix.target }} -p cli -p desktop --bins
+      - name: Keep native executables for installer troubleshooting
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: binaries-${{ matrix.arch }}
+          path: |
+            target/${{ matrix.target }}/release/rondun.exe
+            target/${{ matrix.target }}/release/rondun-desktop.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Package and test on Windows
+        run: ./scripts/windows-beta.ps1 -Target ${{ matrix.target }} -Arch ${{ matrix.arch }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-${{ matrix.arch }}
+          path: target/packages/
+          if-no-files-found: error
+          retention-days: 3

@@ -306,7 +306,7 @@ fn settings(agent: Agent, commands: &[String], spec: &FenceSpec) -> Result<Strin
     if !dir.exists() {
         std::fs::create_dir(&dir).map_err(|_| ProbeFailed)?;
     }
-    if dir.canonicalize().map_err(|_| ProbeFailed)? != dir {
+    if platform::canonical_path(&dir).map_err(|_| ProbeFailed)? != dir {
         return Err(ProbeFailed);
     }
     let file = dir.join("claude.json");
@@ -401,7 +401,9 @@ pub fn fenced(
     spec: &FenceSpec,
 ) -> Result<Launch, FenceRefusal> {
     let handoff = folder.join(DIR);
-    if folder != spec.worktree || handoff.canonicalize().map_err(|_| ProbeFailed)? != handoff {
+    if folder != spec.worktree
+        || platform::canonical_path(&handoff).map_err(|_| ProbeFailed)? != handoff
+    {
         return Err(ProbeFailed);
     }
     let mut l = recipe(agent, folder, prompt, takeover, allowed, spec)?;
@@ -471,6 +473,11 @@ mod launch_regressions {
             assert!(!script.contains("/usr/bin/env -i"));
             assert!(script.contains("export RONDUN_TAKEOVER=takeover-1"));
             assert!(script.contains(&format!("exec {}", program(agent))));
+            // The rest runs the script, which is `sh`: Windows starts the program itself
+            // (`rondun continue`), so the script isn't run there.
+            if platform::Os::current() == platform::Os::Windows {
+                continue;
+            }
             // Stand-in verifies quoting & env preservation.
             let fake = dir.join("fake");
             std::fs::write(

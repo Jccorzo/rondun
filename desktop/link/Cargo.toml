@@ -16,5 +16,9 @@ serde_json.workspace = true
 [dev-dependencies]
 testkit.workspace = true
 
+# The fake core on the named pipe, served by platform's listener as the core serves it.
+[target.'cfg(windows)'.dev-dependencies]
+tokio.workspace = true
+
 [lints]
 workspace = true

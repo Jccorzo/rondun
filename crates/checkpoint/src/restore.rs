@@ -64,6 +64,7 @@ pub fn into_worktree(
     )?;
     let wt = Repo::discover(path)?;
     wt.git(&env, &["read-tree", "-u", "--reset", commit.as_str()])?;
+    crate::endings::put_back(&wt, &commit)?;
     // The index back to the base: every change shows as not yet staged, new files as untracked.
     wt.git(&env, &["reset", "-q"])?;
     Ok(())
@@ -90,6 +91,7 @@ pub fn into_folder(folder: &Path, bundle: &Path, base: &str, branch: &str) -> Re
         .map_err(|e| e.to_string())?;
     repo.git(&env, &["read-tree", "-u", "--reset", commit.as_str()])
         .map_err(|e| e.to_string())?;
+    crate::endings::put_back(&repo, &commit).map_err(|e| e.to_string())?;
     // The index back to the base: every change shows as not yet staged, new files as untracked.
     repo.git(&env, &["reset", "-q"])
         .map_err(|e| e.to_string())?;
@@ -200,5 +202,64 @@ mod tests {
         );
         let status = git(&other, &["status", "--short"]);
         assert!(status.contains("?? src/new.rs"), "{status}");
+    }
+
+    /// Git for Windows sets `core.autocrlf=true`: a file saved with LF would come back with CRLF,
+    /// and one saved with CRLF is stored with LF. The restored files are the saved bytes.
+    #[test]
+    fn restored_files_keep_their_saved_line_endings() {
+        let t = TempDir::new("restore-eol");
+        let work = clone_with_work(t.path());
+        git(&work, &["config", "core.autocrlf", "true"]);
+        let lf = "pub fn lf() {}\nfn b() {}\n";
+        let crlf = "pub fn a() { 3 }\r\nfn c() {}\r\n";
+        write(&work, "src/lf.rs", lf);
+        write(&work, "src/lib.rs", crlf);
+        let bundle = t.path().join("b");
+        let Captured::New { facts, .. } =
+            capture(&work, &t.path().join("s"), &bundle, &Redactor::new(), None).unwrap()
+        else {
+            panic!()
+        };
+        let base = facts.base.clone().unwrap();
+        let wt = t.path().join("continue");
+        into_worktree(&work, &bundle, &base, &wt, "rondun/continue-1").unwrap();
+        // The blobs are what git stores: LF, so they compare well with the base.
+        let stored = git(
+            &work,
+            &["cat-file", "-p", &format!("{}:src/lib.rs", facts.commit)],
+        );
+        assert!(!stored.contains('\r'), "{stored:?}");
+
+        assert_eq!(std::fs::read_to_string(wt.join("src/lf.rs")).unwrap(), lf);
+        assert_eq!(
+            std::fs::read_to_string(wt.join("src/lib.rs")).unwrap(),
+            crlf
+        );
+        let status = git(&wt, &["status", "--short"]);
+        assert!(
+            status.lines().any(|l| l.trim() == "M src/lib.rs"),
+            "{status}"
+        );
+        assert!(status.contains("?? src/lf.rs"), "{status}");
+
+        // A clone whose git reads CRLF as other content gets git's own checkout of the blob,
+        // so it sees no more changed than the change itself.
+        let other = t.path().join("other");
+        let origin = git(&work, &["remote", "get-url", "origin"]);
+        git(
+            t.path(),
+            &["clone", "-q", origin.trim(), other.to_str().unwrap()],
+        );
+        git(&other, &["config", "core.autocrlf", "false"]);
+        into_folder(&other, &bundle, &base, "rondun/continue-1").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(other.join("src/lib.rs")).unwrap(),
+            "pub fn a() { 3 }\nfn c() {}\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(other.join("src/lf.rs")).unwrap(),
+            lf
+        );
     }
 }

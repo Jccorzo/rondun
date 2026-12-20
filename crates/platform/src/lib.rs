@@ -37,15 +37,16 @@ mod time;
 
 pub use bundle::{AppBundle, Finished, bundle_version, relaunch_after_exit};
 pub use files::{
-    CoreLock, CoreStop, FileLock, device_of, edit_file, is_busy, is_executable, is_private,
-    long_path, make_link, make_private_dir, make_runnable, move_file, rename_letter_case,
-    replace_file, replace_file_with, replace_private_file, set_executable, stop_core,
+    CoreLock, CoreStop, FileLock, canonical_path, device_of, edit_file, is_busy, is_executable,
+    is_private, long_path, make_link, make_private_dir, make_runnable, move_file, remove_tree,
+    rename_letter_case, replace_file, replace_file_with, replace_private_file, set_executable,
+    stop_core,
 };
 pub use folders::{Folders, Os, Vars};
 pub use machine::hardware_id;
 pub use process::{
-    ProcessInfo, ProcessSignal, StopOutcome, ancestors, process_info, spawn_detached, stop_process,
-    tool_process,
+    ProcessInfo, ProcessSignal, StopOutcome, ancestors, is_batch_file, process_info,
+    program_file_names, spawn_detached, stop_process, tool_process,
 };
 pub use program::{ProgramUpdate, finish_update, replace_program};
 pub use socket::CoreAddress;

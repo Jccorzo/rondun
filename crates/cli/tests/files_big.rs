@@ -64,6 +64,7 @@ impl Home {
             )
             .env(platform::secrets::SECRETS_VARIABLE, "file")
             .env("HOME", self.dir.join("home"))
+            .env("USERPROFILE", self.dir.join("home"))
             .output()
             .unwrap();
         Ran {
