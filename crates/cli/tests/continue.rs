@@ -641,6 +641,9 @@ async fn start_sh_is_written_whole_and_runs_the_wrapped_command() {
     };
     spec.protect(Agent::Codex, &folders);
     let saved = "go on, don't run $(exit 1)";
+    assert!(
+        checkpoint::launch::fenced(Agent::OpenCode, &work, saved, "takeover", &[], &spec).is_err()
+    );
     for agent in [
         Agent::Codex,
         Agent::ClaudeCode,
@@ -686,7 +689,7 @@ async fn start_sh_is_written_whole_and_runs_the_wrapped_command() {
             Agent::Antigravity => assert!(
                 line.contains("command(cargo test)") && line.contains("--prompt-interactive")
             ),
-            Agent::OpenCode => unreachable!(),
+            Agent::OpenCode => unreachable!("OpenCode is not fenced"),
             Agent::Codex => {
                 assert!(line.contains("danger-full-access") && !line.contains("cargo test"))
             }

@@ -28,7 +28,7 @@ pub enum Command {
         /// The item: an id, or an issue number such as 42 or #42. Default: the newest saved work
         /// in this repository.
         item: Option<String>,
-        /// The tool to continue in: claude-code, codex, antigravity or grok.
+        /// The tool to continue in: claude-code, codex, antigravity, grok or opencode.
         #[arg(long = "with")]
         with: Option<String>,
         /// The model the tool starts with, as the tool names it: fable or opus for Claude
@@ -409,7 +409,7 @@ fn parse_tool(name: &str) -> Result<Agent, Failure> {
         .filter(|a| a.can_launch())
         .ok_or_else(|| {
             wrong(format!(
-                "unknown tool `{name}`: use claude-code, codex, antigravity or grok"
+                "unknown tool `{name}`: use claude-code, codex, antigravity, grok or opencode"
             ))
         })
 }
