@@ -260,6 +260,12 @@ fn write_script(
     extra_bin_dir: Option<&Path>,
     resume: bool,
 ) -> std::io::Result<()> {
+    if !l.starts {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "This provider cannot be launched here.",
+        ));
+    }
     std::fs::create_dir_all(l.script.parent().expect("the script has a folder"))?;
     let folder_str = folder.to_string_lossy();
     let mut path_extras: Vec<String> = Vec::new();
@@ -496,6 +502,8 @@ mod launch_regressions {
         let dir = std::env::temp_dir().join(format!("rondun-resume-{}", std::process::id()));
         let script = dir.join("resume.sh");
         let id = "12345678-1234-4321-8000-123456789012";
+        assert!(direct(Agent::OpenCode, &dir, "continue", "id", &[], None).is_err());
+        assert!(review(Agent::OpenCode, &dir, "review", None).is_err());
         assert!(resume(Agent::OpenCode, &dir, id, &[], script.clone(), None).is_err());
         for (agent, flag) in [
             (Agent::Codex, "resume"),
