@@ -12,6 +12,11 @@
 //! plan travels only as `plan.md`; the conversation that travels still has no `ExitPlanMode`
 //! call.
 //!
+//! OpenCode's plan is read from its export, which rondun prints at each checkpoint
+//! ([`crate::shelf::TOOL_CONVERSATION_FILE`]): the newest answer of its plan agent, approved
+//! once the person sends a message with another agent (such as build), and the newest
+//! `todowrite` list. OpenCode's experimental plan mode (a plan file and `plan_exit`) isn't read.
+//!
 //! Tools not read here (Grok Build, Antigravity): their agents are told to save their plan as a
 //! project file themselves.
 
@@ -76,7 +81,8 @@ pub fn capture(agent: Agent, transcript: &Path, home: &Path) -> Option<SessionPl
     let plan = match agent {
         Agent::ClaudeCode => claude_code(&text, home),
         Agent::Codex => codex(&text),
-        Agent::Antigravity | Agent::Cursor | Agent::OpenCode => return None,
+        Agent::OpenCode => opencode(&text),
+        Agent::Antigravity | Agent::Cursor => return None,
     };
     (plan.text.is_some() || !plan.steps.is_empty()).then_some(plan)
 }
@@ -411,6 +417,74 @@ fn codex(text: &str) -> SessionPlan {
         steps: steps.unwrap_or_default(),
         changed_at,
     }
+}
+
+/// OpenCode's export (`opencode export`): the plan agent's newest answer, approved when the
+/// person then writes with another agent, and the newest `todowrite` list. Messages from a revert
+/// on are left out, as OpenCode shows them.
+fn opencode(text: &str) -> SessionPlan {
+    let mut plan = SessionPlan {
+        text: None,
+        steps: Vec::new(),
+        changed_at: None,
+    };
+    let Ok(export) = serde_json::from_str::<Value>(text) else {
+        return plan;
+    };
+    let reverted = export["info"]["revert"]["messageID"].as_str();
+    let millis = |v: &Value| v.as_i64().map(Millis);
+    let mut steps_at = None;
+    for m in export["messages"].as_array().into_iter().flatten() {
+        let info = &m["info"];
+        if reverted.is_some() && info["id"].as_str() == reverted {
+            break;
+        }
+        let parts = m["parts"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let compaction = info["summary"] == true || parts.iter().any(|p| p["type"] == "compaction");
+        if compaction {
+            continue;
+        }
+        let in_plan = info["agent"] == "plan";
+        match info["role"].as_str() {
+            // Leaving plan mode is the person's go-ahead for the plan they saw.
+            Some("user") if !in_plan => {
+                if let Some(t) = plan.text.as_mut() {
+                    t.approved.get_or_insert(true);
+                }
+            }
+            Some("assistant") => {
+                for p in parts.iter().filter(|p| p["tool"] == "todowrite") {
+                    let Some(list) = p["state"]["input"]["todos"].as_array() else {
+                        continue;
+                    };
+                    plan.steps = list
+                        .iter()
+                        .map(|t| Step {
+                            text: one_line(t["content"].as_str().unwrap_or("")),
+                            status: step_status(t["status"].as_str().unwrap_or("")),
+                        })
+                        .collect();
+                    steps_at = millis(&p["state"]["time"]["start"]);
+                }
+                let said: Vec<&str> = parts
+                    .iter()
+                    .filter(|p| p["type"] == "text" && p["synthetic"] != true)
+                    .filter_map(|p| p["text"].as_str())
+                    .filter(|t| !t.trim().is_empty())
+                    .collect();
+                if in_plan && !said.is_empty() {
+                    plan.text = Some(PlanText {
+                        markdown: said.join("\n\n"),
+                        approved: None,
+                        at: millis(&info["time"]["completed"]).or(millis(&info["time"]["created"])),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    plan.changed_at = plan.text.as_ref().and_then(|t| t.at).max(steps_at);
+    plan
 }
 
 /// The text of `plan.md` for a session, from its tool's conversation: [`capture`], then

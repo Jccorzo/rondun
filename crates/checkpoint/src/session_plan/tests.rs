@@ -637,3 +637,65 @@ fn the_same_plan_gives_the_same_plan_md_at_every_checkpoint() {
         assert!(first.contains("Session s_"), "{first}");
     }
 }
+
+/// A recorded OpenCode 1.19.6 export, as a conversation file in `dir`, after `change`.
+fn opencode_export(dir: &Path, name: &str, change: impl FnOnce(&mut Value)) -> PathBuf {
+    let path = testkit::hooks::folder().join("opencode/1.19.6").join(name);
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    change(&mut v);
+    file(dir, "tool-conversation.json", &v.to_string())
+}
+
+/// OpenCode's plan agent answers with its plan; the person then switches to the build agent,
+/// which approves it. Its task list is the newest `todowrite`.
+#[test]
+fn an_opencode_plan_agent_gives_the_plan_and_its_todo_list_the_steps() {
+    let t = TempDir::new("opencode-plan");
+    let home = home_with_plans(&t);
+    let transcript = opencode_export(t.path(), "export-plan.json", |_| {});
+    let plan = capture(Agent::OpenCode, &transcript, &home).unwrap();
+    assert_eq!(
+        plan.steps,
+        [
+            step("Write notes.txt", PlanStep::Done),
+            step("Check it", PlanStep::InProgress),
+            step("Check it again", PlanStep::Pending),
+            step("Ask Ana", PlanStep::Dropped),
+        ]
+    );
+    let text = plan.text.unwrap();
+    assert_eq!(
+        text.markdown,
+        "# Notes\n\n1. Write notes.txt.\n2. Check it."
+    );
+    assert_eq!(text.approved, Some(true));
+    assert!(text.at.is_some());
+    assert_eq!(plan.changed_at, text.at);
+}
+
+/// Before the person leaves plan mode the plan isn't approved yet; a reverted plan is gone;
+/// a conversation without the plan agent or a task list has no plan.
+#[test]
+fn an_opencode_plan_is_approved_only_by_leaving_plan_mode() {
+    let t = TempDir::new("opencode-plan-open");
+    let home = home_with_plans(&t);
+    let messages = |v: &mut Value| v["messages"].as_array_mut().unwrap().clone();
+    let still_planning = opencode_export(t.path(), "export-plan.json", |v| {
+        let keep: Vec<Value> = messages(v)
+            .into_iter()
+            .take_while(|m| m["info"]["agent"] != "build")
+            .collect();
+        v["messages"] = Value::Array(keep);
+    });
+    let plan = capture(Agent::OpenCode, &still_planning, &home).unwrap();
+    assert_eq!(plan.text.unwrap().approved, None);
+
+    let reverted = opencode_export(t.path(), "export-plan.json", |v| {
+        let first = messages(v)[0]["info"]["id"].clone();
+        v["info"]["revert"] = json!({ "messageID": first });
+    });
+    assert!(capture(Agent::OpenCode, &reverted, &home).is_none());
+
+    let basic = opencode_export(t.path(), "export-basic.json", |_| {});
+    assert!(capture(Agent::OpenCode, &basic, &home).is_none());
+}
