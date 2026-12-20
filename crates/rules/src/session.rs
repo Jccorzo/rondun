@@ -32,8 +32,50 @@ impl Agent {
         Self::Codex,
     ];
 
+    /// Tools whose own conversation rondun can reopen after a usage limit.
+    pub const RESUMABLE: &'static [Self] = &[
+        Self::ClaudeCode,
+        Self::Antigravity,
+        Self::Cursor,
+        Self::Codex,
+    ];
+
+    /// Tools rondun can start inside a fence.
+    pub const FENCEABLE: &'static [Self] = &[
+        Self::ClaudeCode,
+        Self::Antigravity,
+        Self::Cursor,
+        Self::Codex,
+    ];
+
     pub fn can_launch(self) -> bool {
         Self::LAUNCHABLE.contains(&self)
+    }
+
+    pub fn can_resume(self) -> bool {
+        Self::RESUMABLE.contains(&self)
+    }
+
+    pub fn can_fence(self) -> bool {
+        Self::FENCEABLE.contains(&self)
+    }
+}
+
+/// Whether `id` has the shape of `agent`'s own conversation IDs, the only shape rondun passes on
+/// a tool's command line as one: OpenCode's `ses_` and 26 letters or digits, a UUID for the rest.
+pub fn conversation_id_ok(agent: Agent, id: &str) -> bool {
+    match agent {
+        Agent::OpenCode => id.strip_prefix("ses_").is_some_and(|rest| {
+            rest.len() == 26 && rest.bytes().all(|b| b.is_ascii_alphanumeric())
+        }),
+        Agent::ClaudeCode | Agent::Antigravity | Agent::Cursor | Agent::Codex => {
+            let b = id.as_bytes();
+            b.len() == 36
+                && b.iter().enumerate().all(|(i, c)| match i {
+                    8 | 13 | 18 | 23 => *c == b'-',
+                    _ => c.is_ascii_hexdigit(),
+                })
+        }
     }
 }
 
@@ -458,6 +500,25 @@ mod handle_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn conversation_ids_have_each_tools_shape() {
+        use super::{Agent, conversation_id_ok};
+        let uuid = "12345678-1234-4321-8000-123456789012";
+        let opencode = "ses_d6b680406ffeQyGu22PsZNDYNz";
+        assert!(conversation_id_ok(Agent::Codex, uuid));
+        assert!(!conversation_id_ok(Agent::Codex, opencode));
+        assert!(conversation_id_ok(Agent::OpenCode, opencode));
+        for bad in [
+            uuid,
+            "ses_",
+            "ses_d6b680406ffeQyGu22PsZND--",
+            "--session",
+            "ses_d6b680406ffeQyGu22PsZNDYNzX",
+        ] {
+            assert!(!conversation_id_ok(Agent::OpenCode, bad), "{bad}");
+        }
+    }
+
     #[test]
     fn a_limit_reset_is_set_by_its_pause_kept_while_paused_and_cleared_otherwise() {
         use super::*;
