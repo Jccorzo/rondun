@@ -22,6 +22,7 @@ impl Agent {
         Self::Antigravity,
         Self::Cursor,
         Self::Codex,
+        Self::OpenCode,
     ];
 
     /// Hosted agents with a pairing and setup flow.
@@ -38,6 +39,7 @@ impl Agent {
         Self::Antigravity,
         Self::Cursor,
         Self::Codex,
+        Self::OpenCode,
     ];
 
     /// Tools rondun can start inside a fence.
