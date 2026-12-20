@@ -438,6 +438,7 @@ fn own_files(agent: Agent) -> Vec<Need> {
             json(".cursor/hooks.json", cursor_hooks()),
             json(".cursor/environment.json", environment_json()),
         ],
+        Agent::OpenCode => vec![],
         Agent::Codex => vec![block(Agent::Codex)],
         Agent::Antigravity => vec![
             json(".agents/environment.json", environment_json()),
@@ -581,17 +582,18 @@ fn disconnect_step(need: &Need, current: Option<&str>) -> Step {
 
 /// Whether `agent`'s own files hold our pieces now. Read from the files; never stored.
 pub fn connected(agent: Agent, read: &dyn Fn(&str) -> Option<String>) -> bool {
-    own_files(agent).iter().all(|need| {
-        let Some(now) = read(need.path) else {
-            return false;
-        };
-        match &need.content {
-            Content::AgentsMd(a) => now.contains(&marker_begin(*a)),
-            Content::Json(_) | Content::Script(_) => {
-                now.contains(HOOK_PATH) || now.contains(INSTALL_PATH)
+    Agent::CLOUD.contains(&agent)
+        && own_files(agent).iter().all(|need| {
+            let Some(now) = read(need.path) else {
+                return false;
+            };
+            match &need.content {
+                Content::AgentsMd(a) => now.contains(&marker_begin(*a)),
+                Content::Json(_) | Content::Script(_) => {
+                    now.contains(HOOK_PATH) || now.contains(INSTALL_PATH)
+                }
             }
-        }
-    })
+        })
 }
 
 /// The steps that connect `agent`'s cloud in a repository whose files `read` returns.
@@ -602,6 +604,9 @@ pub fn connect(
     places: &ReleasePlaces,
     read: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<Step> {
+    if !Agent::CLOUD.contains(&agent) {
+        return vec![];
+    }
     let mut steps = Vec::new();
     let mut text_of: std::collections::BTreeMap<&str, Option<String>> = Default::default();
     for need in shared_files(agent, o, places)
@@ -625,7 +630,10 @@ pub fn connect(
 /// The steps that disconnect `agent`'s cloud. A shared script stays while another cloud that
 /// uses it is still connected.
 pub fn disconnect(agent: Agent, read: &dyn Fn(&str) -> Option<String>) -> Vec<Step> {
-    let others: Vec<Agent> = Agent::ALL
+    if !Agent::CLOUD.contains(&agent) {
+        return vec![];
+    }
+    let others: Vec<Agent> = Agent::CLOUD
         .iter()
         .copied()
         .filter(|&a| a != agent && connected(a, read))
@@ -699,6 +707,7 @@ pub fn setup_guide(agent: Agent, places: &ReleasePlaces) -> String {
              2. With a network allowlist, allow the team server's host and {host}.\n\
              `.cursor/environment.json` installs the command; the hooks need no other step.\n"
         ),
+        Agent::OpenCode => String::new(),
         Agent::Codex => format!(
             "In the Codex Cloud environment of this repository:\n\
              1. Add an environment-owned network secret for the team server's host, holding {key}.\n\
@@ -783,7 +792,7 @@ mod tests {
 
     #[test]
     fn each_cloud_writes_its_files_and_connecting_again_changes_nothing() {
-        for &agent in Agent::ALL {
+        for &agent in Agent::CLOUD {
             let repo = Repo::default();
             connect_all(&repo, agent);
             assert!(connected(agent, &repo.read()), "{agent:?}");
@@ -797,7 +806,7 @@ mod tests {
 
     #[test]
     fn the_same_inputs_give_the_same_bytes() {
-        for &agent in Agent::ALL {
+        for &agent in Agent::CLOUD {
             let a = Repo::default();
             let b = Repo::default();
             connect_all(&a, agent);
@@ -809,7 +818,7 @@ mod tests {
     #[test]
     fn disconnect_leaves_the_repository_as_it_was_byte_for_byte() {
         let agents_md = "# Agents\r\n\r\nRun the tests.\r\n";
-        for &agent in Agent::ALL {
+        for &agent in Agent::CLOUD {
             let repo = Repo::with(&[("AGENTS.md", agents_md), ("README.md", "hi")]);
             let before = repo.snapshot();
             connect_all(&repo, agent);

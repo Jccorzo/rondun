@@ -376,11 +376,13 @@ fn parse_tool(name: &str) -> Result<Agent, Failure> {
         "grok" | "grok-build" => "cursor",
         other => other,
     };
-    Agent::parse(word).ok_or_else(|| {
-        wrong(format!(
-            "unknown tool `{name}`: use claude-code, codex, antigravity or grok"
-        ))
-    })
+    Agent::parse(word)
+        .filter(|a| a.can_launch())
+        .ok_or_else(|| {
+            wrong(format!(
+                "unknown tool `{name}`: use claude-code, codex, antigravity or grok"
+            ))
+        })
 }
 
 /// The arguments `tool` takes for `--model` and `--effort`, or why it can't.
@@ -482,7 +484,7 @@ fn continue_work(
         None => println!("Nobody holds the work now: nothing to take over."),
     }
     let Some(l) = work.command else {
-        for &t in Agent::ALL
+        for &t in Agent::LAUNCHABLE
             .iter()
             .filter(|&&a| tool.is_none_or(|wanted| wanted == a))
         {

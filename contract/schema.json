@@ -318,14 +318,16 @@
         "claude-code",
         "antigravity",
         "cursor",
-        "codex"
+        "codex",
+        "opencode"
       ],
       "type": "string",
       "x-labels": {
         "antigravity": "Antigravity",
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "cursor": "Grok Build"
+        "cursor": "Grok Build",
+        "opencode": "OpenCode"
       }
     },
     "AgentOrUnknown": {
@@ -15831,6 +15833,10 @@
         {
           "label": "Codex",
           "word": "codex"
+        },
+        {
+          "label": "OpenCode",
+          "word": "opencode"
         }
       ]
     },

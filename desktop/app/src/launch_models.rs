@@ -12,7 +12,7 @@ pub(super) fn read(tool: Agent) -> Result<ModelList, Failure> {
     let mut entries = match tool {
         Agent::Codex => codex_cache().unwrap_or_default(),
         Agent::Antigravity | Agent::Cursor => list_command(tool).unwrap_or_default(),
-        Agent::ClaudeCode => Vec::new(),
+        Agent::ClaudeCode | Agent::OpenCode => Vec::new(),
     };
     let mut seen = std::collections::HashSet::new();
     entries.retain(|(id, _)| check_model(id).is_ok() && seen.insert(id.clone()));

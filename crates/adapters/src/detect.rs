@@ -32,7 +32,7 @@ impl Dialect {
     /// in. A Cursor-format event name starts with a small letter (`preToolUse`).
     pub fn of(flag: Agent, tool_event: &str) -> Dialect {
         match flag {
-            Agent::ClaudeCode => Dialect::Claude,
+            Agent::ClaudeCode | Agent::OpenCode => Dialect::Claude,
             Agent::Antigravity => Dialect::Antigravity,
             Agent::Codex => Dialect::Codex,
             Agent::Cursor if tool_event.starts_with(|c: char| c.is_ascii_lowercase()) => {

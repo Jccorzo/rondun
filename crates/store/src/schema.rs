@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 25;
+pub const VERSION: i64 = 26;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -52,7 +52,36 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (23, version_fetch_failed),
     (24, version_ask_to_send),
     (25, version_removed_projects),
+    (26, version_opencode),
 ];
+
+// SQLite cannot widen a CHECK in place. These four tables have no incoming
+// references. Recreate their indexes with the original definitions after the
+// old tables have been renamed. Sessions have incoming references, so use
+// the existing copy-and-swap migration for them.
+fn version_opencode() -> String {
+    rebuild_sessions(26)
+        + r#"
+DROP INDEX setup_one_live;
+DROP INDEX launches_one_active;
+ALTER TABLE setup_changes RENAME TO old_setup_changes;
+ALTER TABLE launches RENAME TO old_launches;
+ALTER TABLE fence_probes RENAME TO old_fence_probes;
+ALTER TABLE tool_heartbeats RENAME TO old_tool_heartbeats;
+"# + &setup_table()
+        + &launch_tables()
+        + &version_tool_heartbeats()
+        + r#"
+INSERT INTO setup_changes SELECT * FROM old_setup_changes;
+INSERT INTO launches SELECT * FROM old_launches;
+INSERT INTO fence_probes SELECT * FROM old_fence_probes;
+INSERT INTO tool_heartbeats SELECT * FROM old_tool_heartbeats;
+DROP TABLE old_setup_changes;
+DROP TABLE old_launches;
+DROP TABLE old_fence_probes;
+DROP TABLE old_tool_heartbeats;
+"#
+}
 
 fn version_removed_projects() -> String {
     "CREATE TABLE removed_projects (id TEXT PRIMARY KEY NOT NULL);".to_owned()
@@ -556,7 +585,7 @@ fn version_loop_folder() -> String {
 /// Preserve both project file columns added after the original rebuild.
 fn version_loops() -> String {
     use rules::ledger::LoopState;
-    rebuild_sessions(true)
+    rebuild_sessions(12)
         + &format!(
             r#"
 CREATE TABLE loop_watch(
@@ -593,7 +622,7 @@ fn version_tests() -> String {
 
 /// Version 10 adds stops and settings without rewriting session or takeover history.
 pub fn version_continue() -> String {
-    use rules::{fence, launch, ledger, settings, stop};
+    use rules::{launch, ledger, settings, stop};
     format!(
         r#"
 ALTER TABLE takeovers ADD COLUMN stop_old TEXT NOT NULL DEFAULT 'none' {old};
@@ -615,23 +644,6 @@ CREATE TABLE stops (
 ) STRICT;
 CREATE UNIQUE INDEX stops_one_open ON stops(session_id) WHERE state = 'open';
 
-CREATE TABLE launches (
-  id TEXT PRIMARY KEY,
-  takeover_id TEXT NOT NULL REFERENCES takeovers ON DELETE CASCADE,
-  agent TEXT NOT NULL {agent},
-  folder TEXT NOT NULL,
-  fenced INTEGER NOT NULL CHECK (fenced IN (0,1)),
-  state TEXT NOT NULL {launch},
-  session_id TEXT REFERENCES sessions,
-  socket TEXT NOT NULL,
-  started_at INTEGER NOT NULL,
-  first_tool_at INTEGER,
-  ended_at INTEGER,
-  CHECK ((state = 'ended') = (ended_at IS NOT NULL)),
-  CHECK (first_tool_at IS NULL OR session_id IS NOT NULL)
-) STRICT;
-CREATE UNIQUE INDEX launches_one_active ON launches(takeover_id) WHERE state != 'ended';
-
 CREATE TABLE tallies (
   week TEXT NOT NULL,
   repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
@@ -650,6 +662,43 @@ CREATE TABLE machine_settings (
 ) STRICT;
 INSERT INTO machine_settings VALUES (1,'{with}','{features}','{counts}','{pilot}',0);
 
+"#,
+        old = check_in::<launch::StopOld>("stop_old"),
+        kind = check_in::<stop::StopKind>("kind"),
+        state = check_in::<stop::StopState>("state"),
+        tally = check_in::<ledger::TallyKind>("kind"),
+        tool = check_in::<settings::ContinueWith>("continue_with"),
+        team = check_in::<settings::TeamFeatures>("team_features"),
+        share = check_in::<settings::ShareCounts>("share_counts"),
+        phase = check_in::<settings::PilotPhase>("pilot_phase"),
+        with = settings::ContinueWith::default(),
+        features = settings::TeamFeatures::default(),
+        counts = settings::ShareCounts::default(),
+        pilot = settings::PilotPhase::default(),
+    ) + &launch_tables()
+}
+
+fn launch_tables() -> String {
+    use rules::{fence, launch};
+    format!(
+        r#"
+CREATE TABLE launches (
+  id TEXT PRIMARY KEY,
+  takeover_id TEXT NOT NULL REFERENCES takeovers ON DELETE CASCADE,
+  agent TEXT NOT NULL {agent},
+  folder TEXT NOT NULL,
+  fenced INTEGER NOT NULL CHECK (fenced IN (0,1)),
+  state TEXT NOT NULL {launch},
+  session_id TEXT REFERENCES sessions,
+  socket TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  first_tool_at INTEGER,
+  ended_at INTEGER,
+  CHECK ((state = 'ended') = (ended_at IS NOT NULL)),
+  CHECK (first_tool_at IS NULL OR session_id IS NOT NULL)
+) STRICT;
+CREATE UNIQUE INDEX launches_one_active ON launches(takeover_id) WHERE state != 'ended';
+
 CREATE TABLE fence_probes (
   agent TEXT PRIMARY KEY {agent},
   tool_version TEXT NOT NULL,
@@ -660,20 +709,8 @@ CREATE TABLE fence_probes (
   CHECK ((result = 'refused') = (refusal IS NOT NULL))
 ) STRICT;
 "#,
-        old = check_in::<launch::StopOld>("stop_old"),
-        kind = check_in::<stop::StopKind>("kind"),
-        state = check_in::<stop::StopState>("state"),
         agent = check_in::<Agent>("agent"),
         launch = check_in::<launch::LaunchState>("state"),
-        tally = check_in::<ledger::TallyKind>("kind"),
-        tool = check_in::<settings::ContinueWith>("continue_with"),
-        team = check_in::<settings::TeamFeatures>("team_features"),
-        share = check_in::<settings::ShareCounts>("share_counts"),
-        phase = check_in::<settings::PilotPhase>("pilot_phase"),
-        with = settings::ContinueWith::default(),
-        features = settings::TeamFeatures::default(),
-        counts = settings::ShareCounts::default(),
-        pilot = settings::PilotPhase::default(),
         support = check_in::<fence::FenceSupport>("result"),
         refusal = check_in_or_null::<fence::FenceRefusal>("refusal")
     )
@@ -1077,10 +1114,7 @@ CREATE INDEX takeovers_to ON takeovers (to_session);
 /// The SQL that makes version 4 from version 3: settings changes (plan 01, 2 "Changing a tool's
 /// settings"), kept before in the settings writer's own file.
 pub fn version_4() -> String {
-    use rules::setup::SetupState;
-    let live = quoted(&[SetupState::Planned, SetupState::Applied]);
-    let kept = quoted(&[SetupState::Applied, SetupState::Undone]);
-    format!(
+    String::from(
         r#"
 -- The checkout folders a repository was seen in, from hook events: one repository can have
 -- several (worktrees). The app opens the one seen last.
@@ -1092,6 +1126,17 @@ CREATE TABLE checkouts (
   PRIMARY KEY (repository_id, folder)
 ) STRICT;
 
+"#,
+    ) + &setup_table()
+        + &rebuild_sessions(4)
+}
+
+fn setup_table() -> String {
+    use rules::setup::SetupState;
+    let live = quoted(&[SetupState::Planned, SetupState::Applied]);
+    let kept = quoted(&[SetupState::Applied, SetupState::Undone]);
+    format!(
+        r#"
 -- One change of one tool's settings file. At most one planned or applied change per tool and
 -- file. `sha_before` is the SHA-256 of the file before the change, or NULL when there was no
 -- file: then the change created it (`created_file`), and there was nothing to copy. An empty
@@ -1117,7 +1162,7 @@ CREATE UNIQUE INDEX setup_one_live ON setup_changes (tool, file) WHERE state IN 
 "#,
         tool = check_in::<Agent>("tool"),
         state = check_in::<SetupState>("state"),
-    ) + &rebuild_sessions(false)
+    )
 }
 
 /// `sessions` made again without its `handle` column: a session's handle is derived from its
@@ -1126,8 +1171,13 @@ CREATE UNIQUE INDEX setup_one_live ON setup_changes (tool, file) WHERE state IN 
 /// place, so the table is made again and its rows copied; [`crate::Store`] turns foreign keys
 /// off around the migration, or dropping the old table would delete every row that refers to
 /// it.
-fn rebuild_sessions(files: bool) -> String {
-    let (extra, columns) = if files {
+fn rebuild_sessions(version: i64) -> String {
+    let (extra, columns) = if version >= 26 {
+        (
+            "files_line_at INTEGER, files_line_item TEXT, save_nudge_at INTEGER, limit_resets_at INTEGER,",
+            ", files_line_at, files_line_item, save_nudge_at, limit_resets_at",
+        )
+    } else if version >= 12 {
         (
             "files_line_at INTEGER, files_line_item TEXT,",
             ", files_line_at, files_line_item",
@@ -1995,6 +2045,7 @@ UPDATE files_settings SET fetch_up_to = 104857600, version = 2;"#,
                  90000000, 800, 'held_back', 'ask_to_send', 800);",
         ),
         (25, "INSERT INTO removed_projects (id) VALUES ('removed');"),
+        (26, "INSERT INTO tool_heartbeats VALUES ('opencode', 900);"),
     ];
 
     #[test]
@@ -2119,6 +2170,11 @@ UPDATE files_settings SET fetch_up_to = 104857600, version = 2;"#,
                     } else {
                         sql()
                     };
+                    let sql = if *step < 26 {
+                        sql.replace(",'opencode'", "")
+                    } else {
+                        sql
+                    };
                     conn.execute_batch(&sql)
                         .unwrap_or_else(|e| panic!("version {step}: {e}"));
                     conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
@@ -2137,6 +2193,28 @@ UPDATE files_settings SET fetch_up_to = 104857600, version = 2;"#,
                 .query_row("PRAGMA user_version", [], |r| r.get(0))
                 .unwrap();
             assert_eq!(version, VERSION, "from {at}");
+            for (table, column) in [
+                ("sessions", "agent"),
+                ("launches", "agent"),
+                ("setup_changes", "tool"),
+                ("tool_heartbeats", "agent"),
+                ("fence_probes", "agent"),
+            ] {
+                let ddl: String = store
+                    .conn()
+                    .query_row(
+                        "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?1",
+                        [table],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(
+                    ddl.contains(&check_in::<Agent>(column)),
+                    "{table} from {at}"
+                );
+            }
+            let indexes: i64 = store.conn().query_row("SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN ('sessions_one_open','sessions_generation','setup_one_live','launches_one_active')", [], |row| row.get(0)).unwrap();
+            assert_eq!(indexes, 4);
             let after = counts(store.conn());
             for (table, n) in &before {
                 let kept = after.iter().find(|(t, _)| t == table).map(|(_, n)| *n);

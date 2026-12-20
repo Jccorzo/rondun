@@ -81,6 +81,7 @@ fn tool(agent: Agent, found: bool, word: ConnectionWord) -> ToolView {
         Agent::ClaudeCode => "~/.claude/settings.json",
         Agent::Antigravity => "~/.gemini/config/hooks.json",
         Agent::Codex => "~/.codex/hooks.json",
+        Agent::OpenCode => "~/.config/opencode/plugins/rondun.js",
         Agent::Cursor => "~/.grok/hooks/rondun.json",
     };
     ToolView {

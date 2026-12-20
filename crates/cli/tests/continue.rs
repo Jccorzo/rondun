@@ -686,6 +686,7 @@ async fn start_sh_is_written_whole_and_runs_the_wrapped_command() {
             Agent::Antigravity => assert!(
                 line.contains("command(cargo test)") && line.contains("--prompt-interactive")
             ),
+            Agent::OpenCode => unreachable!(),
             Agent::Codex => {
                 assert!(line.contains("danger-full-access") && !line.contains("cargo test"))
             }

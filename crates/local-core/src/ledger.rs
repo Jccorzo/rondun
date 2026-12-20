@@ -83,8 +83,9 @@ pub fn week(facts: &LedgerFacts, week: &str) -> LedgerWeek {
         } += 1;
         if s.state == StopState::Continued
             && let Some(agent) = s.continued_with
+            && let Some(count) = continued(&mut out.continues_by_tool, agent)
         {
-            *continued(&mut out.continues_by_tool, agent) += 1;
+            *count += 1;
         }
     }
     for (_, kind, n) in facts.tallies.iter().filter(|(w, _, _)| w == week) {
@@ -99,13 +100,14 @@ pub fn week(facts: &LedgerFacts, week: &str) -> LedgerWeek {
     out
 }
 
-fn continued(c: &mut ContinueCounts, agent: Agent) -> &mut u32 {
-    match agent {
+fn continued(c: &mut ContinueCounts, agent: Agent) -> Option<&mut u32> {
+    Some(match agent {
+        Agent::OpenCode => return None,
         Agent::ClaudeCode => &mut c.claude_code,
         Agent::Codex => &mut c.codex,
         Agent::Antigravity => &mut c.antigravity,
         Agent::Cursor => &mut c.grok,
-    }
+    })
 }
 
 /// The pilot's restatement grades of a week: counts of each answer.

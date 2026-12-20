@@ -91,7 +91,7 @@ pub fn run(Command::Fence(action): Command) -> Exit {
             };
             let mut exit = Exit::Done;
             let mut any = false;
-            for &agent in Agent::ALL {
+            for &agent in Agent::LAUNCHABLE {
                 if selected.is_some_and(|a| a != agent)
                     || (selected.is_none() && executable(agent).is_none())
                 {
@@ -135,7 +135,7 @@ pub fn doctor(folders: &Folders) {
     let Ok(mut db) = Store::open(&folders.data().join(store::FILE_NAME)) else {
         return;
     };
-    for &agent in Agent::ALL {
+    for &agent in Agent::LAUNCHABLE {
         if executable(agent).is_some() {
             let now = system_now();
             let result = db

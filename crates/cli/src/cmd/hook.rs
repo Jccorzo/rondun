@@ -77,6 +77,9 @@ pub fn run(cmd: Command) -> Exit {
         // A hook line this version doesn't know: say nothing.
         return Exit::Done;
     };
+    if flag == Agent::OpenCode {
+        return Exit::Done;
+    }
     let dialect = Dialect::of(flag, &event);
     let quiet = if fence::socket().is_some() {
         adapters::answer(flag, dialect, &event, &fence::refused())

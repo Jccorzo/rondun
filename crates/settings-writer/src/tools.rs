@@ -270,6 +270,7 @@ pub fn targets(agent: Agent, m: &Machine) -> Vec<Target> {
             command_windows: false,
             hooks: ANTIGRAVITY,
         }],
+        Agent::OpenCode => vec![],
         Agent::Codex => vec![Target {
             agent,
             label: "Codex's hooks",
@@ -545,6 +546,6 @@ mod tests {
             assert_eq!(agent_named(a.as_str()), Some(a));
         }
         assert_eq!(agent_named("grok-build"), Some(Agent::Cursor));
-        assert_eq!(Agent::ALL.len(), AGENTS.len());
+        assert!(!AGENTS.contains(&Agent::OpenCode));
     }
 }

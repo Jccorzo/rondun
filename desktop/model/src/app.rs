@@ -2267,7 +2267,7 @@ impl AppModel {
             })
             .collect();
         if connected.is_empty() {
-            connected = Agent::ALL
+            connected = Agent::LAUNCHABLE
                 .iter()
                 .map(|a| (a.as_str().to_owned(), a.label().to_owned()))
                 .collect();

@@ -113,7 +113,7 @@ fn parse(agent: Agent, text: &str) -> Option<Transcript> {
         Agent::ClaudeCode => transcript::claude_code(text),
         Agent::Codex => transcript::codex(text),
         Agent::Cursor => transcript::grok(text),
-        Agent::Antigravity => return None,
+        Agent::Antigravity | Agent::OpenCode => return None,
     })
 }
 
