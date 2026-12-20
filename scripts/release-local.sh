@@ -15,9 +15,6 @@
 #     `brew install zig`, `rustup target add x86_64-unknown-linux-musl`).
 #   - With RONDUN_WINDOWS_DIR, include both tested Windows beta artifacts from the
 #     matching GitHub Actions build (ZIP, MSI and target.version for each architecture).
-#   - To free Mac build intermediates before cross-building, save the two Mac
-#     binaries and the output of git rev-parse HEAD (as commit) in a private
-#     folder. Pass that folder as RONDUN_MAC_BUILD on the same clean revision.
 # Then it writes, in <out folder>:
 #   download/<version>/  rondun-<target> (the program the updater and install.sh take),
 #                        rondun-<target>.tar.gz (what the cloud install script takes),
@@ -114,18 +111,12 @@ linux=x86_64-unknown-linux-musl
 say "building rondun $version for $mac, the desktop app, and rondun for $linux"
 (
   cd "$root"
-  if [ -z "${RONDUN_MAC_BUILD:-}" ]; then
-    cargo build --release --locked -p cli --bin rondun
-    cargo desktop-release
-  else
-    [ "$(cat "$RONDUN_MAC_BUILD/commit")" = "$(git rev-parse HEAD)" ] || die "Mac build revision mismatch"
-  fi
+  cargo build --release --locked -p cli --bin rondun
+  cargo desktop-release
   cargo zigbuild --release --locked -p cli --bin rondun --target "$linux"
 )
-mac_dir=${RONDUN_MAC_BUILD:-$root/target/release}
-mac_bin="$mac_dir/rondun"
-desktop_bin="$mac_dir/rondun-desktop"
-file "$desktop_bin" | grep -q 'Mach-O 64-bit executable arm64' || die "unexpected Mac desktop binary"
+mac_bin="$root/target/release/rondun"
+desktop_bin="$root/target/release/rondun-desktop"
 linux_bin="$root/target/$linux/release/rondun"
 "$mac_bin" --version | grep -q "$version" || die "the built rondun doesn't say $version"
 file "$linux_bin" | grep -q "ELF 64-bit.*x86-64" || die "$linux_bin isn't an x86-64 Linux program"

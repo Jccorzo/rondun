@@ -22,6 +22,21 @@ the shared contract (`crates/rules`, `crates/api`). It is in beta.
 
 ## Install the beta
 
+On Windows, choose the [x64 or ARM64 MSI](https://rondun.com/download/) for the app
+and the command. Open rondun from Start after installation. This beta has no Windows
+publisher signature, so you may see an unknown publisher warning. The download page
+links to the SHA-256 checksums.
+
+For the command alone, run these lines in PowerShell. The installer checks the ZIP's
+SHA-256 and leaves PATH unchanged.
+
+```powershell
+irm https://rondun.com/install.ps1 | iex
+& "$HOME\.rondun\bin\rondun.exe" connect
+```
+
+On macOS or Linux, run this in a terminal.
+
 ```sh
 curl -fsSL https://rondun.com/install.sh | sh
 ```
