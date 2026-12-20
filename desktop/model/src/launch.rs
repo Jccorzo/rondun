@@ -67,7 +67,7 @@ pub fn model_placeholder(tool: Agent) -> String {
 
 /// Every provider's model field: the provider's word, and what the empty field reads.
 pub fn model_fields() -> Vec<(String, String)> {
-    Agent::ALL
+    Agent::LAUNCHABLE
         .iter()
         .map(|tool| (tool.as_str().to_owned(), model_placeholder(*tool)))
         .collect()

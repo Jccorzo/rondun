@@ -1406,6 +1406,7 @@ pub fn reports(tool: Agent) -> &'static str {
         Agent::ClaudeCode => "Says why it stopped: usage limit, billing or an error",
         Agent::Antigravity => "Says that it stopped, with an error text; not a usage limit",
         Agent::Codex => "Says when it stops at a usage limit or for billing; other stops, not why",
+        Agent::OpenCode => "Reports when a turn fails",
         Agent::Cursor => "Says why a turn failed: usage limit or an error",
     }
 }
@@ -2183,7 +2184,7 @@ impl AppModel {
                     )
             })
         };
-        let mut providers: Vec<PlanProviderChoice> = Agent::ALL
+        let mut providers: Vec<PlanProviderChoice> = Agent::LAUNCHABLE
             .iter()
             .map(|a| PlanProviderChoice {
                 word: a.as_str().to_owned(),

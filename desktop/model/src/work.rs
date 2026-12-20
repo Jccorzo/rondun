@@ -574,6 +574,7 @@ pub fn plan_start_command_for(
             "GROK_AUTO_PERMISSION_MODE=0 GROK_CLAUDE_AGENTS_ENABLED=false GROK_CLAUDE_HOOKS_ENABLED=false GROK_CLAUDE_MCPS_ENABLED=false GROK_CLAUDE_RULES_ENABLED=false GROK_CLAUDE_SKILLS_ENABLED=false GROK_CLAUDE_SESSIONS_ENABLED=false grok {chosen}{}",
             shell_quote(&prompt)
         )),
+        Agent::OpenCode => None,
         Agent::Antigravity if chosen.is_empty() => None,
         Agent::Antigravity => Some(format!(
             "agy {chosen}--prompt-interactive {}",
