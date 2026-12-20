@@ -21,6 +21,7 @@ pub enum Parsed {
 /// that only read.
 const EDIT_TOOLS: &[&str] = &[
     // Claude Code; Grok Build's aliases.
+    "edit",
     "Edit",
     "Write",
     "MultiEdit",
@@ -75,7 +76,11 @@ pub fn parse(flag: Agent, tool_event: &str, input: &[u8], env: Env<'_>) -> Parse
         return Parsed::Ignored("the input isn't a JSON object");
     };
     let dialect = Dialect::read(flag, tool_event, &v);
-    let agent = real_agent(flag, dialect, &v, env);
+    let agent = if flag == Agent::OpenCode {
+        flag
+    } else {
+        real_agent(flag, dialect, &v, env)
+    };
     // The event's own name wins over the hook line's: a line copied to the wrong event still
     // reads right.
     let name = match dialect {
@@ -130,6 +135,12 @@ pub fn parse(flag: Agent, tool_event: &str, input: &[u8], env: Env<'_>) -> Parse
         .or_else(|| ev.cwd.clone());
     if ev.cwd.is_none() {
         ev.cwd = ev.workspace.clone();
+    }
+    if agent == Agent::OpenCode {
+        ev.parent = text(&v, &["parent"]).map(str::to_owned);
+        if name == "SessionEnd" {
+            return Parsed::Ignored("OpenCode has no verified end hook");
+        }
     }
     let event = match dialect {
         Dialect::Claude | Dialect::Codex => claude_like(&name, &v, env, &mut ev),

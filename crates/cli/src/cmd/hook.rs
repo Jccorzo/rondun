@@ -77,9 +77,6 @@ pub fn run(cmd: Command) -> Exit {
         // A hook line this version doesn't know: say nothing.
         return Exit::Done;
     };
-    if flag == Agent::OpenCode {
-        return Exit::Done;
-    }
     let dialect = Dialect::of(flag, &event);
     let quiet = if fence::socket().is_some() {
         adapters::answer(flag, dialect, &event, &fence::refused())
@@ -315,12 +312,19 @@ fn handle(
     // files step says when: as early as it can.
     let say = |line: Option<String>| {
         let reply = files::with_line(reply, line);
-        answer.give(&adapters::answer(
-            ev.agent,
-            ev.dialect,
-            &ev.tool_event,
-            &reply,
-        ));
+        let mut output = adapters::answer(ev.agent, ev.dialect, &ev.tool_event, &reply);
+        if ev.agent == Agent::OpenCode
+            && matches!(ev.event, HookEvent::Start | HookEvent::Prompt)
+            && let Some(row) = &session
+        {
+            let mut response =
+                serde_json::from_str::<serde_json::Value>(&output.stdout).unwrap_or_default();
+            let info = &mut response["hookSpecificOutput"];
+            info["hookEventName"] = ev.tool_event.clone().into();
+            info["session"] = rules::session::handle(&row.id).into();
+            output.stdout = response.to_string();
+        }
+        answer.give(&output);
         // After the answer: the tool goes on while a checkpoint is saved by a process of its
         // own.
         if let Some(save) = then {

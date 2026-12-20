@@ -642,3 +642,49 @@ fn a_limit_keeps_only_the_words_about_its_reset() {
     let long = format!("{} resets 6pm", "x".repeat(20_000));
     assert_eq!(claude(&long, ""), None);
 }
+
+#[test]
+fn opencode_uses_the_conversation_directory_and_call_id() {
+    let event = |name: &str, tool: &str, args: Value| {
+        let input = json!({"session_id":"ses_a", "cwd":"/repo/sub", "parent":"ses_p",
+            "tool_name":tool, "tool_input":args, "tool_use_id":"call_1"});
+        parse(
+            Agent::OpenCode,
+            name,
+            input.to_string().as_bytes(),
+            Env(&[]),
+        )
+    };
+    let root = ToolPath::new("/repo");
+    for tool in ["write", "edit"] {
+        let args = json!({"file_path":"a.rs"});
+        let Parsed::Event(before) = event("PreToolUse", tool, args.clone()) else {
+            panic!()
+        };
+        let Parsed::Event(after) = event("PostToolUse", tool, args) else {
+            panic!()
+        };
+        assert_eq!(before.parent.as_deref(), Some("ses_p"));
+        assert_eq!(before.repo_paths(&root), ["sub/a.rs"]);
+        assert_ne!(before.repeat_key(), after.repeat_key());
+        assert!(after.tool_actions[0].is_edit);
+    }
+    let Parsed::Event(patch) = event(
+        "PreToolUse",
+        "apply_patch",
+        json!({"patchText":"*** Begin Patch\n*** Update File: a.rs\n*** Move to: b.rs\n*** End Patch"}),
+    ) else {
+        panic!()
+    };
+    assert_eq!(patch.repo_paths(&root), ["sub/a.rs", "sub/b.rs"]);
+    for tool in ["bash", "unknown"] {
+        assert!(matches!(
+            event("PreToolUse", tool, json!({})),
+            Parsed::Ignored(_)
+        ));
+    }
+    assert!(matches!(
+        event("SessionEnd", "", json!({})),
+        Parsed::Ignored(_)
+    ));
+}
