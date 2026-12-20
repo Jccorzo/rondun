@@ -1,0 +1,8 @@
+# Known values that look like secrets but aren't. Each line is one finding's fingerprint.
+# A fake GitHub token in a saved hook event, used to test redaction (a1B2c3D4e5 repeated).
+4c94d5c517b89b4b35bde75cfcdc9d4916120730:crates/testkit/hooks/codex/user-prompt-submit.json:github-pat:16
+13a0c781cf258b02683e115e583e5d5ad04a3172:crates/testkit/hooks/codex/user-prompt-submit.json:github-pat:15
+# UPDATE_KEY is the public half of the release signing key; installs check signatures with it.
+6971523304c030981f65965dbc1eed92a0e1419a:crates/release/src/release.conf:generic-api-key:16
+# A marker string in a test that checks files outside the repository are left out.
+cdc5909d82c113b7596f3df97d21a641f6303ad0:crates/checkpoint/src/session_plan/tests.rs:generic-api-key:234
