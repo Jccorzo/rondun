@@ -164,8 +164,7 @@ pub fn prepare(
                     server,
                     row,
                     repo,
-                    &wanted,
-                    TakeoverReason::Person,
+                    TeamTarget::Command(&wanted),
                     &shelf,
                 )?
             } else {
@@ -218,16 +217,21 @@ pub fn prepare(
             if repository.home == Home::Team {
                 let repo = checkout(local, &row, saved.as_ref())?;
                 let wanted = local
-                    .with(|s, t| held_item(s, session_id, t))
-                    .or_else(|| saved?.facts.item)
+                    .with(|s, t| s.continue_item(session_id, t))
+                    .map_err(store_refusal)?
+                    .or_else(|| Some(saved.as_ref()?.facts.item.as_ref()?.id.clone()))
                     .ok_or_else(|| wrong("This session has no team item."))?;
                 team_work(
                     local,
                     server,
                     &repository,
                     &repo,
-                    &wanted.id,
-                    reason(rules::stop::stop_of(row.word, row.pause_reason)),
+                    TeamTarget::Click {
+                        item: &wanted,
+                        row: &row,
+                        saved: saved.as_ref(),
+                        request: &req,
+                    },
                     &shelf,
                 )?
             } else {
@@ -393,6 +397,16 @@ pub fn held_item(store: &mut store::Store, session: &str, now: Millis) -> Option
     })
 }
 
+enum TeamTarget<'a> {
+    Command(&'a str),
+    Click {
+        item: &'a str,
+        row: &'a store::SessionRow,
+        saved: Option<&'a Saved>,
+        request: &'a Request<'a>,
+    },
+}
+
 /// Called on a blocking worker in the core or from the synchronous command.
 /// Keep the store unlocked while the runtime downloads the bundle.
 fn team_work(
@@ -400,13 +414,19 @@ fn team_work(
     server: Option<&Server>,
     row: &store::RepositoryRow,
     repo: &Repo,
-    wanted: &str,
-    reason: TakeoverReason,
+    target: TeamTarget<'_>,
     shelf: &Shelf,
 ) -> Result<Work, Refusal> {
     use crate::net::Reply;
     use api::requests::{One, TakeoverOffer};
     use api::views::TakeoverView;
+    let (wanted, reason) = match target {
+        TeamTarget::Command(item) => (item, TakeoverReason::Person),
+        TeamTarget::Click { item, row, .. } => (
+            item,
+            reason(rules::stop::stop_of(row.word, row.pause_reason)),
+        ),
+    };
 
     // An item this machine never saw comes from the copy of the team's board.
     let item = local
@@ -447,6 +467,20 @@ fn team_work(
             return Err(failed(format!("the team server didn't answer: {why}")));
         }
     };
+
+    // A stop can create a local claim after the server has closed the session.
+    // Without a server holder there is no takeover and the item may have no saved work.
+    // Only a click identifies the exact local session whose work can be continued.
+    if offered.is_none()
+        && let TeamTarget::Click {
+            row,
+            saved: Some(saved),
+            request,
+            ..
+        } = target
+    {
+        return local_work(local, saved.clone(), repo.clone(), Some(row), true, request);
+    }
 
     // The newest saved work of the item, opened.
     let incoming = runtime

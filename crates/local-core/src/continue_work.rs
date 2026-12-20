@@ -453,6 +453,78 @@ pub fn start_local(
     start_with_server(&local, folders, None, req, now).map_err(|e| (e, None))
 }
 
+/// A native resume keeps the same session, claim and transcript. The next prompt
+/// hook closes the stop. A takeover would instead close the original session.
+fn resume_limit(
+    local: &StoreLocal,
+    folders: &Folders,
+    row: &store::SessionRow,
+    chosen: &[String],
+    now: Millis,
+    find: impl Fn(Agent) -> Option<PathBuf>,
+) -> Result<ContinueStarted, Refusal> {
+    if !row.state.is_open()
+        || rules::stop::stop_of(row.word, row.pause_reason) != Some(StopKind::Limit)
+        || row.machine_id != local.with(|s, t| s.machine_id(t)).map_err(store_refusal)?
+    {
+        return Err(Refusal::with_message(
+            Code::WrongState,
+            "Only a usage-limit stop on this computer can reopen its conversation.",
+        ));
+    }
+    if row.limit_resets_at.is_some_and(|at| at.is_after(now)) {
+        return Err(Refusal::with_message(
+            Code::WrongState,
+            "The usage limit has not reset yet.",
+        ));
+    }
+    let exe = find(row.agent).ok_or_else(|| {
+        Refusal::with_message(
+            Code::NotAllowed,
+            format!("{} was not found on this computer.", row.agent.label()),
+        )
+    })?;
+    let folder = local
+        .with(|s, t| s.loop_watch(&row.id, t))
+        .map_err(store_refusal)?
+        .and_then(|w| w.folder)
+        .or_else(|| {
+            Shelf::new(folders.checkpoints())
+                .newest(&row.id, now)
+                .map(|s| s.facts.folder)
+        })
+        .or_else(|| {
+            // A limit before the first tool call may leave only a checkout.
+            // Never guess between worktrees.
+            let paths = local.with(|s, t| s.checkouts(&row.repository_id, t)).ok()?;
+            (paths.len() == 1).then(|| paths[0].clone())
+        })
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && p.is_dir())
+        .ok_or_else(|| {
+            Refusal::with_message(
+                Code::NotFound,
+                "The original conversation folder could not be found.",
+            )
+        })?;
+    let id = store::new_id();
+    let script = folders.run().join(format!("resume-{id}.sh"));
+    launch::resume(
+        row.agent,
+        &folder,
+        &row.external_id,
+        chosen,
+        script.clone(),
+        exe.parent(),
+    )
+    .map_err(|e| Refusal::with_message(Code::Unavailable, e.to_string()))?;
+    Ok(ContinueStarted {
+        launch: LaunchId::new(id),
+        script: script.to_string_lossy().into_owned(),
+        folder: folder.to_string_lossy().into_owned(),
+    })
+}
+
 pub(crate) fn start_with_server(
     local: &StoreLocal,
     folders: &Folders,
@@ -471,6 +543,12 @@ pub(crate) fn start_with_server(
     };
     // Refused before anything is saved, offered or written.
     let chosen = rules::launch::choice_args(agent, &req.choice())?;
+    let row = local
+        .with(|s, t| s.session(&session_id, t))
+        .map_err(store_refusal)?;
+    if row.agent == agent {
+        return resume_limit(local, folders, &row, &chosen, now, find_executable);
+    }
     if let Some(existing) = local
         .with(|s, t| s.active_launch_for_session(&session_id, t))
         .map_err(store_refusal)?
@@ -616,16 +694,8 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn paused_session_without_edits_gets_item_and_stops_and_settings_routes_work() {
-        let root = std::env::temp_dir().join(format!("rc-c3-{}", &store::new_id()[..8]));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("home")).unwrap();
-        let folders = test_folders(&root);
-        folders.create().unwrap();
-        let now = Millis(1_700_000_000_000);
-        let mut db = Store::open(&folders.data().join(store::FILE_NAME)).unwrap();
-        let ev = store::Event {
+    fn paused_event(root: &Path, now: Millis) -> store::Event {
+        store::Event {
             root_key: format!("path:{}", root.display()),
             repository_name: "demo".into(),
             agent: api::Word(Agent::Codex),
@@ -646,7 +716,166 @@ mod tests {
             prompt: None,
             folder: Some(root.to_string_lossy().into_owned()),
             limit_resets_at: None,
+        }
+    }
+
+    #[test]
+    fn resume_after_reset_preserves_the_original_session_and_claim() {
+        let root = std::env::temp_dir().join(format!("rc-resume-{}", store::new_id()));
+        fs::create_dir_all(&root).unwrap();
+        let folders = test_folders(&root);
+        folders.create().unwrap();
+        let mut db = Store::open(&folders.data().join(store::FILE_NAME)).unwrap();
+        let now = testkit::NOW.into();
+        let mut ev = paused_event(&root, now);
+        ev.external_id = store::new_id();
+        let reset = now + Millis::minutes(5);
+        ev.limit_resets_at = Some(reset.0);
+        let row = db.apply_event(&ev, now).unwrap().session.unwrap();
+        let claim = db.held_claim(&row.id, now).unwrap().unwrap();
+        let local = StoreLocal::new(db, || testkit::NOW.into());
+        let resume = |at| {
+            resume_limit(&local, &folders, &row, &[], at, |_| {
+                Some(root.join("codex"))
+            })
         };
+        assert_eq!(resume(now).unwrap_err().code, Code::WrongState);
+        let started = resume(reset).unwrap();
+        let script = fs::read_to_string(started.script).unwrap();
+        assert!(script.contains("exec codex resume "));
+        assert!(script.contains(&ev.external_id));
+        assert_eq!(Path::new(&started.folder), root);
+        assert!(!root.join(handover::DIR).exists());
+        local.with(|s, t| {
+            assert_eq!(s.held_claim(&row.id, t).unwrap().unwrap().id, claim.id);
+            assert_eq!(s.session(&row.id, t).unwrap().state, row.state);
+            assert!(s.active_launch_for_session(&row.id, t).unwrap().is_none());
+        });
+        drop(local);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn team_click_recovers_local_stop_without_server_holder() {
+        use crate::net::{Server, http_client};
+        let fake = testkit::server::FakeServer::start().await;
+        let person = fake.add_person("Ana");
+        let team = fake.add_team(&person);
+        let root = std::env::temp_dir().join(format!("rc-team-{}", store::new_id()));
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let folders = test_folders(&root);
+        folders.create().unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "first",
+            ],
+        ] {
+            assert!(
+                Process::new("git")
+                    .args(args)
+                    .current_dir(&repo)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let now = fake.clock.now();
+        let mut db = Store::open(&folders.data().join(store::FILE_NAME)).unwrap();
+        let ev = paused_event(&repo, now);
+        let r = db
+            .ensure_repository(
+                &store::RepositorySpec {
+                    root_key: ev.root_key.clone(),
+                    name: ev.repository_name.clone(),
+                },
+                now,
+            )
+            .unwrap();
+        let seq = db.start_join(&r.id, team.as_str(), &[], now).unwrap();
+        db.join_answered(
+            seq,
+            &api::requests::JoinAnswer {
+                server_time: api::Time(now.0),
+                repository: fake.add_repository(&team, "demo"),
+                items: vec![],
+                skipped: vec![],
+            },
+            now,
+        )
+        .unwrap();
+        let session = db.apply_event(&ev, now).unwrap().session.unwrap();
+        let token = fake.add_machine(&person, &api::MachineId::new(&session.machine_id), "mac");
+        let server = Server::new(
+            http_client(&Default::default()).unwrap(),
+            &fake.url,
+            Some(token),
+        );
+        let local = StoreLocal::new(db, || testkit::NOW.into());
+        let shelf = Shelf::new(folders.checkpoints());
+        let saved = fallback_checkpoint(&local, &shelf, &session, now).unwrap();
+        assert!(saved.facts.item.is_some());
+        let click = || {
+            tokio::task::block_in_place(|| {
+                prepare(
+                    &local,
+                    &folders,
+                    Some(&server),
+                    Request {
+                        source: Source::Click(&session.id),
+                        here: false,
+                        worktree: None,
+                        start: None,
+                        chosen: vec![],
+                    },
+                    now,
+                )
+            })
+        };
+        fake.refuse_once("takeover_offer", Refusal::new(Code::NotAllowed));
+        assert_eq!(click().err().unwrap().code, Code::NotAllowed);
+        fake.refuse_once("takeover_offer", Refusal::new(Code::WrongState));
+        let work = click().unwrap();
+        assert_eq!(work.session, session.id);
+        assert_eq!(work.seq, saved.seq());
+        assert_eq!(fake.count("item_checkpoint"), 0);
+        let offer = local
+            .with(|s, t| s.takeover(&work.takeover.unwrap(), t))
+            .unwrap();
+        assert!(!offer.on_server);
+        assert_eq!(offer.from_session, session.id);
+
+        // A later checkpoint after the lease expired no longer names the item.
+        let later = now + Millis::hours(24);
+        assert_eq!(local.with(|s, _| s.sweep_claims(later)).unwrap(), 1);
+        let latest = fallback_checkpoint(&local, &shelf, &session, now).unwrap();
+        assert!(latest.facts.item.is_none());
+        fake.refuse_once("takeover_offer", Refusal::new(Code::WrongState));
+        let retry = click().unwrap();
+        assert_eq!(retry.seq, latest.seq());
+        assert_eq!(retry.session, session.id);
+        drop(local);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn paused_session_without_edits_gets_item_and_stops_and_settings_routes_work() {
+        let root = std::env::temp_dir().join(format!("rc-c3-{}", &store::new_id()[..8]));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("home")).unwrap();
+        let folders = test_folders(&root);
+        folders.create().unwrap();
+        let now = Millis(1_700_000_000_000);
+        let mut db = Store::open(&folders.data().join(store::FILE_NAME)).unwrap();
+        let ev = paused_event(&root, now);
         let ans = db.apply_event(&ev, now).unwrap();
         assert!(
             ans.item.is_some(),
