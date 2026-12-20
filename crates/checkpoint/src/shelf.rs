@@ -412,12 +412,63 @@ impl Shelf {
         printed
     }
 
-    /// Removes the session's [`TOOL_CONVERSATION_FILE`] once it has no checkpoint left. The
-    /// caller holds the session's lock or has just deleted its checkpoints.
+    /// Has `print` write the session's conversation into a file of its own beside the session's
+    /// checkpoints, gives that file to `read`, then removes it. For a reading between checkpoints
+    /// (the takeover gate): it doesn't wait for the session's lock and leaves
+    /// [`TOOL_CONVERSATION_FILE`] alone. A reading file left by a process that was killed is
+    /// removed by the next reading, once it is older than [`STALE_READING`].
+    pub fn read_tool_conversation<T>(
+        &self,
+        session: &str,
+        print: impl FnOnce(&Path) -> Result<(), String>,
+        read: impl FnOnce(&Path) -> T,
+    ) -> Result<T, String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = self.session_dir(session);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        for (path, modified) in Self::readings(&dir) {
+            if modified.elapsed().is_ok_and(|age| age > STALE_READING) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let file = dir.join(format!(
+            "{READING_PREFIX}{}-{n}{READING_SUFFIX}",
+            std::process::id()
+        ));
+        let out = print(&file).map(|()| read(&file));
+        let _ = std::fs::remove_file(&file);
+        out
+    }
+
+    /// The reading files in a session's folder, with when each was last written.
+    fn readings(dir: &Path) -> Vec<(PathBuf, std::time::SystemTime)> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with(READING_PREFIX) && name.ends_with(READING_SUFFIX)
+            })
+            .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
+            .collect()
+    }
+
+    /// Removes the session's [`TOOL_CONVERSATION_FILE`] once it has no checkpoint left, and any
+    /// reading file. The caller holds the session's lock or has just deleted its checkpoints.
     fn forget_tool_conversation(&self, session: &str) -> std::io::Result<()> {
         if self.entries(session).is_empty() {
-            for name in [TOOL_CONVERSATION_FILE, ".tool-conversation.printing"] {
-                match std::fs::remove_file(self.session_dir(session).join(name)) {
+            let dir = self.session_dir(session);
+            let readings = Self::readings(&dir).into_iter().map(|(p, _)| p);
+            for path in [TOOL_CONVERSATION_FILE, ".tool-conversation.printing"]
+                .map(|name| dir.join(name))
+                .into_iter()
+                .chain(readings)
+            {
+                match std::fs::remove_file(path) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
                     _ => {}
                 }
@@ -784,6 +835,15 @@ pub const CONVERSATION_FILE: &str = "conversation.json";
 /// session's last checkpoint. Its name isn't one `rules::checkpoint::is_conversation_file` names.
 pub const TOOL_CONVERSATION_FILE: &str = "tool-conversation.json";
 
+/// A reading file of [`Shelf::read_tool_conversation`]: the prefix, then the process and a
+/// count, then the suffix.
+const READING_PREFIX: &str = ".tool-conversation.";
+const READING_SUFFIX: &str = ".reading";
+
+/// How old a reading file must be before another reading removes it: longer than a reading
+/// takes.
+const STALE_READING: std::time::Duration = std::time::Duration::from_secs(120);
+
 const WITHDRAW_SUFFIX: &str = ".withdraw.json";
 
 /// Where a checkpoint deleted here waits for the server's delete: `<seq>.withdraw.json`.
@@ -935,6 +995,60 @@ mod tests {
         assert!(saved.manifest.files.iter().all(|f| f.name == BUNDLE_FILE));
         shelf.delete_session("sess-1").unwrap();
         assert!(!kept.exists());
+    }
+
+    /// The takeover gate's reading has a file of its own, removed after the reading, after a
+    /// failed print too. One left by a killed process goes once it is stale, or with the
+    /// session's checkpoints; the kept conversation is left alone.
+    #[test]
+    fn a_reading_of_the_conversation_leaves_no_file_behind() {
+        let t = TempDir::new("shelf-reading");
+        let shelf = Shelf::new(t.path().join("checkpoints"));
+        let kept = shelf
+            .keep_tool_conversation("sess-1", |out| {
+                std::fs::write(out, "kept").map_err(|e| e.to_string())
+            })
+            .unwrap();
+        let dir = kept.parent().unwrap().to_path_buf();
+        let left = dir.join(format!("{READING_PREFIX}1-0{READING_SUFFIX}"));
+        let fresh = dir.join(format!("{READING_PREFIX}2-0{READING_SUFFIX}"));
+        std::fs::write(&left, "{").unwrap();
+        std::fs::write(&fresh, "{").unwrap();
+        let old = std::time::SystemTime::now() - STALE_READING * 2;
+        std::fs::File::options()
+            .write(true)
+            .open(&left)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let mut seen = None;
+        let read = shelf
+            .read_tool_conversation(
+                "sess-1",
+                |out| std::fs::write(out, "now").map_err(|e| e.to_string()),
+                |p| {
+                    seen = Some(p.to_path_buf());
+                    std::fs::read_to_string(p).unwrap()
+                },
+            )
+            .unwrap();
+        assert_eq!(read, "now");
+        assert!(!seen.unwrap().exists());
+        assert!(!left.exists() && fresh.exists());
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "kept");
+        let failed = shelf.read_tool_conversation(
+            "sess-1",
+            |out| {
+                std::fs::write(out, "{").unwrap();
+                Err("OpenCode took too long to export the conversation".to_string())
+            },
+            |_| unreachable!(),
+        );
+        assert!(failed.is_err());
+        let readings: Vec<_> = Shelf::readings(&dir).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(readings, std::slice::from_ref(&fresh));
+        shelf.delete_session("sess-1").unwrap();
+        assert!(!fresh.exists());
     }
 
     /// Two saves of one session overlap (the hook's save after tools and the one at the turn's

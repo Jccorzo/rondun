@@ -233,6 +233,10 @@ pub fn last_test<'a>(
 
 /// Read at most the last MiB, never before the accepted session's initial byte offset.
 /// When there is no offset, require a timestamp on the command itself.
+///
+/// OpenCode's conversation is one JSON document, printed by `opencode export`
+/// ([`crate::transcript::opencode`]): read whole, up to [`OPENCODE_LIMIT`], or not at all, and
+/// only the calls' own times count, never an offset.
 pub fn after_accept(
     agent: rules::session::Agent,
     path: &std::path::Path,
@@ -248,19 +252,25 @@ pub fn after_accept(
     }
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
-    let start = offset.unwrap_or(0).max(len.saturating_sub(LIMIT));
+    let (offset, limit) = match agent {
+        Agent::OpenCode if len > OPENCODE_LIMIT => return None,
+        Agent::OpenCode => (None, len),
+        _ => (offset, LIMIT),
+    };
+    let start = offset.unwrap_or(0).max(len.saturating_sub(limit));
     if start >= len {
         return None;
     }
     f.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::new();
-    f.take(LIMIT).read_to_end(&mut bytes).ok()?;
+    f.take(limit).read_to_end(&mut bytes).ok()?;
     let text = String::from_utf8_lossy(&bytes);
     let transcript = match agent {
         Agent::ClaudeCode => crate::transcript::claude_code(&text),
         Agent::Codex => crate::transcript::codex(&text),
         Agent::Cursor => crate::transcript::grok(&text),
-        Agent::Antigravity | Agent::OpenCode => return None,
+        Agent::OpenCode => crate::transcript::opencode(&text).ok()?,
+        Agent::Antigravity => return None,
     };
     let commands = transcript.commands();
     let valid = commands.iter().filter(|c| {
@@ -287,6 +297,9 @@ pub fn after_accept(
     }))
     .filter(|run| run.verdict != Verdict::Unknown)
 }
+
+/// The largest printed OpenCode conversation [`after_accept`] reads.
+pub const OPENCODE_LIMIT: u64 = 32 * 1024 * 1024;
 
 /// Require the failing names as well as the verdict. Zero failures is a passing summary.
 pub fn check_restatement(run: &TestRun, tests: &str) -> Result<(), String> {
@@ -343,6 +356,7 @@ pub fn check_restatement(run: &TestRun, tests: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rules::session::Agent;
 
     #[test]
     fn tests_piped_through_grep_are_read_from_output_not_exit_code() {
@@ -433,5 +447,71 @@ mod tests {
         assert!(!is_test_command("cargo build"));
         assert!(!is_test_command("cat tests/attest.rs"));
         assert!(!is_test_command("echo contest"));
+    }
+
+    /// OpenCode's printed conversation (a recorded export) whose two shell calls ran tests: one
+    /// before the takeover was accepted, one after.
+    fn opencode_export(dir: &std::path::Path, after: &str) -> std::path::PathBuf {
+        use serde_json::{Value, json};
+        let path = testkit::hooks::folder().join("opencode/1.19.6/export-basic.json");
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut runs = [
+            ("cargo test", "test result: ok. 1 passed; 0 failed", 0),
+            ("cargo test 2>&1 | tail -3", after, 0),
+        ]
+        .into_iter();
+        for m in v["messages"].as_array_mut().unwrap() {
+            for p in m["parts"].as_array_mut().unwrap() {
+                if p["tool"] == "bash" {
+                    let (command, output, exit) = runs.next().unwrap();
+                    p["state"]["input"]["command"] = json!(command);
+                    p["state"]["output"] = json!(output);
+                    p["state"]["metadata"]["exit"] = json!(exit);
+                }
+            }
+        }
+        let file = dir.join("tool-conversation.json");
+        std::fs::write(&file, v.to_string()).unwrap();
+        file
+    }
+
+    /// OpenCode's conversation is one JSON document: read whole, and the calls' own times say
+    /// which ran after the takeover was accepted. Its shell calls are at 1700000012000 and
+    /// 1700000021000.
+    #[test]
+    fn an_opencode_test_run_after_the_accept_is_read_from_its_printed_conversation() {
+        let t = crate::testutil::TempDir::new("tests-opencode");
+        let failing = "test stats::count ... FAILED\ntest result: FAILED. 0 passed; 1 failed";
+        let file = opencode_export(t.path(), failing);
+        let now = rules::Millis(1_700_000_100_000);
+        let read = |accepted: i64, offset: Option<u64>| {
+            after_accept(Agent::OpenCode, &file, offset, rules::Millis(accepted), now)
+        };
+        let run = read(1_700_000_015_000, None).unwrap();
+        assert_eq!(run.verdict, Verdict::Failed);
+        assert_eq!(run.failing, ["stats::count"]);
+        assert_eq!(run.command, "cargo test 2>&1 | tail -3");
+        // A byte offset means nothing in one JSON document.
+        assert_eq!(
+            read(1_700_000_015_000, Some(40)).unwrap().failing,
+            ["stats::count"]
+        );
+        // Accepted after both runs: no test run counts.
+        assert!(read(1_700_000_025_000, None).is_none());
+        // A run dated after now doesn't count either.
+        assert!(
+            after_accept(
+                Agent::OpenCode,
+                &file,
+                None,
+                rules::Millis(1_700_000_015_000),
+                rules::Millis(1_700_000_016_000)
+            )
+            .is_none()
+        );
+        // A cut export isn't read as a shorter conversation.
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, &text[..text.len() / 2]).unwrap();
+        assert!(read(1_700_000_015_000, None).is_none());
     }
 }
