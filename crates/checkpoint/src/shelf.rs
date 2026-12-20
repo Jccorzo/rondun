@@ -375,6 +375,9 @@ impl Shelf {
         })
     }
 
+    /// How long a print waits for another save of the same session: longer than one export may take.
+    const PRINT_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
+
     /// Has `print` write the session's conversation into a scratch file beside its checkpoints,
     /// then keeps it as [`TOOL_CONVERSATION_FILE`], replacing the previous one whole, under the
     /// session's lock. Its path, for the checkpoint taken next. A failed print keeps nothing new:
@@ -386,7 +389,18 @@ impl Shelf {
     ) -> Result<PathBuf, String> {
         let dir = self.session_dir(session);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let _lock = self.lock_session(session).map_err(|e| e.to_string())?;
+        // Another save of this session may be printing: the hook's save after tools and the one
+        // at the turn's end can overlap. This one waits, so it doesn't go on without the file.
+        let waited = std::time::Instant::now();
+        let _lock = loop {
+            match self.lock_session(session) {
+                Ok(lock) => break lock,
+                Err(SettleError::Busy) if waited.elapsed() < Self::PRINT_WAIT => {
+                    std::thread::sleep(std::time::Duration::from_millis(50))
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        };
         let scratch = dir.join(".tool-conversation.printing");
         let printed = print(&scratch).and_then(|()| {
             let bytes = std::fs::read(&scratch).map_err(|e| e.to_string())?;
@@ -921,6 +935,33 @@ mod tests {
         assert!(saved.manifest.files.iter().all(|f| f.name == BUNDLE_FILE));
         shelf.delete_session("sess-1").unwrap();
         assert!(!kept.exists());
+    }
+
+    /// Two saves of one session overlap (the hook's save after tools and the one at the turn's
+    /// end). The second waits for the first one's print instead of saving a checkpoint without
+    /// the conversation.
+    #[test]
+    fn a_print_waits_for_another_save_of_the_session() {
+        let t = TempDir::new("shelf-print-wait");
+        let shelf = Shelf::new(t.path().join("checkpoints"));
+        let (started, go) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let first = s.spawn(|| {
+                shelf.keep_tool_conversation("sess-1", |out| {
+                    started.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    std::fs::write(out, "first").map_err(|e| e.to_string())
+                })
+            });
+            go.recv().unwrap();
+            let second = shelf
+                .keep_tool_conversation("sess-1", |out| {
+                    std::fs::write(out, "second").map_err(|e| e.to_string())
+                })
+                .unwrap();
+            first.join().unwrap().unwrap();
+            assert_eq!(std::fs::read_to_string(second).unwrap(), "second");
+        });
     }
 
     /// Without a conversation file, an OpenCode checkpoint says its export failed.
