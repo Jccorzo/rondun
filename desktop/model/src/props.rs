@@ -3066,7 +3066,7 @@ impl AppModel {
             .tool_views()
             .iter()
             .filter_map(|t| {
-                let a = t.tool.known()?;
+                let a = t.tool.known().filter(|a| a.can_launch())?;
                 let ready = matches!(
                     t.connection.known(),
                     Some(ConnectionWord::Connected | ConnectionWord::WaitingFirstEvent)

@@ -666,3 +666,23 @@ fn a_review_is_not_offered_without_another_ready_provider() {
     assert_eq!(labels(&y.answers), [("1".to_owned(), "Open".to_owned())]);
     assert!(now(&m).selected.unwrap().review.is_empty());
 }
+
+#[test]
+fn connected_opencode_is_visible_but_never_a_launch_choice() {
+    let mut app = connected(&[("waiting", "session")]);
+    let mut tools = super::four_tools("connected");
+    tools["tools"] = json!([{"tool":"opencode","connection":"connected","found":true,"file":"plugins/rondun.js"}]);
+    app.tools = Load::Shown(crate::load::Shown {
+        data: serde_json::from_value(tools).unwrap(),
+        at: T0,
+        generation: 0,
+    });
+    assert_eq!(app.menu_providers()[0].name, "OpenCode");
+    assert!(app.default_continue_tool(None).is_none());
+    assert!(app.continue_tools(None).is_empty());
+    assert!(
+        !app.plan_start_providers()
+            .iter()
+            .any(|(tool, _)| tool == "opencode")
+    );
+}
