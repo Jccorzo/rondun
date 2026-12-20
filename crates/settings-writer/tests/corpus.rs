@@ -47,6 +47,7 @@ fn machine(home: &Path, windows: bool) -> Machine {
         },
         codex_home: None,
         claude_config_dir: None,
+        opencode_dir: None,
     }
 }
 
@@ -759,4 +760,45 @@ fn a_hook_that_only_lives_in_a_folder_named_rondun_isnt_ours() {
     case.writer().apply_file(&p, NOW).unwrap();
     assert_eq!(case.undo().unwrap(), Undone::Exact);
     assert_eq!(case.bytes().as_deref(), Some(&sample[..]));
+}
+
+#[test]
+fn opencode_keeps_comments_and_recovers_after_only_the_config_was_written() {
+    let original = br#"{ // keep
+      "plugin": ["other"],
+      "mcp": {"other": {"type": "local", "command": ["other"]}},
+    }"#;
+    let c = Case::new(Agent::OpenCode, 0, false, Some(original));
+    let w = c.writer();
+    let config = c.preview().unwrap();
+    w.apply_file(&config, NOW).unwrap();
+    let retry = w.preview(c.agent);
+    assert!(retry.files[0].as_ref().unwrap().already);
+    let plugin = retry.files[1].as_ref().unwrap();
+    assert!(!plugin.already);
+    w.apply_file(plugin, NOW).unwrap();
+    for f in w.preview(c.agent).files {
+        assert!(f.unwrap().already);
+    }
+    let js = &plugin.target.file;
+    std::fs::write(js, "edited").unwrap();
+    assert!(w.preview(c.agent).files[1].is_err());
+    std::fs::write(js, &plugin.after).unwrap();
+    for result in w.undo(c.agent, NOW) {
+        result.unwrap();
+    }
+    assert!(!js.exists());
+    assert_eq!(c.bytes().unwrap(), original);
+}
+
+#[test]
+fn opencode_refuses_duplicate_or_foreign_registrations() {
+    for s in [
+        r#"{"plugins":["./plugins/rondun.js"]}"#,
+        r#"{"mcp":{"rondun":{"type":"remote"}}}"#,
+        r#"{"mcp":{},"mcp":{}}"#,
+    ] {
+        let c = Case::new(Agent::OpenCode, 0, false, Some(s.as_bytes()));
+        assert!(c.preview().is_err());
+    }
 }

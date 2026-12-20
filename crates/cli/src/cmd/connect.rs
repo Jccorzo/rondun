@@ -21,8 +21,10 @@ use std::path::{Path, PathBuf};
 
 #[derive(clap::Subcommand)]
 pub enum Command {
-    /// Show, then write, the hooks in a tool's settings: claude-code, antigravity, codex or
-    /// grok-build. Without a tool, every tool installed here.
+    /// Show, then write, the hooks in a tool's settings: claude-code, antigravity, codex,
+    /// grok-build or opencode. Name opencode explicitly for the local OpenCode 1.19.6 pilot on macOS arm64.
+    /// Checks write, edit and apply_patch before the call.
+    /// Shell writes, launch and handover are unsupported. Without a tool, connect installed tools outside the pilot.
     Connect {
         tool: Option<String>,
         /// Show the exact change and write nothing.
@@ -130,6 +132,8 @@ impl Env {
             command: folders.command().to_string_lossy().into_owned(),
             codex_home: var("CODEX_HOME"),
             claude_config_dir: var("CLAUDE_CONFIG_DIR"),
+            opencode_dir: var("OPENCODE_CONFIG_DIR")
+                .or_else(|| var("XDG_CONFIG_HOME").map(|p| p.join("opencode"))),
         };
         let store_path = folders.data().join(store::FILE_NAME);
         // The rows kept in the old journal file move into the store first, once.
@@ -168,7 +172,7 @@ fn chosen(tool: Option<&str>, only: impl Fn(Agent) -> bool) -> Result<Vec<Agent>
             Some(a) => Ok(vec![a]),
             None => {
                 eprintln!(
-                    "rondun: no tool named {word:?}. Name one of: claude-code, antigravity, codex, grok-build"
+                    "rondun: no tool named {word:?}. Name one of: claude-code, antigravity, codex, grok-build, opencode"
                 );
                 Err(Exit::WrongUse)
             }
@@ -212,6 +216,9 @@ fn print_preview(env: &Env, p: &FilePreview) {
         println!("  {}: {path}", p.target.label);
     }
     print_diff(&p.diff());
+    if p.target.hooks.is_empty() {
+        return;
+    }
     println!("    What each hook does:");
     for h in p.hooks(&env.machine.command) {
         println!("      {} ({}): {}", h.event, h.does, h.line);
@@ -349,7 +356,7 @@ fn connect_tools(env: &Env, tool: Option<&str>, preview_only: bool, yes: bool) -
         eprintln!("rondun: {e}");
         return Exit::Unexpected;
     }
-    let agents = match chosen(tool, |a| installed(env, a)) {
+    let agents = match chosen(tool, |a| a != Agent::OpenCode && installed(env, a)) {
         Ok(a) if a.is_empty() => vec![Agent::ClaudeCode],
         Ok(a) => a,
         Err(e) => return e,
@@ -370,6 +377,9 @@ fn connect_tools(env: &Env, tool: Option<&str>, preview_only: bool, yes: bool) -
         }
         if agent == Agent::Codex {
             println!("  Codex asks you to approve new hooks: run /hooks in Codex once after this.");
+        }
+        if agent == Agent::OpenCode && p.files.iter().any(Result::is_err) {
+            return exit;
         }
         previews.push(p);
     }
@@ -582,10 +592,14 @@ fn doctor(env: &Env) -> Exit {
         problems += 1;
     }
     println!("Hooks:");
+    let mut store = store::Store::open(&env.folders.data().join(store::FILE_NAME)).ok();
     for agent in settings_writer::AGENTS {
+        let last = store
+            .as_mut()
+            .and_then(|s| s.last_event_of(agent, now()).ok().flatten());
         for s in w.status(agent) {
-            // Events since the change come from the store, which `doctor` doesn't read yet.
-            let word = s.word(false);
+            let since = s.change.as_ref().map_or(Millis(i64::MIN), |c| c.changed_ms);
+            let word = s.word(last.is_some_and(|at| at > since));
             let path = s.target.file.display();
             let detail = match &s.found {
                 Err(why) => {

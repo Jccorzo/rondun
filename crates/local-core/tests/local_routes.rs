@@ -69,6 +69,7 @@ impl Socket {
                 windows: false,
                 codex_home: None,
                 claude_config_dir: None,
+                opencode_dir: None,
             },
             disk: RealDisk {
                 locks: temp.0.join("locks"),
@@ -213,7 +214,10 @@ async fn the_tools_are_listed_with_what_was_found() {
         .iter()
         .map(|t| t["tool"].as_str().unwrap())
         .collect();
-    assert_eq!(tools, ["claude-code", "antigravity", "codex", "cursor"]);
+    assert_eq!(
+        tools,
+        ["claude-code", "antigravity", "codex", "cursor", "opencode"]
+    );
     let claude = s.tool("claude-code").await;
     assert_eq!(claude["found"], true);
     assert_eq!(claude["connection"], "not_connected");

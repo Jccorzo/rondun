@@ -53,6 +53,7 @@ fn core_routes(root: &std::path::Path) -> LocalRoutes {
                     .into_owned(),
                 codex_home: None,
                 claude_config_dir: None,
+                opencode_dir: None,
             },
             disk: RealDisk {
                 locks: dot.join("data").join("locks"),

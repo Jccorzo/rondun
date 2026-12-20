@@ -959,6 +959,7 @@ mod codex_trust_tests {
             command: "/home/ana/.rondun/bin/rondun".into(),
             codex_home: None,
             claude_config_dir: None,
+            opencode_dir: None,
         };
         let t = &targets(Agent::Codex, &m)[0];
         // The hooks file's path as Codex writes it in a TOML key: on Windows the separators

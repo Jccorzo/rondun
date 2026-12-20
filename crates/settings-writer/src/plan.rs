@@ -1,6 +1,7 @@
 //! What one file gets, what it holds of ours now, and how our entries come out again. Pure
 //! functions of the file's text; nothing here reads or writes a file.
 
+mod opencode;
 use crate::edit::{self, Insertion, J, NewEntry, Style};
 use crate::jsonc::{self, Node};
 use crate::tools::{Layout, OUR_NAME, Target};
@@ -56,6 +57,9 @@ fn wanted(t: &Target, command: &str) -> Vec<(&'static str, J)> {
 
 /// The insertion for `t` into `text` (empty for a file that doesn't exist).
 pub fn insert(t: &Target, command: &str, text: &str) -> Result<Insert, Unreadable> {
+    if t.agent == rules::session::Agent::OpenCode {
+        return opencode::insert(t, command, text);
+    }
     let root = parse(text)?;
     let path = t.events_path();
     let events_key = path[0].clone();
@@ -228,6 +232,9 @@ fn count(t: &Target, command: &str, root: &Node) -> Count {
 
 /// What `text` holds of ours for `t`.
 pub fn found(t: &Target, command: &str, text: &str) -> Result<Found, Unreadable> {
+    if t.agent == rules::session::Agent::OpenCode {
+        return opencode::found(t, command, text);
+    }
     let Some(root) = parse(text)? else {
         return Ok(Found {
             piece: PieceInFile::Absent,
@@ -290,6 +297,11 @@ pub struct NotFound {
 /// file without our entries. (A piece we put into an empty object has no comma of its own; if
 /// the person added a member after it since, taking it out would leave `{,`.)
 pub fn remove_exact(t: &Target, command: &str, text: &str, pieces: &[String]) -> Option<String> {
+    if t.agent == rules::session::Agent::OpenCode
+        && !found(t, command, text).is_ok_and(|f| f.piece == PieceInFile::Exact)
+    {
+        return None;
+    }
     let out = cut_pieces(text, pieces)?;
     let clean = found(t, command, &out).is_ok_and(|f| f.piece == PieceInFile::Absent);
     clean.then_some(out)
@@ -316,6 +328,9 @@ pub fn remove_by_content(
     text: &str,
     created: Option<&[Vec<String>]>,
 ) -> Result<String, NotFound> {
+    if t.agent == rules::session::Agent::OpenCode {
+        return opencode::remove(t, command, text, created);
+    }
     let not_found = |n| NotFound { pieces_found: n };
     let root = parse(text).ok().flatten().ok_or(not_found(0))?;
     let c = count(t, command, &root);

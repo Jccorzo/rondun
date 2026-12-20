@@ -1250,6 +1250,8 @@ impl Setup {
                 command: folders.command().to_string_lossy().into_owned(),
                 codex_home: var("CODEX_HOME"),
                 claude_config_dir: var("CLAUDE_CONFIG_DIR"),
+                opencode_dir: var("OPENCODE_CONFIG_DIR")
+                    .or_else(|| var("XDG_CONFIG_HOME").map(|p| p.join("opencode"))),
             },
             disk: RealDisk {
                 locks: folders.locks(),

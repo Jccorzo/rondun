@@ -29,6 +29,8 @@ pub struct Machine {
     pub codex_home: Option<PathBuf>,
     /// `CLAUDE_CONFIG_DIR`, when set.
     pub claude_config_dir: Option<PathBuf>,
+    /// OpenCode's custom root or the OpenCode directory under XDG_CONFIG_HOME.
+    pub opencode_dir: Option<PathBuf>,
 }
 
 /// One hook we add: the tool's own event name, the common event it becomes, and its limits.
@@ -189,11 +191,12 @@ pub struct Target {
 }
 
 /// The tools `connect` knows, in the order screens list them.
-pub const AGENTS: [Agent; 4] = [
+pub const AGENTS: [Agent; 5] = [
     Agent::ClaudeCode,
     Agent::Antigravity,
     Agent::Codex,
     Agent::Cursor,
+    Agent::OpenCode,
 ];
 
 /// The agent a word on the command line names: its word, or a common other name.
@@ -202,6 +205,7 @@ pub fn agent_named(word: &str) -> Option<Agent> {
         "claude" | "claude-code" => Some(Agent::ClaudeCode),
         "antigravity" | "agy" | "gemini" => Some(Agent::Antigravity),
         "codex" => Some(Agent::Codex),
+        "opencode" => Some(Agent::OpenCode),
         "cursor" | "grok" | "grok-build" => Some(Agent::Cursor),
         _ => Agent::parse(word),
     }
@@ -217,6 +221,9 @@ pub fn installed(agent: Agent, m: &Machine) -> bool {
 /// the home folder exists (`~/.grok` for `~/.grok/hooks/rondun.json`), or, for a file outside
 /// it (`CODEX_HOME` elsewhere), the file's own folder.
 pub fn in_use(t: &Target, m: &Machine) -> bool {
+    if t.agent == Agent::OpenCode {
+        return opencode_root(m).is_dir();
+    }
     match t
         .file
         .strip_prefix(&m.home)
@@ -236,6 +243,12 @@ pub fn targets_in_use(agent: Agent, m: &Machine) -> Vec<Target> {
     let all = targets(agent, m);
     let used: Vec<Target> = all.iter().filter(|t| in_use(t, m)).cloned().collect();
     if used.is_empty() { all } else { used }
+}
+
+fn opencode_root(m: &Machine) -> PathBuf {
+    m.opencode_dir
+        .clone()
+        .unwrap_or_else(|| m.home.join(".config").join("opencode"))
 }
 
 /// The files `connect` writes for one tool on this machine.
@@ -270,7 +283,29 @@ pub fn targets(agent: Agent, m: &Machine) -> Vec<Target> {
             command_windows: false,
             hooks: ANTIGRAVITY,
         }],
-        Agent::OpenCode => vec![],
+        Agent::OpenCode => {
+            let root = opencode_root(m);
+            let json = root.join("opencode.json");
+            let jsonc = root.join("opencode.jsonc");
+            let config = if json.exists() && !jsonc.exists() {
+                json
+            } else {
+                jsonc
+            };
+            let target = |file, label| Target {
+                agent,
+                file,
+                label,
+                layout: Layout::Grouped,
+                form: LineForm::Exec,
+                command_windows: false,
+                hooks: &[],
+            };
+            vec![
+                target(config, "OpenCode local MCP server"),
+                target(root.join("plugins").join("rondun.js"), "OpenCode plugin"),
+            ]
+        }
         Agent::Codex => vec![Target {
             agent,
             label: "Codex's hooks",
@@ -461,6 +496,7 @@ mod tests {
             },
             codex_home: None,
             claude_config_dir: None,
+            opencode_dir: None,
         }
     }
 
@@ -546,6 +582,6 @@ mod tests {
             assert_eq!(agent_named(a.as_str()), Some(a));
         }
         assert_eq!(agent_named("grok-build"), Some(Agent::Cursor));
-        assert!(!AGENTS.contains(&Agent::OpenCode));
+        assert_eq!(AGENTS.len(), Agent::ALL.len());
     }
 }
