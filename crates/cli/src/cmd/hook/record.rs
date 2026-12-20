@@ -234,10 +234,14 @@ pub fn store_event(
     }
 }
 
-/// When the usage limit of a failed turn resets, from the words the adapter kept, read in this
-/// machine's time zone (`offset`: its offset from UTC now, `None` when the system didn't say).
+/// When the usage limit of a failed turn resets: after the wait the tool said, or from the words
+/// the adapter kept, read in this machine's time zone (`offset`: its offset from UTC now, `None`
+/// when the system didn't say).
 /// Only the time goes on; the words stop here.
 fn limit_resets_at(ev: &Event, now: Millis, offset: Option<i32>) -> Option<i64> {
+    if let Some(wait) = ev.limit_resets_in {
+        return (wait <= rules::stop::RESET_MAX_AHEAD).then_some((now + wait).0);
+    }
     let words = ev.limit_phrase.as_deref()?;
     rules::stop::reset_at(words, now, offset?).map(|at| at.0)
 }

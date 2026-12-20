@@ -123,6 +123,7 @@ pub fn parse(flag: Agent, tool_event: &str, input: &[u8], env: Env<'_>) -> Parse
         prompt: None,
         pause: None,
         limit_phrase: None,
+        limit_resets_in: None,
         ran_shell: false,
         attended: None,
         source: text(&v, &["source"]).map(str::to_string),
@@ -142,10 +143,15 @@ pub fn parse(flag: Agent, tool_event: &str, input: &[u8], env: Env<'_>) -> Parse
             return Parsed::Ignored("OpenCode has no verified end hook");
         }
     }
-    let event = match dialect {
-        Dialect::Claude | Dialect::Codex => claude_like(&name, &v, env, &mut ev),
-        Dialect::Antigravity => antigravity(&name, &v, env, &mut ev),
-        Dialect::Cursor => cursor(&name, &v, env, &mut ev),
+    let turn = match agent {
+        Agent::OpenCode => opencode_turn(&name, &v, &mut ev),
+        _ => None,
+    };
+    let event = match (turn, dialect) {
+        (Some(event), _) => event,
+        (None, Dialect::Claude | Dialect::Codex) => claude_like(&name, &v, env, &mut ev),
+        (None, Dialect::Antigravity) => antigravity(&name, &v, env, &mut ev),
+        (None, Dialect::Cursor) => cursor(&name, &v, env, &mut ev),
     };
     match event {
         Ok(e) => {
@@ -262,6 +268,48 @@ fn claude_like(
         "SessionEnd" => Ok(HookEvent::End),
         _ => Err("an event rondun doesn't use"),
     }
+}
+
+/// How long OpenCode waits before its own next try at most: it tries a failed model request
+/// five more times, 2 seconds apart and then twice as long each time, plus up to a quarter
+/// (36 seconds before the fifth in OpenCode 1.19.6's recorded events). A longer wait is the
+/// provider's `retry-after`.
+pub const OPENCODE_OWN_RETRY_MAX: rules::Millis = rules::Millis(60_000);
+
+/// The end of an OpenCode turn and OpenCode's own retries, as rondun's plugin sends them: the
+/// error's text as OpenCode gives it, read here (OpenCode 1.19.6, recorded in
+/// `crates/testkit/hooks/opencode/1.19.6/events.jsonl`). `None` for the events OpenCode shares
+/// with Claude Code.
+fn opencode_turn(name: &str, v: &Value, ev: &mut Event) -> Option<Result<HookEvent, &'static str>> {
+    let reason = |key: &str| classify(text(v, &[key]).unwrap_or_default());
+    ev.turn = text(v, &["prompt_id"]).map(str::to_string);
+    Some(match name {
+        // OpenCode tries a failed model request again by itself, waiting as long as the
+        // provider's `retry-after` says: an hour or more on a usage limit. A limit or billing
+        // failure stops the turn now; it is working again if a later try gets through.
+        "SessionRetry" => match reason("error") {
+            PauseReason::Error => Err("a retry OpenCode makes by itself"),
+            pause => {
+                ev.pause = Some(pause);
+                ev.limit_resets_in = v
+                    .get("retry_in_ms")
+                    .and_then(Value::as_i64)
+                    .map(rules::Millis)
+                    .filter(|wait| *wait > OPENCODE_OWN_RETRY_MAX);
+                Ok(HookEvent::TurnFailed)
+            }
+        },
+        "StopFailure" => {
+            ev.pause = Some(reason("error"));
+            Ok(HookEvent::TurnFailed)
+        }
+        // The person stopped a turn that waited for a retry after a limit: no turn finished,
+        // and the limit still holds.
+        "Stop" if reason("retry_error") != PauseReason::Error => {
+            Err("a turn stopped while it waited out a limit")
+        }
+        _ => return None,
+    })
 }
 
 /// Antigravity.

@@ -643,6 +643,86 @@ fn a_limit_keeps_only_the_words_about_its_reset() {
     assert_eq!(claude(&long, ""), None);
 }
 
+/// OpenCode tries a model request again by itself (recorded with OpenCode 1.19.6: an hour
+/// after a provider's `retry-after: 3600`, else 3, 5, 9, 18 and 36 seconds apart). A retry for a
+/// usage limit stops the turn, with the wait as the reset only when the provider set it; one for
+/// anything else is OpenCode's own business. A failed turn says why in the error's text, and a
+/// turn the person stopped while it waited out a limit is no finished turn.
+#[test]
+fn opencode_reports_a_usage_limit_from_its_retries_and_its_failed_turn() {
+    let limit = "Rate limit reached for requests. Please try again later.";
+    let event = |name: &str, fields: Value| {
+        let mut input = json!({"session_id": "ses_a", "cwd": "/repo", "prompt_id": "msg_1"});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        parse(
+            Agent::OpenCode,
+            name,
+            input.to_string().as_bytes(),
+            Env(&[]),
+        )
+    };
+    let failed = |name: &str, fields: Value| match event(name, fields) {
+        Parsed::Event(e) => {
+            assert_eq!(e.event, HookEvent::TurnFailed, "{name}");
+            assert_eq!(e.turn.as_deref(), Some("msg_1"));
+            (e.pause, e.limit_resets_in)
+        }
+        Parsed::Ignored(why) => panic!("{name}: {why}"),
+    };
+    assert_eq!(
+        failed(
+            "SessionRetry",
+            json!({"error": limit, "retry_in_ms": 3_600_000})
+        ),
+        (Some(PauseReason::RateLimit), Some(rules::Millis(3_600_000)))
+    );
+    assert_eq!(
+        failed(
+            "SessionRetry",
+            json!({"error": limit, "retry_in_ms": 36_000})
+        ),
+        (Some(PauseReason::RateLimit), None)
+    );
+    assert_eq!(
+        failed(
+            "SessionRetry",
+            json!({"error": "Insufficient credit balance", "retry_in_ms": 2_000})
+        )
+        .0,
+        Some(PauseReason::Billing)
+    );
+    for error in ["Provider is overloaded", "fetch failed"] {
+        assert!(matches!(
+            event(
+                "SessionRetry",
+                json!({"error": error, "retry_in_ms": 2_000})
+            ),
+            Parsed::Ignored(_)
+        ));
+    }
+    assert_eq!(
+        failed("StopFailure", json!({"error": limit})),
+        (Some(PauseReason::RateLimit), None)
+    );
+    assert_eq!(
+        failed("StopFailure", json!({"error": "stub failure"})).0,
+        Some(PauseReason::Error)
+    );
+    assert!(matches!(
+        event("Stop", json!({"retry_error": limit})),
+        Parsed::Ignored(_)
+    ));
+    for fields in [json!({}), json!({"retry_error": "Provider is overloaded"})] {
+        let Parsed::Event(done) = event("Stop", fields) else {
+            panic!()
+        };
+        assert_eq!(done.event, HookEvent::TurnDone);
+    }
+}
+
 #[test]
 fn opencode_uses_the_conversation_directory_and_call_id() {
     let event = |name: &str, tool: &str, args: Value| {
