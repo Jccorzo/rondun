@@ -170,6 +170,12 @@ pub fn resume(
     }
     let mut l = build(agent, folder, None, Access::Write, chosen);
     match agent {
+        Agent::OpenCode => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "OpenCode launch is unavailable.",
+            ));
+        }
         Agent::Codex => l.args.insert(0, "resume".into()),
         Agent::ClaudeCode | Agent::Cursor => l.args.push("--resume".into()),
         Agent::Antigravity => l.args.push("--conversation".into()),
@@ -490,6 +496,7 @@ mod launch_regressions {
         let dir = std::env::temp_dir().join(format!("rondun-resume-{}", std::process::id()));
         let script = dir.join("resume.sh");
         let id = "12345678-1234-4321-8000-123456789012";
+        assert!(resume(Agent::OpenCode, &dir, id, &[], script.clone(), None).is_err());
         for (agent, flag) in [
             (Agent::Codex, "resume"),
             (Agent::ClaudeCode, "--resume"),
