@@ -60,7 +60,8 @@ const model = http.createServer(async (req, res) => {
       res.writeHead(step.fail, { "content-type": "application/json" })
       return res.end('{"error":{"message":"stub failure"}}')
     }
-    delta = { tool_calls: [{ index: 0, id: "call_" + randomBytes(6).toString("hex"), type: "function",
+    if (step.text) delta = { content: step.text }
+    else delta = { tool_calls: [{ index: 0, id: "call_" + randomBytes(6).toString("hex"), type: "function",
       function: { name: step.tool, arguments: JSON.stringify(step.args) } }] }
   } else if (!tools.length && /summar/i.test(data)) {
     delta = { content: "Summary: notes.txt was written and checked." }
@@ -147,11 +148,12 @@ async function main() {
       }
     }
   }
-  const prompt = async (id, text, ...script) => {
+  const say = async (id, text, agent, script) => {
     console.error(`${((Date.now() - started) / 1000).toFixed(1)}s ${text}`)
     steps.push(...script)
-    await api("POST", `/session/${id}/message`, { parts: [{ type: "text", text }] })
+    await api("POST", `/session/${id}/message`, { ...(agent && { agent }), parts: [{ type: "text", text }] })
   }
+  const prompt = (id, text, ...script) => say(id, text, undefined, script)
   // Into a file: through a non-blocking pipe (Node's) OpenCode 1.19.6 stops after 16 KiB.
   const exported = id => {
     const file = path.join(root, "export.json")
@@ -176,6 +178,17 @@ async function main() {
     await api("POST", `/session/${a}/summarize`, { providerID: "stub", modelID: "m1" })
     await prompt(a, "Edit after the summary.", { tool: "edit", args: { filePath: "notes.txt", oldString: "one", newString: "two" } })
     const compacted = exported(a)
+    // Plan mode (the plan agent): a task list, then the plan as its answer, then the person
+    // switches to the build agent.
+    const c = (await api("POST", "/session", { title: "planned" })).id
+    await say(c, "List the steps.", "plan", [{ tool: "todowrite", args: { todos: [
+      { content: "Write notes.txt", status: "completed", priority: "high" },
+      { content: "Check it", status: "in_progress", priority: "medium" },
+      { content: "Check it again", status: "pending", priority: "low" },
+      { content: "Ask Ana", status: "cancelled", priority: "low" }] } }])
+    await say(c, "Plan the notes.", "plan", [{ text: "# Notes\n\n1. Write notes.txt.\n2. Check it." }])
+    await say(c, "Go ahead.", "build", [{ tool: "write", args: { filePath: "planned.txt", content: "planned\n" } }])
+    const planned = exported(c)
     const b = (await api("POST", "/session", { title: "gone" })).id
     await prompt(b, "Say something.")
     await api("DELETE", `/session/${b}`)
@@ -195,6 +208,7 @@ async function main() {
     write("version.txt", `${version}\n${process.platform} ${os.arch()} ${os.release()}\n`)
     write("export-basic.json", JSON.stringify(JSON.parse(basic.stdout), null, 2) + "\n")
     write("export-compacted.json", JSON.stringify(JSON.parse(compacted.stdout), null, 2) + "\n")
+    write("export-plan.json", JSON.stringify(JSON.parse(planned.stdout), null, 2) + "\n")
     write("export-missing.txt", outcome("deleted", deleted) + outcome("unknown", unknown))
     write("api.txt", `GET /session/:id/message equals export messages: ${same}\n`)
     write("storage.txt", `${dbPath}\n\n${schema.trim()}\n\nfirst message row: ${row.trim()}\n`)

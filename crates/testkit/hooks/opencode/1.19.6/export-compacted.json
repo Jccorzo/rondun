@@ -1,7 +1,7 @@
 {
   "info": {
     "id": "ses_1",
-    "slug": "quick-wolf",
+    "slug": "shiny-cactus",
     "projectID": "hash_1",
     "directory": "/repo",
     "path": "",
@@ -548,7 +548,7 @@
         "providerID": "stub",
         "time": {
           "created": 1700000024000,
-          "completed": 1700000026000
+          "completed": 1700000027000
         },
         "finish": "stop",
         "id": "msg_9",
@@ -567,7 +567,7 @@
           "text": "Done.",
           "time": {
             "start": 1700000025000,
-            "end": 1700000025000
+            "end": 1700000026000
           },
           "id": "prt_21",
           "sessionID": "ses_1",
@@ -597,7 +597,7 @@
       "info": {
         "role": "user",
         "time": {
-          "created": 1700000027000
+          "created": 1700000028000
         },
         "agent": "build",
         "model": {
@@ -643,8 +643,8 @@
         "modelID": "m1",
         "providerID": "stub",
         "time": {
-          "created": 1700000028000,
-          "completed": 1700000031000
+          "created": 1700000029000,
+          "completed": 1700000032000
         },
         "finish": "tool-calls",
         "id": "msg_11",
@@ -681,8 +681,8 @@
             },
             "title": "Look",
             "time": {
-              "start": 1700000029000,
-              "end": 1700000030000
+              "start": 1700000030000,
+              "end": 1700000031000
             }
           },
           "id": "prt_25",
@@ -732,8 +732,8 @@
         "modelID": "m1",
         "providerID": "stub",
         "time": {
-          "created": 1700000032000,
-          "completed": 1700000035000
+          "created": 1700000033000,
+          "completed": 1700000036000
         },
         "finish": "stop",
         "id": "msg_12",
@@ -751,8 +751,8 @@
           "type": "text",
           "text": "Done.",
           "time": {
-            "start": 1700000033000,
-            "end": 1700000034000
+            "start": 1700000034000,
+            "end": 1700000035000
           },
           "id": "prt_28",
           "sessionID": "ses_1",
@@ -782,7 +782,7 @@
       "info": {
         "role": "user",
         "time": {
-          "created": 1700000036000
+          "created": 1700000037000
         },
         "agent": "build",
         "model": {
@@ -828,8 +828,8 @@
         "modelID": "m1",
         "providerID": "stub",
         "time": {
-          "created": 1700000037000,
-          "completed": 1700000038000
+          "created": 1700000038000,
+          "completed": 1700000039000
         },
         "error": {
           "name": "APIError",
@@ -864,7 +864,7 @@
         },
         "agent": "build",
         "time": {
-          "created": 1700000039000
+          "created": 1700000040000
         },
         "summary": {
           "diffs": []
@@ -906,8 +906,8 @@
         "modelID": "m1",
         "providerID": "stub",
         "time": {
-          "created": 1700000040000,
-          "completed": 1700000043000
+          "created": 1700000041000,
+          "completed": 1700000044000
         },
         "finish": "stop",
         "id": "msg_16",
@@ -925,8 +925,8 @@
           "type": "text",
           "text": "Summary: notes.txt was written and checked.",
           "time": {
-            "start": 1700000041000,
-            "end": 1700000042000
+            "start": 1700000042000,
+            "end": 1700000043000
           },
           "id": "prt_33",
           "sessionID": "ses_1",
@@ -956,7 +956,7 @@
       "info": {
         "role": "user",
         "time": {
-          "created": 1700000044000
+          "created": 1700000045000
         },
         "agent": "build",
         "model": {
@@ -1010,8 +1010,8 @@
         "modelID": "m1",
         "providerID": "stub",
         "time": {
-          "created": 1700000045000,
-          "completed": 1700000048000
+          "created": 1700000046000,
+          "completed": 1700000049000
         },
         "finish": "tool-calls",
         "id": "msg_18",
@@ -1050,8 +1050,8 @@
             },
             "title": "notes.txt",
             "time": {
-              "start": 1700000046000,
-              "end": 1700000047000
+              "start": 1700000047000,
+              "end": 1700000048000
             }
           },
           "id": "prt_37",
@@ -1111,7 +1111,7 @@
         "modelID": "m1",
         "providerID": "stub",
         "time": {
-          "created": 1700000049000,
+          "created": 1700000050000,
           "completed": 1700000052000
         },
         "finish": "stop",
@@ -1130,7 +1130,7 @@
           "type": "text",
           "text": "Done.",
           "time": {
-            "start": 1700000050000,
+            "start": 1700000051000,
             "end": 1700000051000
           },
           "id": "prt_41",

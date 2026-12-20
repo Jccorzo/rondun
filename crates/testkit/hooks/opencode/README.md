@@ -32,10 +32,11 @@ One restart with a missing model also produced an error before the patch run.
 `<version>/` holds what one OpenCode version stores for a conversation, recorded by
 `capture.mjs` in a throwaway home and repository with a loopback model: `opencode export`
 of a plain conversation (a write, two shell commands, a failed command, a subagent and a
-failed turn) and of the same one after a compaction, the server API's copy, an export of a
+failed turn), of the same one after a compaction, of one in plan mode (a `todowrite` list, the plan
+agent's answer, then the build agent), the server API's copy, an export of a
 deleted and of an unknown conversation, where the database is, and the plugin's events.
 Paths, IDs, ports and times are replaced. rondun reads the export
-(`checkpoint::transcript::opencode`).
+(`checkpoint::transcript::opencode`, and the plan in `checkpoint::session_plan`).
 
 For a new OpenCode version, run `scripts/opencode-fixtures.sh <version>`: it compares the
 new version's shapes with the recorded ones, and `--write` records them. Then run

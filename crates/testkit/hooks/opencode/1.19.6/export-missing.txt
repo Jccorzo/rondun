@@ -1,2 +1,2 @@
-deleted: exit 1, stdout empty, stderr Error: Session not found: ses_3
-unknown: exit 1, stdout empty, stderr Error: Session not found: ses_4
+deleted: exit 1, stdout empty, stderr Error: Session not found: ses_4
+unknown: exit 1, stdout empty, stderr Error: Session not found: ses_5

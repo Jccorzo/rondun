@@ -1,0 +1,553 @@
+{
+  "info": {
+    "id": "ses_3",
+    "slug": "witty-star",
+    "projectID": "hash_1",
+    "directory": "/repo",
+    "path": "",
+    "title": "planned",
+    "agent": "build",
+    "model": {
+      "id": "m1",
+      "providerID": "stub",
+      "variant": "default"
+    },
+    "version": "1.19.6",
+    "summary": {
+      "additions": 0,
+      "deletions": 0,
+      "files": 0
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+        "read": 0,
+        "write": 0
+      }
+    },
+    "time": {
+      "created": 1700000000000,
+      "updated": 1700000024000
+    }
+  },
+  "messages": [
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1700000001000
+        },
+        "agent": "plan",
+        "model": {
+          "providerID": "stub",
+          "modelID": "m1"
+        },
+        "summary": {
+          "diffs": []
+        },
+        "id": "msg_20",
+        "sessionID": "ses_3"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "List the steps.",
+          "id": "prt_43",
+          "sessionID": "ses_3",
+          "messageID": "msg_20"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_20",
+        "role": "assistant",
+        "mode": "plan",
+        "agent": "plan",
+        "path": {
+          "cwd": "/repo",
+          "root": "/repo"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "write": 0,
+            "read": 0
+          }
+        },
+        "modelID": "m1",
+        "providerID": "stub",
+        "time": {
+          "created": 1700000002000,
+          "completed": 1700000005000
+        },
+        "finish": "tool-calls",
+        "id": "msg_21",
+        "sessionID": "ses_3"
+      },
+      "parts": [
+        {
+          "snapshot": "hash_4",
+          "type": "step-start",
+          "id": "prt_44",
+          "sessionID": "ses_3",
+          "messageID": "msg_21"
+        },
+        {
+          "type": "tool",
+          "tool": "todowrite",
+          "callID": "call_6",
+          "state": {
+            "status": "completed",
+            "input": {
+              "todos": [
+                {
+                  "content": "Write notes.txt",
+                  "status": "completed",
+                  "priority": "high"
+                },
+                {
+                  "content": "Check it",
+                  "status": "in_progress",
+                  "priority": "medium"
+                },
+                {
+                  "content": "Check it again",
+                  "status": "pending",
+                  "priority": "low"
+                },
+                {
+                  "content": "Ask Ana",
+                  "status": "cancelled",
+                  "priority": "low"
+                }
+              ]
+            },
+            "output": "[\n  {\n    \"content\": \"Write notes.txt\",\n    \"status\": \"completed\",\n    \"priority\": \"high\"\n  },\n  {\n    \"content\": \"Check it\",\n    \"status\": \"in_progress\",\n    \"priority\": \"medium\"\n  },\n  {\n    \"content\": \"Check it again\",\n    \"status\": \"pending\",\n    \"priority\": \"low\"\n  },\n  {\n    \"content\": \"Ask Ana\",\n    \"status\": \"cancelled\",\n    \"priority\": \"low\"\n  }\n]",
+            "metadata": {
+              "todos": [
+                {
+                  "content": "Write notes.txt",
+                  "status": "completed",
+                  "priority": "high"
+                },
+                {
+                  "content": "Check it",
+                  "status": "in_progress",
+                  "priority": "medium"
+                },
+                {
+                  "content": "Check it again",
+                  "status": "pending",
+                  "priority": "low"
+                },
+                {
+                  "content": "Ask Ana",
+                  "status": "cancelled",
+                  "priority": "low"
+                }
+              ],
+              "truncated": false
+            },
+            "title": "3 todos",
+            "time": {
+              "start": 1700000003000,
+              "end": 1700000004000
+            }
+          },
+          "id": "prt_45",
+          "sessionID": "ses_3",
+          "messageID": "msg_21"
+        },
+        {
+          "reason": "tool-calls",
+          "snapshot": "hash_4",
+          "type": "step-finish",
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "write": 0,
+              "read": 0
+            }
+          },
+          "cost": 0,
+          "id": "prt_46",
+          "sessionID": "ses_3",
+          "messageID": "msg_21"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_20",
+        "role": "assistant",
+        "mode": "plan",
+        "agent": "plan",
+        "path": {
+          "cwd": "/repo",
+          "root": "/repo"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "write": 0,
+            "read": 0
+          }
+        },
+        "modelID": "m1",
+        "providerID": "stub",
+        "time": {
+          "created": 1700000006000,
+          "completed": 1700000009000
+        },
+        "finish": "stop",
+        "id": "msg_22",
+        "sessionID": "ses_3"
+      },
+      "parts": [
+        {
+          "snapshot": "hash_4",
+          "type": "step-start",
+          "id": "prt_47",
+          "sessionID": "ses_3",
+          "messageID": "msg_22"
+        },
+        {
+          "type": "text",
+          "text": "Done.",
+          "time": {
+            "start": 1700000007000,
+            "end": 1700000008000
+          },
+          "id": "prt_48",
+          "sessionID": "ses_3",
+          "messageID": "msg_22"
+        },
+        {
+          "reason": "stop",
+          "snapshot": "hash_4",
+          "type": "step-finish",
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "write": 0,
+              "read": 0
+            }
+          },
+          "cost": 0,
+          "id": "prt_49",
+          "sessionID": "ses_3",
+          "messageID": "msg_22"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1700000010000
+        },
+        "agent": "plan",
+        "model": {
+          "providerID": "stub",
+          "modelID": "m1"
+        },
+        "summary": {
+          "diffs": []
+        },
+        "id": "msg_23",
+        "sessionID": "ses_3"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "Plan the notes.",
+          "id": "prt_50",
+          "sessionID": "ses_3",
+          "messageID": "msg_23"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_23",
+        "role": "assistant",
+        "mode": "plan",
+        "agent": "plan",
+        "path": {
+          "cwd": "/repo",
+          "root": "/repo"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "write": 0,
+            "read": 0
+          }
+        },
+        "modelID": "m1",
+        "providerID": "stub",
+        "time": {
+          "created": 1700000011000,
+          "completed": 1700000014000
+        },
+        "finish": "stop",
+        "id": "msg_24",
+        "sessionID": "ses_3"
+      },
+      "parts": [
+        {
+          "snapshot": "hash_4",
+          "type": "step-start",
+          "id": "prt_51",
+          "sessionID": "ses_3",
+          "messageID": "msg_24"
+        },
+        {
+          "type": "text",
+          "text": "# Notes\n\n1. Write notes.txt.\n2. Check it.",
+          "time": {
+            "start": 1700000012000,
+            "end": 1700000013000
+          },
+          "id": "prt_52",
+          "sessionID": "ses_3",
+          "messageID": "msg_24"
+        },
+        {
+          "reason": "stop",
+          "snapshot": "hash_4",
+          "type": "step-finish",
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "write": 0,
+              "read": 0
+            }
+          },
+          "cost": 0,
+          "id": "prt_53",
+          "sessionID": "ses_3",
+          "messageID": "msg_24"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1700000015000
+        },
+        "agent": "build",
+        "model": {
+          "providerID": "stub",
+          "modelID": "m1"
+        },
+        "summary": {
+          "diffs": [
+            {
+              "file": "planned.txt",
+              "patch": "Index: planned.txt\n===================================================================\n--- planned.txt\t\n+++ planned.txt\t\n@@ -0,0 +1,1 @@\n+planned\n",
+              "additions": 1,
+              "deletions": 0,
+              "status": "added"
+            }
+          ]
+        },
+        "id": "msg_25",
+        "sessionID": "ses_3"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "Go ahead.",
+          "id": "prt_54",
+          "sessionID": "ses_3",
+          "messageID": "msg_25"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_25",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "path": {
+          "cwd": "/repo",
+          "root": "/repo"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "write": 0,
+            "read": 0
+          }
+        },
+        "modelID": "m1",
+        "providerID": "stub",
+        "time": {
+          "created": 1700000016000,
+          "completed": 1700000019000
+        },
+        "finish": "tool-calls",
+        "id": "msg_26",
+        "sessionID": "ses_3"
+      },
+      "parts": [
+        {
+          "snapshot": "hash_4",
+          "type": "step-start",
+          "id": "prt_55",
+          "sessionID": "ses_3",
+          "messageID": "msg_26"
+        },
+        {
+          "type": "tool",
+          "tool": "write",
+          "callID": "call_7",
+          "state": {
+            "status": "completed",
+            "input": {
+              "filePath": "planned.txt",
+              "content": "planned\n"
+            },
+            "output": "Wrote file successfully.",
+            "metadata": {
+              "diagnostics": {},
+              "filepath": "/repo/planned.txt",
+              "exists": false,
+              "truncated": false
+            },
+            "title": "planned.txt",
+            "time": {
+              "start": 1700000017000,
+              "end": 1700000018000
+            }
+          },
+          "id": "prt_56",
+          "sessionID": "ses_3",
+          "messageID": "msg_26"
+        },
+        {
+          "reason": "tool-calls",
+          "snapshot": "hash_5",
+          "type": "step-finish",
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "write": 0,
+              "read": 0
+            }
+          },
+          "cost": 0,
+          "id": "prt_57",
+          "sessionID": "ses_3",
+          "messageID": "msg_26"
+        },
+        {
+          "type": "patch",
+          "hash": "hash_4",
+          "files": [
+            "/repo/planned.txt"
+          ],
+          "id": "prt_58",
+          "sessionID": "ses_3",
+          "messageID": "msg_26"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_25",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "path": {
+          "cwd": "/repo",
+          "root": "/repo"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "write": 0,
+            "read": 0
+          }
+        },
+        "modelID": "m1",
+        "providerID": "stub",
+        "time": {
+          "created": 1700000020000,
+          "completed": 1700000023000
+        },
+        "finish": "stop",
+        "id": "msg_27",
+        "sessionID": "ses_3"
+      },
+      "parts": [
+        {
+          "snapshot": "hash_5",
+          "type": "step-start",
+          "id": "prt_59",
+          "sessionID": "ses_3",
+          "messageID": "msg_27"
+        },
+        {
+          "type": "text",
+          "text": "Done.",
+          "time": {
+            "start": 1700000021000,
+            "end": 1700000022000
+          },
+          "id": "prt_60",
+          "sessionID": "ses_3",
+          "messageID": "msg_27"
+        },
+        {
+          "reason": "stop",
+          "snapshot": "hash_5",
+          "type": "step-finish",
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "write": 0,
+              "read": 0
+            }
+          },
+          "cost": 0,
+          "id": "prt_61",
+          "sessionID": "ses_3",
+          "messageID": "msg_27"
+        }
+      ]
+    }
+  ]
+}
