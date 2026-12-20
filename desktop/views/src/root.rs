@@ -190,7 +190,7 @@ impl Root {
                 .soft_wrap(true)
                 .auto_grow(6, 12)
         });
-        let new_project_name = make("e.g. mobile-app", window, cx);
+        let new_project_name = make("e.g. Mobile App", window, cx);
         let new_project_search = make("Search repositories…", window, cx);
         let launch_models: Vec<(String, Entity<InputState>)> =
             desktop_model::launch::model_fields()

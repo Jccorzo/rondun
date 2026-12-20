@@ -1695,7 +1695,7 @@ fn new_project_modal(
     let name_slot = new_project_plain_slot(
         slots.try_take("new-project-name"),
         &m.name,
-        "e.g. mobile-app",
+        "e.g. Mobile App",
         px(13.5),
         pal,
     );
@@ -1707,7 +1707,6 @@ fn new_project_modal(
         pal,
     );
 
-    let show_saved = !m.saved_name.is_empty() && m.saved_name != m.name.trim();
     let choice_count = m.teams.len() + 1;
     let footer_is_warn = m.move_warning.is_some();
     let footer_text = m
@@ -1751,7 +1750,9 @@ fn new_project_modal(
                         .child(new_project_badge_slot(&m.saved_name, 22., pal))
                         .child(div().flex_1().min_w_0().child(name_slot)),
                 )
-                .when(show_saved, |col| {
+                .when_some(m.suggested_name.clone(), |col, suggested| {
+                    let suggest_cb = on_action.clone();
+                    let value = suggested.clone();
                     col.child(
                         h_flex()
                             .gap(px(6.))
@@ -1760,67 +1761,37 @@ fn new_project_modal(
                                 div()
                                     .text_size(px(11.5))
                                     .text_color(c(pal.ink_3))
-                                    .child("Saved as"),
+                                    .child("Suggested:"),
                             )
                             .child(
                                 div()
-                                    .px(px(5.))
-                                    .py(px(1.))
-                                    .rounded(px(4.))
+                                    .id("new-proj-use-suggestion")
+                                    .test_support()
+                                    .role(Role::Button)
+                                    .aria_label(SharedString::from(format!("Use {suggested}")))
+                                    .px(px(7.))
+                                    .py(px(1.5))
+                                    .rounded(px(5.))
                                     .bg(c(pal.surface_2))
-                                    .font_family(brand::MONO)
+                                    .border_1()
+                                    .border_color(c(pal.line))
                                     .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(c(pal.ink_2))
-                                    .truncate()
-                                    .child(m.saved_name.clone()),
+                                    .cursor_pointer()
+                                    .hover(|st| {
+                                        st.border_color(c(pal.line_strong)).text_color(c(pal.ink))
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        suggest_cb.emit(
+                                            Action::SetNewProjectName(value.clone()),
+                                            window,
+                                            cx,
+                                        )
+                                    })
+                                    .child(format!("Use “{suggested}”")),
                             ),
                     )
-                })
-                .when(!show_saved, |col| {
-                    col.when_some(m.suggested_name.clone(), |col, suggested| {
-                        let suggest_cb = on_action.clone();
-                        let value = suggested.clone();
-                        col.child(
-                            h_flex()
-                                .gap(px(6.))
-                                .items_center()
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(c(pal.ink_3))
-                                        .child("Suggested:"),
-                                )
-                                .child(
-                                    div()
-                                        .id("new-proj-use-suggestion")
-                                        .test_support()
-                                        .role(Role::Button)
-                                        .aria_label(SharedString::from(format!("Use {suggested}")))
-                                        .px(px(7.))
-                                        .py(px(1.5))
-                                        .rounded(px(5.))
-                                        .bg(c(pal.surface_2))
-                                        .border_1()
-                                        .border_color(c(pal.line))
-                                        .text_size(px(11.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(c(pal.ink_2))
-                                        .cursor_pointer()
-                                        .hover(|st| {
-                                            st.border_color(c(pal.line_strong))
-                                                .text_color(c(pal.ink))
-                                        })
-                                        .on_click(move |_, window, cx| {
-                                            suggest_cb.emit(
-                                                Action::SetNewProjectName(value.clone()),
-                                                window,
-                                                cx,
-                                            )
-                                        })
-                                        .child(format!("Use “{suggested}”")),
-                                ),
-                        )
-                    })
                 }),
         )
         .when_some(m.error.clone(), |col, err| {

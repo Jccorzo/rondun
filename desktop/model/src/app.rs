@@ -960,6 +960,20 @@ pub struct AddRepoState {
     pub error: Option<String>,
 }
 
+fn suggested_project_name(folder: &str) -> String {
+    let base = folder
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if base.is_empty() || rules::project::check_name(base).is_ok() {
+        base.to_owned()
+    } else {
+        rules::project::name_from(base)
+    }
+}
+
 /// Modal state for creating a new team natively from the desktop app.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct CreateTeamState {
@@ -4088,11 +4102,13 @@ impl AppModel {
                 let raw = self.new_project.name.trim();
                 if raw.is_empty() {
                     self.new_project.error = Some("Give this project a name.".into());
+                } else if let Err(error) = rules::project::check_name(raw) {
+                    self.new_project.error = Some(error.message);
                 } else if self.new_project.selected_repos.is_empty() {
                     self.new_project.error =
                         Some("Pick at least one repository, or track a new folder below.".into());
                 } else if self.connection.may_write() && !self.new_project.busy {
-                    let name = rules::project::name_from(raw);
+                    let name = raw.to_owned();
                     let mut pairs: Vec<(RepositoryId, Option<ProjectId>)> = self
                         .new_project
                         .selected_repos
@@ -4161,16 +4177,10 @@ impl AppModel {
             }
             Msg::PickFolder => out.push(Out::PickFolder),
             Msg::FolderPicked(Some(folder)) => {
-                let base = folder
-                    .trim_end_matches(['/', '\\'])
-                    .rsplit(['/', '\\'])
-                    .next()
-                    .unwrap_or("project")
-                    .to_owned();
-                self.add_repo.folder = folder;
                 if self.add_repo.project.is_none() && self.add_repo.project_name.is_empty() {
-                    self.add_repo.project_name = rules::project::name_from(&base);
+                    self.add_repo.project_name = suggested_project_name(&folder);
                 }
+                self.add_repo.folder = folder;
                 self.add_repo.error = None;
             }
             Msg::FolderPicked(None) => {}
@@ -4195,28 +4205,15 @@ impl AppModel {
                 self.put_files(&mut out, paths);
             }
             Msg::SetAddRepoFolder(folder) => {
-                let base = |f: &str| {
-                    f.trim_end_matches(['/', '\\'])
-                        .rsplit(['/', '\\'])
-                        .next()
-                        .unwrap_or("")
-                        .to_owned()
-                };
-                // The name follows the folder as it is typed, until the person types a name
-                // of their own: that one is kept.
-                let old = base(&self.add_repo.folder);
-                let follows = self.add_repo.project_name.is_empty()
-                    || (!old.is_empty()
-                        && self.add_repo.project_name == rules::project::name_from(&old));
-                let new = base(&folder);
-                self.add_repo.folder = folder;
-                if self.add_repo.project.is_none() && follows {
-                    self.add_repo.project_name = if new.is_empty() {
-                        String::new()
-                    } else {
-                        rules::project::name_from(&new)
-                    };
+                // Follow the folder until the person types a name of their own.
+                if self.add_repo.project.is_none()
+                    && (self.add_repo.project_name.is_empty()
+                        || self.add_repo.project_name
+                            == suggested_project_name(&self.add_repo.folder))
+                {
+                    self.add_repo.project_name = suggested_project_name(&folder);
                 }
+                self.add_repo.folder = folder;
                 self.add_repo.error = None;
             }
             Msg::SetAddRepoTeam(team) => {

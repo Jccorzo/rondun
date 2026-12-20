@@ -431,8 +431,9 @@ fn new_local_routes_add_folder_create_file_and_summarize_plan_and_workspace() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|pr| pr["project"]["name"] == "notes-hub")
-        .expect("notes-hub created");
+        .find(|pr| pr["project"]["name"] == "Notes Hub")
+        .expect("Notes Hub created");
+    assert!(std::path::Path::new(notes_proj["folder"].as_str().unwrap()).ends_with("notes-hub"));
     assert_eq!(notes_proj["team_name"], "Acme");
 
     // Leave and re-join via local routes.

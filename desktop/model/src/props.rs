@@ -933,7 +933,7 @@ pub struct NewProjectRepoChip {
 #[derive(Clone, Debug, PartialEq, Default, HotValue)]
 pub struct NewProjectModalProps {
     pub name: String,
-    /// Normalised project and folder name from `rules::project::name_from`, empty when blank.
+    /// Project name with surrounding whitespace removed.
     pub saved_name: String,
     /// First selected repository's name when `name` is blank, offered as a one-click fill.
     pub suggested_name: Option<String>,
@@ -2066,11 +2066,7 @@ impl AppModel {
         };
 
         let trimmed = self.new_project.name.trim();
-        let saved_name = if trimmed.is_empty() {
-            String::new()
-        } else {
-            rules::project::name_from(trimmed)
-        };
+        let saved_name = trimmed.to_owned();
         let suggested_name = if trimmed.is_empty() {
             selected_chips.first().map(|c| c.name.clone())
         } else {

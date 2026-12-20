@@ -622,10 +622,11 @@ pub fn repository_project(
         };
         rules::project::check_name(name)?;
         let taken: Vec<String> = store.projects()?.into_iter().map(|p| p.folder).collect();
-        let mut folder = name.clone();
+        let base = rules::project::name_from(name);
+        let mut folder = base.clone();
         let mut n = 2;
         while taken.contains(&folder) {
-            folder = rules::project::next_name(name, n);
+            folder = rules::project::next_name(&base, n);
             n += 1;
         }
         store.create_project(to, name, &folder)?;

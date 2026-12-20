@@ -314,6 +314,17 @@ impl MachineFacts for StoreLocal {
                 None,
             ));
         }
+        let project_name = req
+            .project_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty());
+        if req.project.is_none()
+            && let Some(name) = project_name
+            && let Err(error) = rules::project::check_name(name)
+        {
+            return Some(refuse(error.code, &error.message, None));
+        }
         let inspected = match crate::repo_scan::inspect_folder(Path::new(&req.folder)) {
             Ok(i) => i,
             Err(why) => return Some(refuse(Code::BadInput, &why, None)),
@@ -372,13 +383,7 @@ impl MachineFacts for StoreLocal {
                             return json(body.http_status(), &body);
                         }
                     }
-                } else if let Some(name) = req
-                    .project_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|n| !n.is_empty())
-                {
-                    let name = rules::project::name_from(name);
+                } else if let Some(name) = project_name {
                     let existing = s
                         .projects()
                         .ok()
@@ -386,7 +391,7 @@ impl MachineFacts for StoreLocal {
                     let pid = existing.map(|p| p.id).unwrap_or_else(crate::files::new_id);
                     let set = api::project::RepositoryProjectSet {
                         project: api::ProjectId::new(pid),
-                        name: Some(name),
+                        name: Some(name.to_owned()),
                         seen: current_project.as_ref().map(|p| api::ProjectId::new(&p.id)),
                     };
                     match crate::files::views::repository_project(

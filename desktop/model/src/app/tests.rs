@@ -1437,7 +1437,7 @@ fn new_project_modal_creates_project_links_multiple_repos_and_shares() {
             .as_ref()
             .and_then(|b| b.get("name"))
             .and_then(serde_json::Value::as_str),
-        Some("billing-core")
+        Some("Billing Core")
     );
 
     let out = answer(
@@ -1445,7 +1445,7 @@ fn new_project_modal_creates_project_links_multiple_repos_and_shares() {
         &first_ask,
         serde_json::json!({
             "server_time": T0.0,
-            "project": {"id": "p-billing", "name": "billing-core"},
+            "project": {"id": "p-billing", "name": "Billing Core"},
             "home": "machine",
             "follow": "on",
             "folder": "/Users/ana/rondun/projects/billing-core",
@@ -1476,7 +1476,7 @@ fn new_project_modal_creates_project_links_multiple_repos_and_shares() {
         .undo
         .expect("the line says the share waits");
     assert!(
-        line.text.starts_with("Sharing billing-core with "),
+        line.text.starts_with("Sharing Billing Core with "),
         "{}",
         line.text
     );
@@ -1582,7 +1582,7 @@ fn new_project_modal_filters_suggests_name_and_warns_on_moves() {
     // Typing a mixed-case name computes `saved_name` and clears the suggestion.
     m.update(Msg::SetNewProjectName("Mobile App".into()));
     let modal = m.shell_props().new_project.expect("open");
-    assert_eq!(modal.saved_name, "mobile-app");
+    assert_eq!(modal.saved_name, "Mobile App");
     assert_eq!(modal.suggested_name, None);
     assert_eq!(modal.footer_hint, "1 repo · stays on this computer");
 
@@ -2370,6 +2370,8 @@ fn a_typed_project_name_is_kept_when_the_folder_is_typed() {
     assert_eq!(m.add_repo.project_name, "");
     m.update(Msg::SetAddRepoFolder("/Users/ana/shop".into()));
     assert_eq!(m.add_repo.project_name, "shop");
+    m.update(Msg::SetAddRepoFolder("/Users/ana/Shop Web".into()));
+    assert_eq!(m.add_repo.project_name, "Shop Web");
     // The person's own name stays.
     m.update(Msg::SetAddRepoProjectName("storefront".into()));
     m.update(Msg::SetAddRepoFolder("/Users/ana/shop-web".into()));
