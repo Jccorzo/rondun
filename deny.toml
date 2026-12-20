@@ -16,11 +16,22 @@ targets = [
 [advisories]
 version = 2
 yanked = "deny"
+# Unmaintained crates that only the desktop UI stack (gpui-kit 0.13.0) brings in. None has a safe
+# upgrade. Remove each line once gpui-kit stops depending on the crate.
+ignore = [
+  { id = "RUSTSEC-2024-0384", reason = "instant: through gpui-base and gpui-component" },
+  { id = "RUSTSEC-2024-0436", reason = "paste: through gpui-component" },
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser: through fontdb and cosmic-text in gpui-pre" },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant: through accesskit_unix and atspi on Linux; merged into zbus 6" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names: through accesskit_unix and atspi on Linux; merged into zbus 6" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: through zvariant on Linux; merged into zbus 6" },
+]
 
 [licenses]
 version = 2
 confidence-threshold = 0.9
 allow = [
+  "0BSD", # enum-iterator, through gpui-component
   "Apache-2.0",
   "Apache-2.0 WITH LLVM-exception",
   "BSD-2-Clause",
