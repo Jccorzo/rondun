@@ -405,7 +405,8 @@ pub(crate) mod takeover {
             Some(p) => Some(p.clone()),
             None => db.session_transcript(id, now).map_err(|e| e.to_string())?,
         };
-        let restatement_only = session.agent == Agent::Antigravity
+        // OpenCode names no conversation file its hooks could read tests from.
+        let restatement_only = matches!(session.agent, Agent::Antigravity | Agent::OpenCode)
             || (session.agent == Agent::Cursor && mine.grok_desktop);
         let check =
             rules::takeover::edits_wait_for_tests(Some(mine.state), mine.tests_seen_at.is_some())

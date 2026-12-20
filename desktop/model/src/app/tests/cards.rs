@@ -668,7 +668,7 @@ fn a_review_is_not_offered_without_another_ready_provider() {
 }
 
 #[test]
-fn connected_opencode_is_visible_but_never_a_launch_choice() {
+fn connected_opencode_is_a_launch_choice() {
     let mut app = connected(&[("waiting", "session")]);
     let mut tools = super::four_tools("connected");
     tools["tools"] = json!([{"tool":"opencode","connection":"connected","found":true,"file":"plugins/rondun.js"}]);
@@ -678,11 +678,12 @@ fn connected_opencode_is_visible_but_never_a_launch_choice() {
         generation: 0,
     });
     assert_eq!(app.menu_providers()[0].name, "OpenCode");
-    assert!(app.default_continue_tool(None).is_none());
-    assert!(app.continue_tools(None).is_empty());
+    assert_eq!(app.default_continue_tool(None), Some(Agent::OpenCode));
     assert!(
-        !app.plan_start_providers()
+        app.plan_start_providers()
             .iter()
             .any(|(tool, _)| tool == "opencode")
     );
+    let command = crate::work::plan_start_command(Agent::OpenCode, "/repo", "/repo/plan.md");
+    assert!(command.unwrap().starts_with("opencode --prompt '"));
 }

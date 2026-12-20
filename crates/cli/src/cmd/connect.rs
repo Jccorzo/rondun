@@ -24,7 +24,7 @@ pub enum Command {
     /// Show, then write, the hooks in a tool's settings: claude-code, antigravity, codex,
     /// grok-build or opencode. Name opencode explicitly for the local OpenCode 1.19.6 pilot on macOS arm64.
     /// Checks write, edit and apply_patch before the call.
-    /// Shell writes, launch and handover are unsupported. Without a tool, connect installed tools outside the pilot.
+    /// Shell writes and the fence are unsupported. Without a tool, connect installed tools outside the pilot.
     Connect {
         tool: Option<String>,
         /// Show the exact change and write nothing.

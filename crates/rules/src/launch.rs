@@ -110,7 +110,8 @@ pub fn models_command(agent: Agent) -> Option<&'static str> {
     match agent {
         Agent::Antigravity => Some("agy models"),
         Agent::Cursor => Some("grok models"),
-        Agent::ClaudeCode | Agent::Codex | Agent::OpenCode => None,
+        Agent::OpenCode => Some("opencode models"),
+        Agent::ClaudeCode | Agent::Codex => None,
     }
 }
 
@@ -225,7 +226,6 @@ mod choice_tests {
 
     #[test]
     fn nothing_chosen_adds_nothing_for_every_tool() {
-        assert!(choice_args(Agent::OpenCode, &Choice::default()).is_err());
         for a in Agent::LAUNCHABLE {
             assert_eq!(choice_args(*a, &Choice::default()), Ok(vec![]));
         }

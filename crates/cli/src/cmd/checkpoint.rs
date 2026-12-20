@@ -28,7 +28,7 @@ pub enum Command {
         /// The item: an id, or an issue number such as 42 or #42. Default: the newest saved work
         /// in this repository.
         item: Option<String>,
-        /// The tool to continue in: claude-code, codex, antigravity or grok.
+        /// The tool to continue in: claude-code, codex, antigravity, grok or opencode.
         #[arg(long = "with")]
         with: Option<String>,
         /// The model the tool starts with, as the tool names it: fable or opus for Claude
@@ -287,6 +287,12 @@ fn save(session: &str, agent: &str, item: Option<String>, transcript: Option<Pat
         title: None,
     }));
     let redactor = redactor_for(&repo.top);
+    // OpenCode keeps its conversations in its database: printed now, with the hook's
+    // environment, and kept beside the session's checkpoints as their transcript.
+    let transcript = match (agent, transcript) {
+        (Agent::OpenCode, None) => print_opencode(session, &repo.top, now),
+        (_, t) => t,
+    };
     // The session's plan, read from its tool's conversation (the one narrow exception to the
     // tool's private folder: `checkpoint::session_plan`), as the text of `plan.md`.
     let plan = transcript.as_deref().and_then(|path| {
@@ -330,6 +336,29 @@ fn save(session: &str, agent: &str, item: Option<String>, transcript: Option<Pat
         }
         Err(e) => Err(unexpected(e)),
     }
+}
+
+/// OpenCode's conversation of `session`, printed with `opencode export` into the session's
+/// [`checkpoint::shelf::TOOL_CONVERSATION_FILE`]. `None` when it couldn't be: the checkpoint says
+/// so, and the reason (never the conversation) goes to stderr.
+fn print_opencode(session: &str, folder: &Path, now: Millis) -> Option<PathBuf> {
+    let printed = (|| -> Result<PathBuf, String> {
+        let id = open_store()
+            .ok()
+            .and_then(|mut s| s.session(session, now).ok())
+            .map(|s| s.external_id)
+            .ok_or("the session isn't known here")?;
+        let program = continue_work::find_executable(Agent::OpenCode)
+            .ok_or("OpenCode was not found on this computer")?;
+        shelf()
+            .map_err(|_| "the checkpoints folder can't be opened")?
+            .keep_tool_conversation(session, |out| {
+                checkpoint::transcript::print_opencode(&program, folder, &id, out)
+            })
+    })();
+    printed
+        .map_err(|why| eprintln!("rondun: OpenCode's conversation wasn't kept: {why}"))
+        .ok()
 }
 
 /// A turn whose uncommitted changes a checkpoint kept, for the weekly counts. A store that
@@ -380,7 +409,7 @@ fn parse_tool(name: &str) -> Result<Agent, Failure> {
         .filter(|a| a.can_launch())
         .ok_or_else(|| {
             wrong(format!(
-                "unknown tool `{name}`: use claude-code, codex, antigravity or grok"
+                "unknown tool `{name}`: use claude-code, codex, antigravity, grok or opencode"
             ))
         })
 }

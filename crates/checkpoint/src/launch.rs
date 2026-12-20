@@ -103,7 +103,16 @@ fn build(
     // The flag whose value is the prompt, for a tool that doesn't take it as a plain argument.
     let mut prompt_flag = None;
     match agent {
-        Agent::OpenCode => note = Some("OpenCode launch is unavailable.".into()),
+        Agent::OpenCode => {
+            if read {
+                // The plan agent alone still edits when the person's or the repository's
+                // settings allow it. Inline settings are read last and win (OpenCode 1.19.6):
+                // no edit tool is offered, and each shell command asks the person.
+                env.push(("OPENCODE_CONFIG_CONTENT".into(), OPENCODE_REVIEW.into()));
+                args.extend(["--agent".into(), "plan".into()]);
+            }
+            prompt_flag = Some("--prompt");
+        }
         Agent::ClaudeCode => {
             if read {
                 args.extend(["--permission-mode".into(), "plan".into()]);
@@ -153,6 +162,10 @@ fn build(
     }
 }
 
+/// OpenCode's settings for a review: its plan agent may not edit, and asks before a command.
+pub const OPENCODE_REVIEW: &str =
+    r#"{"agent":{"plan":{"permission":{"edit":"deny","bash":"ask"}}}}"#;
+
 /// Reopen one conversation interactively. Never fall back to the most recent chat.
 pub fn resume(
     agent: Agent,
@@ -162,7 +175,13 @@ pub fn resume(
     script: PathBuf,
     extra_bin_dir: Option<&Path>,
 ) -> std::io::Result<Launch> {
-    if !api::is_uuid(conversation) {
+    if !agent.can_resume() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "This provider's conversation can't be reopened here.",
+        ));
+    }
+    if !rules::session::conversation_id_ok(agent, conversation) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "This session has no supported conversation ID. Choose another provider to hand it over.",
@@ -170,12 +189,7 @@ pub fn resume(
     }
     let mut l = build(agent, folder, None, Access::Write, chosen);
     match agent {
-        Agent::OpenCode => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "OpenCode launch is unavailable.",
-            ));
-        }
+        Agent::OpenCode => l.args.push("--session".into()),
         Agent::Codex => l.args.insert(0, "resume".into()),
         Agent::ClaudeCode | Agent::Cursor => l.args.push("--resume".into()),
         Agent::Antigravity => l.args.push("--conversation".into()),
@@ -386,6 +400,8 @@ fn recipe(
         .push(("RONDUN_FENCE_SOCKET".into(), text(&spec.socket)?.into()));
     l.args.clear();
     match agent {
+        // Not fenced: its hooks come from a plugin in the person's settings folder, and it can't
+        // load that plugin without the others (`--pure` leaves out all of them).
         Agent::OpenCode => return Err(FenceRefusal::ProbeFailed),
         Agent::ClaudeCode => {
             l.args.extend([
@@ -501,20 +517,25 @@ mod launch_regressions {
     fn resume_targets_only_the_recorded_conversation_without_a_handoff_prompt() {
         let dir = std::env::temp_dir().join(format!("rondun-resume-{}", std::process::id()));
         let script = dir.join("resume.sh");
-        let id = "12345678-1234-4321-8000-123456789012";
-        assert!(direct(Agent::OpenCode, &dir, "continue", "id", &[], None).is_err());
-        assert!(review(Agent::OpenCode, &dir, "review", None).is_err());
-        assert!(resume(Agent::OpenCode, &dir, id, &[], script.clone(), None).is_err());
-        for (agent, flag) in [
-            (Agent::Codex, "resume"),
-            (Agent::ClaudeCode, "--resume"),
-            (Agent::Cursor, "--resume"),
-            (Agent::Antigravity, "--conversation"),
+        let uuid = "12345678-1234-4321-8000-123456789012";
+        let ses = "ses_d6b680406ffeQyGu22PsZNDYNz";
+        assert!(resume(Agent::OpenCode, &dir, uuid, &[], script.clone(), None).is_err());
+        assert!(resume(Agent::Codex, &dir, ses, &[], script.clone(), None).is_err());
+        for (agent, flag, id) in [
+            (Agent::Codex, "resume", uuid),
+            (Agent::ClaudeCode, "--resume", uuid),
+            (Agent::Cursor, "--resume", uuid),
+            (Agent::Antigravity, "--conversation", uuid),
+            (Agent::OpenCode, "--session", ses),
         ] {
             let l = resume(agent, &dir, id, &[], script.clone(), None).unwrap();
             assert_eq!(l.args.last().unwrap(), id);
             assert!(l.args.contains(&flag.to_owned()));
-            assert!(!l.args.iter().any(|s| s == "--prompt-interactive"));
+            assert!(
+                !l.args
+                    .iter()
+                    .any(|s| s == "--prompt-interactive" || s == "--prompt")
+            );
             let text = std::fs::read_to_string(&script).unwrap();
             assert!(text.contains("unset RONDUN_TAKEOVER"));
             assert!(!text.contains("export RONDUN_TAKEOVER="));
@@ -533,6 +554,34 @@ mod launch_regressions {
             );
         }
     }
+    /// A review in OpenCode uses its plan agent with inline settings that win over the person's
+    /// and the repository's; continuing passes the prompt with `--prompt`.
+    #[test]
+    fn opencode_reviews_cannot_edit_and_launches_take_the_prompt() {
+        let r = start(
+            Agent::OpenCode,
+            Path::new("/w"),
+            "review it",
+            Access::Read,
+            &[],
+        );
+        assert!(r.starts && read_only(Agent::OpenCode));
+        assert_eq!(r.args, ["--agent", "plan", "--prompt", "review it"]);
+        assert_eq!(
+            r.env,
+            [(
+                "OPENCODE_CONFIG_CONTENT".to_owned(),
+                OPENCODE_REVIEW.to_owned()
+            )]
+        );
+        let settings: serde_json::Value = serde_json::from_str(OPENCODE_REVIEW).unwrap();
+        assert_eq!(settings["agent"]["plan"]["permission"]["edit"], "deny");
+        let l = manual(Agent::OpenCode, Path::new("/w"), "continue", "id", &[]);
+        assert!(l.starts && l.note.is_none());
+        assert_eq!(l.args, ["--prompt", "continue"]);
+        assert_eq!(l.env, [(TAKEOVER_VAR.to_owned(), "id".to_owned())]);
+    }
+
     #[test]
     fn antigravity_launch_starts() {
         let l = manual(Agent::Antigravity, Path::new("/w"), "continue", "id", &[]);
@@ -550,6 +599,7 @@ mod launch_regressions {
             Agent::Codex,
             Agent::Cursor,
             Agent::Antigravity,
+            Agent::OpenCode,
         ] {
             let l = direct(agent, &dir, prompt, "takeover-1", &[], None).unwrap();
             assert!(!l.fenced);

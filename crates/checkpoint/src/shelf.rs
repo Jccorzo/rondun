@@ -375,6 +375,57 @@ impl Shelf {
         })
     }
 
+    /// How long a print waits for another save of the same session: longer than one export may take.
+    const PRINT_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
+
+    /// Has `print` write the session's conversation into a scratch file beside its checkpoints,
+    /// then keeps it as [`TOOL_CONVERSATION_FILE`], replacing the previous one whole, under the
+    /// session's lock. Its path, for the checkpoint taken next. A failed print keeps nothing new:
+    /// the reason comes back, and the previous file is left as it was.
+    pub fn keep_tool_conversation(
+        &self,
+        session: &str,
+        print: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<PathBuf, String> {
+        let dir = self.session_dir(session);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        // Another save of this session may be printing: the hook's save after tools and the one
+        // at the turn's end can overlap. This one waits, so it doesn't go on without the file.
+        let waited = std::time::Instant::now();
+        let _lock = loop {
+            match self.lock_session(session) {
+                Ok(lock) => break lock,
+                Err(SettleError::Busy) if waited.elapsed() < Self::PRINT_WAIT => {
+                    std::thread::sleep(std::time::Duration::from_millis(50))
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        };
+        let scratch = dir.join(".tool-conversation.printing");
+        let printed = print(&scratch).and_then(|()| {
+            let bytes = std::fs::read(&scratch).map_err(|e| e.to_string())?;
+            let file = dir.join(TOOL_CONVERSATION_FILE);
+            platform::replace_private_file(&file, &bytes).map_err(|e| e.to_string())?;
+            Ok(file)
+        });
+        let _ = std::fs::remove_file(&scratch);
+        printed
+    }
+
+    /// Removes the session's [`TOOL_CONVERSATION_FILE`] once it has no checkpoint left. The
+    /// caller holds the session's lock or has just deleted its checkpoints.
+    fn forget_tool_conversation(&self, session: &str) -> std::io::Result<()> {
+        if self.entries(session).is_empty() {
+            for name in [TOOL_CONVERSATION_FILE, ".tool-conversation.printing"] {
+                match std::fs::remove_file(self.session_dir(session).join(name)) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Takes the session's lock without waiting: `Busy` while a checkpoint is being saved.
     fn lock_session(&self, session: &str) -> Result<File, SettleError> {
         let lock = File::options()
@@ -556,6 +607,7 @@ impl Shelf {
                 platform::remove_tree(path)?;
             }
         }
+        self.forget_tool_conversation(session)?;
         Ok(out)
     }
 
@@ -628,6 +680,7 @@ impl Shelf {
                 platform::remove_tree(path)?;
             }
         }
+        self.forget_tool_conversation(session)?;
         Ok(n)
     }
 
@@ -636,6 +689,7 @@ impl Shelf {
     /// being saved now are removed. Returns how many checkpoints were deleted.
     pub fn sweep(&self, now: Millis) -> std::io::Result<usize> {
         let mut deleted = 0;
+        let mut emptied: Vec<String> = Vec::new();
         let mut kept: Vec<(i64, String, i64, u64)> = Vec::new();
         for session in self.sessions() {
             let dir = self.root.join(&session);
@@ -667,6 +721,7 @@ impl Shelf {
                     _ => {
                         self.delete(&session, seq)?;
                         deleted += 1;
+                        emptied.push(session.clone());
                     }
                 }
             }
@@ -680,6 +735,17 @@ impl Shelf {
             self.delete(&session, seq)?;
             deleted += 1;
             total -= size;
+            emptied.push(session);
+        }
+        // Only where this sweep deleted the last checkpoint: a conversation printed for the
+        // checkpoint being taken now has none yet.
+        emptied.sort();
+        emptied.dedup();
+        for session in emptied {
+            if let Ok(lock) = self.lock_session(&session) {
+                self.forget_tool_conversation(&session)?;
+                drop(lock);
+            }
         }
         Ok(deleted)
     }
@@ -711,6 +777,12 @@ pub fn team_facts_file(mode: CheckpointMode) -> String {
 /// The redacted conversation as it leaves the machine, written once at the first try. Its name
 /// is one `rules::checkpoint::is_conversation_file` says is a conversation.
 pub const CONVERSATION_FILE: &str = "conversation.json";
+
+/// A conversation its tool keeps only in its own database (OpenCode's), as the tool printed it
+/// at the newest checkpoint ([`Shelf::keep_tool_conversation`]): one per session, beside its
+/// checkpoints, replaced whole, read as their transcript. Never uploaded; it goes with the
+/// session's last checkpoint. Its name isn't one `rules::checkpoint::is_conversation_file` names.
+pub const TOOL_CONVERSATION_FILE: &str = "tool-conversation.json";
 
 const WITHDRAW_SUFFIX: &str = ".withdraw.json";
 
@@ -818,6 +890,98 @@ mod tests {
         assert_eq!(state_of(".lock"), None);
         assert_eq!(state_of("scratch"), None);
         assert_eq!(state_of("0"), None);
+    }
+
+    /// OpenCode's printed conversation is kept once per session and read as the transcript of
+    /// each checkpoint. A failed print leaves the last one; deleting the session's checkpoints
+    /// deletes it too.
+    #[test]
+    fn a_printed_conversation_is_kept_per_session_and_goes_with_its_checkpoints() {
+        let t = TempDir::new("shelf-printed");
+        let work = clone_with_work(t.path());
+        let shelf = Shelf::new(t.path().join("checkpoints"));
+        let r = Redactor::new();
+        let export = testkit::hooks::folder().join("opencode/1.19.6/export-basic.json");
+        let kept = shelf
+            .keep_tool_conversation("sess-1", |out| {
+                std::fs::copy(&export, out)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        assert!(kept.ends_with(format!("sess-1/{TOOL_CONVERSATION_FILE}")));
+        let saved = shelf
+            .take(Take {
+                agent: Agent::OpenCode,
+                transcript_path: Some(&kept),
+                hook_prompts: Vec::new(),
+                ..take(&work, Millis(1_000), &r)
+            })
+            .unwrap();
+        assert_eq!(saved.facts.user_messages.len(), 5);
+        assert_eq!(saved.facts.commands.len(), 2);
+        assert_eq!(saved.facts.transcript.as_deref(), kept.to_str());
+        let before = std::fs::read(&kept).unwrap();
+        let failed = shelf.keep_tool_conversation("sess-1", |out| {
+            std::fs::write(out, "{").unwrap();
+            Err("OpenCode no longer has this conversation".into())
+        });
+        assert_eq!(
+            failed.unwrap_err(),
+            "OpenCode no longer has this conversation"
+        );
+        assert_eq!(std::fs::read(&kept).unwrap(), before);
+        assert!(!kept.with_file_name(".tool-conversation.printing").exists());
+        assert!(saved.manifest.files.iter().all(|f| f.name == BUNDLE_FILE));
+        shelf.delete_session("sess-1").unwrap();
+        assert!(!kept.exists());
+    }
+
+    /// Two saves of one session overlap (the hook's save after tools and the one at the turn's
+    /// end). The second waits for the first one's print instead of saving a checkpoint without
+    /// the conversation.
+    #[test]
+    fn a_print_waits_for_another_save_of_the_session() {
+        let t = TempDir::new("shelf-print-wait");
+        let shelf = Shelf::new(t.path().join("checkpoints"));
+        let (started, go) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let first = s.spawn(|| {
+                shelf.keep_tool_conversation("sess-1", |out| {
+                    started.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    std::fs::write(out, "first").map_err(|e| e.to_string())
+                })
+            });
+            go.recv().unwrap();
+            let second = shelf
+                .keep_tool_conversation("sess-1", |out| {
+                    std::fs::write(out, "second").map_err(|e| e.to_string())
+                })
+                .unwrap();
+            first.join().unwrap().unwrap();
+            assert_eq!(std::fs::read_to_string(second).unwrap(), "second");
+        });
+    }
+
+    /// Without a conversation file, an OpenCode checkpoint says its export failed.
+    #[test]
+    fn an_opencode_checkpoint_without_its_export_says_so() {
+        let t = TempDir::new("shelf-no-export");
+        let work = clone_with_work(t.path());
+        let shelf = Shelf::new(t.path().join("checkpoints"));
+        let r = Redactor::new();
+        let saved = shelf
+            .take(Take {
+                agent: Agent::OpenCode,
+                ..take(&work, Millis(1_000), &r)
+            })
+            .unwrap();
+        assert_eq!(
+            saved.facts.conversation_note.as_deref(),
+            Some("OpenCode's conversation couldn't be exported")
+        );
+        assert_eq!(saved.facts.user_messages, ["Make it work."]);
     }
 
     #[test]

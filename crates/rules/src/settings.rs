@@ -10,6 +10,7 @@ closed_list! {
         Antigravity = "antigravity", "Antigravity",
         Cursor = "cursor", "Grok Build",
         Codex = "codex", "Codex",
+        OpenCode = "opencode", "OpenCode",
     }
 }
 
@@ -21,6 +22,7 @@ impl ContinueWith {
             Self::Antigravity => Some(Agent::Antigravity),
             Self::Cursor => Some(Agent::Cursor),
             Self::Codex => Some(Agent::Codex),
+            Self::OpenCode => Some(Agent::OpenCode),
         }
     }
 }
@@ -94,7 +96,6 @@ mod tests {
         assert_eq!(NEW_REPOSITORIES_HEADING, "New repositories");
         assert!(!PilotPhase::Baseline.offers_continue());
         assert!(PilotPhase::None.offers_continue() && PilotPhase::Continue.offers_continue());
-        assert!(ContinueWith::parse("opencode").is_none());
         for &agent in Agent::LAUNCHABLE {
             assert_eq!(
                 ContinueWith::parse(agent.as_str()).unwrap().agent(),
