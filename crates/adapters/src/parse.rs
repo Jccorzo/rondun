@@ -4,7 +4,7 @@
 use crate::detect::{Dialect, real_agent};
 use crate::path::ToolPath;
 use crate::{Env, Event, ToolAction, redact};
-use rules::session::{Agent, HookEvent, PauseReason};
+use rules::session::{Agent, HookEvent, PauseReason, Thread};
 use serde_json::Value;
 
 /// What a hook's input is.
@@ -113,6 +113,7 @@ pub fn parse(flag: Agent, tool_event: &str, input: &[u8], env: Env<'_>) -> Parse
         tool_event: name.clone(),
         session,
         parent: None,
+        thread: thread(agent, dialect, &v),
         workspace: None,
         cwd: text(&v, &["cwd"]).map(clean_path),
         paths: Vec::new(),
@@ -162,6 +163,45 @@ pub fn parse(flag: Agent, tool_event: &str, input: &[u8], env: Env<'_>) -> Parse
             Parsed::Event(Box::new(ev))
         }
         Err(why) => Parsed::Ignored(why),
+    }
+}
+
+/// Which agent of its session the hook runs in: the one place that reads it. Only what the input
+/// itself proves counts. A field that is missing proves nothing by itself, because an older
+/// version of the tool may never send it.
+fn thread(agent: Agent, dialect: Dialect, v: &Value) -> Thread {
+    match (agent, dialect) {
+        // `agent_id` names the subagent or in-process teammate the hook runs in, under the
+        // session's own id, and is "absent for the main thread, even in --agent sessions"
+        // (`BaseHookInput` in the Agent SDK's types; recorded with 2.1.356 in the samples).
+        // `agent_type` alone says nothing: `--agent` sets it on the main thread.
+        //
+        // Claude Code sends `agent_id` since 2.1.69. `PostToolBatch` is younger (2.1.118) and had
+        // it from the start, so there a missing `agent_id` is the main thread, whatever the
+        // version. Every other event is older, or lacked it for a while (the start after a
+        // subagent compacts, until 2.1.323): without `agent_id` it proves nothing.
+        (Agent::ClaudeCode, Dialect::Claude) => match v.get("agent_id") {
+            Some(Value::String(id)) if !id.is_empty() => Thread::Subagent,
+            None if text(v, &["hook_event_name"]) == Some("PostToolBatch") => Thread::Main,
+            _ => Thread::Unknown,
+        },
+        // A conversation names the top-level one it belongs to: in a top-level conversation that
+        // is itself (Antigravity's hooks reference; sent since CLI 1.5.22 and app 2.38.0). A
+        // subagent's conversation has its own id, so it is a session of its own here.
+        (Agent::Antigravity, Dialect::Antigravity) => {
+            match (
+                text(v, &["rootConversationId"]),
+                text(v, &["conversationId"]),
+            ) {
+                (Some(root), Some(id)) if root == id => Thread::Main,
+                (Some(_), Some(_)) => Thread::SubagentSession,
+                _ => Thread::Unknown,
+            }
+        }
+        // Codex runs a subagent's hooks under the parent's session id, and its reference names
+        // no field of a tool event that tells the two apart. The inputs of OpenCode (through
+        // rondun's plugin) and Grok Build say nothing about it.
+        _ => Thread::Unknown,
     }
 }
 

@@ -301,7 +301,8 @@ impl World {
         String::from_utf8(out.stdout).unwrap()
     }
 
-    /// Starts the hook with a saved event. Each prompt is a new one: the tool's id of it is.
+    /// Starts the hook with a saved event. Each prompt and each batch of tools is a new one: the
+    /// tool's ids of them are.
     fn spawn(&self, url: &str, name: &str) -> Child {
         let s = sample(name);
         let root = self.repo().to_string_lossy().into_owned();
@@ -314,6 +315,10 @@ impl World {
         let mut input: Value = serde_json::from_str(&input).unwrap();
         if input.get("prompt_id").is_some() {
             input["prompt_id"] = json!(new_id());
+        }
+        let calls = input.get_mut("tool_calls").and_then(Value::as_array_mut);
+        for call in calls.into_iter().flatten() {
+            call["tool_use_id"] = json!(new_id());
         }
         let mut child = Command::new(BIN)
             .args(["hook", &s.event_arg, "--agent", &s.agent_flag])
@@ -519,8 +524,8 @@ fn a_host_with_no_connection_is_asked_for_too() {
 const PROMPT: &str = "claude-code/user-prompt-submit";
 
 /// A message sent while the session was idle is given at its very next prompt, marked as others'
-/// words, once, and reported right after. Events of a tool, which a subagent's fire too, give
-/// nothing.
+/// words, once, and reported right after. An edit's check and a subagent's tools give nothing,
+/// and a subagent's don't ask the server either.
 #[test]
 fn a_message_reaches_the_agent_at_its_next_prompt_and_is_then_reported() {
     let fake = Fake::with_messages(&[]);
@@ -529,11 +534,14 @@ fn a_message_reaches_the_agent_at_its_next_prompt_and_is_then_reported() {
     fake.message("m-1", "The tests moved to ./check.");
     for tool in [
         "claude-code/pre-tool-use-edit",
-        "claude-code/post-tool-batch-bash",
+        "claude-code/post-tool-batch-subagent",
+        "claude-code/post-tool-batch-subagent",
     ] {
         let out = w.send(&fake, tool);
         assert!(!out.contains("The tests moved"), "{tool}: {out}");
     }
+    let asked = |g: &Got| g.body.get("session").is_some();
+    assert_eq!(fake.events().iter().filter(|g| asked(g)).count(), 1);
     assert!(fake.shown().is_empty());
     let out = w.send(&fake, PROMPT);
     assert_eq!(
@@ -626,4 +634,85 @@ fn a_slow_server_does_not_hold_the_prompt_up() {
     assert!(out.contains("> The tests moved."), "{out}");
     assert!(took < Duration::from_secs(5), "{took:?}");
     assert!(hook.wait().unwrap().success());
+}
+
+const BATCH: &str = "claude-code/post-tool-batch-bash";
+
+/// A message sent during a long turn: the request after one tool brings it, and the next tool's
+/// answer gives it, once. The same hook then reports it. No event sends more than one request,
+/// and none goes before a tool's answer.
+#[test]
+fn a_message_sent_during_a_long_turn_is_given_after_a_later_tool() {
+    let fake = Fake::with_messages(&[]);
+    let w = World::new();
+    w.send(&fake, "claude-code/session-start");
+    w.send(&fake, PROMPT);
+    w.send(&fake, BATCH);
+    fake.message("m-1", "The tests moved to ./check.");
+    let before = fake.events().len();
+    let out = w.send(&fake, BATCH);
+    assert_eq!(out, "", "it isn't here yet, and the tool doesn't wait");
+    assert_eq!(fake.events().len(), before + 1);
+    assert!(fake.shown().is_empty());
+    // A subagent's tool in between leaves it.
+    let out = w.send(&fake, "claude-code/post-tool-batch-subagent");
+    assert_eq!(out, "");
+    let out = w.send(&fake, BATCH);
+    assert!(out.contains("> The tests moved to ./check."), "{out}");
+    assert!(out.contains("not from your person"), "{out}");
+    assert_eq!(fake.shown(), ["m-1"], "reported once it was printed");
+    assert_eq!(fake.events().len(), before + 3, "one request an event");
+    for again in [BATCH, PROMPT, BATCH] {
+        assert!(!w.send(&fake, again).contains("The tests moved"));
+    }
+    assert_eq!(fake.shown(), ["m-1"]);
+}
+
+/// The start that Claude Code sends when a subagent compacts neither asks the server for messages
+/// nor gives one that is here: it waits for the session's agent.
+#[test]
+fn a_compacting_subagent_neither_asks_for_nor_gets_a_message() {
+    let fake = Fake::with_messages(&[]);
+    let w = World::new();
+    w.send(&fake, "claude-code/session-start");
+    fake.message("m-1", "The tests moved.");
+    w.send(&fake, BATCH);
+    let asked = || {
+        let events = fake.events();
+        let asks = events.iter().filter(|g| g.body.get("session").is_some());
+        asks.count()
+    };
+    let before = asked();
+    let out = w.send(&fake, "claude-code/session-start-subagent-compact");
+    assert!(!out.contains("The tests moved"), "{out}");
+    assert_eq!(asked(), before);
+    assert!(fake.shown().is_empty());
+    assert!(w.send(&fake, BATCH).contains("> The tests moved."));
+    assert_eq!(fake.shown(), ["m-1"]);
+}
+
+/// A slow server never holds a tool up: the answer, with a message that is here already, comes at
+/// once, and the hook ends before Claude Code stops it (after 5 seconds) and drops what it
+/// printed.
+#[test]
+fn a_slow_server_does_not_hold_a_tool_up() {
+    let fake = Fake::with_messages(&[]);
+    let w = World::new();
+    w.send(&fake, "claude-code/session-start");
+    fake.message("m-1", "The tests moved.");
+    w.send(&fake, BATCH);
+    fake.inbox(|m| m.slow = Duration::from_secs(8));
+    let started = Instant::now();
+    let mut hook = w.spawn(&fake.url, BATCH);
+    let mut out = vec![0; 1 << 16];
+    let n = hook.stdout.as_mut().unwrap().read(&mut out).unwrap();
+    let answered = started.elapsed();
+    let out = String::from_utf8_lossy(&out[..n]).into_owned();
+    assert!(out.contains("> The tests moved."), "{out}");
+    assert!(hook.wait().unwrap().success());
+    let ended = started.elapsed();
+    // The wait for the server came after the answer.
+    let waited = ended - answered;
+    assert!(waited > Duration::from_secs(2), "{answered:?} {ended:?}");
+    assert!(ended < Duration::from_secs(5), "{ended:?}");
 }

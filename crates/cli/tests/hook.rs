@@ -29,17 +29,10 @@ impl World {
         World { dir, home, repo }
     }
 
-    /// Runs `rondun hook <event> --agent <agent>` with `input` on stdin.
-    fn hook(
-        &self,
-        agent: &str,
-        event: &str,
-        input: &Value,
-        env: &[(String, String)],
-    ) -> (String, i32, Duration) {
-        let started = Instant::now();
-        let mut child = Command::new(BIN)
-            .args(["hook", event, "--agent", agent])
+    /// `rondun hook <event> --agent <agent>` in this world, with the hook's variables.
+    fn command(&self, agent: &str, event: &str, env: &[(String, String)]) -> Command {
+        let mut hook = Command::new(BIN);
+        hook.args(["hook", event, "--agent", agent])
             .env_clear()
             // Windows needs these to start a program.
             .envs(
@@ -51,7 +44,21 @@ impl World {
             .env("HOME", &self.dir)
             .env("USERPROFILE", &self.dir)
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .stdin(Stdio::piped())
+            .stdin(Stdio::piped());
+        hook
+    }
+
+    /// Runs the hook with `input` on stdin.
+    fn hook(
+        &self,
+        agent: &str,
+        event: &str,
+        input: &Value,
+        env: &[(String, String)],
+    ) -> (String, i32, Duration) {
+        let started = Instant::now();
+        let mut child = self
+            .command(agent, event, env)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -525,6 +532,65 @@ async fn a_fenced_hook_never_opens_the_store() {
     assert!(!w.home.join("data/local.db").exists());
 }
 
+/// After an update the core of a fenced session can still be the one from before
+/// `gives_messages`, which refuses an event that has the field. The event comes again without it
+/// and is recorded; that core gives no message after a tool. It gives them at every start: a
+/// subagent's hook leaves them, unreported, so they wait again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_core_from_before_the_update_still_gets_every_fenced_event() {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    if platform::Os::current() == platform::Os::Windows {
+        return;
+    }
+    let w = World::new("o");
+    let socket = w.dir.join("f");
+    let mut listener = platform::socket::CoreListener::bind_new(&socket).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let asked = seen.clone();
+    let core = tokio::spawn(async move {
+        while let Ok(mut stream) = listener.accept().await {
+            let mut line = String::new();
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .await
+                .unwrap();
+            let req: api::socket::SocketRequest = serde_json::from_str(&line).unwrap();
+            let body = req.body.unwrap_or_default();
+            let known = body.get("gives_messages").is_none();
+            let mut answer = json!({"verdict":"allow","context":null,"checkpoint_due":false});
+            if body["event"] == "start" {
+                answer["messages"] = json!({"text":"The tests moved.","messages":["m-1"]});
+            }
+            if !known {
+                let refusal = rules::Refusal::new(rules::Code::BadInput);
+                answer = json!(api::ErrorBody::from_refusal(&refusal, None));
+            }
+            let status = if known { 200 } else { 400 };
+            asked.lock().unwrap().push((req.path, status));
+            let response = json!({"id":req.id,"status":status,"body":answer});
+            let response = format!("{response}\n");
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let send = |name: &str| {
+        let more = [("RONDUN_FENCE_SOCKET", socket.to_str().unwrap())];
+        let out = w.send_with(name, "next", &more);
+        (out, std::mem::take(&mut *seen.lock().unwrap()))
+    };
+    let hook = |status: u16| ("/v0/local/fence/hook".to_owned(), status);
+    let printed = ("/v0/local/fence/messages".to_owned(), 200);
+    let (out, asked) = send(BATCH);
+    assert_eq!((out.as_str(), asked), ("", vec![hook(400), hook(200)]));
+    let (out, asked) = send("claude-code/session-start-subagent-compact");
+    assert!(!out.contains("The tests moved"), "{out}");
+    assert_eq!(asked, [hook(400), hook(200)], "nothing was printed");
+    let (out, asked) = send("claude-code/session-start");
+    assert!(out.contains("The tests moved"), "{out}");
+    assert_eq!(asked, [hook(200), printed]);
+    core.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fenced_tool_changes_its_session_and_saves_through_the_private_socket() {
     use local_core::{daemon::system_now, stored::StoreLocal};
@@ -990,7 +1056,8 @@ fn a_limit_stays_visible_after_the_tool_shuts_down() {
 }
 
 /// A message the core fetched is given to its session's agent at the next prompt, once, and then
-/// waits to be reported. Another session's prompt and a tool's events give nothing.
+/// waits to be reported. Another session's prompt, an edit's check and a subagent's tools give
+/// nothing.
 #[test]
 fn a_waiting_message_is_given_to_its_own_session_at_a_prompt_once() {
     let w = World::new("messages");
@@ -1015,7 +1082,7 @@ fn a_waiting_message_is_given_to_its_own_session_at_a_prompt_once() {
     assert!(!other.contains("push now"), "{other}");
     for tool in [
         "claude-code/pre-tool-use-edit",
-        "claude-code/post-tool-batch-write",
+        "claude-code/post-tool-batch-subagent",
     ] {
         let out = w.send(tool, "s-1");
         assert!(!out.contains("push now"), "{tool}: {out}");
@@ -1044,4 +1111,181 @@ fn codex_gets_a_waiting_message_at_a_prompt() {
     store.save_messages(&me.id, &[message], &[], now).unwrap();
     let out = w.prompt("codex", "s-1");
     assert!(out.contains("> The tests moved."), "{out}");
+}
+
+/// The world with one session of `agent` and a message that waits for it.
+fn with_a_message(name: &str, agent: &str) -> (World, String) {
+    let w = World::new(name);
+    w.send(&format!("{agent}/session-start"), "s-1");
+    let me = w.sessions().remove(0).id;
+    let (mut store, _, now) = w.store();
+    let message = serde_json::from_value(json!({
+        "id": "m-1", "kind": "notice", "word": "sent", "to_session": me,
+        "from_person": {"id": "u-1", "name": "Bob"},
+        "body": "The tests moved.", "created_at": now.0, "actions": []}))
+    .unwrap();
+    store.save_messages(&me, &[message], &[], now).unwrap();
+    (w, me)
+}
+
+impl World {
+    /// Sends an event as `change` leaves its input. A tool's is a new call: a repeat of one that
+    /// was recorded does nothing. Returns the hook's answer.
+    fn tool(&self, name: &str, change: impl FnOnce(&mut Value)) -> String {
+        let s = sample(name);
+        let (mut input, env) = self.moved(&s, "s-1");
+        let calls = input.get_mut("tool_calls").and_then(Value::as_array_mut);
+        for call in calls.into_iter().flatten() {
+            call["tool_use_id"] = json!(store::new_id());
+        }
+        if input.get("tool_use_id").is_some() {
+            input["tool_use_id"] = json!(store::new_id());
+        }
+        change(&mut input);
+        let (out, code, _) = self.hook(&s.agent_flag, &s.event_arg, &input, &env);
+        assert_eq!(code, 0, "{name}");
+        out
+    }
+
+    /// The messages given to `session` and not yet reported.
+    fn given(&self, session: &str) -> usize {
+        let (mut store, _, now) = self.store();
+        store.reports_due(session, now).unwrap().len()
+    }
+}
+
+const BATCH: &str = "claude-code/post-tool-batch-write";
+
+/// An agent that works for hours in one turn gets no prompt: a message is given after its next
+/// tool, once, and then waits to be reported. A subagent's tools come under the same session: they
+/// give nothing, nor does an input that doesn't prove whose it is, and the message waits.
+#[test]
+fn a_waiting_message_is_given_after_a_tool_on_the_main_thread_once() {
+    let (w, me) = with_a_message("messages-tool", "claude-code");
+    let subagent = |v: &mut Value| v["agent_id"] = json!("a0b1c2d3e4f5a6b7c");
+    let unproven = |v: &mut Value| v["agent_id"] = json!("");
+    let recorded = w.tool("claude-code/post-tool-batch-subagent", |_| {});
+    // Every version sends this one, also those from before `agent_id`.
+    let one_tool = w.tool("claude-code/post-tool-use-edit", |_| {});
+    for (what, out) in [
+        ("a subagent's sample", recorded),
+        ("the same event in a subagent", w.tool(BATCH, subagent)),
+        ("an agent_id that names nobody", w.tool(BATCH, unproven)),
+        ("one tool's event", one_tool),
+    ] {
+        assert!(!out.contains("The tests moved"), "{what}: {out}");
+        assert_eq!(w.given(&me), 0, "{what}");
+    }
+    let out = w.tool(BATCH, |_| {});
+    let answer: Value = serde_json::from_str(&out).unwrap_or_default();
+    let answer = &answer["hookSpecificOutput"];
+    assert_eq!(answer["hookEventName"], "PostToolBatch", "{out}");
+    let text = answer["additionalContext"].as_str().unwrap();
+    assert!(text.starts_with(rules::message::TOLD_FIRST), "{text}");
+    assert!(text.contains("> The tests moved."), "{text}");
+    assert_eq!(w.given(&me), 1, "the report is due");
+    assert_eq!(w.tool(BATCH, |_| {}), "", "given once");
+    assert!(!w.prompt("claude-code", "s-1").contains("The tests moved"));
+}
+
+/// The main thread of a session started with `--agent` has an `agent_type` too.
+#[test]
+fn a_session_with_a_named_agent_gets_messages_after_a_tool() {
+    let (w, me) = with_a_message("messages-named", "claude-code");
+    let out = w.tool("claude-code/post-tool-batch-named-agent", |_| {});
+    assert!(out.contains("> The tests moved."), "{out}");
+    assert_eq!(w.given(&me), 1);
+}
+
+/// Claude Code starts the session again, under its own id, when a subagent compacts. That start
+/// gives nothing, nor does a prompt inside a subagent: the message waits for the session's agent,
+/// whose own start after a compaction gives it.
+#[test]
+fn a_compacting_subagent_leaves_the_message_waiting() {
+    let (w, me) = with_a_message("messages-compact", "claude-code");
+    let named = |v: &mut Value| v["agent_id"] = json!("a0b1c2d3e4f5a6b7c");
+    for out in [
+        w.tool("claude-code/session-start-subagent-compact", |_| {}),
+        w.tool("claude-code/user-prompt-submit", named),
+    ] {
+        assert!(!out.contains("The tests moved"), "{out}");
+        assert_eq!(w.given(&me), 0);
+    }
+    let out = w.tool("claude-code/session-start", |v| {
+        v["source"] = json!("compact");
+    });
+    assert!(told(&out).contains("> The tests moved."), "{out}");
+    assert_eq!(w.given(&me), 1);
+}
+
+/// Antigravity says it with the conversation's top-level one: later model calls of a turn, after
+/// its tools, give the message in a top-level conversation only.
+#[test]
+fn antigravity_gets_a_message_in_the_middle_of_a_turn() {
+    let (w, me) = with_a_message("messages-agy", "antigravity");
+    let later = "antigravity/pre-invocation-later";
+    let out = w.tool(later, |v| v["rootConversationId"] = json!("another"));
+    assert!(!out.contains("The tests moved"), "{out}");
+    let out = w.tool(later, |v| {
+        v.as_object_mut().unwrap().remove("rootConversationId");
+    });
+    assert!(!out.contains("The tests moved"), "{out}");
+    assert_eq!(w.given(&me), 0);
+    let out = told(&w.tool(later, |_| {}));
+    assert!(out.contains("> The tests moved."), "{out}");
+    assert_eq!(w.given(&me), 1);
+}
+
+/// Codex names a subagent's session as its parent's and doesn't say which of the two runs the
+/// hook: after a tool nothing is given, and the prompt gives it.
+#[test]
+fn codex_gives_nothing_after_a_tool() {
+    let (w, me) = with_a_message("messages-codex-tool", "codex");
+    let out = w.tool("codex/post-tool-use-bash", |_| {});
+    assert!(!out.contains("The tests moved"), "{out}");
+    assert_eq!(w.given(&me), 0);
+    assert!(w.prompt("codex", "s-1").contains("> The tests moved."));
+}
+
+/// A hook that can't print leaves the message waiting: it isn't reported, and a later hook gives
+/// it.
+#[test]
+fn a_hook_after_a_tool_that_could_not_print_leaves_the_message_waiting() {
+    let (w, me) = with_a_message("messages-closed", "claude-code");
+    let (input, env) = w.moved(&sample(BATCH), "s-1");
+    // Nobody reads what this hook prints.
+    let (read, write) = std::io::pipe().unwrap();
+    drop(read);
+    let mut child = w
+        .command("claude-code", "PostToolBatch", &env)
+        .stdout(write)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.to_string().as_bytes()).unwrap();
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+    let (mut store, _, now) = w.store();
+    assert!(store.reports_due(&me, now).unwrap().is_empty());
+    let later = now + rules::message::GIVING_FOR;
+    let again = store.take_messages(&me, 10_000, later).unwrap().unwrap();
+    assert!(again.text.contains("> The tests moved."));
+}
+
+/// rondun's own lines still wait for an event that is the session's: a tool batch, which every
+/// subagent sends too, doesn't use them up.
+#[test]
+fn a_warning_that_waits_is_not_given_after_a_batch() {
+    let (w, me) = with_a_message("messages-warning", "claude-code");
+    let (mut store, _, now) = w.store();
+    store
+        .settle_save_nudge(&me, None, Some("Save the plan."), now)
+        .unwrap();
+    drop(store);
+    let out = w.tool("claude-code/post-tool-batch-subagent", |_| {});
+    assert_eq!(out, "");
+    let out = w.tool(BATCH, |_| {});
+    assert!(out.contains("The tests moved") && !out.contains("Save the plan"));
+    assert!(w.prompt("claude-code", "s-1").contains("Save the plan."));
 }

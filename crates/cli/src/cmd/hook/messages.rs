@@ -1,4 +1,5 @@
-//! The messages others sent to the session, given to its agent at a start and at a prompt.
+//! The messages others sent to the session, given to its agent at a start, at a prompt, and after
+//! a tool on the session's main thread (`adapters::Event::gives_messages`).
 //!
 //! They wait in the store (`store::Store::take_messages`), put there by the core on a person's
 //! machine and by this hook in a cloud sandbox. The hook takes them right before it prints its
@@ -6,8 +7,10 @@
 //! report to the team server, which makes a message shown, goes with the core's next round, or in
 //! a sandbox with the request after the answer.
 //!
-//! Not before or after a tool: those events also fire for a subagent, which would then get a
-//! message meant for the session.
+//! A hook also runs for a subagent, which would get a message meant for the session: often after
+//! a tool, and in Claude Code at a start, when the subagent compacts. After a tool nothing is
+//! given unless the input proves the main thread, and at a start or a prompt nothing is given
+//! when it proves a subagent (`rules::message::given_at`). The message waits for the next event.
 
 use local_core::cloud_pair::{Hears, Moment, Pairing};
 use local_core::daemon::system_now;

@@ -5,7 +5,8 @@ use api::local::{FenceConfirm, FenceHook, FenceMessages, FenceMessagesPrinted, F
 use api::socket::{SocketAnswer, SocketRequest};
 use checkpoint::{Shelf, Take, handover};
 use platform::{CoreAddress, CoreLock, Folders, socket::CoreListener};
-use rules::{Code, Millis, Refusal, claim::EditVerdict, launch::LaunchState, session::HookEvent};
+use rules::session::HookEvent;
+use rules::{Code, Millis, Refusal, claim::EditVerdict, launch::LaunchState};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -77,8 +78,7 @@ impl Endpoint {
             reply.context = Some(handover::confirm_hint());
         }
         if let Some(s) = &answer.session
-            && h.carries_context
-            && matches!(h.event.0, HookEvent::Start | HookEvent::Prompt)
+            && h.wants_messages()
         {
             // An empty line goes between the two.
             let used = reply.context.as_ref().map_or(0, |c| c.chars().count() + 2);
@@ -385,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn a_checkpoint_asked_through_the_socket_is_saved_by_the_core() {
+    fn the_core_gives_messages_and_saves_a_checkpoint_through_the_socket() {
         let root = std::env::temp_dir().join(store::new_id());
         let work = root.join("work");
         fs::create_dir_all(&work).unwrap();
@@ -467,6 +467,36 @@ mod tests {
         );
         assert_eq!(endpoint.respond(start).status, 200);
         let session = endpoint.running().unwrap().session.unwrap();
+        // The hook says it when it gives messages after a tool, and when it gives none at a start.
+        let message = serde_json::from_value(serde_json::json!({
+            "id": "m-1", "kind": "notice", "word": "sent", "to_session": session,
+            "body": "The tests moved.", "created_at": now.0, "actions": []}))
+        .unwrap();
+        let saved = endpoint
+            .local
+            .with(|s, t| s.save_messages(&session, &[message], &[], t));
+        saved.unwrap();
+        let given = |event: &str, gives: Option<bool>| {
+            let mut tool = request("/v0/local/fence/hook");
+            let mut body = serde_json::json!({"agent":"codex","external_id":"next","event":event,"paths":[],"ran_shell":false,"carries_context":true});
+            if let Some(gives) = gives {
+                body["gives_messages"] = gives.into();
+            }
+            tool.body = Some(body);
+            let answer = endpoint.respond(tool);
+            assert_eq!(answer.status, 200, "{:?}", answer.body);
+            answer.body["messages"]["messages"].clone()
+        };
+        for (event, gives) in [
+            ("after_tools", None),
+            ("after_tools", Some(false)),
+            ("start", Some(false)),
+            ("prompt", Some(false)),
+        ] {
+            assert!(given(event, gives).is_null(), "{event} {gives:?}");
+        }
+        let taken = given("after_tools", Some(true));
+        assert_eq!(taken, serde_json::json!(["m-1"]));
         let result = endpoint.respond(request("/v0/local/fence/checkpoint"));
         assert_eq!(result.status, 200, "{:?}", result.body);
         assert!(endpoint.shelf.newest(&session, system_now()).is_some());

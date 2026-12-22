@@ -51,7 +51,7 @@ pub fn carries_context(agent: Agent, dialect: Dialect, tool_event: &str) -> bool
         }
         Dialect::Claude => matches!(
             tool_event,
-            "SessionStart" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse"
+            "SessionStart" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "PostToolBatch"
         ),
         Dialect::Codex => matches!(
             tool_event,
@@ -66,6 +66,13 @@ pub fn carries_context(agent: Agent, dialect: Dialect, tool_event: &str) -> bool
         }
         Dialect::Cursor => matches!(tool_event, "sessionStart" | "postToolUse"),
     }
+}
+
+/// Whether rondun's own lines (a warning that waited, where the project files are) go with this
+/// event's answer. Each is said once, and Claude Code's `PostToolBatch` comes after every step of
+/// every agent of the session: there only messages are given ([`crate::Event::gives_messages`]).
+pub fn carries_lines(agent: Agent, dialect: Dialect, tool_event: &str) -> bool {
+    tool_event != "PostToolBatch" && carries_context(agent, dialect, tool_event)
 }
 
 /// The answer to give when there is nothing to say, or when anything failed: the tool goes on as

@@ -24,8 +24,9 @@
 //! Messages for the session come with the answer to its events ([`Hears`]), once the server knows
 //! whose session it is. At a start and at a prompt the hook sends its queue before it answers the
 //! tool, and waits [`ASK_WAIT`] at most, so a message sent while the session was idle reaches the
-//! agent at that very prompt. What the hook gave to the agent is reported with the next request
-//! that goes, right after the answer.
+//! agent at that very prompt. After a tool nothing is asked before the answer: the request that
+//! goes after it brings the messages, and the next tool's answer gives them. What the hook gave
+//! to the agent is reported with the next request that goes, right after the answer.
 //!
 //! The repository is named by `rules::cloud_pair::cloud_repository`, so a cloud session and a
 //! laptop's clone land on one board; an address of a form it doesn't know is reported to the
@@ -46,7 +47,8 @@ use api::{ChangeId, MessageId, SessionId, Time, VERSION_HEADER};
 use platform::Folders;
 use rules::Millis;
 use rules::cloud_pair::{PairState, host_instruction, pair_instruction, secret_ok, session_id_ok};
-use rules::session::{Agent, HookEvent, PauseReason};
+use rules::message::given_at;
+use rules::session::{Agent, HookEvent, PauseReason, Thread};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -495,13 +497,17 @@ pub fn session_change(
     }
 }
 
-/// Whether an event asks for the session's messages: those that can give them to the agent, and a
-/// turn's end, so they are here before the next prompt.
-pub fn asks(event: HookEvent) -> bool {
-    matches!(
-        event,
-        HookEvent::Start | HookEvent::Prompt | HookEvent::TurnDone
-    )
+/// Whether the request that goes with an event asks for the session's messages: at the events
+/// that can give them to the agent, and at a turn's end, so they are here before the next prompt.
+/// A subagent's events don't ask: they would many times over, for messages none of them may give.
+pub fn asks(event: HookEvent, thread: Thread) -> bool {
+    given_at(event, thread) || event == HookEvent::TurnDone
+}
+
+/// Whether the hook asks before it answers the tool, which waits for it ([`ASK_WAIT`]). Never
+/// after a tool: that would hold up every step of the agent.
+pub fn asks_first(event: HookEvent) -> bool {
+    matches!(event, HookEvent::Start | HookEvent::Prompt)
 }
 
 /// Whether an event is sent: those that move a session on the board. Before an edit moves
@@ -817,6 +823,30 @@ mod tests {
             host_of("http://127.0.0.1:8080/").as_deref(),
             Some("127.0.0.1")
         );
+    }
+
+    #[test]
+    fn a_tool_event_asks_on_the_main_thread_and_never_first() {
+        for thread in [
+            Thread::Main,
+            Thread::Subagent,
+            Thread::SubagentSession,
+            Thread::Unknown,
+        ] {
+            assert!(asks(HookEvent::TurnDone, thread), "{thread:?}");
+            for e in [HookEvent::Start, HookEvent::Prompt] {
+                assert_eq!(
+                    asks(e, thread),
+                    thread != Thread::Subagent,
+                    "{e} {thread:?}"
+                );
+            }
+            let after = asks(HookEvent::AfterTools, thread);
+            assert_eq!(after, thread == Thread::Main);
+            assert!(!asks(HookEvent::BeforeEdit, thread) && !asks(HookEvent::End, thread));
+        }
+        assert!(asks_first(HookEvent::Start) && asks_first(HookEvent::Prompt));
+        assert!(!asks_first(HookEvent::AfterTools) && !asks_first(HookEvent::TurnDone));
     }
 
     #[test]

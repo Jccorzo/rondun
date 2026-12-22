@@ -14,8 +14,9 @@
 //! at the start to pair the session through the connector's `sync_pair`. A repository address of
 //! a form rondun doesn't know is said to the agent at the start, and nothing is sent.
 //!
-//! At a session's start and at a prompt it gives the agent the messages that wait for the session
-//! (`messages`): fetched by the core, or in a cloud sandbox by the hook itself.
+//! At a session's start, at a prompt, and after a tool on the session's main thread it gives the
+//! agent the messages that wait for the session (`messages`): fetched by the core, or in a cloud
+//! sandbox by the hook itself.
 //!
 //! A fenced edit fails closed when the private socket is unavailable.
 //! Other events fail open: whatever goes wrong (no input, an input it can't read, no repository, a busy or
@@ -248,7 +249,7 @@ fn handle(
     if ev.event == HookEvent::BeforeEdit && code_paths.is_empty() {
         return None;
     }
-    let carries = adapters::carries_context(ev.agent, ev.dialect, &ev.tool_event);
+    let carries = adapters::carries_lines(ev.agent, ev.dialect, &ev.tool_event);
     let done = record::record(&ev, &repo, &code_paths, carries).unwrap_or_default();
     let record::Recorded {
         mut reply,
@@ -321,10 +322,11 @@ fn handle(
         .as_ref()
         .zip(session.as_ref())
         .map(|(f, row)| messages::Messages::of(f, &row.id));
-    let gives = carries && matches!(ev.event, HookEvent::Start | HookEvent::Prompt);
+    let gives = ev.gives_messages();
     // A message sent to a cloud session while it was idle is asked for now: the tool waits, so
     // only for a moment.
     if gives
+        && cloud_pair::asks_first(ev.event)
         && let Some((p, url, key)) = &pairing
         && let Some(messages) = &messages
         && p.known()
@@ -371,10 +373,10 @@ fn handle(
         && cloud_pair::sends(ev.event)
         && let Some(rt) = runtime()
     {
-        deadline.extend_to(Instant::now() + cloud_pair::REQUEST_WAIT + PAIR_MARGIN);
+        deadline.extend_to(sent_by(ev.event, started, Instant::now()));
         let moment = cloud_pair::Moment::AfterAnswer;
         match &messages {
-            Some(m) if cloud_pair::asks(ev.event) || m.reports_due() => {
+            Some(m) if cloud_pair::asks(ev.event, ev.thread) || m.reports_due() => {
                 rt.block_on(m.exchange(p, url, key, &repo.name, moment));
             }
             _ => {
@@ -388,6 +390,21 @@ fn handle(
 
 /// How long past a pairing request's own time the watchdog waits.
 const PAIR_MARGIN: Duration = Duration::from_millis(500);
+
+/// When a hook after a tool has ended at the latest, from its start. Claude Code stops it after 5
+/// seconds (`settings_writer`) and discards what it printed: a message in it would be lost, and
+/// counted as given.
+const AFTER_TOOLS_END: Duration = Duration::from_millis(4500);
+
+/// When the watchdog ends a hook that sends its queue after the answer. What isn't sent by then
+/// goes with the next event.
+fn sent_by(event: HookEvent, started: Instant, now: Instant) -> Instant {
+    let by = now + cloud_pair::REQUEST_WAIT + PAIR_MARGIN;
+    match event {
+        HookEvent::AfterTools => by.min(started + AFTER_TOOLS_END),
+        _ => by,
+    }
+}
 
 /// Resolves which repository an event belongs to:
 /// 1. Any edited/touched file path (`ev.paths`) — so editing a file inside a child repo of a
@@ -441,6 +458,21 @@ mod tests {
         d.extend_to(now + Duration::from_millis(40));
         d.wait();
         assert!(Instant::now() >= now + Duration::from_millis(40));
+    }
+
+    #[test]
+    fn a_hook_after_a_tool_ends_before_the_tool_stops_it() {
+        let started = Instant::now();
+        let late = started + Duration::from_secs(3);
+        let after = sent_by(HookEvent::AfterTools, started, late);
+        assert_eq!(after, started + AFTER_TOOLS_END);
+        assert!(after < started + Duration::from_secs(5));
+        let whole = cloud_pair::REQUEST_WAIT + PAIR_MARGIN;
+        assert_eq!(
+            sent_by(HookEvent::AfterTools, started, started),
+            started + whole
+        );
+        assert_eq!(sent_by(HookEvent::Prompt, started, late), late + whole);
     }
 
     #[test]

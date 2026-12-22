@@ -71,9 +71,9 @@ fn missed_failure(ev: &Event) -> Option<(String, rules::session::PauseReason)> {
     adapters::claude_shutdown(&ev.session, &text)
 }
 
-/// Records `ev` for `repo`, with its files as repository paths. `carries`: text given at this
-/// event reaches the agent. `None`: nothing to say, nothing to do (no store folder, a broken
-/// store).
+/// Records `ev` for `repo`, with its files as repository paths. `carries`: rondun's own lines go
+/// with this event's answer (`adapters::carries_lines`). `None`: nothing to say, nothing to do
+/// (no store folder, a broken store).
 pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Option<Recorded> {
     let folders = Folders::from_env().ok()?;
     let (now, seq) = clock();
@@ -646,7 +646,7 @@ mod tests {
         };
         let repo = shop();
         let paths = ev.repo_paths(&adapters::ToolPath::new(&repo.root.to_string_lossy()));
-        let carries = adapters::carries_context(ev.agent, ev.dialect, &ev.tool_event);
+        let carries = adapters::carries_lines(ev.agent, ev.dialect, &ev.tool_event);
         *seq += 1_000_000;
         let now = Millis(*seq / 1_000_000);
         store

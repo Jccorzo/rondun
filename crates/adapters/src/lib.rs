@@ -16,14 +16,14 @@ mod parse;
 pub mod path;
 pub mod redact;
 
-pub use answer::{CONTEXT_MAX, Output, Reply, answer, carries_context, quiet};
+pub use answer::{CONTEXT_MAX, Output, Reply, answer, carries_context, carries_lines, quiet};
 pub use detect::{Dialect, real_agent};
 pub use parse::{Parsed, claude_shutdown, parse};
 pub use path::{PathStyle, ToolPath};
 pub use rules::session::Agent;
 
 use rules::ClosedList;
-use rules::session::{HookEvent, PauseReason};
+use rules::session::{HookEvent, PauseReason, Thread};
 
 /// The variables the hook runs with, as `(name, value)`. Only some are read: the ones that say
 /// which tool runs the hook, and the values of secret variables, to hide them in titles.
@@ -75,6 +75,8 @@ pub struct Event {
     /// Antigravity's `rootConversationId`, when it differs: the conversation a subagent belongs
     /// to.
     pub parent: Option<String>,
+    /// Which agent of the session the hook runs in, as far as the input proves it.
+    pub thread: Thread,
     /// The folder the tool works in: its workspace root, else its `cwd`.
     pub workspace: Option<ToolPath>,
     /// The folder relative paths are read from.
@@ -112,6 +114,13 @@ pub struct Event {
 }
 
 impl Event {
+    /// Whether the messages that wait for the session go with this event's answer: the text
+    /// reaches the agent, and it is the session's own agent (`rules::message::given_at`).
+    pub fn gives_messages(&self) -> bool {
+        carries_context(self.agent, self.dialect, &self.tool_event)
+            && rules::message::given_at(self.event, self.thread)
+    }
+
     /// The files as repository paths with `/`, for the repository whose top folder is `root`.
     /// Files outside it are left out.
     pub fn repo_paths(&self, root: &ToolPath) -> Vec<String> {

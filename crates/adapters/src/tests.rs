@@ -70,6 +70,159 @@ fn every_sample_parses_as_it_expects() {
             want.get("shell") == Some(&json!(true)),
             "{name}: shell"
         );
+        use rules::session::Thread;
+        let thread = match ev.thread {
+            Thread::Main => "main",
+            Thread::Subagent => "subagent",
+            Thread::SubagentSession => "subagent_session",
+            Thread::Unknown => "unknown",
+        };
+        assert_eq!(
+            thread,
+            want.get("thread")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown"),
+            "{name}: thread"
+        );
+    }
+}
+
+/// `name`'s event with `change` made to its input.
+fn changed(name: &str, change: impl FnOnce(&mut Value)) -> Box<Event> {
+    let mut s = sample(name);
+    let mut input = s.json();
+    change(&mut input);
+    s.input = serde_json::to_vec(&input).unwrap();
+    match parse_sample(&s) {
+        Parsed::Event(ev) => ev,
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+/// After a tool, messages are given only where the input itself proves the main thread. A
+/// missing field is no proof at an event that versions without the field send too.
+#[test]
+fn only_an_input_that_proves_the_main_thread_gives_messages_after_a_tool() {
+    use rules::session::Thread::{Main, Subagent, SubagentSession, Unknown};
+    let set = |key: &'static str, value: Value| move |v: &mut Value| v[key] = value;
+    let without = |key: &'static str| {
+        move |v: &mut Value| {
+            v.as_object_mut().unwrap().remove(key);
+        }
+    };
+    let batch = "claude-code/post-tool-batch-write";
+    let later = "antigravity/pre-invocation-later";
+    for (what, ev, thread) in [
+        ("a batch", changed(batch, |_| {}), Main),
+        (
+            "with --agent",
+            changed("claude-code/post-tool-batch-named-agent", |_| {}),
+            Main,
+        ),
+        (
+            "a subagent's batch",
+            changed("claude-code/post-tool-batch-subagent", |_| {}),
+            Subagent,
+        ),
+        (
+            "an empty agent_id",
+            changed(batch, set("agent_id", json!(""))),
+            Unknown,
+        ),
+        (
+            "an agent_id of another type",
+            changed(batch, set("agent_id", Value::Null)),
+            Unknown,
+        ),
+        (
+            "a batch only the hook line names",
+            changed(batch, without("hook_event_name")),
+            Unknown,
+        ),
+        // Versions before `agent_id` send this event too.
+        (
+            "one tool",
+            changed("claude-code/post-tool-use-edit", |_| {}),
+            Unknown,
+        ),
+        // Grok Build runs the hooks of Claude Code's settings, and Codex has another format.
+        (
+            "Grok Build's input",
+            changed(batch, set("hookEventName", json!("post_tool_batch"))),
+            Unknown,
+        ),
+        (
+            "a turn_id",
+            changed(batch, set("turn_id", json!("t-1"))),
+            Unknown,
+        ),
+        (
+            "Codex",
+            changed("codex/post-tool-use-bash", |_| {}),
+            Unknown,
+        ),
+        (
+            "Grok Build's app",
+            changed("cursor/post-tool-use-write", |_| {}),
+            Unknown,
+        ),
+        (
+            "Grok Build's terminal",
+            changed("grok/post-tool-use-search-replace", |_| {}),
+            Unknown,
+        ),
+        ("Antigravity", changed(later, |_| {}), Main),
+        (
+            "Antigravity's subagent",
+            changed("antigravity/pre-invocation-later-subagent", |_| {}),
+            SubagentSession,
+        ),
+        (
+            "an Antigravity before the field",
+            changed(later, without("rootConversationId")),
+            Unknown,
+        ),
+    ] {
+        assert_eq!(ev.event, HookEvent::AfterTools, "{what}");
+        assert_eq!(ev.thread, thread, "{what}");
+        assert_eq!(ev.gives_messages(), thread == Main, "{what}");
+    }
+    // The main thread, at an event whose answer doesn't reach the agent.
+    let ev = changed("antigravity/post-tool-use-edit-file", |_| {});
+    assert_eq!((ev.thread, ev.gives_messages()), (Main, false));
+}
+
+/// At a start and a prompt, messages are kept only from an input that proves a subagent under the
+/// session's own id: Claude Code's `agent_id`. A subagent with a session of its own gets that
+/// session's messages.
+#[test]
+fn a_start_or_a_prompt_of_a_claude_code_subagent_gives_no_messages() {
+    use rules::session::Thread::{Main, Subagent, SubagentSession, Unknown};
+    let named = |v: &mut Value| v["agent_id"] = json!("a0b1c2d3e4f5a6b7c");
+    let below = |v: &mut Value| v["rootConversationId"] = json!("another");
+    let start = "claude-code/session-start";
+    let prompt = "claude-code/user-prompt-submit";
+    let compact = "claude-code/session-start-subagent-compact";
+    let agy = "antigravity/session-start";
+    let first = "antigravity/pre-invocation-first";
+    for (what, ev, thread) in [
+        ("a start", changed(start, |_| {}), Unknown),
+        ("a prompt", changed(prompt, |_| {}), Unknown),
+        ("a compacting subagent", changed(compact, |_| {}), Subagent),
+        ("a subagent's start", changed(start, named), Subagent),
+        ("a subagent's prompt", changed(prompt, named), Subagent),
+        ("Antigravity", changed(agy, |_| {}), Main),
+        ("its subagent's start", changed(agy, below), SubagentSession),
+        (
+            "its subagent's prompt",
+            changed(first, below),
+            SubagentSession,
+        ),
+        // Codex doesn't say what the field means there.
+        ("Codex", changed("codex/session-start", named), Unknown),
+    ] {
+        assert_eq!(ev.thread, thread, "{what}");
+        assert_eq!(ev.gives_messages(), thread != Subagent, "{what}");
     }
 }
 
@@ -413,6 +566,15 @@ fn context_goes_only_where_it_reaches_the_model() {
         Value::Null
     );
     assert_eq!(out(Agent::Codex, Dialect::Codex, "Stop", &r), Value::Null);
+    let batch = out(Agent::ClaudeCode, Dialect::Claude, "PostToolBatch", &r);
+    assert_eq!(
+        batch,
+        json!({"hookSpecificOutput": {
+            "hookEventName": "PostToolBatch", "additionalContext": "Briefing"}})
+    );
+    // Messages are given there; rondun's own lines wait for another event, as they always did.
+    let lines = |event| carries_lines(Agent::ClaudeCode, Dialect::Claude, event);
+    assert!(!lines("PostToolBatch") && lines("PreToolUse") && !lines("Stop"));
     // Grok Build's terminal ignores a session start's output.
     assert!(!carries_context(
         Agent::Cursor,
