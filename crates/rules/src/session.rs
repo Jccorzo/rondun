@@ -172,6 +172,21 @@ closed_list! {
     }
 }
 
+/// Which agent of its session a hook runs in, as far as the hook's input proves it. A subagent's
+/// events can come under the session's own id, so an event alone doesn't say whose it is.
+/// `adapters` reads it from the input, in one place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Thread {
+    /// The session's own agent, on its main thread.
+    Main,
+    /// A subagent that works for the session's agent, under the session's own id.
+    Subagent,
+    /// A subagent that has a session of its own: what is sent to that session is for it.
+    SubagentSession,
+    /// The input doesn't prove either: the tool doesn't say, or a version of it may not.
+    Unknown,
+}
+
 /// Some tools send an end hook immediately after a usage or billing failure.
 /// The process ended, but the person can still continue this session.
 pub fn ends_process_only(event: HookEvent, paused: Option<PauseReason>) -> bool {

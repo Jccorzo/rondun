@@ -3184,6 +3184,13 @@
         "external_id": {
           "type": "string"
         },
+        "gives_messages": {
+          "description": "Whether the hook gives its agent the messages that come with the answer. Left out where\nthe other fields say it already ([`FenceHook::wants_messages`]), so it is there only after\na tool on the session's main thread, and at a start or a prompt of a subagent. A core from\nbefore this field refuses a request that has it and records nothing: the hook sends the\nevent again without it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "paths": {
           "items": {
             "type": "string"

@@ -4,10 +4,11 @@
 //! open questions.
 //!
 //! A message reaches an agent through its session's hook: the machine fetches what the session
-//! hasn't been shown, the hook gives it to the agent as context at a start or a prompt, and the
+//! hasn't been shown, the hook gives it to the agent as context ([`given_at`] says when), and the
 //! machine reports that. Only the report makes the message "shown" ([`DeliveryState`]).
 
 use crate::refusal::{Code, Refusal, refuse};
+use crate::session::{HookEvent, Thread};
 use crate::{ClosedList, Millis, closed_list};
 
 closed_list! {
@@ -119,6 +120,24 @@ pub fn still_news(
         (Some(at), _) => since(at),
         (None, Address::Everyone) => since(created_at),
         (None, Address::Item | Address::Session) => true,
+    }
+}
+
+/// Whether the hook of `event` gives its agent the messages that wait for the session: at a start
+/// and at a prompt, and after a tool on the session's main thread, so an agent that works for
+/// hours in one turn hears them too.
+///
+/// A message that a subagent took would never reach the session's agent. A start or a prompt is
+/// rarely a subagent's, so there only proof of one keeps the message waiting (Claude Code starts
+/// a session again when a subagent compacts). After a tool a subagent's hook often runs, so there
+/// only proof of the main thread gives it.
+pub fn given_at(event: HookEvent, thread: Thread) -> bool {
+    match event {
+        HookEvent::Start | HookEvent::Prompt => thread != Thread::Subagent,
+        HookEvent::AfterTools => thread == Thread::Main,
+        HookEvent::BeforeEdit | HookEvent::TurnDone | HookEvent::TurnFailed | HookEvent::End => {
+            false
+        }
     }
 }
 
@@ -469,6 +488,22 @@ mod tests {
         // A report the server never got isn't settled by anything else.
         assert_eq!(delivery_step(Some(Waiting), Settled), None);
         assert_eq!(delivery_step(None, Settled), None);
+    }
+
+    #[test]
+    fn a_subagent_of_the_session_gets_no_messages_and_after_a_tool_only_the_main_thread_does() {
+        use HookEvent::*;
+        use Thread::*;
+        for (thread, events) in [
+            (Main, &[Start, Prompt, AfterTools][..]),
+            (Subagent, &[][..]),
+            (SubagentSession, &[Start, Prompt][..]),
+            (Unknown, &[Start, Prompt][..]),
+        ] {
+            let all = HookEvent::ALL.iter().copied();
+            let given: Vec<HookEvent> = all.filter(|e| given_at(*e, thread)).collect();
+            assert_eq!(given, events, "{thread:?}");
+        }
     }
 
     #[test]

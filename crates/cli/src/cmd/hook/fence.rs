@@ -95,6 +95,7 @@ pub fn record(socket: &Path, ev: &Event) -> Option<Recorded> {
         repeat_key: ev.repeat_key(),
         ran_shell: ev.ran_shell,
         carries_context: adapters::carries_context(ev.agent, ev.dialect, &ev.tool_event),
+        gives_messages: None,
         prompt: ev.prompt.clone(),
     };
     let answer = request(socket, "fence_hook_event", Some(serde_json::json!(hook)))?;

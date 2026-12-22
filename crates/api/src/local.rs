@@ -609,7 +609,27 @@ pub struct FenceHook {
     pub repeat_key: Option<String>,
     pub ran_shell: bool,
     pub carries_context: bool,
+    /// Whether the hook gives its agent the messages that come with the answer. Left out where
+    /// the other fields say it already ([`FenceHook::wants_messages`]), so it is there only after
+    /// a tool on the session's main thread, and at a start or a prompt of a subagent. A core from
+    /// before this field refuses a request that has it and records nothing: the hook sends the
+    /// event again without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gives_messages: Option<bool>,
     pub prompt: Option<String>,
+}
+
+impl FenceHook {
+    /// Whether the session's messages go with the answer. A hook that doesn't say gives them
+    /// where an event of unknown origin may (`rules::message::given_at`) and context reaches the
+    /// agent.
+    pub fn wants_messages(&self) -> bool {
+        let unsaid = || {
+            self.carries_context
+                && rules::message::given_at(self.event.0, rules::session::Thread::Unknown)
+        };
+        self.gives_messages.unwrap_or_else(unsaid)
+    }
 }
 
 /// The fenced client reads its file under the same restrictions as its tool.

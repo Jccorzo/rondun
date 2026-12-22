@@ -326,6 +326,7 @@ mod tests {
             repeat_key: None,
             ran_shell: false,
             carries_context: true,
+            gives_messages: None,
             prompt: None,
         };
         assert!(store.fenced_event(&launch.id, &e, None, T0).is_err());
