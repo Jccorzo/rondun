@@ -714,6 +714,7 @@ mod tests {
             items: vec![],
             sessions: vec![],
             questions: vec![],
+            notices: vec![],
             notes: vec![],
             counts: Default::default(),
             as_of: None,

@@ -33,6 +33,7 @@
 //! without an answer, which is what a client sees when the network is down.
 
 use crate::FakeClock;
+use api::delivery::{DeliveriesAnswer, DeliveriesRequest, SessionMessages};
 use api::requests::*;
 use api::views::*;
 use api::*;
@@ -166,6 +167,12 @@ impl FakeServer {
     /// changes nothing. Later calls are answered as usual.
     pub fn refuse_once(&self, route: &str, refusal: Refusal) {
         self.with(|w| w.refuse_once = Some((route.to_owned(), refusal)));
+    }
+
+    /// The server does what the next call of `route` asks, and its answer is lost: the connection
+    /// closes without one.
+    pub fn lose_answer_once(&self, route: &str) {
+        self.with(|w| w.lose_answer_once = Some(route.to_owned()));
     }
 
     fn with<T>(&self, f: impl FnOnce(&mut World) -> T) -> T {
@@ -302,6 +309,20 @@ impl FakeServer {
                 .rev()
                 .find(|c| w.sign_ins[*c].state == SignInState::Waiting)
                 .cloned()
+        })
+    }
+
+    /// The sessions a message was shown to.
+    pub fn shown_to(&self, message: &MessageId) -> Vec<SessionId> {
+        self.with(|w| {
+            let mut v: Vec<SessionId> = w
+                .receipts
+                .keys()
+                .filter(|(m, _)| m == message)
+                .map(|(_, s)| s.clone())
+                .collect();
+            v.sort();
+            v
         })
     }
 
@@ -536,6 +557,8 @@ struct World {
     claims: HashMap<ClaimId, Claim>,
     takeovers: HashMap<TakeoverId, Takeover>,
     messages: HashMap<MessageId, Message>,
+    /// Which message was shown to which session, and when.
+    receipts: HashMap<(MessageId, SessionId), Millis>,
     checkpoints: BTreeMap<(SessionId, i64), Checkpoint>,
     bucket: HashMap<String, Vec<u8>>,
     /// The answer to each change, by machine and change id.
@@ -544,6 +567,8 @@ struct World {
     change_status_once: Option<u16>,
     /// Set by [`FakeServer::refuse_once`]: the route's next call is refused with it.
     refuse_once: Option<(String, Refusal)>,
+    /// Set by [`FakeServer::lose_answer_once`].
+    lose_answer_once: Option<String>,
     counts: HashMap<String, usize>,
     /// Projects and their files.
     files: files::Files,
@@ -620,11 +645,13 @@ impl World {
             claims: HashMap::new(),
             takeovers: HashMap::new(),
             messages: HashMap::new(),
+            receipts: HashMap::new(),
             checkpoints: BTreeMap::new(),
             bucket: HashMap::new(),
             changes: HashMap::new(),
             change_status_once: None,
             refuse_once: None,
+            lose_answer_once: None,
             counts: HashMap::new(),
             files: files::Files::default(),
             bodies: Vec::new(),
@@ -916,7 +943,13 @@ impl World {
             answered_at: m.answered_at.map(Into::into),
             due_at: m.due_at.map(Into::into),
             created_at: m.created_at.into(),
-            shown_at: None,
+            shown_at: self
+                .receipts
+                .iter()
+                .filter(|((m, _), _)| m == id)
+                .map(|(_, at)| *at)
+                .min()
+                .map(Into::into),
             actions: Vec::new(),
         }
     }
@@ -985,28 +1018,71 @@ impl World {
             items,
             sessions,
             questions,
+            notices: self.notices(repo, now),
             notes: Vec::new(),
             as_of: None,
         }
     }
 
-    /// The open questions and notices a session should hear: those to the item it holds now
-    /// (so they follow the item after a takeover), and those to it by name.
-    fn messages_for(&self, session: &SessionId, now: Millis) -> Vec<MessageView> {
-        let item = self.session_claim(session).map(|(_, c)| c.item.clone());
+    /// The notices of the last day, newest first.
+    fn notices(&self, repo: &RepositoryId, now: Millis) -> Vec<MessageView> {
         let mut ids: Vec<&MessageId> = self
             .messages
             .iter()
-            .filter(|(_, m)| m.state == MessageState::Open || m.kind == MessageKind::Notice)
-            .filter(|(_, m)| {
-                m.to_session.as_ref() == Some(session) || (m.to_item.is_some() && m.to_item == item)
-            })
+            .filter(|(_, m)| &m.repository == repo && m.kind == MessageKind::Notice)
+            .filter(|(_, m)| now - m.created_at < rules::message::NEWS_FOR)
             .map(|(id, _)| id)
             .collect();
-        ids.sort_by_key(|id| self.messages[*id].created_at);
+        ids.sort_by_key(|id| (std::cmp::Reverse(self.messages[*id].created_at), *id));
         ids.into_iter()
             .map(|id| self.message_view(id, now))
             .collect()
+    }
+
+    /// Whether `session` hears a message: an open question or a notice to the item it holds now
+    /// (so they follow the item after a takeover) or to it by name, a recent notice to everyone,
+    /// and the answer to its own question. Never its own words.
+    fn hears(&self, session: &SessionId, m: &Message, now: Millis) -> bool {
+        let Some(s) = self.sessions.get(session) else {
+            return false;
+        };
+        if m.repository != s.repository {
+            return false;
+        }
+        if m.from_session.as_ref() == Some(session) {
+            return m.kind == MessageKind::Question && m.state == MessageState::Answered;
+        }
+        let item = self.session_claim(session).map(|(_, c)| c.item.clone());
+        let to_it = m.to_session.as_ref() == Some(session)
+            || (m.to_session.is_none() && m.to_item.is_some() && m.to_item == item);
+        let to_everyone = m.to_session.is_none() && m.to_item.is_none();
+        match m.kind {
+            MessageKind::Notice => {
+                to_it || (to_everyone && now - m.created_at < rules::message::NEWS_FOR)
+            }
+            MessageKind::Question => to_it && m.state == MessageState::Open,
+        }
+    }
+
+    /// The messages a session should hear, oldest first.
+    fn messages_for(&self, session: &SessionId, now: Millis) -> Vec<MessageView> {
+        let mut ids: Vec<&MessageId> = self
+            .messages
+            .iter()
+            .filter(|(_, m)| self.hears(session, m, now))
+            .map(|(id, _)| id)
+            .collect();
+        ids.sort_by_key(|id| (self.messages[*id].created_at, *id));
+        ids.into_iter()
+            .map(|id| self.message_view(id, now))
+            .collect()
+    }
+
+    /// Those of them it hasn't been shown.
+    fn unshown(&self, session: &SessionId, now: Millis) -> Vec<MessageView> {
+        let mut v = self.messages_for(session, now);
+        v.retain(|m| !self.receipts.contains_key(&(m.id.clone(), session.clone())));
+        v
     }
 }
 
@@ -1110,14 +1186,19 @@ async fn serve(
                     *w.counts.entry(matched.route.name.to_owned()).or_default() += 1;
                     w.surfaces
                         .push((matched.route.name.to_owned(), surface.clone()));
-                    route(
+                    let answer = route(
                         &mut w,
                         &matched,
                         token.as_deref(),
                         surface.as_deref(),
                         &body,
                         now,
-                    )
+                    );
+                    if w.lose_answer_once.as_deref() == Some(matched.route.name) {
+                        w.lose_answer_once = None;
+                        return Err(std::io::Error::other("the answer was lost"));
+                    }
+                    answer
                 }
                 None => refusal(Refusal::new(Code::NotFound)),
             };
@@ -1340,6 +1421,7 @@ fn route(
             tri!(parse(body)),
             now,
         ),
+        "message_deliveries" => deliveries(w, &caller, &repo, tri!(parse(body)), now),
         "message_answer" => message_answer(
             w,
             &caller,
@@ -2039,11 +2121,59 @@ fn briefing(w: &World, session: &SessionId, now: Millis) -> Answer {
             item: item.map(|i| w.item_view(&i, now)),
             takeover,
             handoff: None,
-            // The fake keeps no receipts: every message reads as new.
-            new_messages: messages.iter().map(|m| m.id.clone()).collect(),
+            new_messages: w.unshown(session, now).into_iter().map(|m| m.id).collect(),
             messages,
             notes: Vec::new(),
             text,
+        }),
+    )
+}
+
+/// Records what the machine's hooks gave to its sessions, and lists what they haven't been shown.
+fn deliveries(
+    w: &mut World,
+    caller: &Caller,
+    repo: &RepositoryId,
+    req: DeliveriesRequest,
+    now: Millis,
+) -> Answer {
+    let mine = |w: &World, s: &SessionId| {
+        w.sessions
+            .get(s)
+            .is_some_and(|x| x.machine == caller.machine && &x.repository == repo)
+    };
+    for s in &req.shown {
+        for m in &s.messages {
+            let heard = mine(w, &s.session)
+                && w.messages
+                    .get(m)
+                    .is_some_and(|msg| w.hears(&s.session, msg, now));
+            if heard {
+                w.receipts
+                    .entry((m.clone(), s.session.clone()))
+                    .or_insert(now);
+            }
+        }
+    }
+    let mut open: Vec<SessionId> = w
+        .sessions
+        .iter()
+        .filter(|(id, s)| s.state.is_open() && mine(w, id))
+        .map(|(id, _)| id.clone())
+        .collect();
+    open.sort();
+    let sessions = open
+        .into_iter()
+        .map(|session| SessionMessages {
+            messages: w.unshown(&session, now),
+            session,
+        })
+        .collect();
+    (
+        200,
+        json(&DeliveriesAnswer {
+            server_time: now.into(),
+            sessions,
         }),
     )
 }

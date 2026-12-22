@@ -234,6 +234,7 @@ fn demo_board(now: Time) -> Board {
         items,
         sessions,
         questions: vec![],
+        notices: vec![],
         notes: vec![],
         counts: Counts {
             needs_you: 2,

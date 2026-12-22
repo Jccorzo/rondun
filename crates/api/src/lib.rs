@@ -10,6 +10,7 @@
 pub mod account;
 pub mod common;
 pub mod connector;
+pub mod delivery;
 pub mod error;
 pub mod examples;
 pub mod facts;

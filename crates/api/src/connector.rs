@@ -11,7 +11,7 @@ use crate::common::*;
 use crate::mcp::{Tool, descriptions};
 use crate::project::{ProjectFileView, ProjectFileWritten};
 use crate::requests::{Change, ChangeResult};
-use crate::views::ActionView;
+use crate::views::{ActionView, MessageView};
 use crate::word::{OpenWord, Word};
 use rules::cloud_pair::PairState;
 use rules::connector::{GrantStatus, RevokedWhy};
@@ -320,8 +320,16 @@ pub struct CloudEventsRequest {
     /// The repository's cleaned remote address, such as `github.com/acme/shop`.
     pub repository: String,
     pub repository_name: String,
-    /// At most `requests::BATCH_MAX`, in order.
+    /// At most `requests::BATCH_MAX`, in order. Empty when the request only asks or reports.
     pub changes: Vec<Change>,
+    /// The session that asks for its messages: the answer then lists those it hasn't been shown.
+    /// `None` from a client that doesn't show messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    /// The messages the hook gave to that session's agent (`crate::delivery`), at most
+    /// [`crate::delivery::SHOWN_MAX`]. Sent again until an answer lists `messages`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shown: Vec<MessageId>,
 }
 
 /// One answer per change: 202 when it is held until the session pairs.
@@ -330,6 +338,11 @@ pub struct CloudEventsAnswer {
     pub server_time: Time,
     pub state: OpenWord<PairState>,
     pub results: Vec<ChangeResult>,
+    /// What the asking session hasn't been shown, oldest first, after the request's `shown` was
+    /// dealt with. `None` when nobody asked, before the session pairs, and from a server that
+    /// doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages: Option<Vec<MessageView>>,
 }
 
 /// The input schema of a remote tool, for MCP's `tools/list`.

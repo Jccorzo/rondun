@@ -130,6 +130,28 @@
       "word": "suggested"
     }
   ],
+  "notices": [
+    {
+      "about_item": null,
+      "actions": [],
+      "answer": null,
+      "answered_at": null,
+      "body": "Are you changing the cart's total? I need it for #43.",
+      "created_at": 1797162600000,
+      "due_at": null,
+      "from_person": {
+        "id": "b0b00000-0000-4000-8000-000000000002",
+        "name": "Bob"
+      },
+      "from_session": "5e55a1c0-0000-4000-8000-000000000002",
+      "id": "3e550000-0000-4000-8000-000000000001",
+      "kind": "notice",
+      "shown_at": 1797162660000,
+      "to_item": "17e40000-0000-4000-8000-000000000042",
+      "to_session": null,
+      "word": "sent"
+    }
+  ],
   "questions": [
     {
       "about_item": null,

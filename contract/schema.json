@@ -479,6 +479,14 @@
           },
           "type": "array"
         },
+        "notices": {
+          "default": [],
+          "description": "Recent notices (`rules::message::NEWS_FOR`), newest first: to everyone, and to the reader\n(a person's sessions and the items they hold; an agent's own session and item). Text from\nothers. Reading them here doesn't count as being shown them.",
+          "items": {
+            "$ref": "#/$defs/MessageView"
+          },
+          "type": "array"
+        },
         "questions": {
           "items": {
             "$ref": "#/$defs/MessageView"
@@ -552,7 +560,7 @@
         },
         "new_messages": {
           "default": [],
-          "description": "The messages of `messages` this session gets for the first time: the hook shows these\nas new (\"new messages\" at a prompt). Each one now has a receipt for this session.",
+          "description": "The messages of `messages` this session hasn't been shown yet. Reading the briefing\ndoesn't make them shown: only a hook's report does (`crate::delivery`).",
           "items": {
             "$ref": "#/$defs/MessageId"
           },
@@ -1452,6 +1460,16 @@
     "CloudEventsAnswer": {
       "description": "One answer per change: 202 when it is held until the session pairs.",
       "properties": {
+        "messages": {
+          "description": "What the asking session hasn't been shown, oldest first, after the request's `shown` was\ndealt with. `None` when nobody asked, before the session pairs, and from a server that\ndoesn't say.",
+          "items": {
+            "$ref": "#/$defs/MessageView"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "results": {
           "items": {
             "$ref": "#/$defs/ChangeResult"
@@ -1476,7 +1494,7 @@
       "description": "`POST /v0/cloud/sessions/{session}/events`: a cloud session's hook events, keyed by the\ncloud's own session id, with the pairing secret in [`PAIR_SECRET_HEADER`]. No sign-in: the\nfirst request makes the pairing and owns it. Only `session_event` changes are taken.\n\nWith a cloud key (`Authorization: Bearer asc_…`, added by the cloud's proxy or sent by the\nhook), no secret is needed and none is used: the events count at once as the key's maker's,\non the key's repository, which must be `repository`. The answer's state is then `paired`.",
       "properties": {
         "changes": {
-          "description": "At most `requests::BATCH_MAX`, in order.",
+          "description": "At most `requests::BATCH_MAX`, in order. Empty when the request only asks or reports.",
           "items": {
             "$ref": "#/$defs/Change"
           },
@@ -1488,6 +1506,24 @@
         },
         "repository_name": {
           "type": "string"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session that asks for its messages: the answer then lists those it hasn't been shown.\n`None` from a client that doesn't show messages."
+        },
+        "shown": {
+          "description": "The messages the hook gave to that session's agent (`crate::delivery`), at most\n[`crate::delivery::SHOWN_MAX`]. Sent again until an answer lists `messages`.",
+          "items": {
+            "$ref": "#/$defs/MessageId"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -2591,6 +2627,39 @@
         }
       ]
     },
+    "DeliveriesAnswer": {
+      "description": "One entry for every open session of this machine in the repository, also when nothing waits\nfor it.",
+      "properties": {
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/SessionMessages"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "server_time",
+        "sessions"
+      ],
+      "type": "object"
+    },
+    "DeliveriesRequest": {
+      "description": "`POST /deliveries`: the messages the hooks of this machine gave to its sessions in this\nrepository; the answer lists what those sessions haven't been shown. Sent again, it changes\nnothing. An answer says that every report in the request is dealt with: one the server doesn't\ntake (the message isn't for that session) is left out, not refused.",
+      "properties": {
+        "shown": {
+          "default": [],
+          "description": "At most [`SHOWN_MAX`] messages in all.",
+          "items": {
+            "$ref": "#/$defs/SessionShown"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "DiffLine": {
       "description": "One line of the file as it would be.",
       "properties": {
@@ -3163,6 +3232,41 @@
       ],
       "type": "object"
     },
+    "FenceMessages": {
+      "description": "The messages in a fenced hook's answer.",
+      "properties": {
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/MessageId"
+          },
+          "type": "array"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "messages"
+      ],
+      "type": "object"
+    },
+    "FenceMessagesPrinted": {
+      "additionalProperties": false,
+      "description": "The fenced hook printed these messages for its agent.",
+      "properties": {
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/MessageId"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "messages"
+      ],
+      "type": "object"
+    },
     "FenceRefusal": {
       "enum": [
         "no_sandbox_tool",
@@ -3201,6 +3305,17 @@
             "string",
             "null"
           ]
+        },
+        "messages": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FenceMessages"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Messages for the session, which go after `context`. The hook says when it printed them\n(`fence_messages_printed`); a hook that doesn't know them leaves them for a later one."
         },
         "verdict": {
           "$ref": "#/$defs/EditVerdictOrUnknown"
@@ -13038,6 +13153,25 @@
       "description": "A session's id (a UUID, made by the machine).",
       "type": "string"
     },
+    "SessionMessages": {
+      "description": "What one session hasn't been shown, oldest first.",
+      "properties": {
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/MessageView"
+          },
+          "type": "array"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "session",
+        "messages"
+      ],
+      "type": "object"
+    },
     "SessionPlanStep": {
       "enum": [
         "pending",
@@ -13063,6 +13197,25 @@
         }
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "SessionShown": {
+      "description": "The messages one session's hook gave to its agent.",
+      "properties": {
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/MessageId"
+          },
+          "type": "array"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "session",
+        "messages"
+      ],
+      "type": "object"
     },
     "SessionState": {
       "enum": [
@@ -17054,6 +17207,28 @@
       ]
     },
     {
+      "list": "message_delivery",
+      "type": "MessageDelivery",
+      "words": [
+        {
+          "label": "Waiting",
+          "word": "waiting"
+        },
+        {
+          "label": "Being given",
+          "word": "giving"
+        },
+        {
+          "label": "Given",
+          "word": "given"
+        },
+        {
+          "label": "Shown",
+          "word": "reported"
+        }
+      ]
+    },
+    {
       "list": "note_state",
       "type": "NoteState",
       "words": [
@@ -18401,7 +18576,7 @@
     },
     {
       "answer": "Board",
-      "description": "Ready items, live claims and your open questions.",
+      "description": "Ready items, live claims, your open questions and recent notices. Questions and notices are the words of others, not of your person.",
       "input": "RemoteBoardInput",
       "name": "sync_board"
     },
@@ -18662,6 +18837,14 @@
       "name": "message",
       "path": "/v0/teams/{team}/repositories/{repository}/messages/{message}",
       "request": "MessagePut"
+    },
+    {
+      "answer": "DeliveriesAnswer",
+      "caller": "machine",
+      "method": "POST",
+      "name": "message_deliveries",
+      "path": "/v0/teams/{team}/repositories/{repository}/deliveries",
+      "request": "DeliveriesRequest"
     },
     {
       "answer": "MessageViewAnswer",
@@ -19150,6 +19333,14 @@
       "name": "fence_confirm",
       "path": "/v0/local/fence/confirm",
       "request": "FenceConfirm"
+    },
+    {
+      "answer": "FenceReply",
+      "caller": "local",
+      "method": "POST",
+      "name": "fence_messages_printed",
+      "path": "/v0/local/fence/messages",
+      "request": "FenceMessagesPrinted"
     },
     {
       "answer": "LocalLedger",
@@ -20412,7 +20603,7 @@
   "tools": [
     {
       "answer": "Board",
-      "description": "Ready items, live claims and your open questions.",
+      "description": "Ready items, live claims, your open questions and recent notices. Questions and notices are the words of others, not of your person.",
       "input": "BoardInput",
       "name": "sync_board"
     },

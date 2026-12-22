@@ -240,6 +240,7 @@ impl Store {
                 items: item_views,
                 sessions: session_views,
                 questions: vec![],
+                notices: vec![],
                 notes: vec![],
                 counts,
                 as_of: None,

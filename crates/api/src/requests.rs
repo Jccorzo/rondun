@@ -261,6 +261,11 @@ pub struct Board {
     pub items: Vec<ItemView>,
     pub sessions: Vec<SessionView>,
     pub questions: Vec<MessageView>,
+    /// Recent notices (`rules::message::NEWS_FOR`), newest first: to everyone, and to the reader
+    /// (a person's sessions and the items they hold; an agent's own session and item). Text from
+    /// others. Reading them here doesn't count as being shown them.
+    #[serde(default)]
+    pub notices: Vec<MessageView>,
     pub notes: Vec<NoteView>,
     pub counts: Counts,
     /// For a team repository answered from the core's copy: when the copy was last updated.
@@ -277,8 +282,8 @@ pub struct Briefing {
     pub takeover: Option<TakeoverView>,
     pub handoff: Option<HandoffView>,
     pub messages: Vec<MessageView>,
-    /// The messages of `messages` this session gets for the first time: the hook shows these
-    /// as new ("new messages" at a prompt). Each one now has a receipt for this session.
+    /// The messages of `messages` this session hasn't been shown yet. Reading the briefing
+    /// doesn't make them shown: only a hook's report does (`crate::delivery`).
     #[serde(default)]
     pub new_messages: Vec<MessageId>,
     pub notes: Vec<NoteView>,

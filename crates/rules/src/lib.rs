@@ -238,6 +238,7 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<message::MessageKind>(),
         info::<message::MessageState>(),
         info::<message::MessageWord>(),
+        info::<message::DeliveryState>(),
         info::<note::NoteState>(),
         info::<note::NoteWord>(),
         info::<handoff::HandoffState>(),

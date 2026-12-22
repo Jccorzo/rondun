@@ -4,6 +4,7 @@
 
 use crate::account::*;
 use crate::connector::*;
+use crate::delivery::*;
 use crate::error::ErrorBody;
 use crate::feed::{FeedAnswer, FeedEvent};
 use crate::local::*;
@@ -52,6 +53,8 @@ pub fn document() -> Value {
         TakeoverConfirm,
         MessagePut,
         AnswerRequest,
+        DeliveriesRequest,
+        DeliveriesAnswer,
         NotePut,
         NoteDecision,
         HandoffPut,
@@ -84,6 +87,7 @@ pub fn document() -> Value {
         One<LocalRepository>,
         FenceHook,
         FenceConfirm,
+        FenceMessagesPrinted,
         FenceReply,
         FenceView,
         LocalStops,

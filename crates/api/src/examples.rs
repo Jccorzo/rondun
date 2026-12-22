@@ -2253,6 +2253,7 @@ fn board() -> Board {
         items: vec![item(ItemStatus::InProgress), item(ItemStatus::Ready)],
         sessions: vec![session(SessionWord::Working), session(SessionWord::Stopped)],
         questions: vec![message(MessageWord::Waiting)],
+        notices: vec![message(MessageWord::Sent)],
         notes: vec![note(NoteWord::Suggested)],
         counts: Counts {
             needs_you: 2,

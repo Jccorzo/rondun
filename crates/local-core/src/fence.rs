@@ -67,6 +67,7 @@ impl Endpoint {
             verdict: answer.verdict.unwrap_or(EditVerdict::Allow).into(),
             context: answer.context,
             checkpoint_due: false,
+            messages: None,
         };
         if h.event.0 == HookEvent::BeforeEdit
             && rules::takeover::edits_wait_for_confirm(Some(takeover.state))
@@ -182,6 +183,7 @@ impl Endpoint {
             verdict: EditVerdict::Allow.into(),
             context: None,
             checkpoint_due: false,
+            messages: None,
         })
     }
 

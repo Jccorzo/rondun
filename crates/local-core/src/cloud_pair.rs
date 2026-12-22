@@ -340,6 +340,8 @@ impl Pairing {
             repository: repository.to_owned(),
             repository_name: repository_name.to_owned(),
             changes: state.queue,
+            session: None,
+            shown: Vec::new(),
         };
         let reply = post(server_url, &self.session, &credential, &req).await;
         let _ = self.edit(|f| settle(f, &reply, now));
@@ -656,6 +658,7 @@ mod tests {
                 server_time: Time(0),
                 state: PairState::Pending.into(),
                 results: vec![result(&a, 202), result(&b, 503)],
+                messages: None,
             },
         };
         p.edit(|file| settle(file, &Sent::Answered(reply), T0))
@@ -674,6 +677,7 @@ mod tests {
                 server_time: Time(0),
                 state: PairState::Paired.into(),
                 results: vec![result(&b, 200), result(&c, 200)],
+                messages: None,
             },
         };
         p.edit(|file| settle(file, &Sent::Answered(paired), T0))
@@ -727,6 +731,7 @@ mod tests {
                 server_time: Time(0),
                 state: PairState::Pending.into(),
                 results: vec![],
+                messages: None,
             },
         };
         settle(&mut f, &Sent::Answered(answer), T0);

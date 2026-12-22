@@ -624,6 +624,24 @@ pub struct FenceReply {
     pub verdict: OpenWord<rules::claim::EditVerdict>,
     pub context: Option<String>,
     pub checkpoint_due: bool,
+    /// Messages for the session, which go after `context`. The hook says when it printed them
+    /// (`fence_messages_printed`); a hook that doesn't know them leaves them for a later one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages: Option<FenceMessages>,
+}
+
+/// The messages in a fenced hook's answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FenceMessages {
+    pub text: String,
+    pub messages: Vec<crate::MessageId>,
+}
+
+/// The fenced hook printed these messages for its agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FenceMessagesPrinted {
+    pub messages: Vec<crate::MessageId>,
 }
 
 #[cfg(test)]
