@@ -109,6 +109,7 @@ fn clear_copies(tx: &Transaction<'_>, repository: &str) -> Result<()> {
         "DELETE FROM join_mappings WHERE repository_id = ?1",
         [repository],
     )?;
+    crate::deliveries::clear(tx, repository)?;
     Ok(())
 }
 

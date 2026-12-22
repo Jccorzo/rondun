@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 26;
+pub const VERSION: i64 = 27;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -53,7 +53,41 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (24, version_ask_to_send),
     (25, version_removed_projects),
     (26, version_opencode),
+    (27, version_message_deliveries),
 ];
+
+/// Messages on their way to this machine's agents (`rules::message::DeliveryState`), and the
+/// feed number they were last read at. A store from before reads them at its next round.
+fn version_message_deliveries() -> String {
+    format!(
+        r#"
+CREATE TABLE message_deliveries (
+  session_id TEXT NOT NULL REFERENCES sessions ON DELETE CASCADE,
+  message_id TEXT NOT NULL,
+  state TEXT NOT NULL {state},
+  -- The message as the team server listed it (`api::views::MessageView`), until it is given.
+  view TEXT,
+  -- While a hook prints it: until when no other hook takes it.
+  giving_until INTEGER,
+  -- When the message was sent, by the server's clock: the oldest is given first.
+  sent_at INTEGER NOT NULL,
+  given_at INTEGER,
+  PRIMARY KEY (session_id, message_id),
+  CHECK ((view IS NOT NULL) = (state IN ('waiting', 'giving'))),
+  CHECK ((giving_until IS NOT NULL) = (state = 'giving')),
+  CHECK ((given_at IS NOT NULL) = (state IN ('given', 'reported')))
+) STRICT;
+-- What waits, and what is to be reported: few rows, asked for at every prompt.
+CREATE INDEX message_deliveries_open ON message_deliveries (session_id)
+  WHERE state <> 'reported';
+-- The feed number the messages were last read at, and the time of that answer by the server's
+-- clock, so an older answer that comes late is left aside.
+ALTER TABLE team_copies ADD COLUMN messages_seq INTEGER NOT NULL DEFAULT -1;
+ALTER TABLE team_copies ADD COLUMN messages_as_of INTEGER NOT NULL DEFAULT 0;
+"#,
+        state = check_in::<rules::message::DeliveryState>("state"),
+    )
+}
 
 // SQLite cannot widen a CHECK in place. These four tables have no incoming
 // references. Recreate their indexes with the original definitions after the
@@ -2046,6 +2080,16 @@ UPDATE files_settings SET fetch_up_to = 104857600, version = 2;"#,
         ),
         (25, "INSERT INTO removed_projects (id) VALUES ('removed');"),
         (26, "INSERT INTO tool_heartbeats VALUES ('opencode', 900);"),
+        (
+            27,
+            r#"INSERT INTO message_deliveries (session_id, message_id, state, view, sent_at)
+  VALUES ('sess-working', 'message-1', 'waiting', '{}', 2000);
+INSERT INTO message_deliveries (session_id, message_id, state, view, giving_until, sent_at)
+  VALUES ('sess-working', 'message-2', 'giving', '{}', 2500, 2001);
+INSERT INTO message_deliveries (session_id, message_id, state, sent_at, given_at)
+  VALUES ('sess-working', 'message-3', 'given', 2002, 2600);
+UPDATE team_copies SET messages_seq = last_seq, messages_as_of = as_of;"#,
+        ),
     ];
 
     #[test]
