@@ -9647,6 +9647,39 @@
       "description": "`sync_places`: no input.",
       "type": "object"
     },
+    "PlanActivityAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "computers": {
+          "items": {
+            "$ref": "#/$defs/PlanComputer"
+          },
+          "type": "array"
+        },
+        "history": {
+          "items": {
+            "$ref": "#/$defs/PlanVisit"
+          },
+          "type": "array"
+        },
+        "launches": {
+          "items": {
+            "$ref": "#/$defs/PlanLaunch"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "history",
+        "computers",
+        "launches"
+      ],
+      "type": "object"
+    },
     "PlanApproval": {
       "enum": [
         "approved",
@@ -9668,6 +9701,215 @@
         }
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "PlanComputer": {
+      "properties": {
+        "agents": {
+          "items": {
+            "$ref": "#/$defs/AgentOrUnknown"
+          },
+          "type": "array"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        }
+      },
+      "required": [
+        "machine",
+        "agents"
+      ],
+      "type": "object"
+    },
+    "PlanDelivery": {
+      "enum": [
+        "pending",
+        "claimed",
+        "opened",
+        "failed",
+        "expired"
+      ],
+      "type": "string",
+      "x-labels": {
+        "claimed": "Sent to computer",
+        "expired": "Expired",
+        "failed": "Launch failed",
+        "opened": "Terminal opened",
+        "pending": "Queued"
+      }
+    },
+    "PlanDeliveryOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PlanDelivery"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "PlanInboxAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "launch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanLaunch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time"
+      ],
+      "type": "object"
+    },
+    "PlanLaunch": {
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentOrUnknown"
+        },
+        "delivery": {
+          "$ref": "#/$defs/PlanDeliveryOrUnknown"
+        },
+        "expires_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "file": {
+          "$ref": "#/$defs/ProjectFileId"
+        },
+        "id": {
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "version": {
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "machine",
+        "file",
+        "path",
+        "version",
+        "sha256",
+        "agent",
+        "delivery",
+        "expires_at"
+      ],
+      "type": "object"
+    },
+    "PlanLaunchAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentOrUnknown"
+        },
+        "delivery": {
+          "$ref": "#/$defs/PlanDeliveryOrUnknown"
+        },
+        "expires_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "file": {
+          "$ref": "#/$defs/ProjectFileId"
+        },
+        "id": {
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "path": {
+          "type": "string"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "version": {
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "server_time",
+        "id",
+        "machine",
+        "file",
+        "path",
+        "version",
+        "sha256",
+        "agent",
+        "delivery",
+        "expires_at"
+      ],
+      "type": "object"
+    },
+    "PlanLaunchPoll": {
+      "properties": {
+        "agents": {
+          "items": {
+            "$ref": "#/$defs/Agent"
+          },
+          "type": "array"
+        },
+        "consent": {
+          "type": "string"
+        },
+        "receipt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "consent",
+        "agents"
+      ],
+      "type": "object"
+    },
+    "PlanLaunchPut": {
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/Agent"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "version": {
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "machine",
+        "version",
+        "agent"
+      ],
+      "type": "object"
     },
     "PlanProgress": {
       "description": "A session's plan in short: its steps done and all of them (dropped ones aside), and whether\nthe person approved it in its tool.",
@@ -9697,6 +9939,21 @@
       "required": [
         "done",
         "total"
+      ],
+      "type": "object"
+    },
+    "PlanReceipt": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "opened": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "opened"
       ],
       "type": "object"
     },
@@ -9751,6 +10008,43 @@
         "in_progress",
         "pending",
         "dropped"
+      ],
+      "type": "object"
+    },
+    "PlanVisit": {
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentOrUnknown"
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "file": {
+          "$ref": "#/$defs/ProjectFileId"
+        },
+        "last_event_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "started_at": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "file",
+        "session",
+        "agent",
+        "started_at",
+        "last_event_at"
       ],
       "type": "object"
     },
@@ -17812,6 +18106,32 @@
       ]
     },
     {
+      "list": "plan_delivery",
+      "type": "PlanDelivery",
+      "words": [
+        {
+          "label": "Queued",
+          "word": "pending"
+        },
+        {
+          "label": "Sent to computer",
+          "word": "claimed"
+        },
+        {
+          "label": "Terminal opened",
+          "word": "opened"
+        },
+        {
+          "label": "Launch failed",
+          "word": "failed"
+        },
+        {
+          "label": "Expired",
+          "word": "expired"
+        }
+      ]
+    },
+    {
       "list": "project_file_version_source",
       "type": "ProjectFileVersionSource",
       "words": [
@@ -19078,6 +19398,30 @@
       "name": "project_changes",
       "path": "/v0/teams/{team}/projects/{project}/changes",
       "request": null
+    },
+    {
+      "answer": "PlanActivityAnswer",
+      "caller": "browser",
+      "method": "GET",
+      "name": "plan_activity",
+      "path": "/v0/teams/{team}/projects/{project}/plan-activity",
+      "request": null
+    },
+    {
+      "answer": "PlanLaunchAnswer",
+      "caller": "browser",
+      "method": "PUT",
+      "name": "plan_launch",
+      "path": "/v0/teams/{team}/projects/{project}/files/{file}/launches/{launch}",
+      "request": "PlanLaunchPut"
+    },
+    {
+      "answer": "PlanInboxAnswer",
+      "caller": "machine",
+      "method": "POST",
+      "name": "plan_poll",
+      "path": "/v0/teams/{team}/projects/{project}/launch-poll",
+      "request": "PlanLaunchPoll"
     },
     {
       "answer": "ProjectFilesAnswer",

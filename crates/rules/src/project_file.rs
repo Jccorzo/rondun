@@ -3192,3 +3192,25 @@ Fix checkout when cart is empty.
         }
     }
 }
+
+closed_list! {
+    /// Delivery of a request to open a saved plan on a person's own computer.
+    pub enum PlanDelivery("plan_delivery") {
+        Pending = "pending", "Queued",
+        Claimed = "claimed", "Sent to computer",
+        Opened = "opened", "Terminal opened",
+        Failed = "failed", "Launch failed",
+        Expired = "expired", "Expired",
+    }
+}
+
+/// Lifetime in seconds of an offer or a queued launch.
+pub const PLAN_LAUNCH_TTL: i64 = 30;
+
+/// Only saved Markdown plans can be launched from another device.
+pub fn launchable_plan(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    (path.starts_with("plans/") || path.contains("/plans/"))
+        && (path.ends_with(".md") || path.ends_with(".markdown"))
+        && !path.split('/').any(|s| matches!(s, "" | "." | ".."))
+}

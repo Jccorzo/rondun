@@ -872,3 +872,66 @@ mod tests {
         assert!(serde_json::from_value::<FilesSearchInput>(extra(search)).is_err());
     }
 }
+
+use rules::{project_file::PlanDelivery, session::Agent};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanVisit {
+    pub file: ProjectFileId,
+    pub session: SessionId,
+    pub agent: OpenWord<Agent>,
+    pub started_at: Time,
+    pub last_event_at: Time,
+    pub ended_at: Option<Time>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanComputer {
+    pub machine: MachineRef,
+    pub agents: Vec<OpenWord<Agent>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanLaunch {
+    pub id: LaunchId,
+    pub machine: MachineId,
+    pub file: ProjectFileId,
+    pub path: String,
+    pub version: i32,
+    pub sha256: String,
+    pub agent: OpenWord<Agent>,
+    pub delivery: OpenWord<PlanDelivery>,
+    pub expires_at: Time,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanActivity {
+    pub history: Vec<PlanVisit>,
+    pub computers: Vec<PlanComputer>,
+    pub launches: Vec<PlanLaunch>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanLaunchPut {
+    pub machine: MachineId,
+    pub version: i32,
+    pub agent: Word<Agent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanLaunchPoll {
+    pub consent: LaunchId,
+    pub agents: Vec<Word<Agent>>,
+    pub receipt: Option<PlanReceipt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanReceipt {
+    pub id: LaunchId,
+    pub opened: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanInbox {
+    pub launch: Option<PlanLaunch>,
+}
