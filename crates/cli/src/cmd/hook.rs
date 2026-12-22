@@ -14,6 +14,9 @@
 //! at the start to pair the session through the connector's `sync_pair`. A repository address of
 //! a form rondun doesn't know is said to the agent at the start, and nothing is sent.
 //!
+//! At a session's start and at a prompt it gives the agent the messages that wait for the session
+//! (`messages`): fetched by the core, or in a cloud sandbox by the hook itself.
+//!
 //! A fenced edit fails closed when the private socket is unavailable.
 //! Other events fail open: whatever goes wrong (no input, an input it can't read, no repository, a busy or
 //! broken store, a panic, or no answer in time), it prints the tool's "nothing to say" answer
@@ -24,6 +27,7 @@ pub(crate) mod fence;
 pub(crate) mod files;
 mod git;
 mod input;
+mod messages;
 mod nudge;
 pub(crate) mod record;
 pub(crate) mod repo;
@@ -158,18 +162,18 @@ impl Answer {
         Answer(Arc::new(Mutex::new(false)))
     }
 
-    fn give(&self, out: &Output) {
+    /// Prints the answer, unless one was printed before. Whether this call printed it.
+    fn give(&self, out: &Output) -> bool {
         let mut given = match self.0.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
         if *given {
-            return;
+            return false;
         }
         *given = true;
         let mut stdout = std::io::stdout().lock();
-        let _ = stdout.write_all(out.stdout.as_bytes());
-        let _ = stdout.flush();
+        stdout.write_all(out.stdout.as_bytes()).is_ok() && stdout.flush().is_ok()
     }
 }
 
@@ -201,21 +205,26 @@ fn handle(
     };
     drop(bytes);
     if let Some(socket) = fence::socket() {
-        let (reply, save) = fence::record(&socket, &ev).unwrap_or_else(|| {
-            let reply = if ev.event == HookEvent::BeforeEdit {
+        let done = fence::record(&socket, &ev).unwrap_or_else(|| fence::Recorded {
+            reply: if ev.event == HookEvent::BeforeEdit {
                 fence::refused()
             } else {
                 adapters::Reply::default()
-            };
-            (reply, false)
+            },
+            ..fence::Recorded::default()
         });
-        answer.give(&adapters::answer(
+        let text = done.messages.as_ref().map(|m| m.text.clone());
+        let reply = files::with_line(done.reply, text);
+        let printed = answer.give(&adapters::answer(
             ev.agent,
             ev.dialect,
             &ev.tool_event,
             &reply,
         ));
-        if save {
+        if printed && let Some(messages) = done.messages {
+            fence::printed(&socket, messages);
+        }
+        if done.save {
             fence::save(&socket);
         }
         return Some(());
@@ -308,10 +317,32 @@ fn handle(
             ));
         }
     }
-    // The answer, with the project files' line when there is one, then the checkpoint. The
-    // files step says when: as early as it can.
+    let messages = folders
+        .as_ref()
+        .zip(session.as_ref())
+        .map(|(f, row)| messages::Messages::of(f, &row.id));
+    let gives = carries && matches!(ev.event, HookEvent::Start | HookEvent::Prompt);
+    // A message sent to a cloud session while it was idle is asked for now: the tool waits, so
+    // only for a moment.
+    if gives
+        && let Some((p, url, key)) = &pairing
+        && let Some(messages) = &messages
+        && p.known()
+        && let Some(rt) = runtime()
+    {
+        deadline.extend_to(Instant::now() + cloud_pair::ASK_WAIT + PAIR_MARGIN);
+        rt.block_on(messages.exchange(p, url, key, &repo.name, cloud_pair::Moment::BeforeAnswer));
+    }
+    // The answer, with the project files' line and the session's messages when there are any,
+    // then the checkpoint. The files step says when: as early as it can.
     let say = |line: Option<String>| {
         let reply = files::with_line(reply, line);
+        // Taken right before they are printed, so nothing else can come between.
+        let taken = messages
+            .as_ref()
+            .filter(|_| gives)
+            .and_then(|m| m.take(reply.context.as_deref()));
+        let reply = files::with_line(reply, taken.as_ref().map(|t| t.text.clone()));
         let mut output = adapters::answer(ev.agent, ev.dialect, &ev.tool_event, &reply);
         if ev.agent == Agent::OpenCode
             && matches!(ev.event, HookEvent::Start | HookEvent::Prompt)
@@ -324,7 +355,10 @@ fn handle(
             info["session"] = rules::session::handle(&row.id).into();
             output.stdout = response.to_string();
         }
-        answer.give(&output);
+        let printed = answer.give(&output);
+        if printed && let (Some(m), Some(taken)) = (&messages, &taken) {
+            m.printed(taken);
+        }
         // After the answer: the tool goes on while a checkpoint is saved by a process of its
         // own.
         if let Some(save) = then {
@@ -338,7 +372,16 @@ fn handle(
         && let Some(rt) = runtime()
     {
         deadline.extend_to(Instant::now() + cloud_pair::REQUEST_WAIT + PAIR_MARGIN);
-        rt.block_on(p.send(url, key, &repo.name, local_core::daemon::system_now()));
+        let moment = cloud_pair::Moment::AfterAnswer;
+        match &messages {
+            Some(m) if cloud_pair::asks(ev.event) || m.reports_due() => {
+                rt.block_on(m.exchange(p, url, key, &repo.name, moment));
+            }
+            _ => {
+                let now = local_core::daemon::system_now();
+                rt.block_on(p.send(url, key, &repo.name, None, moment, now));
+            }
+        }
     }
     Some(())
 }

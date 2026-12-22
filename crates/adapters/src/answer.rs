@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 /// The most characters of added context: Claude Code's limit, which Grok Build's terminal shares
 /// (`api::requests::BRIEFING_MAX_CHARS`).
-const CONTEXT_MAX: usize = api::requests::BRIEFING_MAX_CHARS;
+pub const CONTEXT_MAX: usize = api::requests::BRIEFING_MAX_CHARS;
 
 /// What rondun has to say to the agent for one event.
 #[derive(Clone, Debug, PartialEq, Eq)]

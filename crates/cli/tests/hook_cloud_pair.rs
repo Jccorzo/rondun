@@ -4,10 +4,11 @@
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use testkit::hooks::sample;
 use testkit::server::new_id;
 
@@ -29,6 +30,56 @@ struct Got {
 struct Fake {
     url: String,
     got: Arc<Mutex<Vec<Got>>>,
+    messages: Arc<Mutex<Messages>>,
+}
+
+/// What the fake server knows of messages, and how it fails.
+#[derive(Default)]
+struct Messages {
+    /// `(id, body)`, for the session that asks. `None`: a server from before messages.
+    waiting: Option<Vec<(String, String)>>,
+    shown: Vec<String>,
+    /// The next requests get no answer.
+    lose_answers: usize,
+    /// The next requests that report something get no answer, and the report is lost.
+    lose_reports: usize,
+    /// How long every answer takes.
+    slow: Duration,
+}
+
+impl Messages {
+    /// The answer's `messages`, or `None` when the answer is lost.
+    fn answer(&mut self, body: &Value) -> Option<Option<Value>> {
+        let shown = body["shown"].as_array().cloned().unwrap_or_default();
+        if !shown.is_empty() && self.lose_reports > 0 {
+            self.lose_reports -= 1;
+            return None;
+        }
+        let shown = shown.iter().filter_map(|id| id.as_str());
+        self.shown.extend(shown.map(str::to_owned));
+        if self.lose_answers > 0 {
+            self.lose_answers -= 1;
+            return None;
+        }
+        let (Some(waiting), Some(session)) = (&self.waiting, body["session"].as_str()) else {
+            return Some(None);
+        };
+        let listed = waiting
+            .iter()
+            .filter(|(id, _)| !self.shown.contains(id))
+            .map(|(id, body)| {
+                json!({"id": id, "kind": "notice", "word": "sent", "to_session": session,
+                       "from_person": {"id": "u-1", "name": "Bob"}, "body": body,
+                       "created_at": now_ms(), "actions": []})
+            })
+            .collect();
+        Some(Some(listed))
+    }
+}
+
+fn now_ms() -> i64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    i64::try_from(since.unwrap().as_millis()).unwrap()
 }
 
 impl Fake {
@@ -37,88 +88,39 @@ impl Fake {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let got: Arc<Mutex<Vec<Got>>> = Arc::default();
         let seen = got.clone();
+        let messages: Arc<Mutex<Messages>> = Arc::default();
+        let inbox = messages.clone();
         std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { continue };
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut first = String::new();
-                if reader.read_line(&mut first).is_err() {
-                    continue;
-                }
-                let mut parts = first.split_whitespace();
-                let method = parts.next().unwrap_or_default().to_owned();
-                let path = parts.next().unwrap_or_default().to_owned();
-                let (mut length, mut secret, mut authorization) = (0usize, None, None);
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
-                        break;
-                    }
-                    let (k, v) = line.split_once(':').unwrap_or((&line, ""));
-                    let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().to_owned());
-                    if k == "content-length" {
-                        length = v.parse().unwrap_or(0);
-                    }
-                    if k == "rondun-pair-secret" {
-                        secret = Some(v);
-                    } else if k == "authorization" {
-                        authorization = Some(v);
-                    }
-                }
-                let mut body = vec![0; length];
-                let _ = reader.read_exact(&mut body);
-                let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                let (status, answer) = if probe == 403 {
-                    // A sandbox's proxy that doesn't allow the host: not the server's words.
-                    (403, json!("Forbidden by the egress proxy"))
-                } else if path.starts_with("/v0/cloud-key") {
-                    let probe = if authorization.is_some() { 200 } else { probe };
-                    (
-                        probe,
-                        if probe == 401 {
-                            json!({"error": {"code": "signed_out", "message": "Sign in again."}})
-                        } else {
-                            json!({"server_time": 0})
-                        },
-                    )
-                } else if path == format!("/v0/cloud/sessions/{CLOUD_SESSION}/events") {
-                    let results: Vec<Value> = body["changes"]
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default()
-                        .iter()
-                        .map(|c| json!({"id": c["id"], "status": 202}))
-                        .collect();
-                    // With a cloud key (added by the proxy, or sent by the hook) the session is
-                    // bound at once.
-                    let keyed = probe == 200 || authorization.is_some();
-                    let state = if keyed { "paired" } else { "pending" };
-                    (
-                        200,
-                        json!({"server_time": 0, "state": state, "results": results}),
-                    )
-                } else {
-                    (
-                        404,
-                        json!({"error": {"code": "not_found", "message": "Not found."}}),
-                    )
-                };
-                seen.lock().unwrap().push(Got {
-                    method,
-                    path,
-                    secret,
-                    authorization,
-                    body,
-                });
-                let text = answer.to_string();
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
-                    text.len()
-                );
+            // Each connection on its own: a slow answer holds up no other request.
+            for stream in listener.incoming().flatten() {
+                let (seen, inbox) = (seen.clone(), inbox.clone());
+                std::thread::spawn(move || answer(stream, probe, &seen, &inbox));
             }
         });
-        Fake { url, got }
+        Fake { url, got, messages }
+    }
+
+    /// A server that delivers messages, with these waiting for whoever asks.
+    fn with_messages(waiting: &[(&str, &str)]) -> Fake {
+        let fake = Fake::start(200);
+        fake.inbox(|m| m.waiting = Some(vec![]));
+        for (id, body) in waiting {
+            fake.message(id, body);
+        }
+        fake
+    }
+
+    fn inbox<T>(&self, f: impl FnOnce(&mut Messages) -> T) -> T {
+        f(&mut self.messages.lock().unwrap())
+    }
+
+    fn message(&self, id: &str, body: &str) {
+        let one = (id.to_owned(), body.to_owned());
+        self.inbox(|m| m.waiting.as_mut().unwrap().push(one));
+    }
+
+    fn shown(&self) -> Vec<String> {
+        self.inbox(|m| m.shown.clone())
     }
 
     fn all(&self) -> usize {
@@ -134,6 +136,107 @@ impl Fake {
             .cloned()
             .collect()
     }
+}
+
+/// Answers one request to the fake server.
+fn answer(mut stream: TcpStream, probe: u16, seen: &Mutex<Vec<Got>>, inbox: &Mutex<Messages>) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut first = String::new();
+    if reader.read_line(&mut first).is_err() {
+        return;
+    }
+    let mut parts = first.split_whitespace();
+    let method = parts.next().unwrap_or_default().to_owned();
+    let path = parts.next().unwrap_or_default().to_owned();
+    let (mut length, mut secret, mut authorization) = (0usize, None, None);
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+            break;
+        }
+        let (k, v) = line.split_once(':').unwrap_or((&line, ""));
+        let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().to_owned());
+        if k == "content-length" {
+            length = v.parse().unwrap_or(0);
+        }
+        if k == "rondun-pair-secret" {
+            secret = Some(v);
+        } else if k == "authorization" {
+            authorization = Some(v);
+        }
+    }
+    let mut body = vec![0; length];
+    let _ = reader.read_exact(&mut body);
+    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let (status, answer) = if probe == 403 {
+        // A sandbox's proxy that doesn't allow the host: not the server's words.
+        (403, json!("Forbidden by the egress proxy"))
+    } else if path.starts_with("/v0/cloud-key") {
+        let probe = if authorization.is_some() { 200 } else { probe };
+        (
+            probe,
+            if probe == 401 {
+                json!({"error": {"code": "signed_out", "message": "Sign in again."}})
+            } else {
+                json!({"server_time": 0})
+            },
+        )
+    } else if path == format!("/v0/cloud/sessions/{CLOUD_SESSION}/events") {
+        let results: Vec<Value> = body["changes"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|c| json!({"id": c["id"], "status": 202}))
+            .collect();
+        // With a cloud key (added by the proxy, or sent by the hook) the session is
+        // bound at once.
+        let keyed = probe == 200 || authorization.is_some();
+        let state = if keyed { "paired" } else { "pending" };
+        let mut answer = json!({"server_time": 0, "state": state, "results": results});
+        let (slow, listed) = {
+            let mut inbox = inbox.lock().unwrap();
+            let listed = if keyed {
+                inbox.answer(&body)
+            } else {
+                Some(None)
+            };
+            (inbox.slow, listed)
+        };
+        std::thread::sleep(slow);
+        let Some(listed) = listed else {
+            seen.lock().unwrap().push(Got {
+                method,
+                path,
+                secret,
+                authorization,
+                body,
+            });
+            return;
+        };
+        if let Some(listed) = listed {
+            answer["messages"] = listed;
+        }
+        (200, answer)
+    } else {
+        (
+            404,
+            json!({"error": {"code": "not_found", "message": "Not found."}}),
+        )
+    };
+    seen.lock().unwrap().push(Got {
+        method,
+        path,
+        secret,
+        authorization,
+        body,
+    });
+    let text = answer.to_string();
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+        text.len()
+    );
 }
 
 struct World {
@@ -193,6 +296,13 @@ impl World {
 
     /// `send`, to the team server at `url`.
     fn send_to(&self, url: &str, name: &str) -> String {
+        let out = self.spawn(url, name).wait_with_output().unwrap();
+        assert!(out.status.success(), "{name}: {:?}", out);
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// Starts the hook with a saved event. Each prompt is a new one: the tool's id of it is.
+    fn spawn(&self, url: &str, name: &str) -> Child {
         let s = sample(name);
         let root = self.repo().to_string_lossy().into_owned();
         // Inside JSON text the root is written escaped: a Windows path has backslashes.
@@ -201,6 +311,10 @@ impl World {
             "/Users/someone/work/shop",
             &root_in_json[1..root_in_json.len() - 1],
         );
+        let mut input: Value = serde_json::from_str(&input).unwrap();
+        if input.get("prompt_id").is_some() {
+            input["prompt_id"] = json!(new_id());
+        }
         let mut child = Command::new(BIN)
             .args(["hook", &s.event_arg, "--agent", &s.agent_flag])
             .current_dir(self.repo())
@@ -233,11 +347,9 @@ impl World {
             .stdin
             .take()
             .unwrap()
-            .write_all(input.as_bytes())
+            .write_all(input.to_string().as_bytes())
             .unwrap();
-        let out = child.wait_with_output().unwrap();
-        assert!(out.status.success(), "{name}: {:?}", out);
-        String::from_utf8(out.stdout).unwrap()
+        child
     }
 }
 
@@ -402,4 +514,116 @@ fn a_host_with_no_connection_is_asked_for_too() {
     let out = w.send_to(&url, "claude-code/session-start");
     assert!(out.contains("allow 127.0.0.1"), "{out}");
     assert!(out.contains("sync_pair"), "{out}");
+}
+
+const PROMPT: &str = "claude-code/user-prompt-submit";
+
+/// A message sent while the session was idle is given at its very next prompt, marked as others'
+/// words, once, and reported right after. Events of a tool, which a subagent's fire too, give
+/// nothing.
+#[test]
+fn a_message_reaches_the_agent_at_its_next_prompt_and_is_then_reported() {
+    let fake = Fake::with_messages(&[]);
+    let w = World::new();
+    w.send(&fake, "claude-code/session-start");
+    fake.message("m-1", "The tests moved to ./check.");
+    for tool in [
+        "claude-code/pre-tool-use-edit",
+        "claude-code/post-tool-batch-bash",
+    ] {
+        let out = w.send(&fake, tool);
+        assert!(!out.contains("The tests moved"), "{tool}: {out}");
+    }
+    assert!(fake.shown().is_empty());
+    let out = w.send(&fake, PROMPT);
+    assert_eq!(
+        told_count(&out, "> The tests moved to ./check."),
+        1,
+        "{out}"
+    );
+    assert!(out.contains("not from your person"), "{out}");
+    assert_eq!(fake.shown(), ["m-1"], "reported once it was printed");
+    for again in [PROMPT, "claude-code/stop", PROMPT] {
+        assert!(!w.send(&fake, again).contains("The tests moved"));
+    }
+    assert_eq!(fake.shown(), ["m-1"]);
+}
+
+#[test]
+fn a_message_that_waits_at_the_start_is_given_there() {
+    let fake = Fake::with_messages(&[("m-1", "The build is red.")]);
+    let w = World::new();
+    let out = w.send(&fake, "claude-code/session-start");
+    assert!(out.contains("> The build is red."), "{out}");
+    assert_eq!(fake.shown(), ["m-1"]);
+}
+
+/// Whatever is lost on the way, the agent gets the message once.
+#[test]
+fn a_lost_answer_or_report_gives_the_message_once() {
+    let fake = Fake::with_messages(&[]);
+    let w = World::new();
+    w.send(&fake, "claude-code/session-start");
+    fake.message("m-1", "The tests moved.");
+    fake.inbox(|m| m.lose_answers = 1);
+    // Lost before the answer; the same request after it is answered, too late for this prompt.
+    let out = w.send(&fake, PROMPT);
+    assert!(!out.contains("The tests moved"), "{out}");
+    let out = w.send(&fake, PROMPT);
+    assert_eq!(told_count(&out, "> The tests moved."), 1, "{out}");
+
+    // The report is lost: it goes again with a later event, and the message isn't given again.
+    let fake = Fake::with_messages(&[("m-2", "And the docs.")]);
+    let w = World::new();
+    fake.inbox(|m| m.lose_reports = 1);
+    let out = w.send(&fake, "claude-code/session-start");
+    assert_eq!(told_count(&out, "> And the docs."), 1, "{out}");
+    assert!(fake.shown().is_empty());
+    // The missed request makes the hook wait before it asks again; the wait is over.
+    let state = w
+        .dir
+        .join(format!("home/.rondun/cloud/pair-{CLOUD_SESSION}.state"));
+    let text = std::fs::read_to_string(&state).unwrap();
+    let mut file: Value = serde_json::from_str(&text).unwrap();
+    assert!(file["quiet_until"].is_i64(), "{file}");
+    file["quiet_until"] = Value::Null;
+    std::fs::write(&state, file.to_string()).unwrap();
+    let out = w.send(&fake, PROMPT);
+    assert!(!out.contains("And the docs"), "{out}");
+    assert_eq!(fake.shown(), ["m-2"]);
+}
+
+/// A server from before messages: the events go as they always did, and nothing is said.
+#[test]
+fn an_old_server_gets_the_same_events() {
+    let fake = Fake::start(200);
+    let w = World::new();
+    w.send(&fake, "claude-code/session-start");
+    let out = w.send(&fake, PROMPT);
+    assert!(!out.contains("not from your person"), "{out}");
+    let sent = fake.events();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent.iter().all(|g| g.body.get("shown").is_none()));
+}
+
+/// A slow server holds a prompt up for a moment only, and a message that is here already is
+/// given all the same.
+#[test]
+fn a_slow_server_does_not_hold_the_prompt_up() {
+    let fake = Fake::with_messages(&[]);
+    let w = World::new();
+    w.send(&fake, "claude-code/session-start");
+    fake.message("m-1", "The tests moved.");
+    w.send(&fake, "claude-code/stop");
+    fake.inbox(|m| m.slow = Duration::from_secs(8));
+    let started = Instant::now();
+    let mut hook = w.spawn(&fake.url, PROMPT);
+    // The answer is printed in one piece; the hook goes on after it.
+    let mut out = vec![0; 1 << 16];
+    let n = hook.stdout.as_mut().unwrap().read(&mut out).unwrap();
+    let took = started.elapsed();
+    let out = String::from_utf8_lossy(&out[..n]).into_owned();
+    assert!(out.contains("> The tests moved."), "{out}");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(hook.wait().unwrap().success());
 }

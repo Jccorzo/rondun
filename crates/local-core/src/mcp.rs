@@ -117,6 +117,30 @@ fn refusal(r: Refusal) -> (u16, Value) {
     )
 }
 
+/// Leaves the board only the notices its session may act on: those to it, to the item it holds,
+/// or to everyone. The board's copy has every session's of this machine's person.
+fn only_notices_for(board: &mut Value, s: &crate::local::HandleRef) {
+    let me = Some(s.session.as_str());
+    // As the board says: the copy names items by the team's ids, not this machine's.
+    let held: Vec<String> = board["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| i["holder"]["session"].as_str() == me)
+        .filter_map(|i| i["id"].as_str().map(str::to_owned))
+        .collect();
+    let Some(notices) = board.get_mut("notices").and_then(Value::as_array_mut) else {
+        return;
+    };
+    notices.retain(
+        |n| match (n["to_session"].as_str(), n["to_item"].as_str()) {
+            (None, None) => true,
+            (to @ Some(_), _) => to == me,
+            (None, Some(item)) => held.iter().any(|h| h == item),
+        },
+    );
+}
+
 impl<A: LocalApi> Mcp<'_, A> {
     /// Answers one line. Notifications get no answer.
     pub fn handle_line(&self, line: &str) -> Option<Value> {
@@ -169,7 +193,11 @@ impl<A: LocalApi> Mcp<'_, A> {
         Ok(match tool {
             "sync_board" => {
                 let i: BoardInput = input(args)?;
-                self.with_session(&i.session, |s| self.get("board", s, &[], None))
+                self.with_session(&i.session, |s| {
+                    let (status, mut board) = self.get("board", s, &[], None);
+                    only_notices_for(&mut board, s);
+                    (status, board)
+                })
             }
             "sync_claim" => {
                 let i: ClaimInput = input(args)?;

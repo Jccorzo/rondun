@@ -451,6 +451,22 @@ impl Local for StoreLocal {
             .map_err(local_err)
     }
 
+    fn deliveries_due(&self, repo: &RepositoryId) -> LocalResult<Option<store::DeliveriesDue>> {
+        self.with(|s, now| s.deliveries_due(repo.as_str(), now))
+            .map_err(local_err)
+    }
+
+    fn deliveries_answered(
+        &self,
+        repo: &RepositoryId,
+        due: &store::DeliveriesDue,
+        answer: Option<&api::delivery::DeliveriesAnswer>,
+    ) -> LocalResult<()> {
+        let listed = answer.map(|a| (a.sessions.as_slice(), Millis::from(a.server_time)));
+        self.with(|s, now| s.deliveries_answered(repo.as_str(), due, listed, now))
+            .map_err(local_err)
+    }
+
     fn save_copy(
         &self,
         repository: &RepositoryId,

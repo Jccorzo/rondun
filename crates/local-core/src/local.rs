@@ -128,6 +128,23 @@ pub trait Local: Send + Sync {
         as_of: Millis,
     ) -> LocalResult<()>;
 
+    /// What to tell and ask the team about a repository's messages: which ones hooks gave to this
+    /// machine's agents, and what its sessions haven't been shown. `None` when the messages were
+    /// read at the copy's feed number and nothing is to be reported.
+    fn deliveries_due(&self, _repo: &RepositoryId) -> LocalResult<Option<store::DeliveriesDue>> {
+        Ok(None)
+    }
+
+    /// The team answered `due` (`None`: its server has no such route yet).
+    fn deliveries_answered(
+        &self,
+        _repo: &RepositoryId,
+        _due: &store::DeliveriesDue,
+        _answer: Option<&api::delivery::DeliveriesAnswer>,
+    ) -> LocalResult<()> {
+        Ok(())
+    }
+
     /// The machine was signed out (401): the store forgets nothing, but the core stops until a
     /// new sign-in. Called so `doctor` and the app can say it.
     fn signed_out(&self) -> LocalResult<()> {

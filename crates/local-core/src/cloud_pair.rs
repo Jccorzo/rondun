@@ -21,6 +21,12 @@
 //!
 //! A cloud key, when there is one, wins: no secret is made, and nothing is paired.
 //!
+//! Messages for the session come with the answer to its events ([`Hears`]), once the server knows
+//! whose session it is. At a start and at a prompt the hook sends its queue before it answers the
+//! tool, and waits [`ASK_WAIT`] at most, so a message sent while the session was idle reaches the
+//! agent at that very prompt. What the hook gave to the agent is reported with the next request
+//! that goes, right after the answer.
+//!
 //! The repository is named by `rules::cloud_pair::cloud_repository`, so a cloud session and a
 //! laptop's clone land on one board; an address of a form it doesn't know is reported to the
 //! agent by the hook and nothing is sent.
@@ -34,8 +40,9 @@
 use crate::net::{NetConfig, Reply, http_client, sort};
 use api::connector::{CloudEventsAnswer, CloudEventsRequest, PAIR_SECRET_HEADER};
 use api::requests::{BATCH_MAX, Change, ChangeBody};
+use api::views::MessageView;
 use api::word::Word;
-use api::{ChangeId, SessionId, Time, VERSION_HEADER};
+use api::{ChangeId, MessageId, SessionId, Time, VERSION_HEADER};
 use platform::Folders;
 use rules::Millis;
 use rules::cloud_pair::{PairState, host_instruction, pair_instruction, secret_ok, session_id_ok};
@@ -49,6 +56,8 @@ use std::time::Duration;
 pub const SESSION_VARIABLE: &str = "CLAUDE_CODE_REMOTE_SESSION_ID";
 /// How long one request of this module may take: the hook's time is short.
 pub const REQUEST_WAIT: Duration = Duration::from_secs(3);
+/// How long the request before the tool's answer may take ([`Moment::BeforeAnswer`]).
+pub const ASK_WAIT: Duration = Duration::from_secs(1);
 /// How long the lock on the state file is waited for.
 const LOCK_WAIT: Duration = Duration::from_secs(1);
 
@@ -127,6 +136,22 @@ impl PairFile {
     }
 }
 
+/// When a request goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Moment {
+    /// The tool waits for its answer: [`ASK_WAIT`] at most, and a request that didn't reach the
+    /// server isn't counted, because the same one goes again after the answer.
+    BeforeAnswer,
+    AfterAnswer,
+}
+
+/// The session whose messages a request asks for, and those its hook gave to the agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hears {
+    pub session: SessionId,
+    pub shown: Vec<MessageId>,
+}
+
 /// How a request ended.
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)] // one per hook run, on the stack briefly
@@ -180,6 +205,12 @@ impl Pairing {
         self.load()
             .via
             .or_else(|| self.secret().map(|_| Via::Secret))
+    }
+
+    /// Whether the server knows whose session this is, so it may have messages for it.
+    pub fn known(&self) -> bool {
+        let state = self.load();
+        !state.ended && (state.paired || self.via() == Some(Via::Key))
     }
 
     /// Whether the session's events are queued: its start decided how they are signed.
@@ -311,40 +342,60 @@ impl Pairing {
     /// Sends the queue, signed as [`Pairing::via`] says, then settles it with the answer. Waits
     /// out [`PairFile::quiet_until`]. `repository`: the key `rules::cloud_pair::cloud_repository`
     /// named; an unknown one is never sent.
+    ///
+    /// `hears`: with the queue, or alone when it reports something or the tool waits, it reports
+    /// what the agent was given and asks what the session hasn't been shown. The answer is
+    /// `Some` when the server dealt with the reports and listed the messages; `None` (no answer,
+    /// a server from before messages, a session it doesn't know) leaves both for the next event.
     pub async fn send(
         &self,
         server_url: &str,
         repository: &str,
         repository_name: &str,
+        hears: Option<&Hears>,
+        moment: Moment,
         now: Millis,
-    ) {
+    ) -> Option<Vec<MessageView>> {
         let credential = match self.via() {
             Some(Via::Key) => Credential {
                 bearer: self.key.as_deref(),
                 secret: None,
             },
-            Some(Via::Secret) => match self.secret() {
-                Some(s) => Credential {
-                    bearer: None,
-                    secret: Some(s),
-                },
-                None => return,
+            Some(Via::Secret) => Credential {
+                bearer: None,
+                secret: Some(self.secret()?),
             },
-            None => return,
+            None => return None,
         };
         let state = self.load();
-        if !state.may_send(now) || state.queue.is_empty() {
-            return;
+        let asks = hears.is_some_and(|h| moment == Moment::BeforeAnswer || !h.shown.is_empty());
+        if !state.may_send(now) || (state.queue.is_empty() && !asks) {
+            return None;
         }
         let req = CloudEventsRequest {
             repository: repository.to_owned(),
             repository_name: repository_name.to_owned(),
             changes: state.queue,
-            session: None,
-            shown: Vec::new(),
+            session: hears.map(|h| h.session.clone()),
+            shown: hears.map(|h| h.shown.clone()).unwrap_or_default(),
         };
-        let reply = post(server_url, &self.session, &credential, &req).await;
-        let _ = self.edit(|f| settle(f, &reply, now));
+        let wait = match moment {
+            Moment::BeforeAnswer => ASK_WAIT,
+            Moment::AfterAnswer => REQUEST_WAIT,
+        };
+        let reply = post(server_url, &self.session, &credential, &req, wait).await;
+        let _ = self.edit(|f| {
+            let mut after = f.clone();
+            settle(&mut after, &reply, now);
+            let missed = after.misses > f.misses;
+            if !(missed && moment == Moment::BeforeAnswer) {
+                *f = after;
+            }
+        });
+        match reply {
+            Sent::Answered(Reply::Done { answer, .. }) => answer.messages,
+            _ => None,
+        }
     }
 }
 
@@ -444,6 +495,15 @@ pub fn session_change(
     }
 }
 
+/// Whether an event asks for the session's messages: those that can give them to the agent, and a
+/// turn's end, so they are here before the next prompt.
+pub fn asks(event: HookEvent) -> bool {
+    matches!(
+        event,
+        HookEvent::Start | HookEvent::Prompt | HookEvent::TurnDone
+    )
+}
+
 /// Whether an event is sent: those that move a session on the board. Before an edit moves
 /// nothing, and sending it would hold the edit up.
 pub fn sends(event: HookEvent) -> bool {
@@ -455,7 +515,14 @@ pub fn sends(event: HookEvent) -> bool {
 pub async fn probe(server_url: &str) -> KeyProbe {
     let route = api::routes::route("cloud_key_scope").expect("the route exists");
     let url = format!("{}{}", server_url.trim_end_matches('/'), route.path);
-    match request::<serde_json::Value>(reqwest::Method::GET, &url, &Credential::NONE, None).await {
+    let asked = request::<serde_json::Value>(
+        reqwest::Method::GET,
+        &url,
+        &Credential::NONE,
+        None,
+        REQUEST_WAIT,
+    );
+    match asked.await {
         Sent::Blocked(_) => KeyProbe::Blocked,
         Sent::Answered(Reply::Done { .. }) => KeyProbe::Key,
         Sent::Answered(Reply::SignedOut) => KeyProbe::NoKey,
@@ -471,6 +538,7 @@ async fn request<T: serde::de::DeserializeOwned>(
     url: &str,
     credential: &Credential<'_>,
     body: Option<Vec<u8>>,
+    wait: Duration,
 ) -> Sent<T> {
     let http = match NetConfig::from_env().and_then(|c| http_client(&c)) {
         Ok(h) => h,
@@ -479,7 +547,7 @@ async fn request<T: serde::de::DeserializeOwned>(
     let mut req = http
         .request(method, url)
         .header(VERSION_HEADER, api::THIS_VERSION)
-        .timeout(REQUEST_WAIT);
+        .timeout(wait);
     if let Some(s) = &credential.secret {
         req = req.header(PAIR_SECRET_HEADER, s.as_str());
     }
@@ -530,6 +598,7 @@ async fn post(
     session: &str,
     credential: &Credential<'_>,
     req: &CloudEventsRequest,
+    wait: Duration,
 ) -> Sent<CloudEventsAnswer> {
     let route = api::routes::route("cloud_session_events").expect("the route exists");
     let url = format!(
@@ -540,7 +609,7 @@ async fn post(
     let Ok(body) = serde_json::to_vec(req) else {
         return Sent::Answered(Reply::NoAnswer("request body".into()));
     };
-    request(reqwest::Method::POST, &url, credential, Some(body)).await
+    request(reqwest::Method::POST, &url, credential, Some(body), wait).await
 }
 
 #[cfg(test)]

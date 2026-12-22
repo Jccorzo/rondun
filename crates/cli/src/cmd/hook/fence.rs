@@ -1,6 +1,6 @@
 //! The fenced hook has no fallback to the main socket or the spool.
 use adapters::{Event, Reply, ToolPath};
-use api::local::{FenceConfirm, FenceHook, FenceReply};
+use api::local::{FenceConfirm, FenceHook, FenceMessages, FenceMessagesPrinted, FenceReply};
 use api::socket::{SocketAnswer, SocketRequest};
 use checkpoint::handover;
 use rules::{claim::EditVerdict, session::HookEvent};
@@ -60,7 +60,15 @@ pub fn refused() -> Reply {
     }
 }
 
-pub fn record(socket: &Path, ev: &Event) -> Option<(Reply, bool)> {
+/// What the core said about one event.
+#[derive(Default)]
+pub struct Recorded {
+    pub reply: Reply,
+    pub save: bool,
+    pub messages: Option<FenceMessages>,
+}
+
+pub fn record(socket: &Path, ev: &Event) -> Option<Recorded> {
     let repo = super::resolve_repo(ev, None)?;
     let paths = ev.repo_paths(&ToolPath::new(&repo.root.to_string_lossy()));
     if ev.event == HookEvent::BeforeEdit
@@ -91,7 +99,23 @@ pub fn record(socket: &Path, ev: &Event) -> Option<(Reply, bool)> {
     };
     let answer = request(socket, "fence_hook_event", Some(serde_json::json!(hook)))?;
     let reply = super::record::reply_of(ev.event, Some(answer.verdict.known()?), answer.context);
-    Some((reply, answer.checkpoint_due))
+    Some(Recorded {
+        reply,
+        save: answer.checkpoint_due,
+        messages: answer.messages,
+    })
+}
+
+/// The answer with `messages` was printed.
+pub fn printed(socket: &Path, messages: FenceMessages) {
+    let body = FenceMessagesPrinted {
+        messages: messages.messages,
+    };
+    let _ = request(
+        socket,
+        "fence_messages_printed",
+        Some(serde_json::json!(body)),
+    );
 }
 
 pub fn save(socket: &Path) {

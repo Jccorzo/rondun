@@ -1,7 +1,7 @@
 //! A separate listener per launch. A connection carries one bounded request,
 //! never a feed subscription or a request forwarded to the team server.
 use crate::stored::StoreLocal;
-use api::local::{FenceConfirm, FenceHook, FenceReply};
+use api::local::{FenceConfirm, FenceHook, FenceMessages, FenceMessagesPrinted, FenceReply};
 use api::socket::{SocketAnswer, SocketRequest};
 use checkpoint::{Shelf, Take, handover};
 use platform::{CoreAddress, CoreLock, Folders, socket::CoreListener};
@@ -76,6 +76,24 @@ impl Endpoint {
             reply.verdict = EditVerdict::Refuse.into();
             reply.context = Some(handover::confirm_hint());
         }
+        if let Some(s) = &answer.session
+            && h.carries_context
+            && matches!(h.event.0, HookEvent::Start | HookEvent::Prompt)
+        {
+            // An empty line goes between the two.
+            let used = reply.context.as_ref().map_or(0, |c| c.chars().count() + 2);
+            let room = api::requests::BRIEFING_MAX_CHARS.saturating_sub(used);
+            // The event is recorded: when this fails, the messages wait for the next one.
+            reply.messages = self
+                .local
+                .with(|store, now| store.take_messages(&s.id, room, now))
+                .ok()
+                .flatten()
+                .map(|t| FenceMessages {
+                    text: t.text,
+                    messages: t.messages,
+                });
+        }
         if let Some(s) = answer.session {
             reply.checkpoint_due = match h.event.0 {
                 HookEvent::TurnDone | HookEvent::TurnFailed => true,
@@ -140,7 +158,10 @@ impl Endpoint {
             .route;
         if !matches!(
             route.name,
-            "fence_hook_event" | "fence_checkpoint_save" | "fence_confirm"
+            "fence_hook_event"
+                | "fence_checkpoint_save"
+                | "fence_confirm"
+                | "fence_messages_printed"
         ) {
             return Err(refuse(Code::NotFound));
         }
@@ -159,6 +180,12 @@ impl Endpoint {
                 return Err(input());
             }
             self.checkpoint(&launch, session)?;
+        } else if route.name == "fence_messages_printed" {
+            let printed: FenceMessagesPrinted =
+                serde_json::from_value(req.body.ok_or_else(input)?).map_err(|_| input())?;
+            self.local
+                .with(|s, now| s.messages_printed(session, &printed.messages, now))
+                .map_err(store_error)?;
         } else {
             let confirm: FenceConfirm =
                 serde_json::from_value(req.body.ok_or_else(input)?).map_err(|_| input())?;

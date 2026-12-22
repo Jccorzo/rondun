@@ -9,7 +9,11 @@
 //!    never overtake each other; the next round sends it again with the same ids, and the server
 //!    gives the same answer;
 //! 2. read `GET /feed?after=<n>`; when something changed (or on the first read), read the board
-//!    and save it as the copy, with the feed number.
+//!    and save it as the copy, with the feed number;
+//! 3. when the copy moved, or a hook gave an agent a message, tell the team which messages were
+//!    given and read what this machine's sessions haven't been shown ([`api::delivery`]). The
+//!    hooks give them to the agents from the store. Messages never hold up the rest: when this
+//!    fails, the round goes on, and the next one asks again.
 //!
 //! 401 stops every repository until the machine signs in again. 403 `not_member` moves the
 //! repository to `leaving`, then back to `machine` with its own records. 426 stops until an
@@ -27,6 +31,7 @@ use crate::cloud_wait::{CloudWaits, is_cloud_ended};
 use crate::local::Surface;
 use crate::local::{Local, LocalError, Outgoing, Pending, Repo, Settled};
 use crate::net::{Reply, Server};
+use api::delivery::{DeliveriesAnswer, DeliveriesRequest};
 use api::feed::FeedAnswer;
 use api::requests::{BATCH_MAX, BatchAnswer, BatchRequest, Board, JoinAnswer};
 use api::socket::SocketEvent;
@@ -131,7 +136,10 @@ impl<L: Local> Sync<L> {
             else {
                 continue;
             };
-            if repo.home == Home::Team && self.pull(&repo, &mut round).await? == Pulled::Left {
+            if repo.home == Home::Team
+                && (self.pull(&repo, &mut round).await? == Pulled::Left
+                    || self.messages(&repo, &mut round).await? == Pulled::Left)
+            {
                 round.left.push(repo.id.clone());
             }
         }
@@ -367,6 +375,50 @@ impl<L: Local> Sync<L> {
             }
             Reply::UpdateRequired(body) => Err(Stop::UpdateRequired(Box::new(body))),
             Reply::NoAnswer(why) => Err(Stop::NoAnswer(why)),
+        }
+    }
+
+    /// Reports the messages the hooks gave to this machine's agents, and reads what waits for
+    /// them.
+    async fn messages(&self, repo: &Repo, round: &mut Round) -> Result<Pulled, Stop> {
+        let Some((team, repo_seg)) = repo.server_segments() else {
+            return Ok(Pulled::Same);
+        };
+        if repo
+            .team
+            .as_ref()
+            .is_some_and(|t| !self.waits.may_send(t, self.now))
+        {
+            return Ok(Pulled::Same);
+        }
+        let Some(due) = self.local.deliveries_due(&repo.id)? else {
+            return Ok(Pulled::Same);
+        };
+        let req = DeliveriesRequest {
+            shown: due.shown.clone(),
+        };
+        let reply: Reply<DeliveriesAnswer> = self
+            .server
+            .for_surface(Surface::Agent)
+            .route("message_deliveries", &[team, repo_seg], None, Some(&req))
+            .await;
+        match reply {
+            Reply::Done { answer, .. } => {
+                self.local
+                    .deliveries_answered(&repo.id, &due, Some(&answer))?;
+                Ok(Pulled::Changed)
+            }
+            // No answer now: the same again next round.
+            Reply::NoAnswer(_) => Ok(Pulled::Same),
+            // A server from before this route.
+            Reply::Refused { body, .. } if !is_cloud_ended(&body) => {
+                self.local.deliveries_answered(&repo.id, &due, None)?;
+                Ok(Pulled::Same)
+            }
+            other => match self.react(repo, None, other, round)? {
+                Step::Left => Ok(Pulled::Left),
+                Step::Next | Step::Wait => Ok(Pulled::Same),
+            },
         }
     }
 
