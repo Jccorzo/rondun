@@ -623,6 +623,40 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
     })
 }
 
+/// Queues the end of a session this machine closed by itself, without a hook event, so the team
+/// server closes it too. Once per session: an end already queued, sent or refused is not sent
+/// again. Its number is the one after the session's last event, so the server takes it as newer
+/// and a later event of the conversation is never late because of it.
+pub(crate) fn queue_end(tx: &Transaction<'_>, id: &str, now: Millis) -> Result<()> {
+    let s = get(tx, id)?;
+    if repositories::get(tx, &s.repository_id)?.home == Home::Machine {
+        return Ok(());
+    }
+    let queued: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM outbox WHERE entity = ?1 AND kind = 'change'
+           AND json_extract(body, '$.event') = ?2)",
+        params![id, HookEvent::End.as_str()],
+        |r| r.get(0),
+    )?;
+    if queued {
+        return Ok(());
+    }
+    let body = api::requests::ChangeBody::SessionEvent {
+        session: api::SessionId::new(id),
+        agent: s.agent.into(),
+        external_id: s.external_id,
+        generation: s.generation as i32,
+        attended: s.attended,
+        event: HookEvent::End.into(),
+        reason: None,
+        title: None,
+        limit_resets_at: None,
+    };
+    let seq = s.last_event_seq.saturating_add(1);
+    outbox::enqueue_change(tx, &s.repository_id, id, body, seq, now)?;
+    Ok(())
+}
+
 /// The work item of a session that holds none: the item it held last, when that claim ended
 /// only because its lease ran out ([`claims::lapsed_item`]) and the item is still free, else a
 /// new item. The sweep that ends lapsed claims only tidies, so a session it tidied goes on with
