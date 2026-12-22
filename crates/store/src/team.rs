@@ -13,15 +13,19 @@ use rules::session::SessionState;
 use rules::{ClosedList, Code, Millis, Refusal};
 use rusqlite::{OptionalExtension, Transaction, params};
 
-/// Closes the sessions of `repository` on this machine that the board shows closed.
-fn close_what_the_server_closed(
+/// Brings this machine's sessions of `repository` and the board to the same end: those the
+/// board shows closed are closed here, and the server is told of those closed here that the
+/// board still shows open.
+fn agree_on_closed_sessions(
     tx: &Transaction<'_>,
     repository: &str,
     board: &Board,
     now: Millis,
 ) -> Result<()> {
     use rules::claim::{ClaimMove, ClaimState, claim_step};
-    use rules::session::{SessionMove, SessionState, move_from_server, session_step};
+    use rules::session::{
+        SessionMove, SessionState, move_from_server, server_missed_close, session_step,
+    };
     for view in &board.sessions {
         let Some(word) = view.word.known() else {
             continue;
@@ -35,6 +39,10 @@ fn close_what_the_server_closed(
             .optional()?;
         let Some(here) = here else { continue };
         let here: SessionState = crate::error::word(&here)?;
+        if server_missed_close(here, word) {
+            crate::sessions::queue_end(tx, view.id.as_str(), now)?;
+            continue;
+        }
         let Some(mv) = move_from_server(here, word) else {
             continue;
         };
@@ -504,7 +512,9 @@ impl Store {
     /// In the same write, this machine's sessions that the board shows closed (taken over on
     /// another machine, ended or revoked there) are closed here too
     /// (`rules::session::move_from_server`), with their claims, so their next event and edit are
-    /// refused. Nothing is queued for them: the server already decided.
+    /// refused. Nothing is queued for them: the server already decided. The other way round, a
+    /// session closed here that the board still shows open has its end queued, once
+    /// (`rules::session::server_missed_close`).
     pub fn save_copy(
         &mut self,
         repository: &str,
@@ -522,7 +532,7 @@ impl Store {
                 params![repository, last_seq, as_of.0, serde_json::to_string(board)?],
             )?;
             if n == 1 {
-                close_what_the_server_closed(tx, repository, board, now)?;
+                agree_on_closed_sessions(tx, repository, board, now)?;
             }
             Ok(n == 1)
         })
@@ -1187,5 +1197,19 @@ mod tests {
         // An older copy changes nothing, and closing twice is a no-op.
         assert!(!s.save_copy(&r.id, &b, 1, T0, T0).unwrap());
         assert!(s.save_copy(&r.id, &b, 3, T0, T0).unwrap());
+        // The board still shows it open, and the server was never told: it is told once.
+        let ends = |s: &mut Store| {
+            s.pending(&r.id, 200, T0)
+                .unwrap()
+                .iter()
+                .filter(|o| o.body["event"] == "end" && o.body["session"] == sess.id.as_str())
+                .count()
+        };
+        assert_eq!(ends(&mut s), 0);
+        for (n, word) in [(4, SessionWord::Stopped), (5, SessionWord::Quiet)] {
+            b.sessions = vec![view(word)];
+            assert!(s.save_copy(&r.id, &b, n, T0, T0).unwrap());
+            assert_eq!(ends(&mut s), 1);
+        }
     }
 }

@@ -189,6 +189,11 @@ pub(crate) fn accept_in(
                      WHERE id = ?3 AND state = ?4",
             params![next.as_str(), now.0, old.id, old.state.as_str()],
         )?;
+        // Made on this machine: the team server doesn't know, and would go on showing the old
+        // session. Queued before the new session's claim, so the item is free there by then.
+        if !t.on_server {
+            sessions::queue_end(tx, &old.id, now)?;
+        }
     }
     crate::stops::close(
         tx,
@@ -887,6 +892,66 @@ pub(crate) mod tests {
         assert_eq!(confirm.body["body"]["test_result"], "t");
         // The restated plan reaches the server with the rest (`TakeoverConfirm.plan`).
         assert_eq!(confirm.body["body"]["plan"], "Add tests is left.");
+    }
+
+    /// The `end` events queued for a session, as `(outbox number, event number)`.
+    fn queued_ends(s: &mut Store, repo: &str, session: &str) -> Vec<(i64, i64)> {
+        s.pending(repo, 200, T0)
+            .unwrap()
+            .iter()
+            .filter(|r| r.body["event"] == "end" && r.body["session"] == session)
+            .map(|r| (r.seq, r.body["seq"].as_i64().unwrap()))
+            .collect()
+    }
+
+    /// The old session stopped on a limit, so the team server never let it claim, had no holder
+    /// and made no offer: the takeover was made here. The server went on showing it stopped.
+    #[test]
+    fn a_takeover_made_here_ends_the_old_session_on_the_team_server() {
+        let mut s = store();
+        let (repo_id, _, new) = team_setup(&mut s);
+        let mut stop = event("old", HookEvent::TurnFailed, 5);
+        stop.reason = Some(api::Word(rules::session::PauseReason::RateLimit));
+        let a = s.apply_event(&stop, T0).unwrap();
+        let (old, item) = (a.session.unwrap().id, a.item.unwrap());
+        let offer = s
+            .offer_takeover(&item, &old, TakeoverReason::Limit, T0)
+            .unwrap();
+        assert!(queued_ends(&mut s, &repo_id, &old).is_empty());
+        s.accept_takeover(&offer.id, &new, None, T0).unwrap();
+        let ends = queued_ends(&mut s, &repo_id, &old);
+        assert_eq!(ends.len(), 1);
+        // Newer than the stop, or the server would drop it as late.
+        assert!(ends[0].1 > 5);
+        // Before the new session's claim: the server frees the item first.
+        let claim = s
+            .pending(&repo_id, 200, T0)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.body["route"] == "claim" && r.body["body"]["session"] == new.as_str())
+            .expect("the new session's claim");
+        assert!(ends[0].0 < claim.seq);
+        // A retry queues nothing more.
+        s.accept_takeover(&offer.id, &new, None, T0).unwrap();
+        assert_eq!(queued_ends(&mut s, &repo_id, &old), ends);
+    }
+
+    #[test]
+    fn a_takeover_the_server_decides_queues_no_end() {
+        let mut s = store();
+        let (repo_id, item, new) = team_setup(&mut s);
+        let old = s
+            .apply_event(&event("old", HookEvent::Start, 2), T0)
+            .unwrap()
+            .session
+            .unwrap()
+            .id;
+        let until = T0 + Millis::minutes(15);
+        s.record_team_offer("t-1", &item, &old, TakeoverReason::Person, until, T0)
+            .unwrap();
+        s.accept_takeover("t-1", &new, None, T0).unwrap();
+        assert_eq!(s.session(&old, T0).unwrap().state, SessionState::TakenOver);
+        assert!(queued_ends(&mut s, &repo_id, &old).is_empty());
     }
 
     #[test]
