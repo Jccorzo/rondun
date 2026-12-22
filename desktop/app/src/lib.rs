@@ -385,6 +385,29 @@ fn pump(cx: &mut App) {
     refresh(cx);
 }
 
+fn verified_plan(root: &str, path: &str, hash: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let (Ok(root), Ok(plan)) = (std::fs::canonicalize(root), std::fs::canonicalize(path)) else {
+        return false;
+    };
+    if !plan.starts_with(root) || !plan.is_file() {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(plan) else {
+        return false;
+    };
+    let mut text = String::new();
+    file.take(1_048_577).read_to_string(&mut text).is_ok()
+        && text.len() <= 1_048_576
+        && hash.len() == 64
+        && hash.is_ascii()
+        && Sha256::digest(text.as_bytes())
+            .iter()
+            .enumerate()
+            .all(|(i, b)| u8::from_str_radix(&hash[2 * i..2 * i + 2], 16) == Ok(*b))
+}
+
 /// Sends one message and redraws.
 fn send(cx: &mut App, msg: Msg) {
     apply(cx, msg);
@@ -428,6 +451,18 @@ fn apply(cx: &mut App, msg: Msg) {
                         result,
                     });
                 });
+            }
+            Out::WebTerminal {
+                project,
+                root,
+                path,
+                folder,
+                command,
+                hash,
+            } => {
+                let opened = verified_plan(&root, &path, &hash)
+                    && desktop_native::open_terminal(&folder, &command).is_ok();
+                apply(cx, Msg::WebOpened(project, opened));
             }
             Out::OpenTerminal { folder, command } => {
                 if let Err(e) = desktop_native::open_terminal(&folder, &command) {
@@ -680,4 +715,22 @@ fn show_window(cx: &mut App) {
         }
     })
     .detach();
+}
+
+#[test]
+fn verifies_the_actual_plan_beneath_the_project_before_launch() {
+    let temp = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir(&temp).unwrap();
+    let file = temp.join("plan.md");
+    let root = temp.to_str().unwrap();
+    let path = file.to_str().unwrap();
+    let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    std::fs::write(&file, "abc").unwrap();
+    assert!(verified_plan(root, path, hash));
+    let other = temp.join("other");
+    std::fs::create_dir(&other).unwrap();
+    assert!(!verified_plan(other.to_str().unwrap(), path, hash));
+    std::fs::write(&file, "changed").unwrap();
+    assert!(!verified_plan(root, path, hash));
+    std::fs::remove_dir_all(temp).unwrap();
 }

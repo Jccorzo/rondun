@@ -1579,3 +1579,53 @@ fn project_plans_use_file_identity_and_keep_docs_and_plan_order_independent() {
     assert_eq!(files(&m), ["a.png", "z.png", "b.md", "rollout.md"]);
     assert_eq!(view(&m).browser.plans, FileOrder::Name);
 }
+
+#[test]
+fn web_plans_require_current_consent_and_matching_synced_bytes() {
+    let me: api::requests::MeAnswer = serde_json::from_value(testkit::example("me")).unwrap();
+    let mut p = project("p", "shop", &[], "ok");
+    p["team"] = json!(me.teams[0].id);
+    p["follow"] = json!("on");
+    let mut m = with_projects(&[], &[p]);
+    account_read(
+        &mut m,
+        api::local::AccountAnswer::SignedIn {
+            server: "https://sync.example.com".into(),
+            me,
+        },
+    );
+    let project = ProjectId::new("p");
+    let mut out = vec![];
+    m.read_files(&mut out, project.clone(), T0);
+    let path = "plans/build.md";
+    let mut files = files_of("p", &[(path, "synced")]);
+    files["files"][0]["seen"] = json!("digest");
+    answer(&mut m, &ask_for(&out, "/local/projects/p/files"), files);
+    m.web_poll(&mut out, &project, true);
+    assert_eq!(asks_ending(&out, "/launch-poll"), 0);
+    let toggle = |on, id: &str| Msg::WebPlans(project.clone(), on, api::LaunchId::new(id));
+    let first = ask_for(&m.update(toggle(true, "old")), "/launch-poll");
+    assert_eq!(
+        first.body.as_ref().unwrap()["agents"],
+        json!(["claude-code"])
+    );
+    let job = json!({"server_time":T0.0,"launch":{"id":"l","machine":"m","file":"f-0","path":path,
+       "agent":"claude-code","version":1,"sha256":"digest","delivery":"claimed","expires_at":T0.0+30000}});
+    m.update(toggle(false, "off"));
+    let second = ask_for(&m.update(toggle(true, "new")), "/launch-poll");
+    let opens = |out: Vec<Out>| out.iter().any(|o| matches!(o, Out::WebTerminal { .. }));
+    assert!(!opens(answer(&mut m, &first, job.clone())));
+    assert!(opens(answer(&mut m, &second, job.clone())));
+    assert!(!opens(answer(&mut m, &second, job.clone())));
+    let mut changed = job;
+    changed["launch"]["sha256"] = json!("changed");
+    let mut polls = vec![];
+    m.web_poll(&mut polls, &project, true);
+    assert!(!opens(answer(
+        &mut m,
+        &ask_for(&polls, "/launch-poll"),
+        changed
+    )));
+    m.update(Msg::Disconnected { now: T0 });
+    assert!(m.web_plans.is_empty());
+}

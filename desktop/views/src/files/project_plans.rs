@@ -342,6 +342,28 @@ pub(super) fn render(
                 .child(parts::quiet(summary, pal))
                 .child(order_controls(o.browser.plans, pal, cb)),
         )
+        .when_some(o.web_enabled, |el, on| {
+            let cb = cb.clone();
+            let project = o.project.id.clone();
+            let label = if on { "Stop web launches" } else { "Allow web launches" };
+            let note = if on {
+                "Your account can start agents on this computer without confirmation until you quit or disconnect."
+            } else {
+                "Let your account start agents for this project on this computer without confirmation while Rondun is open."
+            };
+            el.child(
+                h_flex()
+                    .px_4()
+                    .py_2()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        parts::segment("web-launches", label, on, pal)
+                            .on_click(move |_, w, cx| cb.emit(Action::WebPlans(project.clone(), !on), w, cx)),
+                    )
+                    .child(parts::quiet(note, pal)),
+            )
+        })
         .child(div().flex_1().min_h_0().child(body))
         .into_any_element()
 }

@@ -151,6 +151,7 @@ pub enum Screen {
 /// What a request was for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
+    WebPlans(ProjectId, Millis),
     Tools,
     Repositories,
     Board(RepositoryId),
@@ -268,6 +269,14 @@ pub struct Ask {
 /// What the app does after an update.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Out {
+    WebTerminal {
+        project: ProjectId,
+        root: String,
+        path: String,
+        folder: String,
+        command: String,
+        hash: String,
+    },
     ReadLaunchModels {
         tool: Agent,
         generation: u64,
@@ -346,6 +355,8 @@ pub const ACCOUNT_READ_EVERY_MS: i64 = 60_000;
 /// What comes in.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Msg {
+    WebPlans(ProjectId, bool, api::LaunchId),
+    WebOpened(ProjectId, bool),
     Connected {
         core_version: String,
         compatible: bool,
@@ -1153,6 +1164,7 @@ pub struct AppModel {
     /// The newest app clock reading.
     pub now: Millis,
     /// When the boards were last asked for, for the 5-second poll.
+    pub(crate) web_plans: BTreeMap<ProjectId, crate::web_plans::Consent>,
     last_poll: Millis,
     /// When the last answer about the account came, for the minute's read
     /// ([`ACCOUNT_READ_EVERY_MS`]).
@@ -1244,6 +1256,7 @@ impl AppModel {
             unsent: Vec::new(),
             next_generation: 1,
             now: Millis::ZERO,
+            web_plans: BTreeMap::new(),
             last_poll: Millis::ZERO,
             last_account_read: Millis::ZERO,
         }
@@ -2474,7 +2487,10 @@ impl AppModel {
                 self.send_unsent(&mut out);
                 self.last_poll = now;
             }
+            Msg::WebPlans(p, enable, id) => self.web_toggle(&mut out, p, enable, id),
+            Msg::WebOpened(p, opened) => self.web_opened(&p, opened),
             Msg::Disconnected { now } => {
+                self.web_plans.clear();
                 self.now = now;
                 // The feed comes through the core.
                 self.me = MeLink::Down;
@@ -2610,6 +2626,9 @@ impl AppModel {
                     }
                     if !self.stops.is_waiting() {
                         self.read_stops(&mut out, now);
+                    }
+                    for p in self.web_plans.keys().cloned().collect::<Vec<_>>() {
+                        self.web_poll(&mut out, &p, true);
                     }
                     self.poll_transfers(&mut out, now);
                     self.read_open_work(&mut out, now);
@@ -3374,6 +3393,7 @@ impl AppModel {
                 }
             }
             Msg::AskSignOut => {
+                self.web_plans.clear();
                 let g = self.generation();
                 if self.account.sign_out(g) {
                     out.push(Out::SignOut { generation: g });
@@ -4557,6 +4577,7 @@ impl AppModel {
         now: Millis,
     ) {
         match target {
+            Target::WebPlans(p, sent) => self.web_answer(out, p, id, sent, now, parse(result).ok()),
             Target::Media(t) => self.media_settled(out, id, t, result, now),
             Target::Tools => {
                 let r = parse::<ToolsAnswer>(result).map_err(|(f, _)| f);

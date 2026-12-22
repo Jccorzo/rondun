@@ -229,6 +229,7 @@ pub enum Action {
     SetNewPlanShared(bool),
     SetNewPlanProvider(String),
     CreateNewPlan(bool),
+    WebPlans(String, bool),
     StartPlanWithProvider {
         project: String,
         file_path: String,
@@ -590,6 +591,9 @@ impl Action {
             Action::SetNewPlanShared(shared) => Msg::SetNewPlanShared(shared),
             Action::SetNewPlanProvider(w) => Msg::SetNewPlanProvider(Agent::parse(&w)?),
             Action::CreateNewPlan(launch) => Msg::CreateNewPlan { launch, now },
+            Action::WebPlans(p, enable) => {
+                Msg::WebPlans(api::ProjectId::new(p), enable, api::LaunchId::new(new_id()))
+            }
             Action::StartPlanWithProvider {
                 project,
                 file_path,
@@ -2488,6 +2492,8 @@ impl AppModel {
             n.share.is_none() || !self.share_held(&api::ProjectId::new(n.project.clone()))
         });
         if let Some(open) = p.open.as_mut() {
+            let p = api::ProjectId::new(open.project.id.clone());
+            open.web_enabled = self.web_scope(&p).map(|_| self.web_plans.contains_key(&p));
             if open.plans.is_empty() {
                 open.plans_message = Some(if let Some(err) = self.plans.failure() {
                     err.message.clone()

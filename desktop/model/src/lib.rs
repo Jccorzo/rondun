@@ -34,6 +34,7 @@ pub mod style;
 pub mod tray;
 pub mod undo;
 pub mod updates;
+mod web_plans;
 pub mod work;
 
 pub use app::{AppModel, Msg, Out, Section, Target};

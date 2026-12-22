@@ -1215,6 +1215,7 @@ impl Files {
                 when((*t).into(), now, offset)
             });
         Some(OpenProjectProps {
+            web_enabled: None,
             repo_picker: self.repo_picker,
             repo_query: self.repo_query.clone(),
             project_options: self.project_options,
@@ -1797,6 +1798,7 @@ pub struct HistoryProps {
 /// An opened project.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct OpenProjectProps {
+    pub web_enabled: Option<bool>,
     pub github_address: String,
     pub github_busy: bool,
     pub github_from: Option<String>,
