@@ -29,6 +29,7 @@
     "agent": "antigravity",
     "session": "1935f101-a716-45a9-9d06-ab2495313535",
     "root": "/Users/someone/work/shop",
-    "event": "turn_done"
+    "event": "turn_done",
+    "thread": "main"
   }
 }

@@ -39,6 +39,7 @@
     "session": "eb96eaea-0bd7-4c74-8ff1-a848839b515d",
     "root": "/Users/someone/work/shop",
     "event": "after_tools",
+    "thread": "main",
     "paths": [
       "notes.txt"
     ]

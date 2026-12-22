@@ -1,0 +1,28 @@
+{
+  "source": "derived",
+  "note": "The recorded SessionStart as Claude Code sends it when a subagent compacts: under the session's own id, with `agent_id` since 2.1.323 (its changelog; `BaseHookInput` in the Agent SDK's types). Changed by hand, not recorded",
+  "agent_flag": "claude-code",
+  "event_arg": "SessionStart",
+  "env": {
+    "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop",
+    "CLAUDECODE": "1",
+    "CLAUDE_CODE_SESSION_ATTENDED": "0"
+  },
+  "input": {
+    "session_id": "eb96eaea-0bd7-4c74-8ff1-a848839b515d",
+    "transcript_path": "/Users/someone/.claude/projects/-Users-someone-work-shop/eb96eaea-0bd7-4c74-8ff1-a848839b515d.jsonl",
+    "cwd": "/Users/someone/work/shop",
+    "agent_id": "a0b1c2d3e4f5a6b7c",
+    "agent_type": "general-purpose",
+    "hook_event_name": "SessionStart",
+    "source": "compact"
+  },
+  "expect": {
+    "agent": "claude-code",
+    "session": "eb96eaea-0bd7-4c74-8ff1-a848839b515d",
+    "root": "/Users/someone/work/shop",
+    "event": "start",
+    "attended": false,
+    "thread": "subagent"
+  }
+}

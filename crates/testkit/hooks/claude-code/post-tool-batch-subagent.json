@@ -1,0 +1,49 @@
+{
+  "source": "recorded",
+  "note": "Claude Code 2.1.356 on macOS, recorded 2026-12-22 with `claude -p` and project hooks in a throwaway folder: a tool call of a `general-purpose` subagent. A `fork` subagent's input has the same fields. Ids replaced",
+  "agent_flag": "claude-code",
+  "event_arg": "PostToolBatch",
+  "env": {
+    "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop",
+    "CLAUDECODE": "1",
+    "CLAUDE_CODE_SESSION_ATTENDED": "0"
+  },
+  "input": {
+    "session_id": "eb96eaea-0bd7-4c74-8ff1-a848839b515d",
+    "transcript_path": "/Users/someone/.claude/projects/-Users-someone-work-shop/eb96eaea-0bd7-4c74-8ff1-a848839b515d.jsonl",
+    "cwd": "/Users/someone/work/shop",
+    "prompt_id": "fc5b1a78-7f64-4439-9f70-3185782ccbcf",
+    "permission_mode": "default",
+    "agent_id": "a0b1c2d3e4f5a6b7c",
+    "agent_type": "general-purpose",
+    "effort": {
+      "level": "medium"
+    },
+    "model": "claude-haiku-5-5",
+    "context_window": {
+      "context_window_size": 1000000
+    },
+    "hook_event_name": "PostToolBatch",
+    "tool_calls": [
+      {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo sub-one",
+          "description": "Print sub-one"
+        },
+        "tool_use_id": "toolu_01SampleSubagentEcho00001",
+        "tool_response": "sub-one"
+      }
+    ]
+  },
+  "expect": {
+    "agent": "claude-code",
+    "session": "eb96eaea-0bd7-4c74-8ff1-a848839b515d",
+    "root": "/Users/someone/work/shop",
+    "event": "after_tools",
+    "thread": "subagent",
+    "paths": [],
+    "shell": true,
+    "tool_call": "toolu_01SampleSubagentEcho00001"
+  }
+}

@@ -35,6 +35,7 @@
     "session": "4e78def4-ee44-46ba-b126-0b5bbe1d0c84",
     "root": "/Users/someone/work/shop",
     "event": "before_edit",
+    "thread": "main",
     "paths": [
       "notes.txt"
     ],

@@ -27,6 +27,7 @@
     "session": "1935f101-a716-45a9-9d06-ab2495313535",
     "root": "/Users/someone/work/shop",
     "event": "after_tools",
+    "thread": "main",
     "paths": [],
     "title": "Create a file notes.txt containing the line 'one'. Then edit notes.txt so the…"
   }

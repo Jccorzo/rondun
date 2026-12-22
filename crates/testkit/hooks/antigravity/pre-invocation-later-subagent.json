@@ -1,0 +1,34 @@
+{
+  "source": "documented",
+  "note": "The recorded PreInvocation event as Antigravity's hooks reference (antigravity.google/docs/hooks), read 2026-12-22, describes it in a subagent: `rootConversationId` is the top-level conversation's id. Not recorded",
+  "agent_flag": "antigravity",
+  "event_arg": "PreInvocation",
+  "env": {
+    "ANTIGRAVITY_CONVERSATION_ID": "7c2f9a10-3b4d-4c5e-8f60-718293a4b5c6",
+    "CLAUDECODE": "1"
+  },
+  "input": {
+    "artifactDirectoryPath": "/Users/someone/.gemini/antigravity-cli/brain/7c2f9a10-3b4d-4c5e-8f60-718293a4b5c6",
+    "conversationId": "7c2f9a10-3b4d-4c5e-8f60-718293a4b5c6",
+    "cwd": "/Users/someone/work/shop",
+    "hookEventName": "PreInvocation",
+    "initialNumSteps": 3,
+    "invocationNum": 1,
+    "lastUserInput": "Create a file notes.txt containing the line 'one'. Then edit notes.txt so the line says 'two'. Reply with just OK.",
+    "modelName": "gemini-4-neon-medium",
+    "rootConversationId": "1935f101-a716-45a9-9d06-ab2495313535",
+    "transcriptPath": "/Users/someone/.gemini/antigravity-cli/brain/7c2f9a10-3b4d-4c5e-8f60-718293a4b5c6/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+      "/Users/someone/work/shop"
+    ]
+  },
+  "expect": {
+    "agent": "antigravity",
+    "session": "7c2f9a10-3b4d-4c5e-8f60-718293a4b5c6",
+    "root": "/Users/someone/work/shop",
+    "event": "after_tools",
+    "paths": [],
+    "title": "Create a file notes.txt containing the line 'one'. Then edit notes.txt so the…",
+    "thread": "subagent_session"
+  }
+}
