@@ -451,6 +451,20 @@ pub fn move_from_server(here: SessionState, on_server: SessionWord) -> Option<Se
     }
 }
 
+/// Whether the team server must be told that a session of this machine is over: it is closed
+/// here and the server's board still shows it open. The other half of [`move_from_server`],
+/// for a close only this machine decided (a takeover made here).
+pub fn server_missed_close(here: SessionState, on_server: SessionWord) -> bool {
+    !here.is_open()
+        && match on_server {
+            SessionWord::Working
+            | SessionWord::Waiting
+            | SessionWord::Stopped
+            | SessionWord::Quiet => true,
+            SessionWord::TakenOver | SessionWord::Ended => false,
+        }
+}
+
 #[cfg(test)]
 mod handle_tests {
     use super::*;
@@ -725,6 +739,19 @@ mod tests {
                 if let Some(mv) = mv {
                     assert!(!session_step(Some(here), mv).unwrap().is_open());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_server_is_told_only_of_a_close_it_missed() {
+        for here in SessionState::ALL.iter().copied() {
+            for word in SessionWord::ALL.iter().copied() {
+                let over_there = matches!(word, SessionWord::TakenOver | SessionWord::Ended);
+                let missed = server_missed_close(here, word);
+                assert_eq!(missed, !here.is_open() && !over_there);
+                // Never both ways at once.
+                assert!(!(missed && move_from_server(here, word).is_some()));
             }
         }
     }
