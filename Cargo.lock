@@ -1756,6 +1756,7 @@ dependencies = [
  "rules",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "testkit",
  "tokio",
  "update",
