@@ -15,6 +15,7 @@ use crate::people::Role;
 use crate::project_file::{Visibility, check_path, path_key, visibility};
 use crate::refusal::{Code, Refusal, refuse};
 use crate::repository::Home;
+use crate::time::Millis;
 
 closed_list! {
     /// A project's stored state on the team server. Its sealed data key exists exactly while it
@@ -70,6 +71,15 @@ closed_list! {
     pub enum Follow("project_follow") {
         On = "on", "Synced on this machine",
         Off = "off", "Not synced on this machine",
+    }
+}
+
+closed_list! {
+    /// Who put a repository into its project on this machine.
+    pub enum PlacedBy("placed_by") {
+        Unknown = "unknown", "Not recorded",
+        Rondun = "rondun", "rondun",
+        Person = "person", "A person",
     }
 }
 
@@ -266,6 +276,162 @@ pub struct RepositoryProjectFacts {
     pub wanted_same_team: bool,
     /// The project the caller saw the repository in, when it asks for a move.
     pub seen: Option<String>,
+}
+
+/// What happens to a repository in a project of this machine when the project its team has it in
+/// is another one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Elsewhere {
+    /// It stays where it is, and nothing is said.
+    Stays,
+    /// It stays, and the person is told that the team has it in another project.
+    StaysTold,
+    /// It goes to the team's project. The files of the one it leaves stay on this machine.
+    Goes,
+}
+
+/// What this machine knows of the project a repository is in here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HereFacts {
+    pub home: Home,
+    pub placed: PlacedBy,
+    /// The project has the name rondun gives a project it makes for this repository.
+    pub named_after_it: bool,
+    pub has_files: bool,
+}
+
+/// A project rondun made for the repository, before it knew the team's, gives way: the repository
+/// goes to the team's, or its agents would save where nobody else looks. One a person chose is
+/// their word, and they are told. When it isn't recorded who chose, a project with the
+/// repository's own name counts as rondun's, and so does an empty one.
+///
+/// This is about the link alone. The files of the project here never go to the team before a
+/// person says so.
+pub fn team_has_it_elsewhere(here: &HereFacts) -> Elsewhere {
+    match (here.home, here.placed) {
+        // These learn from the server by themselves.
+        (Home::Joining | Home::Team | Home::Leaving, _) => Elsewhere::Stays,
+        (Home::Machine, PlacedBy::Person) => Elsewhere::StaysTold,
+        (Home::Machine, PlacedBy::Rondun) => Elsewhere::Goes,
+        (Home::Machine, PlacedBy::Unknown) if here.named_after_it || !here.has_files => {
+            Elsewhere::Goes
+        }
+        (Home::Machine, PlacedBy::Unknown) => Elsewhere::StaysTold,
+    }
+}
+
+/// One of the two projects of a repository that rondun knows under two keys, because it saw the
+/// repository before that had an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeySide {
+    pub home: Home,
+    /// Nothing is in it, rondun made it, and no other repository is in it.
+    pub is_spare: bool,
+    /// The repository may be in it under its other key too: a project of this machine, or one of
+    /// the team that the repository is in.
+    pub takes_the_other: bool,
+}
+
+/// What brings the two projects of such a repository together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OneProject {
+    /// Nothing to do, or nothing yet: one of them is on its way, or the team has both.
+    AsTheyAre,
+    /// Its new key goes to the project of the old one.
+    NowIntoFormers,
+    /// Its old key goes to the project of the new one.
+    FormerIntoNows,
+    /// Both stay: files are in the old one, and the person is told.
+    Told,
+}
+
+/// The older project is kept when it can be: its folder has been named to agents and has the
+/// plain name. No file moves by this.
+pub fn one_project(former: Option<&KeySide>, now: Option<&KeySide>) -> OneProject {
+    let Some(former) = former else {
+        return OneProject::AsTheyAre;
+    };
+    let settled = |s: &KeySide| matches!(s.home, Home::Machine | Home::Team);
+    let Some(now) = now else {
+        return if settled(former) && former.takes_the_other {
+            OneProject::NowIntoFormers
+        } else {
+            OneProject::AsTheyAre
+        };
+    };
+    if !settled(former) || !settled(now) {
+        return OneProject::AsTheyAre;
+    }
+    if now.is_spare && former.takes_the_other {
+        OneProject::NowIntoFormers
+    } else if former.is_spare && now.takes_the_other {
+        OneProject::FormerIntoNows
+    } else if former.home == Home::Machine && !former.is_spare {
+        OneProject::Told
+    } else {
+        OneProject::AsTheyAre
+    }
+}
+
+closed_list! {
+    /// Where a repository of this machine stands with its project, derived when it is read
+    /// ([`project_link`]).
+    pub enum ProjectLink("project_link") {
+        LookedUp = "looked_up", "Looking for its project",
+        Here = "here", "In this project",
+        Elsewhere = "elsewhere", "Its team has it in another project",
+    }
+}
+
+closed_list! {
+    /// Why a folder name that was a project's is no project's now. Nobody else gets the name: an
+    /// agent that was told it may still write there.
+    pub enum FolderGone("folder_gone") {
+        /// What is still written there goes to that project.
+        Joined = "joined", "Its project became part of another",
+        /// The project had nothing in it. What is still written there stays, and is told: nobody
+        /// said that it can go to the project its repository is in now.
+        Cleared = "cleared", "Its project had nothing in it and is gone",
+    }
+}
+
+/// How long a new repository's folder is looked up. After that no answer is on its way (no
+/// network, no core), and the folder on this machine is named.
+pub const FOLDER_LOOKED_UP: Millis = Millis::MINUTE;
+
+/// What [`project_link`] goes by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkFacts {
+    /// The person is in a team, so there is somebody to ask.
+    pub has_teams: bool,
+    /// Where the new repository goes isn't decided yet.
+    pub placing: bool,
+    pub repository: Home,
+    /// The home of the project it is in here, if it is in one.
+    pub project: Option<Home>,
+    /// The team has it in another project ([`Elsewhere::StaysTold`]).
+    pub elsewhere: bool,
+    /// Since when it is looked up: when the new repository was seen first, when it began to join
+    /// its team, or when its joining project was made.
+    pub since: Millis,
+}
+
+/// The one place that says whether the folder of a repository's project can be named. Not before
+/// it is known where a new repository goes and which project its team has it in: until then the
+/// folder may not be the one that stays. What is saved meanwhile goes along to the right one.
+pub fn project_link(f: &LinkFacts, now: Millis) -> ProjectLink {
+    let asked = f.placing
+        || f.project == Some(Home::Joining)
+        || (f.project.is_none() && f.repository == Home::Joining);
+    // A clock that was set back must not make this longer.
+    let soon = (Millis::ZERO..FOLDER_LOOKED_UP).contains(&(now - f.since));
+    if f.has_teams && asked && soon {
+        ProjectLink::LookedUp
+    } else if f.elsewhere {
+        ProjectLink::Elsewhere
+    } else {
+        ProjectLink::Here
+    }
 }
 
 /// What setting a repository's project does.
@@ -738,6 +904,29 @@ pub fn briefing_line(
     line(shown)
 }
 
+/// What an agent is told when it saved something in `old`, the folder of a project its repository
+/// isn't in any more. `goes_along`: that project became part of the one in `new`.
+pub fn moved_line(old: &str, new: &str, goes_along: bool) -> String {
+    if goes_along {
+        format!(
+            "{old} is no longer the folder of this repository's project: it is {new} now. What you \
+             just saved in the old one is brought along. Save in the new one from now on."
+        )
+    } else {
+        format!(
+            "{old} is no longer the folder of this repository's project, and what you save there \
+             doesn't reach it. The folder is {new} now: save it again there."
+        )
+    }
+}
+
+/// Instead of [`briefing_line`], while the folder is looked up ([`ProjectLink::LookedUp`]): what
+/// the tools save goes along to the right project.
+pub fn looked_up_line() -> String {
+    "Project files (not in git): the folder of this repository's project is being looked up, and one of your next steps tells it to you. To save a plan or another document before that, use the sync_file_write tool (personal/plans/<name>.md for your plan): it brings the file to the right project. Don't save it in the repository."
+        .to_owned()
+}
+
 /// What the line names besides the folders (plan 07, 4.5): the saved plan of the session's work
 /// item, files that mention the item, and files changed lately. Paths are in the project's
 /// folder, as the tools take them. The caller finds them; [`briefing`] says them.
@@ -1133,6 +1322,144 @@ mod tests {
         for h in [Home::Joining, Home::Team, Home::Leaving] {
             assert_eq!(follow_buttons(Follow::On, h), 1, "{h:?}");
         }
+    }
+
+    #[test]
+    fn a_project_rondun_made_here_gives_way_to_the_teams_and_a_persons_does_not() {
+        use Elsewhere as E;
+        use PlacedBy as P;
+        let on = |home, placed, named_after_it, has_files| {
+            team_has_it_elsewhere(&HereFacts {
+                home,
+                placed,
+                named_after_it,
+                has_files,
+            })
+        };
+        for (named, files) in [(true, true), (true, false), (false, true), (false, false)] {
+            assert_eq!(on(Home::Machine, P::Rondun, named, files), E::Goes);
+            assert_eq!(on(Home::Machine, P::Person, named, files), E::StaysTold);
+            for home in [Home::Joining, Home::Team, Home::Leaving] {
+                for placed in [P::Unknown, P::Rondun, P::Person] {
+                    assert_eq!(
+                        on(home, placed, named, files),
+                        E::Stays,
+                        "{home:?} {placed:?}"
+                    );
+                }
+            }
+        }
+        // From before it was recorded who chose: only files in a project with a name of its own
+        // count as a person's choice.
+        assert_eq!(on(Home::Machine, P::Unknown, true, true), E::Goes);
+        assert_eq!(on(Home::Machine, P::Unknown, true, false), E::Goes);
+        assert_eq!(on(Home::Machine, P::Unknown, false, false), E::Goes);
+        assert_eq!(on(Home::Machine, P::Unknown, false, true), E::StaysTold);
+    }
+
+    #[test]
+    fn a_repository_known_under_two_keys_comes_into_one_project() {
+        use OneProject as O;
+        let side = |home, is_spare, takes_the_other| KeySide {
+            home,
+            is_spare,
+            takes_the_other,
+        };
+        let (empty, files) = (
+            side(Home::Machine, true, true),
+            side(Home::Machine, false, true),
+        );
+        let (team, of_another) = (
+            side(Home::Team, false, true),
+            side(Home::Team, false, false),
+        );
+        assert_eq!(one_project(None, Some(&files)), O::AsTheyAre);
+        assert_eq!(one_project(Some(&files), None), O::NowIntoFormers);
+        assert_eq!(one_project(Some(&team), None), O::NowIntoFormers);
+        assert_eq!(one_project(Some(&of_another), None), O::AsTheyAre);
+        // The older one stays when the newer one is spare, also when both are.
+        assert_eq!(one_project(Some(&empty), Some(&empty)), O::NowIntoFormers);
+        assert_eq!(one_project(Some(&files), Some(&empty)), O::NowIntoFormers);
+        assert_eq!(one_project(Some(&empty), Some(&files)), O::FormerIntoNows);
+        assert_eq!(one_project(Some(&empty), Some(&team)), O::FormerIntoNows);
+        // Files on both sides: nothing moves by itself.
+        assert_eq!(one_project(Some(&files), Some(&team)), O::Told);
+        assert_eq!(one_project(Some(&files), Some(&files)), O::Told);
+        assert_eq!(one_project(Some(&team), Some(&team)), O::AsTheyAre);
+        assert_eq!(one_project(Some(&team), Some(&files)), O::AsTheyAre);
+        // The older one has nothing to tell of, and the newer one's team doesn't take it.
+        assert_eq!(one_project(Some(&empty), Some(&of_another)), O::AsTheyAre);
+        for home in [Home::Joining, Home::Leaving] {
+            let on_its_way = side(home, true, true);
+            assert_eq!(one_project(Some(&on_its_way), None), O::AsTheyAre);
+            for other in [&empty, &files, &team] {
+                assert_eq!(one_project(Some(&on_its_way), Some(other)), O::AsTheyAre);
+                assert_eq!(one_project(Some(other), Some(&on_its_way)), O::AsTheyAre);
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_repositorys_folder_is_named_when_it_is_known_or_nobody_answers() {
+        use ProjectLink as L;
+        let at = Millis(1_000_000);
+        let known = LinkFacts {
+            has_teams: true,
+            placing: false,
+            repository: Home::Team,
+            project: Some(Home::Team),
+            elsewhere: false,
+            since: at,
+        };
+        let soon = at + Millis(5_000);
+        let looked_up = [
+            LinkFacts {
+                placing: true,
+                repository: Home::Machine,
+                project: None,
+                ..known
+            },
+            LinkFacts {
+                placing: true,
+                repository: Home::Machine,
+                project: Some(Home::Machine),
+                ..known
+            },
+            LinkFacts {
+                repository: Home::Joining,
+                project: None,
+                ..known
+            },
+            LinkFacts {
+                project: Some(Home::Joining),
+                ..known
+            },
+        ];
+        for f in looked_up {
+            assert_eq!(project_link(&f, soon), L::LookedUp, "{f:?}");
+            // Nobody answered for a minute, or nobody can be asked.
+            assert_eq!(project_link(&f, at + FOLDER_LOOKED_UP), L::Here, "{f:?}");
+            let alone = LinkFacts {
+                has_teams: false,
+                ..f
+            };
+            assert_eq!(project_link(&alone, soon), L::Here, "{f:?}");
+            // The clock was set back an hour.
+            assert_eq!(project_link(&f, at - Millis::HOUR), L::Here, "{f:?}");
+        }
+        assert_eq!(project_link(&known, soon), L::Here);
+        let machine = LinkFacts {
+            repository: Home::Machine,
+            project: None,
+            ..known
+        };
+        assert_eq!(project_link(&machine, soon), L::Here);
+        let told = LinkFacts {
+            project: Some(Home::Machine),
+            elsewhere: true,
+            ..known
+        };
+        assert_eq!(project_link(&told, soon), L::Elsewhere);
     }
 
     #[test]

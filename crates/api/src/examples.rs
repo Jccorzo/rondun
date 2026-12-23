@@ -1209,6 +1209,7 @@ fn local_project(folder: rules::project::FolderState) -> LocalProjectView {
         last_sync_at: Some(at(-1)),
         stopped: None,
         share_to: None,
+        repository_now_in: None,
         share_refused: None,
         actions: action_views(local_project_actions(
             Follow::On,

@@ -14,7 +14,9 @@ use crate::project_media::{
 use crate::views::{ActionView, RepositoryRef};
 use crate::word::{OpenWord, Word};
 use rules::actions::Surface;
-use rules::project::{FolderChoice, FolderState, Follow, ProjectState, ShortcutStatus};
+use rules::project::{
+    FolderChoice, FolderState, Follow, ProjectLink, ProjectState, ShortcutStatus,
+};
 use rules::project_file::{
     CopyAnswer, CopyVerdict, FileStatus, FileWord, HeldBack, ResolveAction, VersionKind,
     VersionSource, VersionStatus, Visibility,
@@ -421,6 +423,9 @@ pub struct ProjectRepositoryDetail {
     pub team_repository: Option<RepositoryId>,
     pub name: String,
     pub home: OpenWord<Home>,
+    /// Whether this project is known to be the repository's, or its team's is still looked up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<OpenWord<ProjectLink>>,
     pub is_git: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
@@ -461,11 +466,27 @@ pub struct LocalProjectView {
     /// would go to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_to: Option<TeamRef>,
+    /// For a project of this machine whose repository is in another project now, mostly one of
+    /// its team: that project. The files here aren't in it. They stay here until a person shares
+    /// them, and then go there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_now_in: Option<ProjectRef>,
     /// Why the team refused the project's last share, while it is on this machine only again.
     /// Kept until the next share.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_refused: Option<ErrorDetail>,
     pub actions: Vec<ActionView>,
+}
+
+impl LocalProjectView {
+    /// Whether one of its repositories is still looked up ([`ProjectLink::LookedUp`]): its folder
+    /// may not be the one that stays.
+    pub fn is_looked_up(&self) -> bool {
+        self.repository_details
+            .iter()
+            .filter_map(|r| r.link.as_ref())
+            .any(|link| link.known() == Some(ProjectLink::LookedUp))
+    }
 }
 
 /// A team, by id and name.

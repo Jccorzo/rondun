@@ -206,6 +206,7 @@ fn project_facts(
             team_repository: r.team_repository_id.clone().map(api::RepositoryId::new),
             name: r.name.clone(),
             home: r.home.into(),
+            link: None,
             is_git,
             remote,
             checkouts,
@@ -248,6 +249,7 @@ fn project_facts(
         last_sync_at: p.last_sync_at.map(|m| Time(m.0)),
         stopped,
         share_to,
+        repository_now_in: None,
         share_refused: if p.home == rules::repository::Home::Machine {
             p.share_refused
                 .as_ref()

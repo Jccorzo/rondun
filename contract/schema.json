@@ -7059,6 +7059,17 @@
           },
           "type": "array"
         },
+        "repository_now_in": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a project of this machine whose repository is in another project now, mostly one of\nits team: that project. The files here aren't in it. They stay here until a person shares\nthem, and then go there."
+        },
         "share_refused": {
           "anyOf": [
             {
@@ -7189,6 +7200,17 @@
             "$ref": "#/$defs/ProjectRepositoryDetail"
           },
           "type": "array"
+        },
+        "repository_now_in": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a project of this machine whose repository is in another project now, mostly one of\nits team: that project. The files here aren't in it. They stay here until a person shares\nthem, and then go there."
         },
         "server_time": {
           "$ref": "#/$defs/Time"
@@ -11879,6 +11901,30 @@
       "description": "A project's id (a UUID, made by whoever proposes the project).",
       "type": "string"
     },
+    "ProjectLink": {
+      "enum": [
+        "looked_up",
+        "here",
+        "elsewhere"
+      ],
+      "type": "string",
+      "x-labels": {
+        "elsewhere": "Its team has it in another project",
+        "here": "In this project",
+        "looked_up": "Looking for its project"
+      }
+    },
+    "ProjectLinkOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectLink"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
     "ProjectName": {
       "description": "A project of a move and the name it takes in the target team.",
       "properties": {
@@ -11947,6 +11993,17 @@
         },
         "is_git": {
           "type": "boolean"
+        },
+        "link": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectLinkOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether this project is known to be the repository's, or its team's is still looked up."
         },
         "name": {
           "type": "string"
@@ -18041,6 +18098,56 @@
         {
           "label": "Not synced on this machine",
           "word": "off"
+        }
+      ]
+    },
+    {
+      "list": "placed_by",
+      "type": "PlacedBy",
+      "words": [
+        {
+          "label": "Not recorded",
+          "word": "unknown"
+        },
+        {
+          "label": "rondun",
+          "word": "rondun"
+        },
+        {
+          "label": "A person",
+          "word": "person"
+        }
+      ]
+    },
+    {
+      "list": "project_link",
+      "type": "ProjectLink",
+      "words": [
+        {
+          "label": "Looking for its project",
+          "word": "looked_up"
+        },
+        {
+          "label": "In this project",
+          "word": "here"
+        },
+        {
+          "label": "Its team has it in another project",
+          "word": "elsewhere"
+        }
+      ]
+    },
+    {
+      "list": "folder_gone",
+      "type": "FolderGone",
+      "words": [
+        {
+          "label": "Its project became part of another",
+          "word": "joined"
+        },
+        {
+          "label": "Its project had nothing in it and is gone",
+          "word": "cleared"
         }
       ]
     },
