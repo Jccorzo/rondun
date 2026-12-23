@@ -779,6 +779,14 @@ fn a_hook_does_not_wait_for_a_project_another_program_holds() {
     );
 }
 
+/// Puts something that never opens where the last pass noted what it copied.
+fn make_a_file_that_does_not_open(w: &World) {
+    let state = w.files().join(".mirror-state/shop.json");
+    std::fs::remove_file(&state).unwrap();
+    let made = Command::new("mkfifo").arg(&state).status().unwrap();
+    assert!(made.success());
+}
+
 /// What the last pass wrote about the files doesn't open. The start has its line all the same.
 #[test]
 fn a_start_has_its_line_while_a_file_does_not_open() {
@@ -787,11 +795,31 @@ fn a_start_has_its_line_while_a_file_does_not_open() {
     }
     let w = World::new();
     w.send(START, "conv-stuck");
-    let state = w.files().join(".mirror-state/shop.json");
-    std::fs::remove_file(&state).unwrap();
-    let made = Command::new("mkfifo").arg(&state).status().unwrap();
-    assert!(made.success());
+    make_a_file_that_does_not_open(&w);
     let start = w.send(START, "conv-stuck");
     let own = local(&w).1.projects().join("shop");
     assert!(names(&start.out, &own), "{}", start.out);
+}
+
+/// The copy after the answer doesn't hold the tool up either, at each step of its work.
+#[test]
+fn a_tool_goes_on_while_a_file_does_not_open() {
+    if platform::Os::current() == platform::Os::Windows {
+        return;
+    }
+    let w = World::new();
+    let timed = |name: &str| {
+        let started = Instant::now();
+        w.send(name, "conv-stuck-later");
+        started.elapsed()
+    };
+    timed(START);
+    let steps = ["claude-code/post-tool-use-edit", "claude-code/stop"];
+    let free = steps.map(timed);
+    make_a_file_that_does_not_open(&w);
+    for (name, free) in steps.into_iter().zip(free) {
+        let took = timed(name);
+        let most = free + Duration::from_secs(1);
+        assert!(took < most, "{name}: {took:?}, and {free:?} before");
+    }
 }

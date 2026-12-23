@@ -24,7 +24,7 @@ use rules::project::{FolderState, Follow};
 use rules::project_file as pf;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use store::{ProjectRow, Store};
 
 /// Subdirectory inside `<repo>/.rondun/files/` where per-project mirror sync state lives.
@@ -176,10 +176,26 @@ struct Names<'a> {
     agreed: Vec<(&'a str, &'a str)>,
 }
 
+/// Until when a pass may begin to change a file; `None` for one that has all the time it needs. Each file is written whole, but a process that ends in the middle of one leaves
+/// its temporary file behind: a caller that ends soon says when, with time for the last file.
+#[derive(Clone, Copy)]
+struct Until(Option<Instant>);
+
+impl Until {
+    fn go_on(self) -> Result<(), FilesError> {
+        if self.0.is_some_and(|end| Instant::now() >= end) {
+            let over = "the time to bring the files along is over";
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, over).into());
+        }
+        Ok(())
+    }
+}
+
 struct TwoWay<'a> {
     canonical: &'a Path,
     mirror: &'a Path,
     now: Millis,
+    until: Until,
     next: MirrorState,
     report: MirrorReport,
 }
@@ -218,6 +234,7 @@ impl TwoWay<'_> {
         if c == m || folder(c) != folder(m) {
             return Ok((c, m));
         }
+        self.until.go_on()?;
         let rename = |root: &Path, from: &str, to: &str| {
             platform::rename_letter_case(&root.join(from), &root.join(to))
         };
@@ -268,7 +285,11 @@ impl TwoWay<'_> {
                 let (c_rel, m_rel) = self.one_name(c_rel, m_rel, agreed.map(|(rel, _)| rel))?;
                 if cf.sha256 == mf.sha256 {
                     self.agree(c_rel, &cf.sha256);
-                } else if agreed_sha == Some(cf.sha256.as_str()) {
+                    return Ok(());
+                }
+                // Once, before all of it: the files of a conflict belong together.
+                self.until.go_on()?;
+                if agreed_sha == Some(cf.sha256.as_str()) {
                     // Canonical unchanged, mirror edited → copy mirror → canonical.
                     self.put_canonical(c_rel, mf)?;
                     self.agree(c_rel, &mf.sha256);
@@ -299,6 +320,7 @@ impl TwoWay<'_> {
                 }
             }
             (Some((rel, cf)), None) => {
+                self.until.go_on()?;
                 if agreed_sha == Some(cf.sha256.as_str()) {
                     // Previously synced, now removed from mirror while canonical untouched.
                     remove_file_and_empty_parents(self.canonical, rel);
@@ -310,6 +332,7 @@ impl TwoWay<'_> {
                 }
             }
             (None, Some((rel, mf))) => {
+                self.until.go_on()?;
                 if agreed_sha == Some(mf.sha256.as_str()) {
                     // Previously synced, now removed from canonical while mirror untouched.
                     remove_file_and_empty_parents(self.mirror, rel);
@@ -324,6 +347,52 @@ impl TwoWay<'_> {
         }
         Ok(())
     }
+
+    /// One file, under each name it has.
+    fn names(&mut self, names: &Names<'_>) -> Result<(), FilesError> {
+        if names.canonical.len() > 1 || names.mirror.len() > 1 {
+            // A side has two names that differ only by letter case (its file system tells them
+            // apart): each name is its own file here.
+            let all: BTreeSet<&str> = names
+                .canonical
+                .iter()
+                .chain(&names.mirror)
+                .map(|(rel, _)| *rel)
+                .chain(names.agreed.iter().map(|(rel, _)| *rel))
+                .collect();
+            for rel in all {
+                let c = names.canonical.iter().find(|(r, _)| *r == rel).copied();
+                let m = names.mirror.iter().find(|(r, _)| *r == rel).copied();
+                let agreed = names.agreed.iter().find(|(r, _)| *r == rel).copied();
+                self.one(c, m, agreed)?;
+            }
+            return Ok(());
+        }
+        let c = names.canonical.first().copied();
+        let m = names.mirror.first().copied();
+        // What they last agreed on: under a name a side still has, when there is one.
+        let has = |side: Sided<'_>, rel: &str| side.is_some_and(|(r, _)| r == rel);
+        let agreed = names
+            .agreed
+            .iter()
+            .find(|(rel, _)| has(c, rel) || has(m, rel))
+            .or(names.agreed.first())
+            .copied();
+        self.one(c, m, agreed)
+    }
+
+    /// `names` failed, so the pass changes no other file. It goes on only to note which files are
+    /// the same on both sides, and what is unfinished keeps what it last agreed on: else the
+    /// next edit of a file that was just copied would look like a change on both sides.
+    fn stop(&mut self, names: &Names<'_>) {
+        self.until = Until(Some(Instant::now()));
+        for (rel, sha256) in &names.agreed {
+            let files = &mut self.next.files;
+            files
+                .entry((*rel).to_owned())
+                .or_insert_with(|| (*sha256).to_owned());
+        }
+    }
 }
 
 /// Runs a two-way mirror pass between `canonical` and `mirror_dir`, tracking the last agreed
@@ -332,10 +401,14 @@ impl TwoWay<'_> {
 /// A file is deleted on one side only when the other side's folder is there and no longer has
 /// it. A file that is there but can't be mirrored ([`Held::Kept`]) is not a delete, and neither
 /// is a side whose whole folder is gone: that side gets the other's files again.
+///
+/// After `until`, and after a file that failed, no other file is changed. The state is saved all
+/// the same, and the next pass goes on from there.
 pub(crate) fn sync_two_way(
     canonical: &Path,
     mirror_dir: &Path,
     state_file: &Path,
+    until: Option<Instant>,
 ) -> Result<MirrorReport, FilesError> {
     let side_gone = !canonical.is_dir() || !mirror_dir.is_dir();
     std::fs::create_dir_all(platform::long_path(canonical))?;
@@ -368,44 +441,25 @@ pub(crate) fn sync_two_way(
         canonical,
         mirror: mirror_dir,
         now: crate::daemon::system_now(),
+        until: Until(until),
         next: MirrorState::default(),
         report: MirrorReport::default(),
     };
-    for names in files.into_values() {
-        if names.canonical.len() > 1 || names.mirror.len() > 1 {
-            // A side has two names that differ only by letter case (its file system tells them
-            // apart): each name is its own file here.
-            let all: BTreeSet<&str> = names
-                .canonical
-                .iter()
-                .chain(&names.mirror)
-                .map(|(rel, _)| *rel)
-                .chain(names.agreed.iter().map(|(rel, _)| *rel))
-                .collect();
-            for rel in all {
-                let c = names.canonical.iter().find(|(r, _)| *r == rel).copied();
-                let m = names.mirror.iter().find(|(r, _)| *r == rel).copied();
-                let agreed = names.agreed.iter().find(|(r, _)| *r == rel).copied();
-                pass.one(c, m, agreed)?;
-            }
-            continue;
+    let mut ended = Ok(());
+    for names in files.values() {
+        let done = pass.names(names);
+        if done.is_err() {
+            pass.stop(names);
+            ended = ended.and(done);
         }
-        let c = names.canonical.first().copied();
-        let m = names.mirror.first().copied();
-        // What they last agreed on: under a name a side still has, when there is one.
-        let has = |side: Sided<'_>, rel: &str| side.is_some_and(|(r, _)| r == rel);
-        let agreed = names
-            .agreed
-            .iter()
-            .find(|(rel, _)| has(c, rel) || has(m, rel))
-            .or(names.agreed.first())
-            .copied();
-        pass.one(c, m, agreed)?;
     }
 
-    if pass.next.files != prev_state.files || !state_file.is_file() {
-        save_state(state_file, &pass.next)?;
-    }
+    let saved = if pass.next.files != prev_state.files || !state_file.is_file() {
+        save_state(state_file, &pass.next)
+    } else {
+        Ok(())
+    };
+    ended.and(saved)?;
     Ok(pass.report)
 }
 
@@ -414,6 +468,7 @@ fn sync_read_only_shortcut(
     canonical_root: &Path,
     prefix: &str,
     mirror_root: &Path,
+    until: Until,
 ) -> Result<usize, FilesError> {
     let trimmed = prefix.trim_matches('/');
     let src_base = if trimmed.is_empty() {
@@ -439,6 +494,7 @@ fn sync_read_only_shortcut(
                 .map(|cur| cur != bytes)
                 .unwrap_or(true);
             if need {
+                until.go_on()?;
                 make_writable_if_exists(&dst_base);
                 let exec = platform::is_executable(&src_meta).unwrap_or(false);
                 write_whole(&platform::long_path(&dst_base), &bytes, exec)?;
@@ -466,6 +522,7 @@ fn sync_read_only_shortcut(
         let needs_write =
             !matches!(dst_files.get(rel), Some(Held::File(df)) if df.sha256 == sf.sha256);
         if needs_write {
+            until.go_on()?;
             let target = dst_base.join(rel);
             make_writable_if_exists(&target);
             write_whole(&platform::long_path(&target), &sf.bytes, sf.executable)?;
@@ -479,6 +536,7 @@ fn sync_read_only_shortcut(
     }
     for rel in dst_files.keys() {
         if !src_files.contains_key(rel) {
+            until.go_on()?;
             let target = dst_base.join(rel);
             make_writable_if_exists(&target);
             remove_file_and_empty_parents(&dst_base, rel);
@@ -515,7 +573,7 @@ pub fn found_in_checkout(
         return None;
     }
     let project_dir = workspace_project_dir(checkout, &project.folder);
-    // A pass writes its state last.
+    // A pass writes its state after the files. One that was cut off left the rest for the next.
     if !project_dir.is_dir()
         || !state_file_path(checkout, &project.folder).is_file()
         || !may_write(folders, checkout)
@@ -551,11 +609,20 @@ pub fn sync_checkout_for_repository(
     checkout: &Path,
     now: Millis,
 ) -> Option<WorkspaceMirror> {
-    sync_checkout_within(store, folders, repository_id, checkout, now, LOCK_WAIT)
+    sync_checkout_within(
+        store,
+        folders,
+        repository_id,
+        checkout,
+        now,
+        LOCK_WAIT,
+        None,
+    )
 }
 
 /// [`sync_checkout_for_repository`] for a caller that can't wait: `None` too when another program
-/// holds the project for longer than `wait`.
+/// holds the project for longer than `wait`, and when there was more to do than fits before
+/// `until`. No file is begun after that; the next pass goes on from there.
 pub fn sync_checkout_within(
     store: &mut Store,
     folders: &Folders,
@@ -563,6 +630,7 @@ pub fn sync_checkout_within(
     checkout: &Path,
     now: Millis,
     wait: Duration,
+    until: Option<Instant>,
 ) -> Option<WorkspaceMirror> {
     let project = project_of_repository(store, folders, repository_id, now).ok()?;
     if !is_local_named_project(&project) || project.read_only {
@@ -577,7 +645,7 @@ pub fn sync_checkout_within(
         if !may_write(folders, checkout) {
             return None;
         }
-        sync_two_way(&canonical, &mirror_dir, &state_file).ok()?
+        sync_two_way(&canonical, &mirror_dir, &state_file, until).ok()?
     };
 
     let mut read_only = Vec::new();
@@ -589,7 +657,9 @@ pub fn sync_checkout_within(
             let src_canonical = folder_of(folders, &src);
             if is_local_named_project(&src) && may_write(folders, checkout) {
                 let dst_root = workspace_project_dir(checkout, &src.folder);
-                if sync_read_only_shortcut(&src_canonical, &prefix, &dst_root).is_ok() {
+                let copied =
+                    sync_read_only_shortcut(&src_canonical, &prefix, &dst_root, Until(until));
+                if copied.is_ok() {
                     read_only.push(below(dst_root, &prefix));
                     continue;
                 }
@@ -656,7 +726,7 @@ pub fn sync_project_mirrors(
         }
         let mirror_dir = workspace_project_dir(&checkout, &p.folder);
         let state_file = state_file_path(&checkout, &p.folder);
-        if let Ok(r) = sync_two_way(&canonical, &mirror_dir, &state_file) {
+        if let Ok(r) = sync_two_way(&canonical, &mirror_dir, &state_file, None) {
             total.canonical_changed += r.canonical_changed;
             total.mirror_changed += r.mirror_changed;
         }
@@ -728,6 +798,109 @@ mod tests {
             )
             .unwrap();
         (root, folders, store, repo, repo_row.id)
+    }
+
+    /// Two folders for `sync_two_way`, without a project around them.
+    struct Sides {
+        root: PathBuf,
+        canonical: PathBuf,
+        mirror: PathBuf,
+        state: PathBuf,
+    }
+
+    impl Sides {
+        fn new() -> Sides {
+            let root = std::env::temp_dir().join(format!("rondun-sides-{}", store::new_id()));
+            let [canonical, mirror] = ["canonical", "mirror"].map(|d| root.join(d));
+            std::fs::create_dir_all(&canonical).unwrap();
+            std::fs::create_dir_all(&mirror).unwrap();
+            Sides {
+                state: root.join("state.json"),
+                root,
+                canonical,
+                mirror,
+            }
+        }
+
+        fn pass(&self, until: Option<Instant>) -> Result<MirrorReport, FilesError> {
+            sync_two_way(&self.canonical, &self.mirror, &self.state, until)
+        }
+
+        /// Everything in both folders, hidden files too: the name and the text.
+        fn all(&self) -> [Vec<(String, String)>; 2] {
+            [&self.canonical, &self.mirror].map(|dir| {
+                let files = std::fs::read_dir(dir).unwrap().flatten();
+                let mut all: Vec<_> = files
+                    .map(|e| {
+                        let text = std::fs::read_to_string(e.path()).unwrap();
+                        (e.file_name().to_string_lossy().into_owned(), text)
+                    })
+                    .collect();
+                all.sort();
+                all
+            })
+        }
+    }
+
+    impl Drop for Sides {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// Once its time is over, a pass begins no file, and leaves nothing half done.
+    #[test]
+    fn a_pass_whose_time_is_over_changes_nothing() {
+        let s = Sides::new();
+        for name in ["both.md", "gone.md"] {
+            std::fs::write(s.canonical.join(name), "one").unwrap();
+        }
+        s.pass(None).unwrap();
+        std::fs::write(s.canonical.join("new.md"), "new").unwrap();
+        std::fs::write(s.mirror.join("both.md"), "two").unwrap();
+        std::fs::remove_file(s.mirror.join("gone.md")).unwrap();
+        let before = s.all();
+        assert!(s.pass(Some(Instant::now())).is_err());
+        assert_eq!(s.all(), before);
+        // The next one does all of it: the edit, the new file and the delete.
+        s.pass(None).unwrap();
+        let after = [("both.md", "two"), ("new.md", "new")];
+        let after = after.map(|(n, t)| (n.to_owned(), t.to_owned())).to_vec();
+        assert_eq!(s.all(), [after.clone(), after]);
+    }
+
+    /// A pass that is cut off after some files knows what it copied: an edit of such a file is a
+    /// change on one side, so it arrives, and no conflict copy is made.
+    #[test]
+    fn an_edit_after_a_pass_that_was_cut_off_makes_no_conflict_copy() {
+        let s = Sides::new();
+        std::fs::write(s.canonical.join("old.md"), "old").unwrap();
+        s.pass(None).unwrap();
+        for name in ["a.md", "b.md", "old.md"] {
+            std::fs::write(s.canonical.join(name), "from here").unwrap();
+        }
+        // `b.md` can't be written, so the pass ends after `a.md`: a folder has its name.
+        std::fs::create_dir_all(s.mirror.join("b.md/x")).unwrap();
+        assert!(s.pass(None).is_err());
+        assert_eq!(
+            std::fs::read_to_string(s.mirror.join("a.md")).unwrap(),
+            "from here"
+        );
+        assert_eq!(
+            std::fs::read_to_string(s.mirror.join("old.md")).unwrap(),
+            "old",
+            "not reached"
+        );
+        std::fs::remove_dir_all(s.mirror.join("b.md")).unwrap();
+        std::fs::write(s.mirror.join("a.md"), "the agent's").unwrap();
+        s.pass(None).unwrap();
+        let after = [
+            ("a.md", "the agent's"),
+            ("b.md", "from here"),
+            ("old.md", "from here"),
+        ];
+        let after = after.map(|(n, t)| (n.to_owned(), t.to_owned())).to_vec();
+        assert_eq!(s.all(), [after.clone(), after]);
     }
 
     #[test]
@@ -821,14 +994,14 @@ mod tests {
         let (root, canonical, mirror, state) = two_folders("too-large");
         std::fs::write(canonical.join("log.md"), "small\n").unwrap();
         std::fs::write(mirror.join("notes.md"), "notes\n").unwrap();
-        sync_two_way(&canonical, &mirror, &state).unwrap();
+        sync_two_way(&canonical, &mirror, &state, None).unwrap();
         assert_eq!(names(&mirror), ["log.md", "notes.md"]);
 
         // The agent's copy grows past the limit; the canonical copy of the other file does too.
         let big = vec![b'a'; pf::MAX_FILE_BYTES + 1];
         std::fs::write(mirror.join("log.md"), &big).unwrap();
         std::fs::write(canonical.join("notes.md"), &big).unwrap();
-        let r = sync_two_way(&canonical, &mirror, &state).unwrap();
+        let r = sync_two_way(&canonical, &mirror, &state, None).unwrap();
         assert_eq!(r, MirrorReport::default());
         assert_eq!(
             std::fs::read_to_string(canonical.join("log.md")).unwrap(),
@@ -845,7 +1018,7 @@ mod tests {
 
         // Small again: it is an edit, and goes across.
         std::fs::write(mirror.join("log.md"), "small again\n").unwrap();
-        sync_two_way(&canonical, &mirror, &state).unwrap();
+        sync_two_way(&canonical, &mirror, &state, None).unwrap();
         assert_eq!(
             std::fs::read_to_string(canonical.join("log.md")).unwrap(),
             "small again\n"
@@ -861,15 +1034,15 @@ mod tests {
         std::fs::write(canonical.join("a.md"), "a\n").unwrap();
         std::fs::create_dir_all(canonical.join("plans")).unwrap();
         std::fs::write(canonical.join("plans/b.md"), "b\n").unwrap();
-        sync_two_way(&canonical, &mirror, &state).unwrap();
+        sync_two_way(&canonical, &mirror, &state, None).unwrap();
         std::fs::remove_dir_all(&mirror).unwrap();
-        let r = sync_two_way(&canonical, &mirror, &state).unwrap();
+        let r = sync_two_way(&canonical, &mirror, &state, None).unwrap();
         assert_eq!((r.canonical_changed, r.mirror_changed), (0, 2));
         assert_eq!(names(&canonical), ["a.md", "plans/b.md"]);
         assert_eq!(names(&mirror), ["a.md", "plans/b.md"]);
         // One file removed from a folder that is still there is a delete.
         std::fs::remove_file(mirror.join("a.md")).unwrap();
-        sync_two_way(&canonical, &mirror, &state).unwrap();
+        sync_two_way(&canonical, &mirror, &state, None).unwrap();
         assert_eq!(names(&canonical), ["plans/b.md"]);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -880,10 +1053,10 @@ mod tests {
     fn a_file_changed_on_both_sides_keeps_both_contents() {
         let (root, canonical, mirror, state) = two_folders("both");
         std::fs::write(canonical.join("plan.md"), "v1\n").unwrap();
-        sync_two_way(&canonical, &mirror, &state).unwrap();
+        sync_two_way(&canonical, &mirror, &state, None).unwrap();
         std::fs::write(canonical.join("plan.md"), "the team's edit\n").unwrap();
         std::fs::write(mirror.join("plan.md"), "the agent's edit\n").unwrap();
-        let r = sync_two_way(&canonical, &mirror, &state).unwrap();
+        let r = sync_two_way(&canonical, &mirror, &state, None).unwrap();
         assert!(r.canonical_changed >= 1 && r.mirror_changed >= 1, "{r:?}");
         let all = names(&canonical);
         assert_eq!(all, names(&mirror));
@@ -898,10 +1071,10 @@ mod tests {
         contents.sort();
         assert_eq!(contents, ["the agent's edit\n", "the team's edit\n"]);
         // Nothing more to do, and the copy is a file like any other.
-        let r = sync_two_way(&canonical, &mirror, &state).unwrap();
+        let r = sync_two_way(&canonical, &mirror, &state, None).unwrap();
         assert_eq!(r, MirrorReport::default());
         std::fs::remove_file(mirror.join(copy)).unwrap();
-        sync_two_way(&canonical, &mirror, &state).unwrap();
+        sync_two_way(&canonical, &mirror, &state, None).unwrap();
         assert_eq!(names(&canonical), ["plan.md"]);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -914,9 +1087,9 @@ mod tests {
         for (old, new) in [("notes.md", "Notes.md"), ("Plan.md", "plan.md")] {
             let (root, canonical, mirror, state) = two_folders("case");
             std::fs::write(canonical.join(old), "text\n").unwrap();
-            sync_two_way(&canonical, &mirror, &state).unwrap();
+            sync_two_way(&canonical, &mirror, &state, None).unwrap();
             std::fs::rename(mirror.join(old), mirror.join(new)).unwrap();
-            let r = sync_two_way(&canonical, &mirror, &state).unwrap();
+            let r = sync_two_way(&canonical, &mirror, &state, None).unwrap();
             assert_eq!((r.canonical_changed, r.mirror_changed), (1, 0));
             assert_eq!(names(&canonical), [new]);
             assert_eq!(names(&mirror), [new]);
@@ -925,10 +1098,10 @@ mod tests {
                 "text\n"
             );
             // The next pass changes nothing, and an edit still goes across.
-            let r = sync_two_way(&canonical, &mirror, &state).unwrap();
+            let r = sync_two_way(&canonical, &mirror, &state, None).unwrap();
             assert_eq!(r, MirrorReport::default());
             std::fs::write(canonical.join(new), "edited\n").unwrap();
-            sync_two_way(&canonical, &mirror, &state).unwrap();
+            sync_two_way(&canonical, &mirror, &state, None).unwrap();
             assert_eq!(
                 std::fs::read_to_string(mirror.join(new)).unwrap(),
                 "edited\n"

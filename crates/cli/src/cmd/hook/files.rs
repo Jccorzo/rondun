@@ -100,6 +100,31 @@ fn find_wait(deadline: &Deadline) -> Duration {
 /// brings the files along; the tool doesn't wait for it.
 const LOCK_WAIT: Duration = Duration::from_millis(100);
 
+/// How long the tool waits, after its answer, for the files to be brought along. What isn't done
+/// by then comes with the next hook, or the core's next pass.
+const COPY_WAIT: Duration = Duration::from_millis(500);
+
+/// The last part of a copy's time, in which it only ends the file it is at.
+const LAST_FILE: Duration = Duration::from_millis(150);
+
+/// What `work` gives, when it takes at most `wait`. It runs on a thread of its own, because git may
+/// be asked and a file may not open, and ends with the hook. It is told until when it may begin to
+/// write a file, so the hook's end cuts none off.
+fn in_time<T: Send + 'static>(
+    wait: Duration,
+    work: impl FnOnce(Instant) -> Option<T> + Send + 'static,
+) -> Option<T> {
+    let until = Instant::now() + wait.saturating_sub(LAST_FILE);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("files-beside".into())
+        .spawn(move || {
+            let _ = tx.send(work(until));
+        })
+        .ok()?;
+    rx.recv_timeout(wait).ok().flatten()
+}
+
 /// The project's folder in the checkout, as the line names it.
 struct Beside {
     /// The folders. `None`: the files stay outside the checkout, or nothing said so in time.
@@ -110,32 +135,21 @@ struct Beside {
 
 /// Where the project files are in the checkout, known in `wait` at most. When a pass has put them
 /// there before, it is enough to look; the copy comes after the answer. The first time the files
-/// are copied now, because the line would name a folder that isn't there. On a thread of its own:
-/// git may be asked, and a file may not open.
+/// are copied now, because the line would name a folder that isn't there.
 fn beside(folders: &Folders, repository: &str, checkout: &Path, wait: Duration) -> Beside {
-    let (tx, rx) = std::sync::mpsc::channel();
     let folders = folders.clone();
     let repository = repository.to_owned();
     let checkout = checkout.to_path_buf();
-    let look = move || {
+    let found = in_time(wait, move |until| {
         let mut store = open(&folders)?;
         if let Some(found) =
             mirror::found_in_checkout(&mut store, &folders, &repository, &checkout, now())
         {
             return Some((found, true));
         }
-        let made = sync_checkout(&mut store, &folders, &repository, &checkout)?;
+        let made = sync_checkout(&mut store, &folders, &repository, &checkout, until)?;
         Some((made, false))
-    };
-    let started = std::thread::Builder::new()
-        .name("files-beside".into())
-        .spawn(move || {
-            let _ = tx.send(look());
-        });
-    let found = started
-        .ok()
-        .and_then(|_| rx.recv_timeout(wait).ok())
-        .flatten();
+    });
     Beside {
         to_sync: found.as_ref().is_some_and(|(_, to_sync)| *to_sync),
         found: found.map(|(found, _)| found),
@@ -143,14 +157,24 @@ fn beside(folders: &Folders, repository: &str, checkout: &Path, wait: Duration) 
 }
 
 /// Brings the project's files along between the checkout and the project's folder, unless another
-/// program holds the project.
+/// program holds the project. `None` too when that isn't done by `until`.
 fn sync_checkout(
     store: &mut Store,
     folders: &Folders,
     repository: &str,
     checkout: &Path,
+    until: Instant,
 ) -> Option<WorkspaceMirror> {
-    mirror::sync_checkout_within(store, folders, repository, checkout, now(), LOCK_WAIT)
+    let until = Some(until);
+    mirror::sync_checkout_within(
+        store,
+        folders,
+        repository,
+        checkout,
+        now(),
+        LOCK_WAIT,
+        until,
+    )
 }
 
 /// The line on a laptop (plan 07, 4.5): names `<repo>/.rondun/files/<project>/` (hidden via
@@ -347,7 +371,10 @@ pub fn at_event(
                     | HookEvent::End
             )
         {
-            let _ = sync_checkout(&mut store, &folders, &repository, &repo.root);
+            let checkout = repo.root.clone();
+            in_time(COPY_WAIT, move |until| {
+                sync_checkout(&mut store, &folders, &repository, &checkout, until)
+            });
         }
         return;
     }
