@@ -246,6 +246,13 @@ H4. **Codex's limits.** `Stop` doesn't say why. A `PostModelRequest` with `statu
     the next tool's first tool call (under a minute here, because the bench starts the
     next tool at once). `scripts/limit-nightly.sh` runs the same suite for a scheduled
     job; docs/owner-steps.md says how to install it.
+    *Recorded 2026-12-22:* `/review` runs its prompt in a thread of its own, under the session's
+    id and without `agent_id`. Only `transcript_path` names that thread's own file, so the
+    adapter reads a file of another thread as a helper's, and the message waits for the person's
+    next prompt. **Left open:** an ephemeral session (`--ephemeral`) has no file, and a
+    `/review` in it looks like the session's own prompt, so it can still take a message meant
+    for the session. The other choice was that ephemeral sessions hear messages only at their
+    start and never at a prompt, which is worse than a rare review.
 H5. **Worktrees share a repository.** The hook names a repository by its cleaned `origin` address
     (else `path:<main checkout>`), read from `.git/config` without running git. Two worktrees of
     one repository are then one repository, and edits of one file in both warn. If separate

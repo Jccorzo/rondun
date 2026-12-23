@@ -200,16 +200,44 @@ fn thread(agent: Agent, dialect: Dialect, v: &Value) -> Thread {
         }
         // Codex runs the hooks of an agent that another one started under the id of the root
         // thread's session, and names that agent in `agent_id`: at a prompt, around a tool and
-        // around a compaction (its public source at rust-v0.177.4, `hook_runtime.rs`). For the
-        // root thread it leaves the field out. It also does so for its other helpers (a review, a
-        // compaction), so a missing `agent_id` proves nothing.
+        // around a compaction (its public source at rust-v0.177.4, `hook_runtime.rs`). For its
+        // other helpers it leaves the field out, as for the root thread: a review runs its prompt
+        // that way (recorded in the samples). `transcript_path` is always the file of the thread
+        // the hook runs in, and the root thread's id is the session's: a file of another thread
+        // is a helper's. A session without files (`--ephemeral`) sends no path, for a review in it
+        // either, so there nothing tells the two apart.
         (Agent::Codex, Dialect::Codex) => match v.get("agent_id") {
             Some(Value::String(id)) if !id.is_empty() => Thread::Subagent,
-            _ => Thread::Unknown,
+            _ => match (
+                text(v, &["transcript_path"]).and_then(codex_thread_of_file),
+                text(v, &["session_id"]),
+            ) {
+                (Some(thread), Some(session)) if thread != session => Thread::Subagent,
+                _ => Thread::Unknown,
+            },
         },
         // The inputs of OpenCode (through rondun's plugin) and Grok Build say nothing about it.
         _ => Thread::Unknown,
     }
+}
+
+/// The thread whose conversation Codex keeps in the file at `path`, from the file's name:
+/// `rollout-<yyyy-mm-ddThh-mm-ss>-<thread>.jsonl`, and `…-<thread>_<file>.jsonl` after the person
+/// went back in the conversation (`rollout_file_name.rs` in its public source). `None` for any
+/// other name.
+fn codex_thread_of_file(path: &str) -> Option<&str> {
+    let name = path.rsplit(['/', '\\']).next()?;
+    let (name, _packed) = name.split_once(".jsonl")?;
+    let ids = name
+        .strip_prefix("rollout-")?
+        .get("yyyy-mm-ddThh-mm-ss-".len()..)?;
+    let thread = ids.split_once('_').map_or(ids, |(thread, _)| thread);
+    let is_id = thread.len() == 36
+        && thread.char_indices().all(|(at, c)| match at {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        });
+    is_id.then_some(thread)
 }
 
 /// Claude Code, Codex and Grok Build's terminal.

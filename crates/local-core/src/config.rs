@@ -21,6 +21,11 @@ pub const SERVER_VARIABLE: &str = "RONDUN_SERVER";
 /// The file in the data folder that keeps the address.
 pub const SERVER_FILE: &str = "server.json";
 
+/// The file in the data folder that says the stored sign-in changed: something new in it each time.
+/// Another process does that (`rondun sign-in` and `rondun sign-out`, which the app runs too), and
+/// the core can't ask the secret store all the time, because that may ask the person.
+pub const SIGN_IN_MARK: &str = "sign-in-changed";
+
 /// What `server.json` holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerFile {
@@ -29,6 +34,18 @@ pub struct ServerFile {
 
 fn server_file(folders: &Folders) -> PathBuf {
     folders.data().join(SERVER_FILE)
+}
+
+/// Where [`SIGN_IN_MARK`] is.
+pub fn sign_in_mark(folders: &Folders) -> PathBuf {
+    folders.data().join(SIGN_IN_MARK)
+}
+
+/// Tells a running core that the sign-in was stored or taken away. Called after that is done, so
+/// a core that sees the mark reads what is new. When it can't be written, the core finds out at
+/// its next read.
+pub fn mark_sign_in_change(folders: &Folders) {
+    let _ = platform::replace_private_file(&sign_in_mark(folders), store::new_id().as_bytes());
 }
 
 /// Checks an address: `https://…`, or `http://` to this machine (tests and a local server).

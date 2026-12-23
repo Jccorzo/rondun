@@ -1,0 +1,25 @@
+{
+  "source": "recorded",
+  "note": "codex-cli 0.177.4 on macOS, recorded 2026-12-22 with `codex exec --ephemeral` in a throwaway repository: a temporary CODEX_HOME and a local mock model server as the provider, so no sign-in; ids and folders are replaced. Such a session has no file, so `transcript_path` is null. The prompt of a review in it looks the same",
+  "agent_flag": "codex",
+  "event_arg": "UserPromptSubmit",
+  "env": {},
+  "input": {
+    "session_id": "01a2a100-0000-7000-8000-000000000001",
+    "turn_id": "01a2a100-0000-7000-8000-000000000002",
+    "transcript_path": null,
+    "cwd": "/Users/someone/work/shop",
+    "hook_event_name": "UserPromptSubmit",
+    "model": "gpt-5.5",
+    "permission_mode": "default",
+    "prompt": "short prompt"
+  },
+  "expect": {
+    "agent": "codex",
+    "session": "01a2a100-0000-7000-8000-000000000001",
+    "root": "/Users/someone/work/shop",
+    "event": "prompt",
+    "title": "short prompt",
+    "turn": "01a2a100-0000-7000-8000-000000000002"
+  }
+}

@@ -225,14 +225,14 @@ fn the_person_is_told_once_of_files_git_began_to_see() {
         "committed and pushed",
         ".gitignore",
     ] {
-        assert!(told.contains(part), "{part}: {told}");
+        assert!(told.text.contains(part), "{part}: {told:?}");
     }
     assert_eq!(
         hidden::untold(&w.folders, &repo).as_ref(),
         Some(&told),
         "until it is said"
     );
-    hidden::told(&w.folders, &repo);
+    hidden::told(&w.folders, &repo, &told);
     assert!(!w.copies(&repo, "three.md"));
     assert_eq!(hidden::untold(&w.folders, &repo), None, "once");
     assert_eq!(
@@ -248,8 +248,37 @@ fn the_person_is_told_once_of_files_git_began_to_see() {
     assert!(hidden::seen(&w.folders).is_empty());
     git(&repo, &["add", "-f", ".rondun/files/shop/one.md"]);
     assert!(!w.copies(&repo, "five.md"));
-    let told = hidden::untold(&w.folders, &repo).unwrap();
+    let told = hidden::untold(&w.folders, &repo).unwrap().text;
     assert!(told.contains("git rm -r --cached .rondun/files"), "{told}");
+}
+
+/// Git no longer ignores the files, and the person knows. Then the files are added to git: that has
+/// another remedy, so they are told again, once. After that remedy the first reason is left, and it
+/// is said again.
+#[test]
+fn each_reason_is_told_once_with_its_own_remedy() {
+    let mut w = World::new();
+    let repo = w.repo.clone();
+    assert!(w.copies(&repo, "one.md"));
+    std::fs::write(repo.join(".gitignore"), "!/.rondun/\n").unwrap();
+    assert!(!w.copies(&repo, "two.md"));
+    let ignored = hidden::untold(&w.folders, &repo).unwrap();
+    assert!(ignored.text.contains("out of .gitignore"), "{ignored:?}");
+
+    // Someone adds them while a hook is telling the first reason.
+    git(&repo, &["add", "-A"]);
+    assert!(!w.copies(&repo, "three.md"));
+    hidden::told(&w.folders, &repo, &ignored);
+    let tracked = hidden::untold(&w.folders, &repo).expect("not told yet");
+    let remedy = "git rm -r --cached .rondun/files";
+    assert!(tracked.text.contains(remedy), "{tracked:?}");
+    hidden::told(&w.folders, &repo, &tracked);
+    assert!(!w.copies(&repo, "four.md"));
+    assert_eq!(hidden::untold(&w.folders, &repo), None, "once");
+
+    git(&repo, &["rm", "-r", "-q", "--cached", ".rondun/files"]);
+    assert!(!w.copies(&repo, "five.md"));
+    assert_eq!(hidden::untold(&w.folders, &repo), Some(ignored));
 }
 
 /// Files an earlier version put there, before anything was kept about the checkout.

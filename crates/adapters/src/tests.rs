@@ -194,7 +194,7 @@ fn only_an_input_that_proves_the_main_thread_gives_messages_after_a_tool() {
 
 /// At a start and a prompt, messages are kept only from an input that proves a subagent under the
 /// session's own id: `agent_id` in Claude Code and Codex. A subagent with a session of its own
-/// gets that session's messages.
+/// gets that session's messages. What a file says about a Codex thread has a test of its own.
 #[test]
 fn a_start_or_a_prompt_inside_a_subagent_of_the_session_gives_no_messages() {
     use rules::session::Thread::{Main, Subagent, SubagentSession, Unknown};
@@ -226,6 +226,95 @@ fn a_start_or_a_prompt_inside_a_subagent_of_the_session_gives_no_messages() {
         ("Codex, no name", changed(codex, unnamed), Unknown),
         ("an agent Codex started", changed(codex, named), Subagent),
         ("the same as a sample", changed(spawned, |_| {}), Subagent),
+    ] {
+        assert_eq!(ev.thread, thread, "{what}");
+        assert_eq!(ev.gives_messages(), thread != Subagent, "{what}");
+    }
+}
+
+/// Codex runs the prompt of a review in a thread of its own, under the session's id and without
+/// `agent_id`. Only a file that is clearly another thread's keeps the messages from it: a prompt
+/// without a file, or with one whose name says nothing, still gives them.
+#[test]
+fn a_prompt_in_codex_with_the_file_of_another_thread_gives_no_messages() {
+    use rules::session::Thread::{Subagent, Unknown};
+    const OWN: &str = "01a271fd-0bf1-7db3-bb52-bfcb97d05601";
+    const OTHER: &str = "01a271fd-0bf1-7db3-bb52-bfcb97d05602";
+    let own = "codex/user-prompt-submit";
+    let named = |name: String| {
+        let ev = changed(own, |v| v["transcript_path"] = json!(name));
+        assert_eq!(ev.session, OWN);
+        ev
+    };
+    let at = "rollout-2026-12-13T19-38-58";
+    for (what, ev, thread) in [
+        ("the session's own file", changed(own, |_| {}), Unknown),
+        (
+            "a review",
+            changed("codex/user-prompt-submit-review", |_| {}),
+            Subagent,
+        ),
+        (
+            "no file",
+            changed("codex/user-prompt-submit-ephemeral", |_| {}),
+            Unknown,
+        ),
+        // Windows, and a file that Codex packed.
+        (
+            "own, Windows",
+            named(format!(r"C:\codex\{at}-{OWN}.jsonl")),
+            Unknown,
+        ),
+        (
+            "other, Windows",
+            named(format!(r"C:\codex\{at}-{OTHER}.jsonl")),
+            Subagent,
+        ),
+        (
+            "other, packed",
+            named(format!("/codex/{at}-{OTHER}.jsonl.zst")),
+            Subagent,
+        ),
+        // After a revert the name has the thread, then the new file.
+        (
+            "own, after a revert",
+            named(format!("/codex/{at}-{OWN}_{OTHER}.jsonl")),
+            Unknown,
+        ),
+        (
+            "other, after a revert",
+            named(format!("/codex/{at}-{OTHER}_{OWN}.jsonl")),
+            Subagent,
+        ),
+        // Names that no thread's id can be read from.
+        ("no id", named(format!("/codex/{at}.jsonl")), Unknown),
+        (
+            "a word",
+            named(format!("/codex/{at}-monday.jsonl")),
+            Unknown,
+        ),
+        (
+            "a cut id",
+            named(format!("/codex/{at}-{}.jsonl", &OTHER[1..])),
+            Unknown,
+        ),
+        (
+            "not hexadecimal",
+            named(format!("/codex/{at}-{}.jsonl", OTHER.replace('b', "x"))),
+            Unknown,
+        ),
+        (
+            "another name around the id",
+            named(format!("/codex/thread-{OTHER}.json")),
+            Unknown,
+        ),
+        (
+            "not ASCII",
+            named("/codex/rollout-é–ü.jsonl".into()),
+            Unknown,
+        ),
+        ("a folder", named("/codex/".into()), Unknown),
+        ("empty", named(String::new()), Unknown),
     ] {
         assert_eq!(ev.thread, thread, "{what}");
         assert_eq!(ev.gives_messages(), thread != Subagent, "{what}");

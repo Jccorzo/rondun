@@ -399,7 +399,7 @@ fn account(env: &mut Env<'_>, json: bool) -> Outcome {
 }
 
 fn sign_out(env: &mut Env<'_>) -> Outcome {
-    let had = local_core::signin::sign_out(env.secrets).map_err(unexpected)?;
+    let had = local_core::signin::sign_out(env.folders, env.secrets).map_err(unexpected)?;
     let _ = writeln!(
         env.out,
         "{}",

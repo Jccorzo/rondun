@@ -1280,6 +1280,27 @@ fn an_agent_codex_started_leaves_the_message_waiting() {
     assert!(w.prompt("codex", "s-1").contains("> The tests moved."));
 }
 
+/// `/review` in Codex runs its prompt in a thread of its own, under the session's id and without
+/// saying so. It doesn't take the session's message either.
+#[test]
+fn a_review_in_codex_leaves_the_message_waiting() {
+    let (w, me) = with_a_message("messages-codex-review", "codex");
+    let out = w.tool("codex/user-prompt-submit-review", |_| {});
+    assert!(!out.contains("The tests moved"), "{out}");
+    assert_eq!(w.given(&me), 0);
+    assert!(w.prompt("codex", "s-1").contains("> The tests moved."));
+}
+
+/// An ephemeral session of Codex has no file that proves whose prompt it is: the prompt gives the
+/// message all the same.
+#[test]
+fn a_prompt_in_codex_without_a_file_gives_the_message() {
+    let (w, me) = with_a_message("messages-codex-ephemeral", "codex");
+    let out = w.tool("codex/user-prompt-submit-ephemeral", |_| {});
+    assert!(out.contains("The tests moved"), "{out}");
+    assert_eq!(w.given(&me), 1);
+}
+
 /// A hook that can't print leaves the message waiting: it isn't reported, and a later hook gives
 /// it.
 #[test]

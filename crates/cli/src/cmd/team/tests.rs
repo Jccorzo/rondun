@@ -153,6 +153,10 @@ async fn sign_in_join_leave_and_sign_out() {
     assert_eq!(exit, Exit::Done, "{printed}");
     assert!(printed.contains(&code), "{printed}");
     assert!(home.secrets.get(TOKEN_SECRET).unwrap().is_some());
+    // A core that runs looks at this.
+    let mark = || std::fs::read(config::sign_in_mark(&home.folders)).ok();
+    let signed_in = mark();
+    assert!(signed_in.is_some());
     assert_eq!(
         config::server_url(&home.folders).unwrap().as_deref(),
         Some(fake.url.as_str())
@@ -251,6 +255,7 @@ async fn sign_in_join_leave_and_sign_out() {
         .unwrap();
     assert_eq!(exit, Exit::Done);
     assert!(home.secrets.get(TOKEN_SECRET).unwrap().is_none());
+    assert_ne!(mark(), signed_in);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

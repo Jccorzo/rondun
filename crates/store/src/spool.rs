@@ -9,6 +9,16 @@
 //! - `*.event`: an [`Unplaced`] one. The hook's time was over before it knew the repository, which
 //!   is found when the file is read back. A rondun from before these files leaves them alone.
 //!
+//! ```text
+//! *.event ─── a checkout is known to be its folder's ───────▶ applied there, removed
+//!    │  ▲
+//!    │  └──── none is: it waits for the next reader
+//!    └─────── … no longer than a day ([`WAITS_FOR`]) ────────▶ dropped
+//! ```
+//!
+//! An end waits for nothing: it is applied where its conversation was heard from last. Its file
+//! stays only while earlier events of the conversation wait, whose session it ends too.
+//!
 //! Each file is written whole ([`platform::replace_private_file`]: a temporary file, then a
 //! rename), so a reader never sees half an event. A file is deleted only after its event is
 //! committed; a crash in between applies it again, which changes nothing, because an event older
@@ -24,6 +34,7 @@ use crate::{FILE_NAME, Result, Store, StoreError, repositories};
 use rules::session::HookEvent;
 use rules::{ClosedList, Millis};
 use rusqlite::{Transaction, params};
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,13 +46,62 @@ const STALE_TEMPORARY: Millis = Millis::HOUR;
 /// days; the events after that are lost, as without a spool.
 const MOST: usize = if cfg!(test) { 600 } else { 5_000 };
 
+/// How long an [`Unplaced`] event waits for a hook that knows its repository, by the event's own
+/// time. After that it is dropped: the person has long gone on, and the file can hold their prompt.
+const WAITS_FOR: Millis = Millis::DAY;
+
 const PLACED: &str = ".json";
 const UNPLACED: &str = ".event";
 
 /// An event the hook kept before it knew the repository. It is no [`Event`] for the store until
-/// the repository is found: the one its conversation has a session in.
+/// the repository is found ([`Unplaced::place`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unplaced(Event);
+
+/// Where an [`Unplaced`] event belongs, as far as it is known now.
+enum Place {
+    In(Box<Event>),
+    /// In a repository nobody has named yet.
+    Waits,
+    /// Nothing can place it any more, or it has nothing to change.
+    Nowhere,
+}
+
+/// A checkout and its repository.
+struct Checkout {
+    root_key: String,
+    name: String,
+    folder: Option<String>,
+}
+
+impl Checkout {
+    /// The one `e` names.
+    fn of(e: &Event) -> Checkout {
+        Checkout {
+            root_key: e.root_key.clone(),
+            name: e.repository_name.clone(),
+            folder: e.folder.clone().filter(|f| !f.is_empty()),
+        }
+    }
+
+    fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Checkout> {
+        Ok(Checkout {
+            root_key: r.get(0)?,
+            name: r.get(1)?,
+            folder: r.get(2)?,
+        })
+    }
+
+    /// Of the checkouts around one folder, the smallest has the longest path.
+    fn depth(&self) -> usize {
+        self.folder.as_ref().map_or(0, String::len)
+    }
+
+    fn holds(&self, folder: &str) -> bool {
+        let top = self.folder.as_deref();
+        top.is_some_and(|top| repositories::holds(top, folder))
+    }
+}
 
 impl Unplaced {
     /// `event` without its repository, and without its files, which are named from there. Its
@@ -55,43 +115,86 @@ impl Unplaced {
         })
     }
 
-    /// The event in its repository: one its conversation has a session in on this machine. Work in
-    /// several repositories makes a session in each; then it is the one whose checkout holds the
-    /// folder, else the one that was heard from last. `None` without a session: an end or a failed
-    /// turn then has nothing to change, and the conversation's next event starts one.
-    fn place(self, tx: &Transaction<'_>) -> Result<Option<Event>> {
+    /// The event in its repository, by the folder the tool worked in: that of the smallest
+    /// checkout around it that its conversation works in on this machine. Those are the checkouts
+    /// its other events name (`named`), and those of the repositories it has a session in. Another
+    /// conversation's checkout counts only when it is the very folder: a folder inside it may be
+    /// a repository of its own that nobody has seen.
+    ///
+    /// An end opens no session and keeps no text, so from an unknown folder it ends the session
+    /// that was heard from last. Every other event waits.
+    fn place(self, tx: &Transaction<'_>, named: &[Event], now: Millis) -> Result<Place> {
         let mut event = self.0;
-        let machine = crate::machine::id(tx)?;
-        let mut stmt = tx.prepare_cached(
-            "SELECT r.root_key, r.name, c.folder
-               FROM sessions s
-               JOIN repositories r ON r.id = s.repository_id
-               LEFT JOIN checkouts c ON c.repository_id = r.id
-              WHERE s.agent = ?1 AND s.machine_id = ?2 AND s.external_id = ?3
-              ORDER BY s.last_event_seq DESC, c.last_seen_at DESC, c.folder",
-        )?;
-        let found = stmt
-            .query_map(
-                params![event.agent.0.as_str(), machine, event.external_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )?
-            .collect::<rusqlite::Result<Vec<(String, String, Option<String>)>>>()?;
         let works_in = event.folder.take().unwrap_or_default();
-        let in_checkout = found
+        let ends = event.event.0 == HookEvent::End;
+        let mut known: Vec<Checkout> = Vec::new();
+        if !ends {
+            let own = named
+                .iter()
+                .filter(|e| conversation(e) == conversation(&event));
+            known.extend(own.map(Checkout::of));
+        }
+        known.extend(checkouts_of_conversation(tx, &event)?);
+        if !ends {
+            known.extend(checkouts_at(tx, &works_in)?);
+        }
+        let around = known
             .iter()
-            .filter(|(_, _, top)| {
-                top.as_ref()
-                    .is_some_and(|top| repositories::holds(top, &works_in))
-            })
-            .max_by_key(|(_, _, top)| top.as_ref().map(String::len));
-        event.folder = in_checkout.and_then(|(_, _, top)| top.clone());
-        let Some((root_key, name, _)) = in_checkout.or(found.first()) else {
-            return Ok(None);
+            .filter(|c| c.holds(&works_in))
+            .reduce(|best, c| if c.depth() > best.depth() { c } else { best });
+        let last_heard = known.first().filter(|_| ends);
+        let Some(found) = around.or(last_heard) else {
+            return Ok(if ends || works_in.is_empty() || waited_out(&event, now) {
+                Place::Nowhere
+            } else {
+                Place::Waits
+            });
         };
-        event.root_key = root_key.clone();
-        event.repository_name = name.clone();
-        Ok(Some(event))
+        event.folder = around.and_then(|c| c.folder.clone());
+        event.root_key = found.root_key.clone();
+        event.repository_name = found.name.clone();
+        Ok(Place::In(Box::new(event)))
     }
+}
+
+/// Whose event it is, on this machine.
+fn conversation(e: &Event) -> (&'static str, &str) {
+    (e.agent.0.as_str(), &e.external_id)
+}
+
+/// Whether an event that waits has waited long enough. Its time and `now` are of one clock, which
+/// can be set back in between: that makes no wait longer.
+fn waited_out(e: &Event, now: Millis) -> bool {
+    now.0.saturating_sub(e.at).saturating_abs() >= WAITS_FOR.0
+}
+
+/// The checkouts of the repositories in which the conversation of `e` has a session, the one heard
+/// from last first.
+fn checkouts_of_conversation(tx: &Transaction<'_>, e: &Event) -> Result<Vec<Checkout>> {
+    let machine = crate::machine::id(tx)?;
+    let mut stmt = tx.prepare_cached(
+        "SELECT r.root_key, r.name, c.folder
+           FROM sessions s
+           JOIN repositories r ON r.id = s.repository_id
+           LEFT JOIN checkouts c ON c.repository_id = r.id
+          WHERE s.agent = ?1 AND s.machine_id = ?2 AND s.external_id = ?3
+          ORDER BY s.last_event_seq DESC, c.last_seen_at DESC, c.folder",
+    )?;
+    let (agent, external_id) = conversation(e);
+    let rows = stmt.query_map(params![agent, machine, external_id], Checkout::from_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The checkouts whose top is `folder`, the one seen last first.
+fn checkouts_at(tx: &Transaction<'_>, folder: &str) -> Result<Vec<Checkout>> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT r.root_key, r.name, c.folder
+           FROM checkouts c JOIN repositories r ON r.id = c.repository_id
+          WHERE c.folder = ?1
+          ORDER BY c.last_seen_at DESC, r.id",
+    )?;
+    let rows = stmt.query_map([folder], Checkout::from_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Writes one event to the spool folder, whole. Returns the file's path.
@@ -136,7 +239,8 @@ fn put(dir: &Path, event: &Event, ending: &str) -> io::Result<PathBuf> {
 pub struct Drained {
     /// Files read back and removed: applied, late, repeated or refused for good.
     pub done: usize,
-    /// Files left for the next time: the store was busy, or they couldn't be read or applied now.
+    /// Files left for the next time: the store was busy, they couldn't be read or applied now, or
+    /// their repository isn't known yet.
     pub left: usize,
     /// Files that weren't events, renamed `*.bad`.
     pub bad: usize,
@@ -177,11 +281,34 @@ fn is_gone(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::NotFound
 }
 
+fn is_unplaced(path: &Path) -> bool {
+    path.to_string_lossy().ends_with(UNPLACED)
+}
+
+/// The events that name their repository, for those in `files` that don't: the hook's `own` one
+/// and the spooled ones, the newest first. None when every file names its own.
+fn naming(files: &[PathBuf], own: Option<&Event>) -> Vec<Event> {
+    if !files.iter().any(|f| is_unplaced(f)) {
+        return Vec::new();
+    }
+    let placed = files.iter().rev().filter(|f| !is_unplaced(f));
+    let spooled = placed.filter_map(|f| serde_json::from_slice(&std::fs::read(f).ok()?).ok());
+    own.cloned().into_iter().chain(spooled).collect()
+}
+
 impl Store {
     /// Reads the spooled events back in order, each in its own write, and removes each file
     /// once its event is committed. Stops, leaving the rest, when the store is busy.
     pub fn drain_spool(&mut self, dir: &Path, now: Millis) -> Result<Drained> {
+        self.drain(dir, None, now)
+    }
+
+    /// [`Store::drain_spool`] for a hook, whose `own` event comes after these.
+    fn drain(&mut self, dir: &Path, own: Option<&Event>, now: Millis) -> Result<Drained> {
         let files = spooled_files(dir, now)?;
+        let named = naming(&files, own);
+        // The conversations with an event that waits for its repository.
+        let mut waiting: HashSet<(&'static str, String)> = HashSet::new();
         let mut out = Drained::default();
         for (i, path) in files.iter().enumerate() {
             let bytes = match std::fs::read(path) {
@@ -203,20 +330,33 @@ impl Store {
                 }
                 continue;
             };
-            let unplaced = path.to_string_lossy().ends_with(UNPLACED);
+            let unplaced = is_unplaced(path);
+            let (agent, external_id) = conversation(&event);
+            let whose = (agent, external_id.to_owned());
+            // What waits can still open a session, and this is the end of that one too: it is
+            // read back again after it. A second time it changes nothing where it was applied.
+            let ends_later = unplaced
+                && event.event.0 == HookEvent::End
+                && waiting.contains(&whose)
+                && !waited_out(&event, now);
             let applied = self.write(now, |tx| {
-                let event = if unplaced {
-                    Unplaced(event).place(tx)?
-                } else {
-                    Some(event)
+                let event = match unplaced {
+                    false => event,
+                    true => match Unplaced(event).place(tx, &named, now)? {
+                        Place::In(event) => *event,
+                        Place::Waits => return Ok(false),
+                        Place::Nowhere => return Ok(true),
+                    },
                 };
-                match event {
-                    Some(event) => sessions::apply(tx, &event, now).map(drop),
-                    None => Ok(()),
-                }
+                sessions::apply(tx, &event, now).map(|_| true)
             });
             match applied {
-                Ok(()) | Err(StoreError::Refused(_)) => {}
+                Ok(true) | Err(StoreError::Refused(_)) if !ends_later => {}
+                Ok(_) | Err(StoreError::Refused(_)) => {
+                    waiting.insert(whose);
+                    out.left += 1;
+                    continue;
+                }
                 Err(StoreError::Busy) => {
                     out.left += files.len() - i;
                     return Ok(out);
@@ -256,7 +396,7 @@ pub fn record(data_dir: &Path, event: &Event, now: Millis) -> Result<Recorded> {
         return Ok(Recorded::Spooled(write(&spool, event)?));
     };
     // What can't be read back waits there, and doesn't hold up this event.
-    let _ = store.drain_spool(&spool, now);
+    let _ = store.drain(&spool, Some(event), now);
     match store.apply_event(event, now) {
         Ok(answer) => Ok(Recorded::Applied(Box::new(answer))),
         Err(e @ StoreError::Refused(_)) => Err(e),
@@ -527,6 +667,179 @@ mod tests {
         assert_eq!(s.repositories(T0).unwrap().len(), 2);
         drop(s);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A store in which `conv-1` works in `/work/app`, and a spool beside it.
+    struct Waiting {
+        d: PathBuf,
+        spool: PathBuf,
+        s: Store,
+    }
+
+    impl Waiting {
+        fn new(name: &str) -> Waiting {
+            let d = dir(name);
+            let mut s = Store::open(&d.join(FILE_NAME)).unwrap();
+            s.apply_event(&Waiting::at("conv-1", HookEvent::Start, 1, "/work/app"), T0)
+                .unwrap();
+            let spool = d.join("spool");
+            Waiting { d, spool, s }
+        }
+
+        /// An event in the checkout `top`, with its text when it is a prompt.
+        fn at(who: &str, kind: HookEvent, seq: i64, top: &str) -> Event {
+            let mut e = event(kind, seq);
+            e.external_id = who.into();
+            e.root_key = format!("path:{top}");
+            e.folder = Some(top.into());
+            e.prompt = (kind == HookEvent::Prompt).then(|| format!("prompt {seq}"));
+            e
+        }
+
+        fn unplaced(&self, who: &str, kind: HookEvent, seq: i64, folder: &str) -> PathBuf {
+            let e = Unplaced::new(Waiting::at(who, kind, seq, folder));
+            write_unplaced(&self.spool, &e).unwrap()
+        }
+
+        fn drain(&mut self, now: Millis) -> (usize, usize) {
+            let drained = self.s.drain_spool(&self.spool, now).unwrap();
+            (drained.done, drained.left)
+        }
+
+        /// The sessions of `top`, open or not: whose, and in which state.
+        fn sessions(&self, top: &str) -> Vec<(String, String)> {
+            let sql = "SELECT s.external_id, s.state FROM sessions s
+                       JOIN repositories r ON r.id = s.repository_id
+                       WHERE r.root_key = ?1 ORDER BY s.last_event_seq";
+            let mut stmt = self.s.conn.prepare(sql).unwrap();
+            stmt.query_map([format!("path:{top}")], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        }
+
+        fn state(&self, top: &str, who: &str) -> Option<String> {
+            let all = self.sessions(top);
+            all.into_iter().rfind(|(w, _)| w == who).map(|(_, s)| s)
+        }
+
+        /// Every prompt kept, with the repository it is kept in.
+        fn prompts(&self) -> Vec<(String, String)> {
+            let sql = "SELECT r.root_key, p.text FROM prompts p
+                       JOIN sessions s ON s.id = p.session_id
+                       JOIN repositories r ON r.id = s.repository_id ORDER BY p.seq";
+            let mut stmt = self.s.conn.prepare(sql).unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        }
+    }
+
+    impl Drop for Waiting {
+        fn drop(&mut self) {
+            // Windows deletes no file that is open.
+            self.s = Store::open_in_memory().unwrap();
+            let _ = std::fs::remove_dir_all(&self.d);
+        }
+    }
+
+    /// The conversation goes on in a repository nobody has seen: nothing of it reaches the one it
+    /// worked in before. The next hook there knows the repository, and the events that waited come
+    /// first.
+    #[test]
+    fn events_from_an_unknown_folder_wait_for_their_own_repository() {
+        for ended in [false, true] {
+            let mut w = Waiting::new(&format!("unknown-{ended}"));
+            if ended {
+                let end = Waiting::at("conv-1", HookEvent::End, 2, "/work/app");
+                w.s.apply_event(&end, T0).unwrap();
+            }
+            let before = w.sessions("/work/app");
+            w.unplaced("conv-1", HookEvent::Start, 3, "/work/new");
+            w.unplaced("conv-1", HookEvent::Prompt, 4, "/work/new/src");
+            w.unplaced("conv-1", HookEvent::TurnDone, 5, "/work/new");
+            assert_eq!(w.drain(T0), (0, 3), "ended: {ended}");
+            assert_eq!(w.sessions("/work/app"), before, "ended: {ended}");
+            assert_eq!(w.prompts(), [], "ended: {ended}");
+            assert_eq!(w.s.repositories(T0).unwrap().len(), 1);
+
+            let next = Waiting::at("conv-1", HookEvent::Prompt, 6, "/work/new");
+            let got = record(&w.d, &next, T0).unwrap();
+            assert!(matches!(got, Recorded::Applied(_)), "{got:?}");
+            assert_eq!(w.drain(T0), (0, 0), "nothing waits any more");
+            assert_eq!(w.sessions("/work/app"), before);
+            assert_eq!(w.state("/work/new", "conv-1").as_deref(), Some("working"));
+            let new = "path:/work/new".to_owned();
+            assert_eq!(
+                w.prompts(),
+                [(new.clone(), "prompt 4".into()), (new, "prompt 6".into())]
+            );
+        }
+    }
+
+    /// The same when the event that names the repository waits in the spool itself.
+    #[test]
+    fn a_spooled_event_names_the_repository_for_those_before_it() {
+        let mut w = Waiting::new("spooled-name");
+        w.unplaced("conv-1", HookEvent::Prompt, 3, "/work/new");
+        write(
+            &w.spool,
+            &Waiting::at("conv-1", HookEvent::TurnDone, 4, "/work/new"),
+        )
+        .unwrap();
+        assert_eq!(w.drain(T0), (2, 0));
+        assert_eq!(w.state("/work/new", "conv-1").as_deref(), Some("idle"));
+        assert_eq!(w.prompts(), [("path:/work/new".into(), "prompt 3".into())]);
+    }
+
+    /// Another conversation's checkout takes an event only when it is the event's very folder: a
+    /// folder inside it may hold a repository of its own that nobody has seen.
+    #[test]
+    fn a_new_conversation_goes_to_the_checkout_it_names() {
+        let mut w = Waiting::new("other-checkout");
+        w.unplaced("conv-2", HookEvent::Start, 2, "/work/app/vendor/lib");
+        assert_eq!(w.drain(T0), (0, 1));
+        assert_eq!(w.state("/work/app", "conv-2"), None);
+        w.unplaced("conv-3", HookEvent::Start, 3, "/work/app");
+        assert_eq!(w.drain(T0), (1, 1));
+        assert_eq!(w.state("/work/app", "conv-3").as_deref(), Some("working"));
+    }
+
+    /// An end goes to the session heard from last. It also ends the one its conversation's
+    /// waiting events make later.
+    #[test]
+    fn an_end_from_an_unknown_folder_ends_what_waits_too() {
+        let mut w = Waiting::new("end-waits");
+        w.unplaced("conv-1", HookEvent::Start, 2, "/work/new");
+        w.unplaced("conv-1", HookEvent::End, 3, "/work/new");
+        assert_eq!(w.drain(T0), (0, 2));
+        assert_eq!(w.state("/work/app", "conv-1").as_deref(), Some("ended"));
+        // Someone else begins to work in that folder.
+        w.s.apply_event(&Waiting::at("conv-2", HookEvent::Start, 4, "/work/new"), T0)
+            .unwrap();
+        assert_eq!(w.drain(T0), (2, 0));
+        assert_eq!(w.state("/work/new", "conv-1").as_deref(), Some("ended"));
+        assert_eq!(w.state("/work/new", "conv-2").as_deref(), Some("working"));
+    }
+
+    /// Nothing waits for ever: what no hook could place in a day is dropped, also when the clock
+    /// was set back in between, and what names no folder is dropped at once.
+    #[test]
+    fn an_event_nothing_can_place_is_dropped() {
+        for later in [Millis::DAY, Millis(-Millis::DAY.0)] {
+            let mut w = Waiting::new("dropped");
+            let file = w.unplaced("conv-1", HookEvent::Prompt, 2, "/work/new");
+            assert_eq!(w.drain(T0 + Millis::HOUR), (0, 1));
+            assert!(file.exists());
+            assert_eq!(w.drain(T0 + later + later), (1, 0), "{later:?}");
+            assert!(!file.exists());
+            assert_eq!(w.prompts(), []);
+        }
+        let mut w = Waiting::new("no-folder-named");
+        w.unplaced("conv-1", HookEvent::Prompt, 2, "");
+        assert_eq!(w.drain(T0), (1, 0));
+        assert_eq!(w.prompts(), []);
     }
 
     #[test]

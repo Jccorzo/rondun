@@ -106,6 +106,7 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
             now: system_now,
         };
         let core = Core::serving(local.clone(), find, system_now, Some(Arc::new(routes)));
+        let _ = core.sign_in_mark.set(config::sign_in_mark(folders));
         let _ = core
             .shelf
             .set(checkpoint::Shelf::new(folders.checkpoints()));
