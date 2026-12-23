@@ -14,7 +14,58 @@ use gpui_kit::{
 };
 
 use crate::brand::{self, Palette, color as c};
-use crate::hot_bridge::UiCallback;
+use crate::hot_bridge::{UiCallback, UiSlots};
+
+/// Return to the first match only when the query changes, never on a poll.
+pub fn search_scroll(
+    id: &'static str,
+    query: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::ScrollHandle {
+    let state = window.use_keyed_state(id, cx, |_, _| {
+        (
+            gpui_kit::ScrollHandle::new(),
+            std::cell::RefCell::new(String::new()),
+        )
+    });
+    let (handle, previous) = state.read(cx);
+    if previous.borrow().as_str() != query {
+        handle.set_offset(Default::default());
+        query.clone_into(&mut previous.borrow_mut());
+    }
+    handle.clone()
+}
+
+pub fn list_search(slot: &'static str, slots: &mut UiSlots, pal: &Palette) -> impl IntoElement {
+    let shortcut = if cfg!(target_os = "macos") {
+        "⌘F"
+    } else {
+        "Ctrl+F"
+    };
+    h_flex()
+        .min_w_0()
+        .gap_2()
+        .items_center()
+        .child(div().w(px(200.)).min_w_0().children(slots.try_take(slot)))
+        .child(quiet(shortcut, pal))
+}
+
+pub fn no_matches(
+    message: &'static str,
+    clear: Action,
+    pal: &Palette,
+    cb: &UiCallback<Action>,
+) -> AnyElement {
+    v_flex()
+        .w_full()
+        .py_4()
+        .gap_2()
+        .items_center()
+        .child(quiet(message, pal))
+        .child(plain("clear-search", "Clear search", clear, cb))
+        .into_any_element()
+}
 
 pub(crate) fn menu(
     id: String,

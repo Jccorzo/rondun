@@ -117,6 +117,7 @@ pub struct PlanGroupProps {
 /// The Plans screen.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct PlansProps {
+    pub search: String,
     pub look: LookProps,
     pub order: PlansOrder,
     pub groups: Vec<PlanGroupProps>,
@@ -258,9 +259,12 @@ impl AppModel {
     /// The Plans screen: the plans of the picked workspace, grouped as the person chose.
     pub fn plans_props(&self, now: Millis) -> PlansProps {
         let rows = self.rows();
-        let mut list: Vec<PlanRowProps> = self
-            .filtered_plans()
+        let scoped = self.filtered_plans();
+        let has_plans = !scoped.is_empty();
+        let query = self.plans_search.to_lowercase();
+        let mut list: Vec<PlanRowProps> = scoped
             .into_iter()
+            .filter(|p| crate::props::matches_list(&query, [&p.title, &p.project.name, &p.path]))
             .map(|p| self.plan_row(p, &rows, now))
             .collect();
         let needs = list
@@ -324,7 +328,7 @@ impl AppModel {
 
         let look = look_of(&self.plans, now, self.offset);
         let has_projects = self.files.views_in(&self.workspace_filter).next().is_some();
-        let empty = (groups.is_empty() && !look.loading).then(|| EmptyProps {
+        let empty = (!has_plans && !look.loading).then(|| EmptyProps {
             title: if has_projects { "Create your first plan" } else { "Start with a project" }.into(),
             text: if has_projects {
                 "Outline the steps yourself or let a provider help. Plans saved from your sessions also appear here.".into()
@@ -334,6 +338,7 @@ impl AppModel {
             button: self.connection.may_write().then(|| if has_projects { "+ New plan" } else { "+ New project" }.into()),
         });
         PlansProps {
+            search: self.plans_search.clone(),
             look,
             order: self.plans_order,
             groups,

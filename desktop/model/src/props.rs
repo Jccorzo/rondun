@@ -34,6 +34,8 @@ pub enum Action {
     ShowNow,
     ShowHistory,
     SetHistorySearch(String),
+    SetPlansSearch(String),
+    SetProjectsSearch(String),
     /// Every plan of the workspace, from every provider.
     ShowPlans,
     SetPlansOrder(crate::plans::PlansOrder),
@@ -350,6 +352,8 @@ impl Action {
                 now,
             },
             Action::SetHistorySearch(q) => Msg::SetHistorySearch(q),
+            Action::SetPlansSearch(q) => Msg::SetPlansSearch(q),
+            Action::SetProjectsSearch(q) => Msg::SetProjectsSearch(q),
             Action::ShowHistory => Msg::Show {
                 section: Section::History,
                 now,
@@ -2487,6 +2491,13 @@ impl AppModel {
             self.delete_project_error.clone(),
             plans,
         );
+        p.search.clone_from(&self.projects_search);
+        if p.open.is_none() && !p.search.trim().is_empty() {
+            let query = p.search.to_lowercase();
+            p.projects.retain(|row| {
+                matches_list(&query, std::iter::once(&row.name).chain(&row.repositories))
+            });
+        }
         // A share held for its undo, or on its way: its offer is out of view, as on Sessions.
         p.needs.retain(|n| {
             n.share.is_none() || !self.share_held(&api::ProjectId::new(n.project.clone()))
@@ -3398,6 +3409,19 @@ impl Connection {
             Connection::TooOld { .. } => "This app is too old",
         }
     }
+}
+
+/// Each word can match a different field in the same row.
+pub(crate) fn matches_list<'a>(query: &str, fields: impl IntoIterator<Item = &'a String>) -> bool {
+    if query.trim().is_empty() {
+        return true;
+    }
+    let mut text = String::new();
+    for field in fields {
+        text.push_str(&field.to_lowercase());
+        text.push('\n');
+    }
+    query.split_whitespace().all(|word| text.contains(word))
 }
 
 #[cfg(test)]

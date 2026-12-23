@@ -2675,7 +2675,7 @@ pub fn render_files(
     slots: &mut UiSlots,
     on_action: UiCallback<Action>,
     window: &mut Window,
-    _cx: &mut App,
+    cx: &mut App,
 ) -> AnyElement {
     if let Some(o) = &props.open {
         // Leave room for the file list next to a narrow inspector.
@@ -2713,6 +2713,13 @@ pub fn render_files(
 
     let content: AnyElement = if props.look.loading {
         parts::loading_rows(3, pal)
+    } else if props.projects.is_empty() && !props.search.trim().is_empty() {
+        parts::no_matches(
+            "No projects match your search",
+            Action::SetProjectsSearch(String::new()),
+            pal,
+            &on_action,
+        )
     } else if let Some(e) = &props.empty {
         parts::empty(e, Action::OpenNewProject, pal, &on_action)
     } else {
@@ -2816,8 +2823,13 @@ pub fn render_files(
                 .items_center()
                 .border_b_1()
                 .border_color(c(pal.line))
+                .flex_wrap()
                 .child(parts::title("Projects", pal))
                 .child(div().flex_1())
+                .when(
+                    !props.projects.is_empty() || !props.search.is_empty(),
+                    |el| el.child(parts::list_search("projects-search", slots, pal)),
+                )
                 .children(parts::look_line(&props.look, pal))
                 .when_some(props.move_button.clone(), |el, label| {
                     el.child(parts::plain(
@@ -2837,6 +2849,12 @@ pub fn render_files(
         .child(
             div()
                 .id("files-scroll")
+                .track_scroll(&parts::search_scroll(
+                    "files-search-scroll",
+                    &props.search,
+                    window,
+                    cx,
+                ))
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()

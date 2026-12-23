@@ -80,6 +80,8 @@ pub fn render_window(
 #[derive(Default)]
 struct LastSynced {
     history_search: String,
+    plans_search: String,
+    projects_search: String,
     file_search: String,
     repo_query: String,
     github_address: String,
@@ -99,6 +101,8 @@ struct LastSynced {
 
 struct Inputs {
     history_search: Entity<InputState>,
+    plans_search: Entity<InputState>,
+    projects_search: Entity<InputState>,
     file_search: Entity<InputState>,
     repo_query: Entity<InputState>,
     github_address: Entity<InputState>,
@@ -176,6 +180,8 @@ impl Root {
         let repo_query = make("Search by name or path", window, cx);
         let github_address = make("owner/repository or GitHub URL", window, cx);
         let history_search = make("Search sessions…", window, cx);
+        let plans_search = make("Search plans…", window, cx);
+        let projects_search = make("Search projects…", window, cx);
         let file_search = make("Filter files…", window, cx);
         let add_repo_folder = make("/Users/you/Code/my-repo or any folder", window, cx);
         let add_repo_project = make("New project name (e.g. shop)", window, cx);
@@ -257,6 +263,24 @@ impl Root {
             &mut subs,
             &history_search,
             Action::SetHistorySearch,
+            None,
+            self.on_action.clone(),
+            window,
+            cx,
+        );
+        bind(
+            &mut subs,
+            &plans_search,
+            Action::SetPlansSearch,
+            None,
+            self.on_action.clone(),
+            window,
+            cx,
+        );
+        bind(
+            &mut subs,
+            &projects_search,
+            Action::SetProjectsSearch,
             None,
             self.on_action.clone(),
             window,
@@ -404,6 +428,8 @@ impl Root {
 
         self.inputs = Some(Inputs {
             history_search,
+            plans_search,
+            projects_search,
             file_search,
             repo_query,
             github_address,
@@ -475,6 +501,28 @@ impl Root {
             &inputs.history_search,
             &mut inputs.last_synced.history_search,
             history_want,
+            window,
+            cx,
+        );
+        let plans_want = match &self.screen {
+            ScreenProps::Plans(h) => h.search.as_str(),
+            _ => "",
+        };
+        sync(
+            &inputs.plans_search,
+            &mut inputs.last_synced.plans_search,
+            plans_want,
+            window,
+            cx,
+        );
+        let projects_want = match &self.screen {
+            ScreenProps::Files(h) => h.search.as_str(),
+            _ => "",
+        };
+        sync(
+            &inputs.projects_search,
+            &mut inputs.last_synced.projects_search,
+            projects_want,
             window,
             cx,
         );
@@ -648,16 +696,21 @@ fn launch_model_text<'a>(
         .map(|o| o.model_field.text.as_str())
 }
 
-/// The key of the Sessions screen a keystroke is, if any: 1 to 9 and the arrows without a
-/// modifier, Enter, and Cmd+Z (Ctrl+Z off macOS) for Undo.
-pub fn sessions_key(k: &Keystroke) -> Option<SessionsKey> {
+fn command_key(k: &Keystroke, key: &str) -> bool {
     let m = &k.modifiers;
-    let undo_mod = if cfg!(target_os = "macos") {
+    let command = if cfg!(target_os = "macos") {
         m.platform && !m.control
     } else {
         m.control && !m.platform
     };
-    if k.key == "z" && undo_mod && !m.alt && !m.shift {
+    k.key == key && command && !m.alt && !m.shift && !m.function
+}
+
+/// The key of the Sessions screen a keystroke is, if any: 1 to 9 and the arrows without a
+/// modifier, Enter, and Cmd+Z (Ctrl+Z off macOS) for Undo.
+pub fn sessions_key(k: &Keystroke) -> Option<SessionsKey> {
+    let m = &k.modifiers;
+    if command_key(k, "z") {
         return Some(SessionsKey::Undo);
     }
     if m.platform || m.control || m.alt || m.function {
@@ -700,6 +753,22 @@ impl Render for Root {
                 .with(
                     "history-search",
                     Input::new(&inputs.history_search)
+                        .h(gpui_kit::px(30.))
+                        .cleanable(true)
+                        .w_full()
+                        .into_any_element(),
+                )
+                .with(
+                    "plans-search",
+                    Input::new(&inputs.plans_search)
+                        .h(gpui_kit::px(30.))
+                        .cleanable(true)
+                        .w_full()
+                        .into_any_element(),
+                )
+                .with(
+                    "projects-search",
+                    Input::new(&inputs.projects_search)
                         .h(gpui_kit::px(30.))
                         .cleanable(true)
                         .w_full()
@@ -813,9 +882,39 @@ impl Render for Root {
         let on_sessions = matches!(self.screen, ScreenProps::Now(_));
         // Projects draws the undo line too: Cmd+Z works there.
         let on_projects = matches!(self.screen, ScreenProps::Files(_));
+        let shell = &self.shell;
+        let overlay = shell.team_menu_open
+            || shell.add_repo.is_some()
+            || shell.create_team.is_some()
+            || shell.new_file.is_some()
+            || shell.new_plan.is_some()
+            || shell.new_project.is_some()
+            || shell.move_list.is_some();
+        let search = self
+            .inputs
+            .as_ref()
+            .filter(|_| !overlay)
+            .and_then(|i| match &self.screen {
+                ScreenProps::Plans(p) if !p.groups.is_empty() || !p.search.is_empty() => Some((
+                    i.plans_search.clone(),
+                    Action::SetPlansSearch(String::new()),
+                )),
+                ScreenProps::Files(p)
+                    if p.open.is_none() && (!p.projects.is_empty() || !p.search.is_empty()) =>
+                {
+                    Some((
+                        i.projects_search.clone(),
+                        Action::SetProjectsSearch(String::new()),
+                    ))
+                }
+                _ => None,
+            });
+        let clear_cb = key_cb.clone();
         let text_fields: Vec<FocusHandle> = self.inputs.as_ref().map_or(Vec::new(), |i| {
             let mut fields = vec![
                 i.history_search.read(cx).focus_handle(cx),
+                i.plans_search.read(cx).focus_handle(cx),
+                i.projects_search.read(cx).focus_handle(cx),
                 i.file_search.read(cx).focus_handle(cx),
                 i.repo_query.read(cx).focus_handle(cx),
                 i.github_address.read(cx).focus_handle(cx),
@@ -844,6 +943,24 @@ impl Render for Root {
         div()
             .size_full()
             .track_focus(&focus)
+            .capture_key_down(move |ev: &KeyDownEvent, window, cx| {
+                let Some((field, clear)) = &search else {
+                    return;
+                };
+                if command_key(&ev.keystroke, "f") {
+                    field.update(cx, |s, cx| {
+                        s.focus(window, cx);
+                        s.select_all(window, cx);
+                    });
+                    cx.stop_propagation();
+                } else if ev.keystroke.key == "escape"
+                    && field.read(cx).focus_handle(cx).is_focused(window)
+                    && !field.read(cx).value().is_empty()
+                {
+                    clear_cb.emit(clear.clone(), window, cx);
+                    cx.stop_propagation();
+                }
+            })
             .on_key_down(move |ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
                     key_cb.emit(Action::DismissOverlay, window, cx);

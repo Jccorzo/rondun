@@ -1002,6 +1002,55 @@ fn history() {
     );
 }
 
+fn list_search_keys() {
+    use desktop_model::Msg;
+    use std::{cell::RefCell, rc::Rc};
+    for (mut scene, query, clear) in [
+        (
+            scenes::plans(),
+            Msg::SetPlansSearch("missing".into()),
+            Action::SetPlansSearch(String::new()),
+        ),
+        (
+            scenes::projects_multi(),
+            Msg::SetProjectsSearch("missing".into()),
+            Action::SetProjectsSearch(String::new()),
+        ),
+    ] {
+        scene.send(query);
+        let (shell, screen) = scene.props();
+        let mut cx = context();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let events = seen.clone();
+        let callback = UiCallback::new(move |action, _, _| events.borrow_mut().push(action));
+        let window: AnyWindowHandle = cx
+            .open_window(size(px(860.), px(620.)), move |window, cx| {
+                let view = cx.new(|_| Root::new(shell, screen, callback));
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap()
+            .into();
+        let find = if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-f"
+        };
+        for key in [find, "escape"] {
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+            })
+            .unwrap();
+        }
+        cx.run_until_parked();
+        assert!(
+            seen.borrow().contains(&clear),
+            "expected {clear:?}, got {seen:?}"
+        );
+    }
+}
+
 fn history_no_match() {
     let mut scene = scenes::history();
     scene.send(desktop_model::app::Msg::SetHistorySearch("missing".into()));
@@ -2278,6 +2327,7 @@ const TESTS: &[(&str, fn())] = &[
     ("plans", plans),
     ("plans_by_provider", plans_by_provider),
     ("now_loop_warning", now_loop_warning),
+    ("list_search_keys", list_search_keys),
     ("history_no_match", history_no_match),
     ("files_empty", files_empty),
     ("files_project_empty", files_project_empty),
