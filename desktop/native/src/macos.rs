@@ -858,9 +858,9 @@ fn scroll_document(
 fn build_popover_view(
     mtm: MainThreadMarker,
     menu: &Menu,
+    layout: &Layout<'_>,
     target: &MenuTarget,
 ) -> (Retained<AnyObject>, Size, Vec<Retained<HoverOwner>>) {
-    let layout = &Layout::new(menu);
     let height = popover_height(menu, layout);
     let size = Size {
         width: POPOVER_WIDTH,
@@ -1327,7 +1327,8 @@ impl MenuTarget {
         let Some(popover) = self.ivars().popover.borrow().clone() else {
             return;
         };
-        let (content_view, size, hovers) = build_popover_view(self.mtm(), menu, self);
+        let (content_view, size, hovers) =
+            build_popover_view(self.mtm(), menu, &Layout::new(menu), self);
         // SAFETY: NSViewController and NSPopover setters on the main thread.
         unsafe {
             let current: Option<Retained<AnyObject>> = msg_send![&*popover, contentViewController];
@@ -1343,6 +1344,82 @@ impl MenuTarget {
         }
         self.replace_hovers(hovers);
     }
+}
+
+/// The popover's view as a PNG of two pixels a point, without a window or a menu bar item.
+/// `setting` answers for the saved view settings, so the person's are neither read nor written.
+pub fn draw_menu(
+    menu: &Menu,
+    setting: impl Fn(&str) -> Option<bool>,
+    dark: bool,
+) -> io::Result<Vec<u8>> {
+    const SCALE: f64 = 2.;
+    /// `NSBitmapImageFileTypePNG`.
+    const PNG: usize = 4;
+    let mtm = MainThreadMarker::new()
+        .ok_or_else(|| io::Error::other("views can only be drawn on the main thread"))?;
+    let failed = || io::Error::other("AppKit could not draw the menu");
+    objc2::rc::autoreleasepool(|_| {
+        // SAFETY: a documented NSAppearance class method; an unknown name gives nil.
+        let look: Option<Retained<AnyObject>> = unsafe {
+            let name = NSString::from_str(if dark {
+                "NSAppearanceNameDarkAqua"
+            } else {
+                "NSAppearanceNameAqua"
+            });
+            msg_send![class!(NSAppearance), appearanceNamed: &*name]
+        };
+        let look = look.ok_or_else(failed)?;
+        // The colours are made for the current appearance, as in the app.
+        // SAFETY: a documented NSAppearance class property, set on the main thread.
+        unsafe {
+            let _: () = msg_send![class!(NSAppearance), setCurrentAppearance: &*look];
+        }
+        let target = MenuTarget::new(mtm, Box::new(|_| ()));
+        let layout = Layout::with_preferences(menu, setting);
+        let (view, size, hovers) = build_popover_view(mtm, menu, &layout, &target);
+        let bounds = Rect::new(0., 0., size.width, size.height);
+        // The popover brings its own background; a picture needs one.
+        // SAFETY: an NSColor class property.
+        let back: Retained<AnyObject> =
+            unsafe { msg_send![class!(NSColor), windowBackgroundColor] };
+        // SAFETY: an NSView, a bitmap AppKit allocates itself (no planes given), and documented
+        // calls on both, on the main thread. The NSData outlives the copy of its bytes.
+        let png = unsafe {
+            let alloc: Allocated<AnyObject> = msg_send![class!(NSView), alloc];
+            let page: Retained<AnyObject> = msg_send![alloc, initWithFrame: bounds];
+            let _: () = msg_send![&*page, setAppearance: &*look];
+            add_subview(&page, &make_box(bounds, 0., &back, None));
+            add_subview(&page, &view);
+            let alloc: Allocated<AnyObject> = msg_send![class!(NSBitmapImageRep), alloc];
+            let bitmap: Option<Retained<AnyObject>> = msg_send![
+                alloc,
+                initWithBitmapDataPlanes: std::ptr::null_mut::<*mut u8>(),
+                pixelsWide: (size.width * SCALE) as isize,
+                pixelsHigh: (size.height * SCALE) as isize,
+                bitsPerSample: 8isize,
+                samplesPerPixel: 4isize,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: &*NSString::from_str("NSCalibratedRGBColorSpace"),
+                bytesPerRow: 0isize,
+                bitsPerPixel: 0isize
+            ];
+            let bitmap = bitmap.ok_or_else(failed)?;
+            let _: () = msg_send![&*bitmap, setSize: size];
+            let _: () = msg_send![&*page, cacheDisplayInRect: bounds, toBitmapImageRep: &*bitmap];
+            let none: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionary];
+            let data: Option<Retained<AnyObject>> =
+                msg_send![&*bitmap, representationUsingType: PNG, properties: &*none];
+            let data = data.ok_or_else(failed)?;
+            let bytes: *const c_void = msg_send![&*data, bytes];
+            let length: usize = msg_send![&*data, length];
+            std::slice::from_raw_parts(bytes.cast::<u8>(), length).to_vec()
+        };
+        target.replace_hovers(hovers);
+        target.replace_hovers(Vec::new());
+        Ok(png)
+    })
 }
 
 impl Drop for StatusItem {

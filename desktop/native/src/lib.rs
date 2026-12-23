@@ -137,6 +137,11 @@ impl StatusItem {
     }
 }
 
+/// Draws the macOS popover into a PNG, for `examples/menu_pictures.rs`.
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub use macos::draw_menu;
+
 /// Opens a terminal in `folder` that runs `command`.
 pub fn open_terminal(folder: &str, command: &str) -> io::Result<()> {
     system::open_terminal(folder, command)
