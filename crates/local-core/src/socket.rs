@@ -11,14 +11,17 @@
 
 use crate::config::SignIn;
 use crate::local::{ApiAnswer, ApiCall, LocalApi};
+use crate::local_routes::LocalRoutes;
 use crate::net::{Reply, Server, Surface};
+use crate::works::{Asked, Work, Works};
+use api::routes::{Caller, Method};
 use api::socket::{Hello, HelloAnswer, SocketAnswer, SocketEvent, SocketMessage, SocketRequest};
 use api::{ErrorBody, Version};
 use rules::{Code, Millis, Refusal};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{Notify, Semaphore, broadcast};
+use tokio::sync::{Notify, broadcast, mpsc, watch};
 
 /// The oldest desktop app or IDE panel this core talks to.
 pub const MINIMUM_CLIENT: Version = Version::new(0, 1, 0);
@@ -29,7 +32,7 @@ pub const MAX_LINE: usize = 1 << 20;
 /// Where a connection finds the team server at each request: the core's, which follows a
 /// sign-in, a sign-out or another person while the connection stays open.
 pub trait ServerSource: Send + std::marker::Sync {
-    /// Whether this machine is signed in now, with its server.
+    /// Whether this machine is signed in now, with its server. May wait for the system.
     fn sign_in(&self) -> SignIn;
     /// The server now, `None` without one.
     fn current(&self) -> Option<Server> {
@@ -53,7 +56,7 @@ pub struct Connection<A: LocalApi> {
     /// Told after each write, so the core sends it at once.
     pub poke: Option<Arc<Notify>>,
     /// The socket's own routes (`/v0/local/…`); `None` answers them `404 not_found`.
-    pub routes: Option<Arc<crate::local_routes::LocalRoutes>>,
+    pub routes: Option<Arc<LocalRoutes>>,
     /// Projects whose files changed on this machine: each is sent as `{"type":"files"}`, so the
     /// app reloads that project's list. `None`: no such messages.
     pub files: Option<broadcast::Receiver<api::ProjectId>>,
@@ -61,17 +64,23 @@ pub struct Connection<A: LocalApi> {
     /// `me_team` and `me_down`, and the stream is held open while it is connected. `None`: no
     /// such messages.
     pub me: Option<Arc<crate::me_feed::MeFeed>>,
+    /// The answers in work, of all connections to this core.
+    pub works: Arc<Works>,
 }
 
-impl<A: LocalApi> Connection<A> {
-    fn sign_in(&self) -> SignIn {
-        match (&self.source, &self.server) {
-            (Some(source), _) => source.sign_in(),
-            (None, Some(server)) => SignIn::In(server.clone()),
-            (None, None) => SignIn::Out,
-        }
-    }
+/// What answers a connection's requests, each in a task of its own.
+struct Answering<A: LocalApi> {
+    api: Arc<A>,
+    server: Option<Server>,
+    source: Option<Arc<dyn ServerSource>>,
+    poke: Option<Arc<Notify>>,
+    routes: Option<Arc<LocalRoutes>>,
+    works: Arc<Works>,
 }
+
+/// How long a read waits for the writes the same client asked for before it. They are over by then
+/// as a rule, and the read shows what they did.
+const READ_AFTER_WRITE: Duration = Duration::from_secs(1);
 
 /// The next project whose files changed, or never when there is no channel.
 async fn next_files(
@@ -106,13 +115,11 @@ where
 {
     let (read, mut write) = tokio::io::split(stream);
     let mut lines = BufReader::new(read);
-    let mut line = String::new();
+    let mut line = Vec::new();
 
     // State `hello`.
-    if read_line(&mut lines, &mut line).await? == 0 {
-        return Ok(());
-    }
-    let Ok(hello) = serde_json::from_str::<Hello>(&line) else {
+    lines.read_until(b'\n', &mut line).await?;
+    let Some(hello) = parse::<Hello>(&line)? else {
         return Ok(());
     };
     let compat = api::compat(
@@ -132,24 +139,39 @@ where
         Some(feed) if matches!(hello.client.as_str(), "desktop" | "app") => Some(feed.listen()),
         _ => None,
     };
+    let answering = Arc::new(Answering {
+        api: c.api,
+        server: c.server,
+        source: c.source,
+        poke: c.poke,
+        routes: c.routes,
+        works: c.works,
+    });
+    // Each request has a task, and this loop alone writes: a slow answer holds up nothing else.
+    let (answers, mut answered) = mpsc::unbounded_channel();
+    // The newest write asked for: closed once the next one may start.
+    let mut last_write: Option<watch::Receiver<()>> = None;
+    line.clear();
     loop {
-        line.clear();
         tokio::select! {
-            n = read_line(&mut lines, &mut line) => {
-                if n? == 0 {
-                    return Ok(());
+            // What it read of a line stays in `line` when something else comes first.
+            n = lines.read_until(b'\n', &mut line) => {
+                if n? == 0 && line.is_empty() {
+                    break;
                 }
-                let Ok(req) = serde_json::from_str::<SocketRequest>(&line) else {
-                    return Ok(());
+                let Some(req) = parse::<SocketRequest>(&line)? else {
+                    break;
                 };
-                let answer = respond(&c, &req).await;
-                send(&mut write, &SocketMessage::Answer(answer)).await?;
-                if req.method != api::routes::Method::Get
-                    && let Some(poke) = &c.poke
-                {
-                    poke.notify_one();
-                }
+                line.clear();
+                let before = last_write.clone();
+                let turn = (req.method != Method::Get).then(|| {
+                    let (turn, over) = watch::channel(());
+                    last_write = Some(over);
+                    turn
+                });
+                tokio::spawn(answer_one(answering.clone(), req, before, turn, answers.clone()));
             }
+            Some(msg) = answered.recv() => send(&mut write, &msg).await?,
             changed = next_files(&mut c.files) => match changed {
                 Some(project) => {
                     let msg = SocketMessage::Files(api::project::FilesEvent { project });
@@ -169,17 +191,69 @@ where
             },
         }
     }
+    // The client asks nothing more. It may still listen for what it asked.
+    drop(me);
+    drop(answers);
+    let rest = async {
+        while let Some(msg) = answered.recv().await {
+            send(&mut write, &msg).await?;
+        }
+        Ok(())
+    };
+    tokio::time::timeout(answering.works.waits.answer, rest)
+        .await
+        .unwrap_or(Ok(()))
 }
 
-async fn read_line<R: AsyncBufReadExt + Unpin>(
-    r: &mut R,
-    line: &mut String,
-) -> std::io::Result<usize> {
-    let n = r.read_line(line).await?;
+/// One line of the client, or `None` when it isn't a `T`.
+fn parse<T: serde::de::DeserializeOwned>(line: &[u8]) -> std::io::Result<Option<T>> {
     if line.len() > MAX_LINE {
         return Err(std::io::Error::other("line too long"));
     }
-    Ok(n)
+    Ok(serde_json::from_slice(line).ok())
+}
+
+/// Answers one request. The client's writes are done one after the other: this one begins when the
+/// one before is over, and `turn` is held for the next. A write of files may never end; after
+/// [`crate::works::Waits::working`] the client hears that it goes on, and the next one begins. Goes
+/// on when the client is gone, as a write that has begun must.
+async fn answer_one<A: LocalApi + 'static>(
+    c: Arc<Answering<A>>,
+    req: SocketRequest,
+    before: Option<watch::Receiver<()>>,
+    turn: Option<watch::Sender<()>>,
+    answers: mpsc::UnboundedSender<SocketMessage>,
+) {
+    let (id, is_write) = (req.id, turn.is_some());
+    if let Some(mut before) = before {
+        if is_write {
+            let _ = before.changed().await;
+        } else {
+            let _ = tokio::time::timeout(READ_AFTER_WRITE, before.changed()).await;
+        }
+    }
+    let work = Work::of(api::routes::find(req.method, &req.path).as_ref());
+    let says_it_goes_on = is_write && work != Work::Store;
+    let working = c.works.waits.working;
+    let mut turn = turn;
+    let done = respond(&c, req);
+    tokio::pin!(done);
+    let soon = match says_it_goes_on {
+        true => tokio::time::timeout(working, &mut done).await.ok(),
+        false => Some((&mut done).await),
+    };
+    let (status, body) = match soon {
+        Some(done) => done,
+        None => {
+            let _ = answers.send(SocketMessage::Working { id });
+            turn.take();
+            done.await
+        }
+    };
+    let _ = answers.send(SocketMessage::Answer(SocketAnswer { id, status, body }));
+    if is_write && let Some(poke) = &c.poke {
+        poke.notify_one();
+    }
 }
 
 async fn send<W: AsyncWrite + Unpin, T: serde::Serialize>(
@@ -192,162 +266,131 @@ async fn send<W: AsyncWrite + Unpin, T: serde::Serialize>(
     w.flush().await
 }
 
-/// What an answer of this machine takes.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Work {
-    /// A read or a small write: at most [`ANSWER_WAIT`].
-    Short,
-    /// As long as the team server and git take.
-    WithServer,
-    /// A big file copied into its project as a stream, as long as it takes.
-    PutFile,
+/// A route of this machine that the server answers: the core makes the new team's id.
+const MAKES_TEAM: &str = "local_team_create";
+
+/// What this machine says to a request.
+enum Here {
+    Answer(ApiAnswer),
+    /// The store doesn't keep it: the server is asked for this path.
+    AskServer(Server, String),
+    /// Nobody can answer it.
+    No(Refusal),
 }
 
-/// How long a client waits for a [`Work::Short`] answer.
-const ANSWER_WAIT: Duration = Duration::from_secs(30);
+impl<A: LocalApi + 'static> Answering<A> {
+    /// May wait for the system: not on the socket's threads.
+    fn sign_in(&self) -> SignIn {
+        match (&self.source, &self.server) {
+            (Some(source), _) => source.sign_in(),
+            (None, Some(server)) => SignIn::In(server.clone()),
+            (None, None) => SignIn::Out,
+        }
+    }
 
-/// How many answers may be in work at once. Those whose file doesn't open stay until it does;
-/// this many leave threads for the rest of the core.
-const ANSWERS_AT_ONCE: usize = 64;
+    /// The store's answer or the routes', or where the server is asked.
+    fn here(&self, req: &SocketRequest) -> Here {
+        let matched = api::routes::find(req.method, &req.path);
+        let call = ApiCall {
+            method: req.method,
+            path: &req.path,
+            body: req.body.as_ref(),
+            surface: Surface::App,
+        };
+        let makes_team = matched.as_ref().is_some_and(|m| m.route.name == MAKES_TEAM);
+        let local = self
+            .routes
+            .as_ref()
+            .filter(|_| !makes_team)
+            .and_then(|routes| match Work::of(matched.as_ref()) {
+                Work::WithServer => routes.facts.continue_with_server(&call, &self.sign_in()),
+                _ => routes.answer(&call),
+            })
+            .or_else(|| self.api.answer(&call));
+        if let Some(a) = local {
+            return Here::Answer(a);
+        }
+        // `local` names this machine, and `/v0/local/…` routes are only the socket's: the server
+        // knows nothing of them, so they are never forwarded and never "signed out".
+        let only_here = matched.as_ref().is_some_and(|m| {
+            m.param("team") == Some(api::LOCAL_TEAM) || m.route.caller == Caller::Local
+        });
+        if only_here && !makes_team {
+            return Here::No(Refusal::new(Code::NotFound));
+        }
+        let sign_in = self.sign_in();
+        match sign_in.server() {
+            Ok(server) => Here::AskServer(
+                server.clone(),
+                server_path(self.api.as_ref(), matched.as_ref(), &req.path),
+            ),
+            Err(why) => Here::No(why),
+        }
+    }
 
-static ANSWERS: Semaphore = Semaphore::const_new(ANSWERS_AT_ONCE);
-
-/// What a client hears when the system keeps an answer waiting.
-fn late() -> Refusal {
-    Refusal::with_message(
-        Code::Unavailable,
-        "This takes long: rondun waits for your system. If it asks whether rondun may read a \
-         folder or use its sign-in, answer it, then try again.",
-    )
-}
-
-/// Runs `answer` on a thread of its own and waits for it, at most `wait` when there is one. An
-/// answer that takes longer goes on without the client.
-async fn apart(
-    wait: Option<Duration>,
-    answer: impl FnOnce() -> Option<ApiAnswer> + Send + 'static,
-) -> Option<ApiAnswer> {
-    let failed = |refusal| {
-        let (status, body) = refused(refusal);
-        Some(ApiAnswer { status, body })
-    };
-    let Ok(turn) = ANSWERS.try_acquire() else {
-        return failed(late());
-    };
-    let work = tokio::task::spawn_blocking(move || {
-        let _turn = turn;
-        answer()
-    });
-    let done = match wait {
-        Some(wait) => match tokio::time::timeout(wait, work).await {
-            Ok(done) => done,
-            Err(_) => return failed(late()),
-        },
-        None => work.await,
-    };
-    done.unwrap_or_else(|_| failed(Refusal::new(Code::Internal)))
+    /// Keeps what the server's answer says about this machine.
+    fn learn(&self, req: &SocketRequest, status: u16, body: &serde_json::Value) {
+        if status == 401
+            && let Some(source) = &self.source
+        {
+            source.signed_out();
+        }
+        let (Some(m), Some(routes)) = (api::routes::find(req.method, &req.path), &self.routes)
+        else {
+            return;
+        };
+        if status != 200 {
+            return;
+        }
+        if m.route.name == "me"
+            && let Ok(me) = serde_json::from_value::<api::requests::MeAnswer>(body.clone())
+        {
+            routes.facts.cache_teams(&me.teams);
+        }
+        // Space freed at the person's word: the stop ends here at once, and what the server
+        // deleted for good is forgotten here too. The poke after this answer sends the writes
+        // that waited.
+        if let Some(freed) = crate::local_routes::Freed::of(m.route.name, m.param("file"))
+            && let Some(project) = m.param("project")
+        {
+            routes.facts.space_freed(project, &freed);
+        }
+    }
 }
 
 /// The answer to one request: the store's, or the server's for what the store doesn't keep.
-async fn respond<A: LocalApi + 'static>(c: &Connection<A>, req: &SocketRequest) -> SocketAnswer {
+async fn respond<A: LocalApi + 'static>(
+    c: &Arc<Answering<A>>,
+    req: SocketRequest,
+) -> (u16, serde_json::Value) {
     let matched = api::routes::find(req.method, &req.path);
-    if matched
-        .as_ref()
-        .is_some_and(|m| m.route.name == "local_team_create")
-    {
-        let (status, body) = match c.sign_in().server() {
-            Ok(server) => create_team(server, c.routes.as_deref(), req.body.as_ref()).await,
-            Err(why) => refused(why),
-        };
-        return SocketAnswer {
-            id: req.id,
-            status,
-            body,
-        };
-    }
-    // The answer may read files of a repository or a project, one of which may not open: off
-    // the socket's threads, which also send and serve the hooks.
-    let work = match matched.as_ref().map(|m| m.route.name) {
-        // Git and checkpoint work, and an answer to two versions of a file, which waits for the
-        // team server.
-        Some(
-            "local_continue_start"
-            | "local_review_start"
-            | "local_session_pause_and_save"
-            | "local_project_file_resolve",
-        ) => Work::WithServer,
-        Some("local_project_file_put") => Work::PutFile,
-        _ => Work::Short,
+    let work = Work::of(matched.as_ref());
+    let makes_team = matched.is_some_and(|m| m.route.name == MAKES_TEAM);
+    let asked = Asked::new(req.method, &req.path, req.body.as_ref());
+    let here = {
+        let (c, req) = (c.clone(), req.clone());
+        move || c.here(&req)
     };
-    let wait = (work == Work::Short).then_some(ANSWER_WAIT);
-    let (routes, api, sign_in) = (c.routes.clone(), c.api.clone(), c.sign_in());
-    let (method, path, body) = (req.method, req.path.clone(), req.body.clone());
-    let local = apart(wait, move || {
-        let call = ApiCall {
-            method,
-            path: &path,
-            body: body.as_ref(),
-            surface: Surface::App,
-        };
-        routes
-            .and_then(|routes| match work {
-                Work::WithServer => routes.facts.continue_with_server(&call, &sign_in),
-                Work::PutFile => routes.facts.project_route(&call),
-                Work::Short => routes.answer(&call),
-            })
-            .or_else(|| api.answer(&call))
-    })
-    .await;
-    // `local` names this machine, and `/v0/local/…` routes are only the socket's: the server
-    // knows nothing of them, so they are never forwarded and never "signed out".
-    let here = matched.as_ref().is_some_and(|m| {
-        m.param("team") == Some(api::LOCAL_TEAM) || m.route.caller == api::routes::Caller::Local
-    });
-    let (status, body) = match (local, c.sign_in().server()) {
-        (Some(a), _) => (a.status, a.body),
-        (None, _) if here => refused(Refusal::new(Code::NotFound)),
-        (None, Ok(server)) => {
-            let path = server_path(c.api.as_ref(), matched.as_ref(), &req.path);
-            let (status, body) = forward(server, req, &path).await;
-            if status == 401
-                && let Some(source) = &c.source
-            {
-                source.signed_out();
-            }
-            if status == 200
-                && matched.as_ref().is_some_and(|m| m.route.name == "me")
-                && let Some(routes) = &c.routes
-                && let Ok(me) = serde_json::from_value::<api::requests::MeAnswer>(body.clone())
-            {
-                routes.facts.cache_teams(&me.teams);
-            }
-            // Space freed at the person's word: the stop ends here at once, and what the
-            // server deleted for good is forgotten here too. The poke after this answer sends
-            // the writes that waited.
-            if status == 200
-                && let Some(m) = &matched
-                && let Some(freed) = crate::local_routes::Freed::of(m.route.name, m.param("file"))
-                && let Some(project) = m.param("project")
-                && let Some(routes) = &c.routes
-            {
-                let (facts, project) = (routes.facts.clone(), project.to_owned());
-                let _ =
-                    tokio::task::spawn_blocking(move || facts.space_freed(&project, &freed)).await;
-            }
-            (status, body)
+    let (status, body) = match c.works.run(work, asked, here).await {
+        Ok(Here::Answer(a)) => return (a.status, a.body),
+        Ok(Here::No(why)) | Err(why) => return refused(why),
+        Ok(Here::AskServer(server, _)) if makes_team => {
+            return create_team(&server, c.routes.clone(), req.body.as_ref()).await;
         }
-        (None, Err(why)) => refused(why),
+        Ok(Here::AskServer(server, path)) => forward(&server, &req, &path).await,
     };
-    SocketAnswer {
-        id: req.id,
-        status,
-        body,
-    }
+    let c = c.clone();
+    tokio::task::spawn_blocking(move || {
+        c.learn(&req, status, &body);
+        (status, body)
+    })
+    .await
+    .unwrap_or_else(|_| refused(Refusal::new(Code::Internal)))
 }
 
 async fn create_team(
     server: &Server,
-    routes: Option<&crate::local_routes::LocalRoutes>,
+    routes: Option<Arc<LocalRoutes>>,
     body: Option<&serde_json::Value>,
 ) -> (u16, serde_json::Value) {
     let Some(body) = body else {
@@ -379,7 +422,8 @@ async fn create_team(
                     answer.clone(),
                 )
             {
-                routes.facts.cache_team(&one.view);
+                let _ =
+                    tokio::task::spawn_blocking(move || routes.facts.cache_team(&one.view)).await;
             }
             (status, answer)
         }

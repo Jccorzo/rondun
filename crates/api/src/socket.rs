@@ -2,8 +2,10 @@
 //! paths and JSON as the server, one JSON object per line.
 //!
 //! The client sends a [`Hello`] first, then requests. The core answers each request with its
-//! `id`, and pushes live feed events as they happen. A client drops an answer whose `id` is older
-//! than its newest request for the same screen (the generation guard lives in the client).
+//! `id`, and pushes live feed events as they happen. Answers come as they are ready, not in the
+//! order of the requests; the client's writes are done in the order it asked for them. A client
+//! drops an answer whose `id` is older than its newest request for the same screen (the
+//! generation guard lives in the client).
 
 use crate::common::Time;
 use crate::feed::FeedEvent;
@@ -60,6 +62,12 @@ pub struct SocketRequest {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SocketMessage {
     Answer(SocketAnswer),
+    /// The request with this `id` takes longer than a moment (a big file is copied, git works, or
+    /// the system asks the person first whether rondun may read a folder). It goes on, its answer
+    /// still comes, and the client's next write may begin before it.
+    Working {
+        id: u64,
+    },
     Event(SocketEvent),
     /// Something changed for a project on this machine: reload its files.
     Files(crate::project::FilesEvent),
@@ -111,6 +119,10 @@ mod tests {
         assert_eq!(line, r#"{"type":"files","project":"p1"}"#);
         assert_eq!(serde_json::from_str::<SocketMessage>(&line).unwrap(), f);
         for (m, want) in [
+            (
+                SocketMessage::Working { id: 4 },
+                r#"{"type":"working","id":4}"#,
+            ),
             (SocketMessage::MeReady, r#"{"type":"me_ready"}"#),
             (SocketMessage::MeDown, r#"{"type":"me_down"}"#),
             (

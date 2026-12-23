@@ -136,6 +136,8 @@ pub struct Core<L: Local + LocalApi + 'static> {
     /// The teams whose cloud ended (402): what this machine has for them waits, team by team
     /// (`crate::cloud_wait`).
     pub cloud_waits: Arc<crate::cloud_wait::CloudWaits>,
+    /// The answers in work for the socket's clients.
+    pub works: Arc<crate::works::Works>,
     /// The person's live feed, held open while a desktop app is connected
     /// ([`Core::me_feed_loop`]).
     pub me_feed: Arc<crate::me_feed::MeFeed>,
@@ -270,6 +272,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             shelf: std::sync::OnceLock::new(),
             files: std::sync::OnceLock::new(),
             cloud_waits: Arc::default(),
+            works: Arc::default(),
             me_feed: crate::me_feed::MeFeed::new(),
         })
     }
@@ -815,7 +818,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
                     let Ok(stream) = conn else { continue };
                     let c = Connection {
                         api: self.local.clone(),
-                        server: self.server(),
+                        server: None,
                         source: Some(self.clone()),
                         events: self.events.subscribe(),
                         now: self.now,
@@ -823,6 +826,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
                         routes: self.routes.clone(),
                         files: Some(self.files_changed.subscribe()),
                         me: Some(self.me_feed.clone()),
+                        works: self.works.clone(),
                     };
                     tokio::spawn(async move {
                         let _ = serve(stream, c).await;

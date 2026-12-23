@@ -14415,6 +14415,25 @@
           "type": "object"
         },
         {
+          "description": "The request with this `id` takes longer than a moment (a big file is copied, git works, or\nthe system asks the person first whether rondun may read a folder). It goes on, its answer\nstill comes, and the client's next write may begin before it.",
+          "properties": {
+            "id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "working",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/SocketEvent",
           "properties": {
             "type": {

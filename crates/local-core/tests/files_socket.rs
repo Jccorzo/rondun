@@ -24,6 +24,7 @@ async fn a_changed_project_is_said_on_the_socket() {
             routes: None,
             files: Some(files),
             me: None,
+            works: Default::default(),
         },
     ));
     let (read, mut w) = tokio::io::split(client);

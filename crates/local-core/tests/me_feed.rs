@@ -73,6 +73,7 @@ async fn connect(m: &Machine, client: &str) -> App {
             routes: None,
             files: None,
             me: Some(m.core.me_feed.clone()),
+            works: Default::default(),
         },
     ));
     let (read, mut w) = tokio::io::split(app_end);
@@ -198,7 +199,9 @@ async fn an_invitation_opened_and_accepted_reaches_the_app_at_once() {
         )
         .await;
     assert_eq!(status, 201, "{body}");
-    assert!(app.hear(SOON, team_event(&team)).await, "made");
+    // Before the answer or after it: neither waits for the other.
+    let made = app.heard.iter().any(team_event(&team));
+    assert!(made || app.hear(SOON, team_event(&team)).await, "made");
 
     app.heard.clear();
     fake.open_invitation(&api::InvitationId::new(&id));

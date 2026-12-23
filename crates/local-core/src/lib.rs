@@ -52,6 +52,7 @@ pub mod stored;
 pub mod sync;
 pub mod transfer;
 pub mod upload;
+pub mod works;
 
 // Dependency edges of the crate map, used by the code to come.
 use tokio as _;
