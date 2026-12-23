@@ -279,6 +279,10 @@ fn handle(
     {
         unsaved.keep_unplaced(folders.spool(), event);
     }
+    // Each step below opens the store for itself.
+    let _held = folders
+        .as_ref()
+        .and_then(|f| store::HeldOpen::of(&f.data().join(store::FILE_NAME)));
     // That the tool runs its hooks at all, whatever the event. After the event: it may be lost.
     let note_tool = || {
         if let Some(folders) = &folders
