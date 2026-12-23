@@ -660,7 +660,6 @@ fn popover_height(menu: &Menu, layout: &Layout<'_>) -> f64 {
             r.action,
             MenuAction::OpenNow
                 | MenuAction::OpenHistory
-                | MenuAction::AddRepo
                 | MenuAction::OpenSettings
                 | MenuAction::Quit
         )
@@ -947,10 +946,6 @@ fn build_popover_view(
         .rows
         .iter()
         .position(|r| r.action == MenuAction::OpenHistory);
-    let add_repo_idx = menu
-        .rows
-        .iter()
-        .position(|r| r.action == MenuAction::AddRepo);
     let settings_idx = menu
         .rows
         .iter()
@@ -959,7 +954,6 @@ fn build_popover_view(
 
     let has_toolbar = open_now_idx.is_some()
         || history_idx.is_some()
-        || add_repo_idx.is_some()
         || settings_idx.is_some()
         || quit_idx.is_some();
 
@@ -1028,23 +1022,6 @@ fn build_popover_view(
                 &color_secondary(),
                 idx,
                 "Open Settings",
-                target,
-            );
-            rx -= 2.0;
-        }
-        if let Some(idx) = add_repo_idx {
-            let w = 48.0;
-            rx -= w;
-            add_toolbar_button(
-                mtm,
-                &root,
-                &mut hovers,
-                Rect::new(rx, 7., w, 24.),
-                "+ Link",
-                0.2,
-                &color_secondary(),
-                idx,
-                "Link a repository or folder",
                 target,
             );
         }

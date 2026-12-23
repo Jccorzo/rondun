@@ -1,14 +1,9 @@
-//! Guided 4-step first-open onboarding:
-//! 1. Sign in with GitHub (auto-creates a personal workspace) or continue locally
-//! 2. Connect coding providers (icon-first cards with review before touching files)
-//! 3. Add a git repository or plain folder (UI picker + inline relation strip + CLI toggle)
-//! 4. Interactive handover preview — experience the core value before entering the app.
+//! First open walks through account, providers and the handover preview.
 
 use desktop_model::app::{DemoPhase, OnboardingStep};
 use desktop_model::props::{Action, LaneProps, WelcomeProps};
 use desktop_model::style::Tone;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, FontWeight, IntoElement, ParentElement as _, Role, SharedString, Styled as _,
     TestSupportExt as _, Window, div, prelude::*, px,
@@ -16,21 +11,19 @@ use gpui_kit::{
 
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
+use crate::parts;
 use crate::widgets::{Lane, Logo, ProviderAvatar, ProviderIcon, UiIcon};
-use crate::{parts, shell};
 
 fn stepper(current: OnboardingStep, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     let steps = [
         (OnboardingStep::SignIn, "1", "Account"),
         (OnboardingStep::Providers, "2", "Providers"),
-        (OnboardingStep::LinkRepo, "3", "Add repo"),
-        (OnboardingStep::TryIt, "4", "Try it"),
+        (OnboardingStep::TryIt, "3", "Try it"),
     ];
     let rank = |s: OnboardingStep| match s {
         OnboardingStep::SignIn => 0,
         OnboardingStep::Providers => 1,
-        OnboardingStep::LinkRepo => 2,
-        OnboardingStep::TryIt => 3,
+        OnboardingStep::TryIt => 2,
     };
     let cur = rank(current);
     h_flex()
@@ -401,53 +394,6 @@ fn step_providers(
                 )
                 .child(btn)
         })))
-        .child(
-            h_flex()
-                .pt_2()
-                .items_center()
-                .justify_between()
-                .child(parts::ghost(
-                    "ob-back-signin",
-                    "← Back",
-                    Action::SetOnboardingStep(OnboardingStep::SignIn),
-                    on_action,
-                ))
-                .child(parts::primary(
-                    "ob-next-repo",
-                    if props.connected_count > 0 {
-                        "Continue to Add repo →"
-                    } else {
-                        "Continue without connecting →"
-                    },
-                    Action::SetOnboardingStep(OnboardingStep::LinkRepo),
-                    on_action,
-                )),
-        )
-        .into_any_element()
-}
-
-fn step_link_repo(
-    props: &WelcomeProps,
-    pal: &Palette,
-    slots: &mut UiSlots,
-    on_action: &UiCallback<Action>,
-) -> AnyElement {
-    let submit_cb = on_action.clone();
-    v_flex()
-        .max_w(px(640.))
-        .mx_auto()
-        .px_6()
-        .py_6()
-        .gap_4()
-        .child(
-            v_flex()
-                .gap_1()
-                .child(parts::title("Link your first repository or folder", pal))
-                .child(parts::quiet(
-                    "Pick a git repo or any plain folder. rondun pairs it with a Project workspace so every provider shares plans and notes.",
-                    pal,
-                )),
-        )
         .when_some(props.new_repositories.clone(), |el, n| {
             el.child(
                 h_flex()
@@ -463,39 +409,27 @@ fn step_link_repo(
                     )),
             )
         })
-        .child(shell::add_repo_body(&props.add_repo, pal, slots, on_action))
         .child(
             h_flex()
                 .pt_2()
                 .items_center()
                 .justify_between()
                 .child(parts::ghost(
-                    "ob-back-providers",
+                    "ob-back-signin",
                     "← Back",
-                    Action::SetOnboardingStep(OnboardingStep::Providers),
+                    Action::SetOnboardingStep(OnboardingStep::SignIn),
                     on_action,
                 ))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(parts::ghost(
-                            "ob-skip-repo",
-                            "Skip for now",
-                            Action::SetOnboardingStep(OnboardingStep::TryIt),
-                            on_action,
-                        ))
-                        .child(
-                            Button::new("ob-submit-repo")
-                                .primary()
-                                .small()
-                                .label("Link & continue →")
-                                .loading(props.add_repo.busy)
-                                .disabled(!props.add_repo.can_submit)
-                                .on_click(move |_, window, cx| {
-                                    submit_cb.emit(Action::SubmitAddRepo, window, cx)
-                                }),
-                        ),
-                ),
+                .child(parts::primary(
+                    "ob-next-try-it",
+                    if props.connected_count > 0 {
+                        "Continue to Try it →"
+                    } else {
+                        "Continue without connecting →"
+                    },
+                    Action::SetOnboardingStep(OnboardingStep::TryIt),
+                    on_action,
+                )),
         )
         .into_any_element()
 }
@@ -646,9 +580,9 @@ fn step_try_it(props: &WelcomeProps, pal: &Palette, on_action: &UiCallback<Actio
                 .items_center()
                 .justify_between()
                 .child(parts::ghost(
-                    "ob-back-repo",
+                    "ob-back-providers",
                     "← Back",
-                    Action::SetOnboardingStep(OnboardingStep::LinkRepo),
+                    Action::SetOnboardingStep(OnboardingStep::Providers),
                     on_action,
                 ))
                 .child(parts::primary(
@@ -676,7 +610,7 @@ fn step_try_it(props: &WelcomeProps, pal: &Palette, on_action: &UiCallback<Actio
 pub fn render_welcome(
     props: &WelcomeProps,
     pal: &Palette,
-    slots: &mut UiSlots,
+    _slots: &mut UiSlots,
     on_action: UiCallback<Action>,
     _window: &mut Window,
     _cx: &mut App,
@@ -684,7 +618,6 @@ pub fn render_welcome(
     let body: AnyElement = match props.step {
         OnboardingStep::SignIn => step_sign_in(props, pal, &on_action),
         OnboardingStep::Providers => step_providers(props, pal, &on_action),
-        OnboardingStep::LinkRepo => step_link_repo(props, pal, slots, &on_action),
         OnboardingStep::TryIt => step_try_it(props, pal, &on_action),
     };
     v_flex()

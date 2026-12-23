@@ -84,7 +84,6 @@ struct LastSynced {
     repo_query: String,
     github_address: String,
     add_repo_folder: String,
-    add_repo_project: String,
     create_team_name: String,
     people_email: String,
     new_file_path: String,
@@ -103,7 +102,6 @@ struct Inputs {
     repo_query: Entity<InputState>,
     github_address: Entity<InputState>,
     add_repo_folder: Entity<InputState>,
-    add_repo_project: Entity<InputState>,
     create_team_name: Entity<InputState>,
     people_email: Entity<InputState>,
     new_file_path: Entity<InputState>,
@@ -177,8 +175,7 @@ impl Root {
         let github_address = make("owner/repository or GitHub URL", window, cx);
         let history_search = make("Search sessions…", window, cx);
         let file_search = make("Filter files…", window, cx);
-        let add_repo_folder = make("/Users/you/Code/my-repo or any folder", window, cx);
-        let add_repo_project = make("New project name (e.g. shop)", window, cx);
+        let add_repo_folder = make("Paste a folder path or browse…", window, cx);
         let create_team_name = make("e.g. Acme Engineering", window, cx);
         let people_email = make("name@example.com", window, cx);
         let new_file_path = make("notes/architecture.md", window, cx);
@@ -275,15 +272,6 @@ impl Root {
             &mut subs,
             &add_repo_folder,
             Action::SetAddRepoFolder,
-            Some(Action::SubmitAddRepo),
-            self.on_action.clone(),
-            window,
-            cx,
-        );
-        bind(
-            &mut subs,
-            &add_repo_project,
-            Action::SetAddRepoProjectName,
             Some(Action::SubmitAddRepo),
             self.on_action.clone(),
             window,
@@ -408,7 +396,6 @@ impl Root {
             repo_query,
             github_address,
             add_repo_folder,
-            add_repo_project,
             create_team_name,
             people_email,
             new_file_path,
@@ -489,26 +476,11 @@ impl Root {
             window,
             cx,
         );
-        let add_repo =
-            self.shell
-                .add_repo
-                .as_ref()
-                .or(if let ScreenProps::Welcome(w) = &self.screen {
-                    Some(&w.add_repo)
-                } else {
-                    None
-                });
+        let add_repo = self.shell.add_repo.as_ref();
         sync(
             &inputs.add_repo_folder,
             &mut inputs.last_synced.add_repo_folder,
             add_repo.map_or("", |m| m.folder.as_str()),
-            window,
-            cx,
-        );
-        sync(
-            &inputs.add_repo_project,
-            &mut inputs.last_synced.add_repo_project,
-            add_repo.map_or("", |m| m.project_name.as_str()),
             window,
             cx,
         );
@@ -721,13 +693,6 @@ impl Render for Root {
                         .into_any_element(),
                 )
                 .with(
-                    "add-repo-project",
-                    Input::new(&inputs.add_repo_project)
-                        .small()
-                        .w_full()
-                        .into_any_element(),
-                )
-                .with(
                     "create-team-name",
                     Input::new(&inputs.create_team_name)
                         .small()
@@ -820,7 +785,6 @@ impl Render for Root {
                 i.repo_query.read(cx).focus_handle(cx),
                 i.github_address.read(cx).focus_handle(cx),
                 i.add_repo_folder.read(cx).focus_handle(cx),
-                i.add_repo_project.read(cx).focus_handle(cx),
                 i.create_team_name.read(cx).focus_handle(cx),
                 i.people_email.read(cx).focus_handle(cx),
                 i.new_file_path.read(cx).focus_handle(cx),

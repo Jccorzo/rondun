@@ -742,20 +742,6 @@ fn paid_or_signed_out_the_account_has_no_trial_line() {
     assert_eq!(trial(&m), (None, false));
 }
 
-// ---- The first run's workspace ----
-
-fn first_run(m: &mut AppModel) {
-    m.screen = crate::app::Screen::Welcome;
-    m.update(Msg::SetOnboardingStep {
-        step: crate::app::OnboardingStep::LinkRepo,
-        now: m.now,
-    });
-}
-
-fn first_run_team(m: &AppModel) -> Option<String> {
-    m.onboarding_props(m.now).add_repo.selected_team
-}
-
 /// Sets where new repositories go and the core keeps it.
 fn set_new_repositories(m: &mut AppModel, choice: &str) {
     let out = press(m, Action::SetNewRepositories(choice.into()));
@@ -766,45 +752,18 @@ fn set_new_repositories(m: &mut AppModel, choice: &str) {
 }
 
 #[test]
-fn the_first_run_links_to_the_own_workspace_when_new_repositories_go_to_the_cloud() {
+fn onboarding_keeps_storage_preferences_without_opening_a_folder_picker() {
     let mut m = connected(&[("working", "w")]);
-    account_read(&mut m, ana());
-    first_run(&mut m);
-    assert_eq!(first_run_team(&m).as_deref(), Some(WORKSPACE));
-}
-
-#[test]
-fn signed_out_or_this_machine_only_the_first_run_starts_on_local_only() {
-    let mut m = connected(&[("working", "w")]);
+    m.screen = crate::app::Screen::Welcome;
     account_read(&mut m, api::local::AccountAnswer::SignedOut);
-    first_run(&mut m);
-    assert_eq!(first_run_team(&m), None);
-
-    let mut m = connected(&[("working", "w")]);
+    assert!(m.onboarding_props(m.now).new_repositories.is_none());
     account_read(&mut m, ana());
-    set_new_repositories(&mut m, "machine");
-    first_run(&mut m);
-    assert_eq!(first_run_team(&m), None);
-}
-
-#[test]
-fn the_first_runs_workspace_follows_the_setting_until_the_person_picks_one() {
-    let mut m = connected(&[("working", "w")]);
-    account_read(&mut m, ana());
-    first_run(&mut m);
-    assert_eq!(first_run_team(&m).as_deref(), Some(WORKSPACE));
-    set_new_repositories(&mut m, "machine");
-    assert_eq!(first_run_team(&m), None);
-    set_new_repositories(&mut m, "cloud");
-    assert_eq!(first_run_team(&m).as_deref(), Some(WORKSPACE));
-
-    // Picked by hand: the setting no longer moves it.
-    m.update(Msg::SetAddRepoTeam(Some(api::TeamId::new(ACME))));
-    set_new_repositories(&mut m, "machine");
-    assert_eq!(first_run_team(&m).as_deref(), Some(ACME));
-    m.update(Msg::SetAddRepoTeam(None));
-    set_new_repositories(&mut m, "cloud");
-    assert_eq!(first_run_team(&m), None, "Local only, picked by hand");
+    for choice in ["machine", "cloud"] {
+        set_new_repositories(&mut m, choice);
+        let prefs = m.onboarding_props(m.now).new_repositories.unwrap();
+        assert!(prefs.choices.iter().any(|c| c.selected && c.word == choice));
+        assert!(m.shell_props().add_repo.is_none());
+    }
 }
 
 #[test]

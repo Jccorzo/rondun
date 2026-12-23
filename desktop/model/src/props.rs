@@ -300,9 +300,7 @@ pub enum Action {
     TrackFolderForNewProject,
     OpenSettingsRepositories,
     /// Add repo / folder picker modal.
-    OpenAddRepo,
     OpenAddRepoForProject(String),
-    UnlockAddRepoProject,
     CloseAddRepo,
     PickFolder,
     /// Get, Free or Cancel of a big file: project id, file id, and the action's word.
@@ -314,10 +312,7 @@ pub enum Action {
     /// Files from this machine dropped on the open project's list, as full paths.
     PutProjectFiles(Vec<String>),
     SetAddRepoFolder(String),
-    SetAddRepoTeam(Option<String>),
-    SetAddRepoProject(Option<String>),
-    SetAddRepoProjectName(String),
-    ToggleAddRepoCli,
+    ClearNewProjectFolder,
     SubmitAddRepo,
     /// Settings tabs & theme.
     SetSettingsTab(SettingsTab),
@@ -692,12 +687,10 @@ impl Action {
             },
             Action::TrackFolderForNewProject => Msg::TrackFolderForNewProject { now },
             Action::OpenSettingsRepositories => Msg::OpenSettingsRepositories { now },
-            Action::OpenAddRepo => Msg::OpenAddRepo { now },
             Action::OpenAddRepoForProject(p) => Msg::OpenAddRepoForProject {
                 project: api::ProjectId::new(p),
                 now,
             },
-            Action::UnlockAddRepoProject => Msg::UnlockAddRepoProject,
             Action::CloseAddRepo => Msg::CloseAddRepo,
             Action::PickFolder => Msg::PickFolder,
             Action::PresenceAct(project, file, action) => Msg::PresenceAct {
@@ -710,10 +703,7 @@ impl Action {
             Action::PickProjectFile => Msg::PickProjectFile,
             Action::PutProjectFiles(paths) => Msg::PutProjectFiles { paths, now },
             Action::SetAddRepoFolder(f) => Msg::SetAddRepoFolder(f),
-            Action::SetAddRepoTeam(t) => Msg::SetAddRepoTeam(t.map(api::TeamId::new)),
-            Action::SetAddRepoProject(p) => Msg::SetAddRepoProject(p.map(api::ProjectId::new)),
-            Action::SetAddRepoProjectName(n) => Msg::SetAddRepoProjectName(n),
-            Action::ToggleAddRepoCli => Msg::ToggleAddRepoCli,
+            Action::ClearNewProjectFolder => Msg::ClearNewProjectFolder,
             Action::SubmitAddRepo => Msg::SubmitAddRepo { now },
             Action::SetSettingsTab(tab) => Msg::SetSettingsTab { tab, now },
             Action::ToggleRepoAdvanced(r) => Msg::ToggleRepoAdvanced {
@@ -810,7 +800,7 @@ pub struct StatusProviderProps {
     pub tone: Tone,
 }
 
-/// One scanned folder offered in the Add Repo modal and Onboarding Step 3.
+/// One scanned folder offered in the project folder picker.
 #[derive(Clone, Debug, PartialEq, Eq, HotValue)]
 pub struct ScannedFolderProps {
     pub folder: String,
@@ -820,7 +810,7 @@ pub struct ScannedFolderProps {
     pub selected: bool,
 }
 
-/// One existing project choice in the Add Repo modal.
+/// One project choice in the New Plan dialog.
 #[derive(Clone, Debug, PartialEq, Eq, HotValue)]
 pub struct ProjectChoiceProps {
     pub id: String,
@@ -828,23 +818,13 @@ pub struct ProjectChoiceProps {
     pub selected: bool,
 }
 
-/// Props for the Add Repo / Link Folder modal (also reused inside Onboarding Step 3).
+/// Folder picker for an existing project or a new project draft.
 #[derive(Clone, Debug, PartialEq, Default, HotValue)]
 pub struct AddRepoModalProps {
     pub scanned: Vec<ScannedFolderProps>,
     pub scanning: bool,
     pub folder: String,
-    pub is_plain_folder: bool,
-    pub teams: Vec<TeamItemProps>,
-    pub selected_team: Option<String>,
-    pub projects: Vec<ProjectChoiceProps>,
-    pub selected_project: Option<String>,
-    /// When opened directly from inside a project, pre-locks the modal to that project's name so
-    /// the user only needs to pick a folder.
     pub locked_project_name: Option<String>,
-    pub project_name: String,
-    pub show_cli: bool,
-    pub cli_command: String,
     pub busy: bool,
     pub error: Option<String>,
     pub can_submit: bool,
@@ -928,7 +908,8 @@ pub struct NewProjectRepoChoice {
 /// Compact removable repository chip shown inside the New Project live preview.
 #[derive(Clone, Debug, PartialEq, Eq, HotValue)]
 pub struct NewProjectRepoChip {
-    pub id: String,
+    /// A folder selected from disk has no repository id until creation.
+    pub id: Option<String>,
     pub name: String,
     pub is_git: bool,
 }
@@ -948,6 +929,7 @@ pub struct NewProjectModalProps {
     pub assigned_count: usize,
     pub selected_count: usize,
     pub selected_chips: Vec<NewProjectRepoChip>,
+    pub folder: Option<String>,
     pub selected_team: Option<String>,
     pub preview_workspace: String,
     pub teams: Vec<TeamItemProps>,
@@ -1219,7 +1201,7 @@ pub struct EmptyProps {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, HotValue)]
 pub enum LiveEmptyAction {
-    AddRepo,
+    Projects,
     Connect,
     All,
     Everyone,
@@ -1373,7 +1355,6 @@ pub struct SettingsProps {
     pub account: AccountProps,
     pub repos: Vec<SettingsRepoItemProps>,
     pub selected_repo: Option<SettingsRepoDetailProps>,
-    pub projects: Vec<(String, String)>,
     pub available_teams: Vec<(String, String)>,
     pub repo_manage_error: Option<String>,
     /// [Move to a team]: the one list, while signed in and a repository can move.
@@ -1652,7 +1633,7 @@ pub struct WorkProps {
     pub workspace_detail: SessionWorkspaceProps,
 }
 
-/// Guided 4-step Onboarding props.
+/// Guided 3-step Onboarding props.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct WelcomeProps {
     pub step: OnboardingStep,
@@ -1666,7 +1647,6 @@ pub struct WelcomeProps {
     pub account: AccountProps,
     pub providers: Vec<ToolRowProps>,
     pub connected_count: u32,
-    pub add_repo: AddRepoModalProps,
     pub demo_phase: DemoPhase,
     pub show_cli: bool,
     pub local_only: bool,
@@ -1703,7 +1683,6 @@ pub fn welcome_props() -> WelcomeProps {
         account: AccountProps::default(),
         providers: Vec::new(),
         connected_count: 0,
-        add_repo: AddRepoModalProps::default(),
         demo_phase: DemoPhase::Working,
         show_cli: false,
         local_only: false,
@@ -1754,7 +1733,6 @@ fn duration_label(ms: i64) -> String {
 
 impl AppModel {
     fn add_repo_modal_props(&self) -> AddRepoModalProps {
-        let account = self.account.props();
         let folder = self.add_repo.folder.clone();
         let scanned_list = self
             .add_repo
@@ -1772,71 +1750,21 @@ impl AppModel {
                 selected: f.folder == folder,
             })
             .collect();
-        let is_plain_folder = !folder.is_empty()
-            && scanned_list
-                .iter()
-                .find(|f| f.folder == folder)
-                .is_some_and(|f| !f.is_git);
-        let projects: Vec<ProjectChoiceProps> = self
-            .files
-            .views()
-            .iter()
-            .map(|v| ProjectChoiceProps {
-                id: v.project.id.as_str().to_owned(),
-                name: v.project.name.clone(),
-                selected: self.add_repo.project.as_ref() == Some(&v.project.id),
-            })
-            .collect();
-        let team_arg = self
-            .add_repo
-            .team
-            .as_ref()
-            .and_then(|tid| account.teams.iter().find(|t| t.id == tid.as_str()))
-            .map(|t| t.name.clone());
-        let cli_command = match (folder.as_str(), team_arg.as_deref()) {
-            ("", Some(t)) => format!("rondun join \"{t}\""),
-            ("", None) => "rondun files new <project>".into(),
-            (f, Some(t)) => format!("cd \"{f}\" && rondun join \"{t}\""),
-            (f, None) => {
-                let pname = if self.add_repo.project_name.is_empty() {
-                    "project"
-                } else {
-                    self.add_repo.project_name.as_str()
-                };
-                format!("cd \"{f}\" && rondun files new \"{pname}\"")
-            }
-        };
         let locked_project_name = self
             .add_repo
-            .locked_project
-            .then(|| {
-                self.add_repo
-                    .project
-                    .as_ref()
-                    .and_then(|pid| self.files.project(pid))
-                    .map(|v| v.project.name.clone())
-            })
-            .flatten();
+            .project
+            .as_ref()
+            .and_then(|pid| self.files.project(pid))
+            .map(|v| v.project.name.clone());
         AddRepoModalProps {
             scanned,
             scanning: self.add_repo.scanned.is_waiting(),
             can_submit: !folder.trim().is_empty()
                 && !self.add_repo.busy
-                && self.connection.may_write(),
+                && (self.new_project.open
+                    || (locked_project_name.is_some() && self.connection.may_write())),
             folder,
-            is_plain_folder,
-            teams: account.teams,
-            selected_team: self.add_repo.team.as_ref().map(|t| t.as_str().to_owned()),
-            projects,
-            selected_project: self
-                .add_repo
-                .project
-                .as_ref()
-                .map(|p| p.as_str().to_owned()),
             locked_project_name,
-            project_name: self.add_repo.project_name.clone(),
-            show_cli: self.add_repo.show_cli,
-            cli_command,
             busy: self.add_repo.busy,
             error: self.add_repo.error.clone(),
         }
@@ -1979,9 +1907,7 @@ impl AppModel {
                 error: self.new_file.error.clone(),
             }),
             new_plan: self.new_plan.open.then(|| self.new_plan_modal_props()),
-            new_project: self
-                .new_project
-                .open
+            new_project: (self.new_project.open && !self.add_repo.open)
                 .then(|| self.new_project_modal_props()),
             move_list: self.move_list_props(self.now),
         }
@@ -2033,11 +1959,18 @@ impl AppModel {
         let assigned_count = total_repos - available_count;
 
         let mut selected_chips = Vec::new();
+        if let Some(folder) = &self.new_project.folder {
+            selected_chips.push(NewProjectRepoChip {
+                id: None,
+                name: crate::app::suggested_project_name(folder),
+                is_git: false,
+            });
+        }
         let mut moved: Vec<(&str, &str)> = Vec::new();
         for sel_id in &self.new_project.selected_repos {
             if let Some(r) = all_repos.iter().find(|r| r.id == sel_id.as_str()) {
                 selected_chips.push(NewProjectRepoChip {
-                    id: r.id.clone(),
+                    id: Some(r.id.clone()),
                     name: r.name.clone(),
                     is_git: r.is_git,
                 });
@@ -2046,7 +1979,8 @@ impl AppModel {
                 }
             }
         }
-        let selected_count = self.new_project.selected_repos.len();
+        let selected_count =
+            self.new_project.selected_repos.len() + usize::from(self.new_project.folder.is_some());
         let move_warning = match moved.as_slice() {
             [] => None,
             [(repo, from)] if repo == from => Some(format!(
@@ -2143,6 +2077,7 @@ impl AppModel {
             assigned_count,
             selected_count,
             selected_chips,
+            folder: self.new_project.folder.clone(),
             selected_team,
             preview_workspace,
             teams,
@@ -2289,7 +2224,6 @@ impl AppModel {
             .filter(|r| r.tone == Tone::Ok || r.tone == Tone::Wait)
             .count() as u32;
         w.providers = tools.rows;
-        w.add_repo = self.add_repo_modal_props();
         w.demo_phase = self.ob_demo_phase;
         w.show_cli = self.ob_show_cli;
         w.local_only = self.local_only_chosen;
@@ -2339,7 +2273,7 @@ impl AppModel {
                 LiveEmpty {
                     title: "No live sessions".into(),
                     text: "Start a session in a connected provider. It will appear here after the first turn.".into(),
-                    action: LiveEmptyAction::AddRepo,
+                    action: LiveEmptyAction::Projects,
                 }
             } else {
                 LiveEmpty {
@@ -2711,13 +2645,6 @@ impl AppModel {
                 proj_by_repo.insert(&r.id, (&v.project.id, v.project.name.as_str(), local_proj));
             }
         }
-        let mut projects: Vec<(String, String)> = self
-            .files
-            .views()
-            .iter()
-            .map(|v| (v.project.id.as_str().to_owned(), v.project.name.clone()))
-            .collect();
-        projects.sort_by(|a, b| a.1.cmp(&b.1));
         let available_teams = self.teams_to_share_with(&account);
         let repos: Vec<SettingsRepoItemProps> = repo_list
             .iter()
@@ -2834,7 +2761,6 @@ impl AppModel {
             account,
             repos,
             selected_repo,
-            projects,
             available_teams,
             repo_manage_error: self.repo_manage_error.clone(),
             move_button: self.move_button(),

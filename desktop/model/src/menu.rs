@@ -26,8 +26,6 @@ pub enum MenuAction {
     OpenTools,
     /// Opens Settings.
     OpenSettings,
-    /// Opens the Add repo modal in the window.
-    AddRepo,
     /// Looks for a newer version of rondun.
     CheckForUpdates,
     /// Updates rondun to the version that is ready.
@@ -334,12 +332,6 @@ pub fn menu_rich(
         MenuSection::Info,
         MenuAction::OpenHistory,
         ended == 0,
-    ));
-    out.push(line(
-        "+ Add repo…".into(),
-        MenuSection::Footer,
-        MenuAction::AddRepo,
-        true,
     ));
     out.push(line(
         "Open rondun".into(),

@@ -1571,10 +1571,50 @@ fn work_project_files() {
 }
 
 fn add_repo_modal() {
-    check(
+    let mut scene = scenes::add_repo_modal();
+    scene.send(desktop_model::Msg::SetAddRepoFolder(
+        "/Users/ana/Code/brand-kit".into(),
+    ));
+    check_without(
         "add-repo-modal",
-        scenes::add_repo_modal(),
-        &["Add repository or folder"],
+        scene,
+        &["Add repository or folder", "Link folder"],
+        &["New project", "New plan", "Change"],
+    );
+}
+
+fn new_project_folder() {
+    let mut scene = scenes::new_project_modal();
+    scene.send(desktop_model::Msg::TrackFolderForNewProject { now: scene.now });
+    check_without(
+        "new-project-folder",
+        scene,
+        &["Add repository or folder", "Use folder"],
+        &["New project", "New plan", "Link folder"],
+    );
+}
+
+fn new_project_folder_draft() {
+    let mut scene = scenes::new_project_modal();
+    scene.send(desktop_model::Msg::TrackFolderForNewProject { now: scene.now });
+    scene.send(desktop_model::Msg::SetAddRepoFolder(
+        "/Users/ana/Code/brand-kit".into(),
+    ));
+    scene.send(desktop_model::Msg::SubmitAddRepo { now: scene.now });
+    check_without(
+        "new-project-folder-draft",
+        scene,
+        &["New project", "Remove brand-kit"],
+        &["Add repository or folder", "New plan"],
+    );
+}
+
+fn settings_cannot_link_repositories() {
+    check_without(
+        "settings-no-link",
+        scenes::settings_repositories(),
+        &[],
+        &["Track folder…", "Link project"],
     );
 }
 
@@ -2316,6 +2356,12 @@ const TESTS: &[(&str, fn())] = &[
     ("handover_with_plan", handover_with_plan),
     ("work_project_files", work_project_files),
     ("add_repo_modal", add_repo_modal),
+    ("new_project_folder", new_project_folder),
+    ("new_project_folder_draft", new_project_folder_draft),
+    (
+        "settings_cannot_link_repositories",
+        settings_cannot_link_repositories,
+    ),
     ("welcome_try_it", welcome_try_it),
     ("team_popover", team_popover),
     ("files_repos_tab", files_repos_tab),
@@ -2422,7 +2468,12 @@ fn move_moving() {
 /// The first run, signed in: the trial line and where new repositories go.
 fn move_first_run() {
     let scene = scenes::move_first_run();
-    check("move-first-run", scene, &["New repositories"]);
+    check_without(
+        "move-first-run",
+        scene,
+        &["New repositories"],
+        &["Add repo", "Browse…"],
+    );
 }
 
 /// Settings, General: where new repositories go.

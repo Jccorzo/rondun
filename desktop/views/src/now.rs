@@ -1406,10 +1406,10 @@ pub fn render_now(
         (vec![parts::loading_rows(4, pal)], None)
     } else if let Some(e) = &props.empty {
         let button = match e.action {
-            LiveEmptyAction::AddRepo => parts::plain(
+            LiveEmptyAction::Projects => parts::plain(
                 "empty-button",
-                "+ Add repo",
-                Action::OpenAddRepo,
+                "Open Projects",
+                Action::ShowFiles,
                 &on_action,
             ),
             LiveEmptyAction::Connect => parts::primary(

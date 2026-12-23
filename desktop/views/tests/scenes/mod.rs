@@ -2121,10 +2121,15 @@ pub fn tools_signed_in() -> Scene {
 
 /// Add repo modal opened from Projects.
 pub fn add_repo_modal() -> Scene {
-    let mut s = files_up_to_date();
-    s.account = ana_signed_in();
+    let mut s = files_repos_tab();
     let now = s.now;
-    s.send(Msg::OpenAddRepo { now });
+    s.send(Msg::SetRepoPicker(Some(
+        desktop_model::files::RepoPicker::Local,
+    )));
+    s.send(Msg::OpenAddRepoForProject {
+        project: api::ProjectId::new(PROJECT),
+        now,
+    });
     s
 }
 
@@ -2135,7 +2140,7 @@ pub fn work_project_files() -> Scene {
     s
 }
 
-/// Onboarding Step 4 (Try it handover preview).
+/// Onboarding Step 3 (Try it handover preview).
 pub fn welcome_try_it() -> Scene {
     let mut s = welcome();
     let now = s.now;
@@ -2551,15 +2556,14 @@ pub fn move_moving() -> Scene {
     moves_with(ana_signed_in(), projects, repos, Section::Settings)
 }
 
-/// The first run, signed in, at its step that links a repository: where new repositories go,
-/// and the workspace that follows it.
+/// First run shows the storage preference with providers.
 pub fn move_first_run() -> Scene {
     let mut s = welcome();
     s.account = ana_signed_in();
     s.read_account();
     let now = s.now;
     s.send(Msg::SetOnboardingStep {
-        step: desktop_model::app::OnboardingStep::LinkRepo,
+        step: desktop_model::app::OnboardingStep::Providers,
         now,
     });
     s

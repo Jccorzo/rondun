@@ -490,17 +490,7 @@ fn repositories_tab(
                 .h(px(28.))
                 .px_3(),
             )
-        })
-        .child(
-            parts::primary(
-                "settings-track-folder",
-                "Track folder…",
-                Action::OpenAddRepo,
-                on_action,
-            )
-            .h(px(28.))
-            .px_3(),
-        );
+        });
     v_flex()
         .gap_3()
         .child(
@@ -513,7 +503,7 @@ fn repositories_tab(
         })
         .when(props.repos.is_empty(), |el| {
             el.child(parts::quiet(
-                "Track a folder or start a session to add your first repository.",
+                "Open a project or create one in Projects to link a repository.",
                 pal,
             ))
         })
@@ -543,30 +533,7 @@ fn repositories_tab(
                     )
                 })
                 .when(r.project_name.is_none(), |e| {
-                    if props.projects.is_empty() {
-                        return e.child(parts::body("No project", pal));
-                    }
-                    let choices = props
-                        .projects
-                        .iter()
-                        .map(|(pid, name)| {
-                            (
-                                name.clone(),
-                                Action::LinkExistingRepo {
-                                    repo: r.id.clone(),
-                                    from_project: None,
-                                    to_project: pid.clone(),
-                                },
-                            )
-                        })
-                        .collect();
-                    e.child(parts::menu(
-                        format!("settings-link-{}", r.id),
-                        "Link project",
-                        choices,
-                        props.may_write,
-                        on_action,
-                    ))
+                    e.child(parts::body("No project", pal))
                 });
             let sharing = row()
                 .child(parts::quiet("Sharing", pal))

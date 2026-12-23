@@ -73,17 +73,16 @@ pub enum Section {
     Settings,
 }
 
-/// Which step of the 4-step guided onboarding flow is shown.
+/// Which step of the 3-step guided onboarding flow is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, hot_ui::HotValue)]
 pub enum OnboardingStep {
     #[default]
     SignIn,
     Providers,
-    LinkRepo,
     TryIt,
 }
 
-/// Interactive handover demo state on Step 4 of onboarding.
+/// Interactive handover demo state on Step 3 of onboarding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, hot_ui::HotValue)]
 pub enum DemoPhase {
     #[default]
@@ -135,7 +134,7 @@ pub enum WorkspaceFilter {
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Screen {
-    /// Guided 4-step first-open onboarding.
+    /// Guided 3-step first-open onboarding.
     Welcome,
     Section(Section),
     Review(Review),
@@ -888,15 +887,10 @@ pub enum Msg {
     OpenSettingsRepositories {
         now: Millis,
     },
-    /// Add repo / folder modal.
-    OpenAddRepo {
-        now: Millis,
-    },
     OpenAddRepoForProject {
         project: ProjectId,
         now: Millis,
     },
-    UnlockAddRepoProject,
     CloseAddRepo,
     PickFolder,
     FolderPicked(Option<String>),
@@ -922,10 +916,7 @@ pub enum Msg {
         now: Millis,
     },
     SetAddRepoFolder(String),
-    SetAddRepoTeam(Option<TeamId>),
-    SetAddRepoProject(Option<ProjectId>),
-    SetAddRepoProjectName(String),
-    ToggleAddRepoCli,
+    ClearNewProjectFolder,
     SubmitAddRepo {
         now: Millis,
     },
@@ -950,6 +941,7 @@ pub struct NewProjectState {
     pub filter: NewProjectRepoFilter,
     pub team: Option<TeamId>,
     pub selected_repos: Vec<RepositoryId>,
+    pub folder: Option<String>,
     pub busy: bool,
     pub error: Option<String>,
 }
@@ -960,18 +952,12 @@ pub struct AddRepoState {
     pub open: bool,
     pub scanned: Load<ScanRepositoriesAnswer>,
     pub folder: String,
-    pub team: Option<TeamId>,
-    /// The person chose the workspace: the first run no longer follows where new repositories go.
-    pub team_picked: bool,
     pub project: Option<ProjectId>,
-    pub locked_project: bool,
-    pub project_name: String,
-    pub show_cli: bool,
     pub busy: bool,
     pub error: Option<String>,
 }
 
-fn suggested_project_name(folder: &str) -> String {
+pub(crate) fn suggested_project_name(folder: &str) -> String {
     let base = folder
         .trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
@@ -2431,7 +2417,18 @@ impl AppModel {
     pub fn update(&mut self, msg: Msg) -> Vec<Out> {
         let mut out = self.update_one(msg);
         self.keep_selection(&mut out);
-        self.follow_new_repositories();
+        // Navigation can also come from the system menu while a picker is open.
+        if self.screen != Screen::Section(Section::Files) || self.files.open.is_none() {
+            self.files.close_repo_picker();
+        }
+        if self.add_repo.open
+            && let Some(project) = &self.add_repo.project
+            && (self.screen != Screen::Section(Section::Files)
+                || self.files.open.as_ref() != Some(project)
+                || self.files.project(project).is_none())
+        {
+            self.add_repo.open = false;
+        }
         out
     }
 
@@ -3457,9 +3454,6 @@ impl AppModel {
                 if step == OnboardingStep::Providers && !self.tools.is_waiting() {
                     self.read_tools(&mut out, now);
                 }
-                if step == OnboardingStep::LinkRepo && !self.add_repo.scanned.is_waiting() {
-                    self.scan_repositories(&mut out, now);
-                }
             }
             Msg::ChooseLocalOnly => {
                 self.local_only_chosen = true;
@@ -3505,7 +3499,16 @@ impl AppModel {
                 }
             }
             Msg::SetRepoPicker(None) => self.files.close_repo_picker(),
-            Msg::SetRepoPicker(Some(tab)) => self.files.repo_picker = Some(tab),
+            Msg::SetRepoPicker(Some(tab)) => {
+                if self.screen == Screen::Section(Section::Files)
+                    && self.files.open.is_some()
+                    && !self.new_project.open
+                    && !self.add_repo.open
+                    && !self.new_plan.open
+                {
+                    self.files.repo_picker = Some(tab);
+                }
+            }
             Msg::SetRepoQuery(query) => self.files.repo_query = query,
             Msg::ToggleProjectOptions => self.files.project_options = !self.files.project_options,
             Msg::SetGithubAddress(value) => {
@@ -3516,7 +3519,9 @@ impl AppModel {
                 }
             }
             Msg::LinkGithub => {
-                if self.connection.may_write()
+                if self.screen == Screen::Section(Section::Files)
+                    && self.files.repo_picker == Some(crate::files::RepoPicker::Github)
+                    && self.connection.may_write()
                     && self.files.github.write.is_none()
                     && let Some(project) = self.files.open.clone()
                     && let Some(team) = self.files.project(&project).and_then(|v| v.team.clone())
@@ -3684,6 +3689,13 @@ impl AppModel {
                     );
                 }
             }
+            Msg::OpenNewPlan { .. } | Msg::CreateNewPlan { .. }
+                if self.add_repo.open
+                    || self.new_project.open
+                    || self.files.repo_picker.is_some() =>
+            {
+                return out;
+            }
             Msg::OpenNewPlan {
                 project,
                 title,
@@ -3744,6 +3756,9 @@ impl AppModel {
             Msg::SetNewPlanShared(shared) => self.new_plan.shared = shared,
             Msg::SetNewPlanProvider(provider) => self.new_plan.provider = provider,
             Msg::CreateNewPlan { launch, now } => {
+                if !self.new_plan.open {
+                    return out;
+                }
                 self.now = now;
                 let title = self.new_plan.title.trim().to_owned();
                 let Some(view) = self
@@ -3825,6 +3840,8 @@ impl AppModel {
             Msg::DismissOverlay => {
                 if self.team_menu_open {
                     self.team_menu_open = false;
+                } else if self.add_repo.open {
+                    self.add_repo.open = false;
                 } else if self.new_project.open {
                     self.new_project.open = false;
                 } else if self.new_plan.open {
@@ -3833,8 +3850,6 @@ impl AppModel {
                     self.new_file.open = false;
                 } else if self.create_team.open {
                     self.create_team.open = false;
-                } else if self.add_repo.open {
-                    self.add_repo.open = false;
                 } else if self.files.repo_picker.is_some() {
                     self.files.close_repo_picker();
                 } else if self.confirm_delete_project.is_some() {
@@ -3864,7 +3879,10 @@ impl AppModel {
                 to_project,
                 now: _,
             } => {
-                if self.connection.may_write() {
+                if self.screen == Screen::Section(Section::Files)
+                    && self.files.open.as_ref() == Some(&from_project)
+                    && self.connection.may_write()
+                {
                     self.repo_manage_error = None;
                     let body = RepositoryProjectSet {
                         project: to_project,
@@ -3886,7 +3904,10 @@ impl AppModel {
                 to_project,
                 now: _,
             } => {
-                if self.connection.may_write() {
+                if self.screen == Screen::Section(Section::Files)
+                    && self.files.open.as_ref() == Some(&to_project)
+                    && self.connection.may_write()
+                {
                     self.repo_manage_error = None;
                     self.files.close_repo_picker();
                     let body = RepositoryProjectSet {
@@ -4066,19 +4087,26 @@ impl AppModel {
                 }
             }
             Msg::OpenNewProject => {
+                if self.add_repo.open
+                    || self.files.repo_picker.is_some()
+                    || self.new_project.busy
+                    || self.new_plan.open
+                {
+                    return out;
+                }
                 self.team_menu_open = false;
                 self.new_project = NewProjectState {
                     open: true,
-                    name: String::new(),
-                    query: String::new(),
-                    filter: NewProjectRepoFilter::All,
                     team: self.active_team_id().cloned(),
-                    selected_repos: Vec::new(),
-                    busy: false,
-                    error: None,
+                    ..Default::default()
                 };
             }
-            Msg::CloseNewProject => self.new_project.open = false,
+            Msg::CloseNewProject => {
+                if !self.add_repo.open {
+                    self.new_project.open = false;
+                }
+            }
+            Msg::ClearNewProjectFolder => self.new_project.folder = None,
             Msg::SetNewProjectName(name) => {
                 self.new_project.name = name;
                 self.new_project.error = None;
@@ -4100,33 +4128,33 @@ impl AppModel {
                 self.new_project.error = None;
             }
             Msg::TrackFolderForNewProject { now } => {
-                let name = self.new_project.name.trim().to_owned();
-                let team = self.new_project.team.clone();
-                self.new_project.open = false;
+                if !self.new_project.open
+                    || self.new_project.busy
+                    || self.add_repo.open
+                    || self.add_repo.busy
+                {
+                    return out;
+                }
                 self.add_repo = AddRepoState {
                     open: true,
-                    scanned: Load::Idle,
-                    folder: String::new(),
-                    team,
-                    team_picked: true,
-                    project: None,
-                    locked_project: false,
-                    project_name: name,
-                    show_cli: false,
-                    busy: false,
-                    error: None,
+                    folder: self.new_project.folder.clone().unwrap_or_default(),
+                    ..Default::default()
                 };
                 self.scan_repositories(&mut out, now);
             }
             Msg::SubmitNewProject { project_id, now: _ } => {
+                if !self.new_project.open || self.add_repo.open {
+                    return out;
+                }
                 let raw = self.new_project.name.trim();
                 if raw.is_empty() {
                     self.new_project.error = Some("Give this project a name.".into());
                 } else if let Err(error) = rules::project::check_name(raw) {
                     self.new_project.error = Some(error.message);
-                } else if self.new_project.selected_repos.is_empty() {
-                    self.new_project.error =
-                        Some("Pick at least one repository, or track a new folder below.".into());
+                } else if self.new_project.selected_repos.is_empty()
+                    && self.new_project.folder.is_none()
+                {
+                    self.new_project.error = Some("Choose a repository or folder.".into());
                 } else if self.connection.may_write() && !self.new_project.busy {
                     let name = raw.to_owned();
                     let mut pairs: Vec<(RepositoryId, Option<ProjectId>)> = self
@@ -4135,26 +4163,47 @@ impl AppModel {
                         .iter()
                         .map(|r| (r.clone(), self.project_of(r)))
                         .collect();
-                    let (first_repo, first_seen) = pairs.remove(0);
                     let share_team = self.new_project.team.clone();
                     self.new_project.busy = true;
                     self.new_project.error = None;
-                    let body = RepositoryProjectSet {
-                        project: project_id.clone(),
-                        name: Some(name),
-                        seen: first_seen,
-                    };
-                    self.ask(
-                        &mut out,
-                        Target::ProjectCreate {
-                            project: project_id,
-                            remaining_repos: pairs,
-                            share_team,
-                        },
-                        "local_repository_project",
-                        &[first_repo.as_str()],
-                        Some(serde_json::to_value(body).expect("JSON")),
-                    );
+                    // Use the draft's fresh id even when another project has the same name.
+                    if let Some(folder) = self.new_project.folder.clone() {
+                        let body = LocalRepositoryAdd {
+                            folder,
+                            team: None,
+                            project: Some(project_id.clone()),
+                            project_name: Some(name),
+                        };
+                        self.ask(
+                            &mut out,
+                            Target::ProjectCreate {
+                                project: project_id,
+                                remaining_repos: pairs,
+                                share_team,
+                            },
+                            "local_repository_add",
+                            &[],
+                            Some(serde_json::to_value(body).expect("JSON")),
+                        );
+                    } else {
+                        let (first_repo, first_seen) = pairs.remove(0);
+                        let body = RepositoryProjectSet {
+                            project: project_id.clone(),
+                            name: Some(name),
+                            seen: first_seen,
+                        };
+                        self.ask(
+                            &mut out,
+                            Target::ProjectCreate {
+                                project: project_id,
+                                remaining_repos: pairs,
+                                share_team,
+                            },
+                            "local_repository_project",
+                            &[first_repo.as_str()],
+                            Some(serde_json::to_value(body).expect("JSON")),
+                        );
+                    }
                 }
             }
             Msg::OpenSettingsRepositories { now } => {
@@ -4164,44 +4213,31 @@ impl AppModel {
                 self.read_repositories(&mut out, now);
                 self.read_projects(&mut out, now);
             }
-            Msg::OpenAddRepo { now } => {
-                self.team_menu_open = false;
-                let default_team = self.active_team_id().cloned();
-                self.add_repo.open = true;
-                self.add_repo.team = default_team;
-                self.add_repo.project = None;
-                self.add_repo.locked_project = false;
-                self.add_repo.error = None;
-                self.add_repo.busy = false;
-                self.scan_repositories(&mut out, now);
-            }
             Msg::OpenAddRepoForProject { project, now } => {
+                if self.screen != Screen::Section(Section::Files)
+                    || self.files.open.as_ref() != Some(&project)
+                    || self.files.project(&project).is_none()
+                    || self.new_plan.open
+                    || self.new_project.open
+                    || self.add_repo.busy
+                    || self.add_repo.open
+                {
+                    return out;
+                }
                 self.files.close_repo_picker();
                 self.team_menu_open = false;
-                let team = self.files.project(&project).and_then(|v| v.team.clone());
-                self.add_repo.open = true;
-                self.add_repo.team = team;
-                self.add_repo.project = Some(project);
-                self.add_repo.locked_project = true;
-                self.add_repo.project_name.clear();
-                self.add_repo.error = None;
-                self.add_repo.busy = false;
+                self.add_repo = AddRepoState {
+                    open: true,
+                    project: Some(project),
+                    ..Default::default()
+                };
                 self.scan_repositories(&mut out, now);
             }
-            Msg::UnlockAddRepoProject => {
-                self.add_repo.locked_project = false;
-            }
-            Msg::CloseAddRepo => {
-                self.add_repo.open = false;
-                self.add_repo.locked_project = false;
-            }
-            Msg::PickFolder => out.push(Out::PickFolder),
-            Msg::FolderPicked(Some(folder)) => {
-                if self.add_repo.project.is_none() && self.add_repo.project_name.is_empty() {
-                    self.add_repo.project_name = suggested_project_name(&folder);
+            Msg::CloseAddRepo => self.add_repo.open = false,
+            Msg::PickFolder => {
+                if self.add_repo.open {
+                    out.push(Out::PickFolder);
                 }
-                self.add_repo.folder = folder;
-                self.add_repo.error = None;
             }
             Msg::FolderPicked(None) => {}
             Msg::PresenceAct {
@@ -4224,53 +4260,56 @@ impl AppModel {
                 self.now = now;
                 self.put_files(&mut out, paths);
             }
-            Msg::SetAddRepoFolder(folder) => {
-                // Follow the folder until the person types a name of their own.
-                if self.add_repo.project.is_none()
-                    && (self.add_repo.project_name.is_empty()
-                        || self.add_repo.project_name
-                            == suggested_project_name(&self.add_repo.folder))
-                {
-                    self.add_repo.project_name = suggested_project_name(&folder);
+            Msg::FolderPicked(Some(folder)) | Msg::SetAddRepoFolder(folder) => {
+                if self.add_repo.open && !self.add_repo.busy {
+                    self.add_repo.folder = folder;
+                    self.add_repo.error = None;
                 }
-                self.add_repo.folder = folder;
-                self.add_repo.error = None;
             }
-            Msg::SetAddRepoTeam(team) => {
-                self.add_repo.team = team;
-                self.add_repo.team_picked = true;
-            }
-            Msg::SetAddRepoProject(project) => {
-                if let Some(ref pid) = project {
-                    self.add_repo.team = self.files.project(pid).and_then(|v| v.team.clone());
-                    self.add_repo.project_name.clear();
-                }
-                self.add_repo.project = project;
-            }
-            Msg::SetAddRepoProjectName(name) => {
-                self.add_repo.project = None;
-                self.add_repo.project_name = name;
-            }
-            Msg::ToggleAddRepoCli => self.add_repo.show_cli = !self.add_repo.show_cli,
             Msg::SubmitAddRepo { now: _ } => {
+                if !self.add_repo.open || self.add_repo.busy {
+                    return out;
+                }
                 let folder = self.add_repo.folder.trim().to_owned();
                 if folder.is_empty() {
                     self.add_repo.error = Some("Choose a folder or repository first.".into());
-                } else if self.connection.may_write() && !self.add_repo.busy {
-                    self.add_repo.busy = true;
-                    self.add_repo.error = None;
-                    let project_name = if self.add_repo.project.is_none() {
-                        let n = self.add_repo.project_name.trim();
-                        (!n.is_empty()).then(|| n.to_owned())
+                } else if self.new_project.open {
+                    // Known checkouts use the normal selection and move warning.
+                    let tracked = self.repositories.data().and_then(|list| {
+                        list.repositories
+                            .iter()
+                            .find(|r| r.folder == folder || r.checkouts.contains(&folder))
+                    });
+                    if let Some(repo) = tracked {
+                        if !self
+                            .new_project
+                            .selected_repos
+                            .contains(&repo.repository.id)
+                        {
+                            self.new_project
+                                .selected_repos
+                                .push(repo.repository.id.clone());
+                        }
+                        self.new_project.folder = None;
                     } else {
-                        None
-                    };
+                        self.new_project.folder = Some(folder);
+                    }
+                    self.new_project.error = None;
+                    self.add_repo.open = false;
+                } else if let Some(project) = self.add_repo.project.clone()
+                    && self.screen == Screen::Section(Section::Files)
+                    && self.files.open.as_ref() == Some(&project)
+                    && let Some(view) = self.files.project(&project)
+                    && self.connection.may_write()
+                {
                     let body = LocalRepositoryAdd {
                         folder,
-                        team: self.add_repo.team.clone(),
-                        project: self.add_repo.project.clone(),
-                        project_name,
+                        team: view.team.clone(),
+                        project: Some(project),
+                        project_name: None,
                     };
+                    self.add_repo.busy = true;
+                    self.add_repo.error = None;
                     self.ask(
                         &mut out,
                         Target::RepositoryAdd,
@@ -4962,19 +5001,9 @@ impl AppModel {
                 self.add_repo.busy = false;
                 match parse::<One<LocalRepository>>(result) {
                     Ok(_) => {
-                        self.add_repo.open = false;
-                        self.add_repo.folder.clear();
-                        self.add_repo.project_name.clear();
-                        self.add_repo.project = None;
-                        self.add_repo.locked_project = false;
-                        self.add_repo.error = None;
+                        self.add_repo = AddRepoState::default();
                         self.read_repositories(out, now);
                         self.read_projects(out, now);
-                        if self.screen == Screen::Welcome
-                            && self.onboarding_step == OnboardingStep::LinkRepo
-                        {
-                            self.onboarding_step = OnboardingStep::TryIt;
-                        }
                     }
                     Err((f, _)) => {
                         self.add_repo.error = Some(f.message);
@@ -5128,6 +5157,7 @@ impl AppModel {
                         self.new_project.query.clear();
                         self.new_project.filter = NewProjectRepoFilter::All;
                         self.new_project.selected_repos.clear();
+                        self.new_project.folder = None;
                         self.new_project.error = None;
                         self.screen = Screen::Section(Section::Files);
                         self.files.select_project(Some(project.clone()));
