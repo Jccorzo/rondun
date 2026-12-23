@@ -971,7 +971,7 @@ pub struct ShellProps {
     pub people_team: Option<String>,
     /// The number that needs the person, from the core; 0 shows none.
     pub needs_you: u32,
-    /// The connection banner, if any.
+    /// The line at the top, if any ([`AppModel::banner`]).
     pub banner: Option<String>,
     pub footer: String,
     /// The sidebar is hidden on the onboarding screen.
@@ -1943,7 +1943,7 @@ impl AppModel {
             product: crate::PRODUCT.into(),
             section,
             needs_you: self.needs_you(),
-            banner: self.connection.banner(self.offset),
+            banner: self.banner(),
             footer: format!("{}. {}", self.connection.footer(), self.account.footer()),
             show_tabs: self.screen != Screen::Welcome,
             active_team_id: active_team_id.map(|t| t.as_str().to_owned()),

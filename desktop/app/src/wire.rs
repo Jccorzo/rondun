@@ -22,6 +22,7 @@ pub fn msg(event: LinkEvent, now: Millis) -> Msg {
             body: a.body,
             now,
         },
+        LinkEvent::Message(SocketMessage::Working { id }) => Msg::Working { id, now },
         LinkEvent::Message(SocketMessage::Event(e)) => Msg::Event {
             repository: e.repository,
             kind: e.event.kind,

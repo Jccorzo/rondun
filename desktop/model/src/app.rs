@@ -148,6 +148,14 @@ pub enum Screen {
     People(Section),
 }
 
+/// A request that waits for its answer.
+#[derive(Clone, Debug, PartialEq)]
+struct Pending {
+    target: Target,
+    /// The core said that it goes on ([`Msg::Working`]).
+    takes_long: bool,
+}
+
 /// What a request was for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -383,6 +391,11 @@ pub enum Msg {
     /// The app's window came forward: the account is read again, as the web app does when its
     /// tab is shown.
     WindowActivated {
+        now: Millis,
+    },
+    /// The core still works on the request with this `id`: its answer comes later.
+    Working {
+        id: u64,
         now: Millis,
     },
     /// The person's live feed is open (the core heard its `ready`): everything it would have
@@ -1156,7 +1169,7 @@ pub struct AppModel {
     notifying_stops: BTreeSet<StopId>,
     /// The usage limits whose reset was notified, by session and time, so each is said once.
     pub(crate) limit_notified: BTreeSet<(SessionId, i64)>,
-    pending: BTreeMap<u64, Target>,
+    pending: BTreeMap<u64, Pending>,
     /// Requests made while the core was away. The link couldn't send them, so they are sent
     /// when it is back ([`Msg::Connected`]).
     unsent: Vec<Ask>,
@@ -1428,6 +1441,18 @@ impl AppModel {
         self.pending.len()
     }
 
+    /// The line at the top of the window: the core is away, or it said that something the person
+    /// asked for takes long ([`Msg::Working`]).
+    pub fn banner(&self) -> Option<String> {
+        self.connection.banner(self.offset).or_else(|| {
+            self.pending.values().any(|p| p.takes_long).then(|| {
+                "rondun is still working on what you asked for. If your computer asks whether \
+                 rondun may read a folder, answer that first."
+                    .into()
+            })
+        })
+    }
+
     pub(crate) fn ask(
         &mut self,
         out: &mut Vec<Out>,
@@ -1452,7 +1477,11 @@ impl AppModel {
         let id = self.next_generation;
         self.next_generation += 1;
         let r = routes::route(route).expect("a route of the contract");
-        self.pending.insert(id, target);
+        let pending = Pending {
+            target,
+            takes_long: false,
+        };
+        self.pending.insert(id, pending);
         let mut path = routes::fill(r.path, values);
         if !query.is_empty() {
             path = format!("{path}?{query}");
@@ -1475,10 +1504,11 @@ impl AppModel {
     /// for the same thing replaced is dropped.
     fn send_unsent(&mut self, out: &mut Vec<Out>) {
         for ask in std::mem::take(&mut self.unsent) {
-            let Some(target) = self.pending.get(&ask.id) else {
+            let Some(asked) = self.pending.get(&ask.id) else {
                 continue;
             };
-            if self.pending.range(ask.id + 1..).any(|(_, t)| t == target) {
+            let mut newer = self.pending.range(ask.id + 1..);
+            if newer.any(|(_, p)| p.target == asked.target) {
                 self.pending.remove(&ask.id);
             } else {
                 out.push(Out::Ask(ask));
@@ -2500,7 +2530,7 @@ impl AppModel {
                 // Requests on the old connection will never be answered: fail them, so no
                 // button stays busy forever and nothing reports success.
                 let pending = std::mem::take(&mut self.pending);
-                for (id, target) in pending {
+                for (id, Pending { target, .. }) in pending {
                     self.settle(&mut out, id, target, Err((Failure::lost(), None)), now);
                 }
                 self.unsent.clear();
@@ -2512,7 +2542,7 @@ impl AppModel {
                 now,
             } => {
                 self.now = now;
-                if let Some(target) = self.pending.remove(&id) {
+                if let Some(Pending { target, .. }) = self.pending.remove(&id) {
                     // A write of the People screen keeps how long a `rate_limited` answer says
                     // to wait: the core passes the server's body on, never its headers.
                     let retry_after = (status == 429)
@@ -2541,6 +2571,12 @@ impl AppModel {
                         }
                         (target, result) => self.settle(&mut out, id, target, result, now),
                     }
+                }
+            }
+            Msg::Working { id, now } => {
+                self.now = now;
+                if let Some(asked) = self.pending.get_mut(&id) {
+                    asked.takes_long = true;
                 }
             }
             Msg::Event {

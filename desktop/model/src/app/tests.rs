@@ -693,6 +693,37 @@ fn a_too_old_app_asks_for_nothing() {
     );
 }
 
+/// The core says that a request takes long: the window says so until its answer comes, or until
+/// the core is gone, which has a line of its own.
+#[test]
+fn what_takes_long_is_said_until_it_is_answered() {
+    let mut m = AppModel::new(Offset(0));
+    let connected = Msg::Connected {
+        core_version: "0.1.0".into(),
+        compatible: true,
+        now: T0,
+    };
+    let out = m.update(connected);
+    let tools = ask_for(&out, "/local/tools");
+    let repositories = ask_for(&out, "/local/repositories");
+    assert_eq!(m.shell_props().banner, None);
+    // Not one of ours, or answered already.
+    m.update(Msg::Working { id: 999, now: T0 });
+    assert_eq!(m.shell_props().banner, None);
+
+    let working = |id| Msg::Working { id, now: T0 };
+    assert!(m.update(working(tools.id)).is_empty());
+    let said = m.shell_props().banner.expect("a line");
+    assert!(said.contains("still working"), "{said}");
+    let out = answer(&mut m, &tools, testkit::example("tool.connected"));
+    assert_eq!(m.shell_props().banner, None, "{out:?}");
+
+    m.update(working(repositories.id));
+    m.update(Msg::Disconnected { now: T0 });
+    let said = m.shell_props().banner.expect("a line");
+    assert!(said.contains("Can't reach"), "{said}");
+}
+
 /// A repository the core first sees after the app connected (a hook started a session in a new
 /// folder) shows up at the next poll: the list of repositories is read again with the boards.
 #[test]
