@@ -37,9 +37,12 @@ pub struct RepositoryRow {
     /// said; with the person's answer to the card, once given.
     pub team_copy: Option<api::views::TeamCopy>,
     pub team_copy_answer: Option<TeamCopyAnswer>,
+    /// The same repository under its address, for one that rondun first saw before it had any
+    /// ([`Store::became`]).
+    pub became: Option<String>,
 }
 
-pub(crate) const COLUMNS: &str = "id, root_key, name, watching, home, team_id, team_repository_id, overlap, lease_ms, idle_ms, version, placing, team_copy, team_copy_answer";
+pub(crate) const COLUMNS: &str = "id, root_key, name, watching, home, team_id, team_repository_id, overlap, lease_ms, idle_ms, version, placing, team_copy, team_copy_answer, became";
 
 pub(crate) fn from_row(r: &Row<'_>) -> Result<RepositoryRow> {
     Ok(RepositoryRow {
@@ -63,6 +66,7 @@ pub(crate) fn from_row(r: &Row<'_>) -> Result<RepositoryRow> {
             .get::<_, Option<String>>(13)?
             .map(|w| word(&w))
             .transpose()?,
+        became: r.get(14)?,
     })
 }
 

@@ -128,6 +128,7 @@ pub(crate) fn leave_in(tx: &Transaction<'_>, repository: &str) -> Result<Reposit
             }
         };
         move_home(tx, &repo, mv)?;
+        crate::links::comes_back(tx, repository)?;
         repo = repositories::get(tx, repository)?;
     }
 }

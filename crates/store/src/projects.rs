@@ -8,9 +8,10 @@ use crate::{Result, Store, StoreError};
 use rules::actions::{Actor, Surface};
 use rules::people::Role;
 use rules::project::{
-    FolderMove, FolderState, Follow, ProjectHomeMove, RepositoryProjectFacts, Scope, SetOutcome,
-    ShortcutMove, ShortcutState, ShortcutStatus, check_prefix, folder_step, follow_step, name_from,
-    next_name, project_home_step, set_repository_project, shortcut_status, shortcut_step,
+    FolderMove, FolderState, Follow, PlacedBy, ProjectHomeMove, RepositoryProjectFacts, Scope,
+    SetOutcome, ShortcutMove, ShortcutState, ShortcutStatus, check_prefix, folder_step,
+    follow_step, name_from, next_name, project_home_step, set_repository_project, shortcut_status,
+    shortcut_step,
 };
 use rules::repository::Home;
 use rules::{ClosedList, Code, Millis, Refusal};
@@ -112,7 +113,7 @@ pub(crate) fn find(tx: &Transaction<'_>, id: &str) -> Result<Option<ProjectRow>>
     rows.next()?.map(from_row).transpose()
 }
 
-fn of_repository(tx: &Transaction<'_>, repository: &str) -> Result<Option<ProjectRow>> {
+pub(crate) fn of_repository(tx: &Transaction<'_>, repository: &str) -> Result<Option<ProjectRow>> {
     let id: Option<String> = tx
         .query_row(
             "SELECT project_id FROM project_repositories WHERE repository_id = ?1",
@@ -145,7 +146,7 @@ fn person() -> Actor {
     }
 }
 
-fn insert_seen(
+pub(crate) fn insert_seen(
     tx: &Transaction<'_>,
     view: &api::project::ProjectView,
     in_use: InUse<'_>,
@@ -171,7 +172,8 @@ fn insert_seen(
 /// caller knows the disk.
 pub type InUse<'a> = &'a dyn Fn(&str) -> bool;
 
-/// The first free folder for a project named `name`: the name, else `name-2`, `name-3`…
+/// The first free folder for a project named `name`: the name, else `name-2`, `name-3`… The
+/// folder of a project that is gone isn't free ([`rules::project::FolderGone`]).
 fn free_folder(tx: &Transaction<'_>, name: &str, in_use: InUse<'_>) -> Result<String> {
     for n in 1u32.. {
         let candidate = if n == 1 {
@@ -180,7 +182,8 @@ fn free_folder(tx: &Transaction<'_>, name: &str, in_use: InUse<'_>) -> Result<St
             next_name(name, n)
         };
         let taken: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM projects WHERE folder = ?1)",
+            "SELECT EXISTS (SELECT 1 FROM projects WHERE folder = ?1)
+                 OR EXISTS (SELECT 1 FROM gone_folders WHERE folder = ?1)",
             [&candidate],
             |r| r.get(0),
         )?;
@@ -195,6 +198,8 @@ fn free_folder(tx: &Transaction<'_>, name: &str, in_use: InUse<'_>) -> Result<St
 /// foreign keys have no `ON UPDATE`, so they are deferred to the commit.
 fn rename_project(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
     tx.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
+    // Its files are the team's from now on: nobody left them behind.
+    tx.execute("DELETE FROM left_projects WHERE project_id = ?1", [from])?;
     tx.execute(
         "UPDATE projects SET id = ?2 WHERE id = ?1",
         params![from, to],
@@ -254,6 +259,7 @@ fn merge_into(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
     }
     crate::project_files::forget_server(tx, from)?;
     crate::project_files::yield_twins(tx, from, to)?;
+    crate::links::becomes_part_of(tx, from, to)?;
     tx.execute(
         "UPDATE project_files SET project_id = ?2 WHERE project_id = ?1",
         params![from, to],
@@ -279,7 +285,7 @@ fn merge_into(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
     Ok(())
 }
 
-fn adopt(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
+pub(crate) fn adopt(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
     if from == to {
         return Ok(());
     }
@@ -324,7 +330,7 @@ fn kept_is_the_teams(tx: &Transaction<'_>, id: &str, team: &str) -> Result<()> {
 }
 
 /// Runs a home move with the step of `rules`, `WHERE home = <from>`.
-fn home_move(
+pub(crate) fn home_move(
     tx: &Transaction<'_>,
     id: &str,
     mv: ProjectHomeMove,
@@ -368,12 +374,14 @@ fn home_move(
     get(tx, id)
 }
 
-/// Puts a repository in the project `to`, as [`Store::set_repository_project`] says.
+/// Puts a repository in the project `to`, as [`Store::set_repository_project`] says. `by`: whose
+/// word it is.
 fn attach(
     tx: &Transaction<'_>,
     repository: &str,
     to: &str,
     seen: Option<&str>,
+    by: PlacedBy,
 ) -> Result<ProjectRow> {
     let current = of_repository(tx, repository)?;
     let wanted = get(tx, to)?;
@@ -384,14 +392,14 @@ fn attach(
         wanted_same_team: true,
         seen: seen.map(str::to_owned),
     };
-    match set_repository_project(&facts, to)? {
-        SetOutcome::Same => Ok(current.unwrap_or(wanted)),
+    let project = match set_repository_project(&facts, to)? {
+        SetOutcome::Same => current.unwrap_or(wanted),
         SetOutcome::Attached => {
             tx.execute(
                 "INSERT INTO project_repositories (repository_id, project_id) VALUES (?1, ?2)",
                 params![repository, to],
             )?;
-            Ok(wanted)
+            wanted
         }
         SetOutcome::Moved => {
             let changed = tx.execute(
@@ -402,9 +410,14 @@ fn attach(
             if changed == 0 {
                 return Err(Refusal::new(Code::Stale).into());
             }
-            Ok(wanted)
+            crate::links::tell_again(tx, repository)?;
+            wanted
         }
+    };
+    if project.id == to {
+        crate::links::put_by(tx, repository, to, by)?;
     }
+    Ok(project)
 }
 
 impl Store {
@@ -434,9 +447,11 @@ impl Store {
 
     /// The repository's project, made now if it has none (plan 07, 3.3 on this machine): named
     /// after the repository, home `machine` for a repository of this machine, `joining` (with
-    /// the team) for a team's, whose server then answers with the project it keeps
-    /// ([`Store::project_joined`]). Its folder is named after it; a folder another project has,
-    /// or `in_use`, gets the next name. Two calls at once make one project.
+    /// the team) for a team's or one on its way to the person's own workspace, whose server then
+    /// answers with the project it keeps ([`Store::project_joined`]). Its folder is named after
+    /// it; a folder another project has, or `in_use`, gets the next name. Two calls at once make
+    /// one project. A repository that has a project under its older key gets that one
+    /// ([`Store::became`]).
     pub fn ensure_project(
         &mut self,
         repository: &str,
@@ -448,9 +463,15 @@ impl Store {
             if let Some(p) = of_repository(tx, repository)? {
                 return Ok(p);
             }
+            if let Some(p) = crate::links::formers_project(tx, repository)? {
+                return Ok(p);
+            }
             let repo = crate::repositories::get(tx, repository)?;
             let (home, team) = match (repo.home, repo.team_id) {
                 (Home::Team, Some(team)) => (Home::Joining, Some(team)),
+                (Home::Joining, Some(team)) if crate::links::is_own_workspace(tx, &team)? => {
+                    (Home::Joining, Some(team))
+                }
                 _ => (Home::Machine, None),
             };
             let name = name_from(&repo.name);
@@ -460,8 +481,9 @@ impl Store {
                 params![new_id, name, home.as_str(), team, folder],
             )?;
             tx.execute(
-                "INSERT INTO project_repositories (repository_id, project_id) VALUES (?1, ?2)",
-                params![repository, new_id],
+                "INSERT INTO project_repositories (repository_id, project_id, placed_by, placed_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![repository, new_id, PlacedBy::Rondun.as_str(), now.0],
             )?;
             get(tx, new_id)
         })
@@ -501,22 +523,24 @@ impl Store {
         })
     }
 
-    /// Add a newly listed project once. A local removal survives later team listings.
+    /// Add a newly listed project once. A local removal survives later team listings. A project
+    /// that one of this machine is about to become isn't added beside it: the join brings it.
     pub fn discover_project(
         &mut self,
         view: &api::project::ProjectView,
         in_use: InUse<'_>,
+        now: Millis,
     ) -> Result<bool> {
         rules::project::check_name(&view.name)?;
         let id = view.id.as_str();
-        self.write(Millis::ZERO, |tx| {
+        self.write(now, |tx| {
             let known: bool = tx.query_row(
                 "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?1)
                      OR EXISTS (SELECT 1 FROM removed_projects WHERE id = ?1)",
                 [id],
                 |r| r.get(0),
             )?;
-            if known {
+            if known || crate::links::comes_with_a_join(tx, view, now)? {
                 return Ok(false);
             }
             insert_seen(tx, view, in_use)?;
@@ -653,22 +677,25 @@ impl Store {
         self.write(Millis::ZERO, |tx| adopt(tx, from, to))
     }
 
-    /// A local repository's project, decided on this machine (plan 07, 3.3): attached when it
-    /// has none, the same when it has one and `seen` is `None`, moved when `seen` is the project
-    /// it is in, else `stale`. The project `to` must exist. A person's decision: callers check
-    /// that no agent asks.
+    /// A local repository's project (plan 07, 3.3): attached when it has none, the same when it
+    /// has one and `seen` is `None`, moved when `seen` is the project it is in, else `stale`. The
+    /// project `to` must exist. The server's word, for a repository in a project of its team; a
+    /// person's is [`Store::repository_into`].
     pub fn set_repository_project(
         &mut self,
         repository: &str,
         to: &str,
         seen: Option<&str>,
     ) -> Result<ProjectRow> {
-        self.write(Millis::ZERO, |tx| attach(tx, repository, to, seen))
+        self.write(Millis::ZERO, |tx| {
+            attach(tx, repository, to, seen, PlacedBy::Rondun)
+        })
     }
 
-    /// [`Store::set_repository_project`] for a project that may be new: it is made with `name` in
-    /// the same write, so a repository that can't move leaves no empty project behind. The same
-    /// id again: the project as it is.
+    /// [`Store::set_repository_project`], decided by a person on this machine (callers check that
+    /// no agent asks), for a project that may be new: it is made with `name` in the same write, so
+    /// a repository that can't move leaves no empty project behind. The same id again: the
+    /// project as it is.
     pub fn repository_into(
         &mut self,
         repository: &str,
@@ -692,7 +719,7 @@ impl Store {
                     params![to, name, folder],
                 )?;
             }
-            attach(tx, repository, to, seen)
+            attach(tx, repository, to, seen, PlacedBy::Person)
         })
     }
 
@@ -717,6 +744,11 @@ impl Store {
             if changed == 0 {
                 return Err(Refusal::new(Code::Stale).into());
             }
+            // A person took it out: the project they had it in isn't one that was left behind.
+            tx.execute(
+                "DELETE FROM left_projects WHERE repository_id = ?1 AND project_id = ?2",
+                params![repository, current.id],
+            )?;
             get(tx, &current.id)
         })
     }
@@ -1077,14 +1109,17 @@ mod tests {
     fn discovery_respects_projects_that_stopped_syncing_or_were_removed() {
         let mut s = store();
         let project = view("p-team", "app");
-        assert!(s.discover_project(&project, &free).unwrap());
+        assert!(s.discover_project(&project, &free, T0).unwrap());
         s.set_follow("p-team", Follow::Off, &super::person())
             .unwrap();
-        assert!(!s.discover_project(&project, &free).unwrap());
+        assert!(!s.discover_project(&project, &free, T0).unwrap());
         assert_eq!(s.project("p-team").unwrap().follow, Follow::Off);
         s.delete_project("p-team").unwrap();
-        assert!(!s.discover_project(&project, &free).unwrap());
-        assert!(s.discover_project(&view("p-new", "app"), &free).unwrap());
+        assert!(!s.discover_project(&project, &free, T0).unwrap());
+        assert!(
+            s.discover_project(&view("p-new", "app"), &free, T0)
+                .unwrap()
+        );
     }
 
     /// A folder that still holds files of a project that has moved out goes to nobody.
@@ -1097,7 +1132,10 @@ mod tests {
         assert_eq!(own.folder, "app-3");
         let seen = s.seen_project(&view("p-seen", "app"), &left).unwrap();
         assert_eq!(seen.folder, "app-4");
-        assert!(s.discover_project(&view("p-found", "app"), &left).unwrap());
+        assert!(
+            s.discover_project(&view("p-found", "app"), &left, T0)
+                .unwrap()
+        );
         assert_eq!(s.project("p-found").unwrap().folder, "app-5");
         let web = other_repo(&mut s, "web");
         let made = s.repository_into(&web.id, "p-made", Some("app"), &left, None);

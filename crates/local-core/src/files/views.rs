@@ -133,6 +133,14 @@ impl ProjectFacts {
     }
 }
 
+fn team_ref(store: &mut Store, team: &str) -> api::project::TeamRef {
+    let name = store.team_name(team).ok().flatten();
+    api::project::TeamRef {
+        id: api::TeamId::new(team),
+        name: name.unwrap_or_else(|| team.to_owned()),
+    }
+}
+
 fn project_facts(
     store: &mut Store,
     folders: &platform::Folders,
@@ -188,25 +196,18 @@ fn project_facts(
             && share_to.is_none()
             && let Some(team) = &r.team_id
         {
-            let name = store
-                .team_name(team)
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| team.clone());
-            share_to = Some(api::project::TeamRef {
-                id: api::TeamId::new(team),
-                name,
-            });
+            share_to = Some(team_ref(store, team));
         }
         let refused = store
             .join_refusal(&r.id, Millis::ZERO)?
             .map(|a| crate::local_routes::detail_of_answer(&a));
+        let link = store.project_link(&r.id, super::sync::now())?;
         repository_details.push(api::project::ProjectRepositoryDetail {
             id: api::RepositoryId::new(&r.id),
             team_repository: r.team_repository_id.clone().map(api::RepositoryId::new),
             name: r.name.clone(),
             home: r.home.into(),
-            link: None,
+            link: Some(link.into()),
             is_git,
             remote,
             checkouts,
@@ -218,6 +219,19 @@ fn project_facts(
             name: r.name,
             home: r.home.into(),
             team: r.team_id.map(api::TeamId::new),
+        });
+    }
+    // The team has its repository in another project, where these files aren't.
+    let mut repository_now_in = None;
+    if let Some(there) = store.now_in(&p.id)? {
+        share_to = there
+            .team_id
+            .as_deref()
+            .filter(|_| counts.files > 0)
+            .map(|team| team_ref(store, team));
+        repository_now_in = Some(ProjectRef {
+            id: api::ProjectId::new(&there.id),
+            name: there.name,
         });
     }
     let stopped = p.stopped.as_ref().and_then(|v| {
@@ -249,7 +263,7 @@ fn project_facts(
         last_sync_at: p.last_sync_at.map(|m| Time(m.0)),
         stopped,
         share_to,
-        repository_now_in: None,
+        repository_now_in,
         share_refused: if p.home == rules::repository::Home::Machine {
             p.share_refused
                 .as_ref()

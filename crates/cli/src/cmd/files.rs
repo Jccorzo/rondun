@@ -9,7 +9,7 @@
 use super::Exit;
 use local_core::files::{self, FilesError, views};
 use rules::actions::Surface;
-use rules::project::{FolderChoice, FolderState, Follow};
+use rules::project::{FolderChoice, FolderState, Follow, ProjectLink};
 use rules::project_presence::Presence;
 use rules::{ClosedList, Millis};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -185,6 +185,9 @@ fn this_repository(c: &mut Ctx) -> Result<Option<store::RepositoryRow>, Stop> {
             now(),
         )
         .map_err(said)?;
+    c.store
+        .record_checkout(&repo.id, &found.root.to_string_lossy(), now())
+        .map_err(said)?;
     Ok(Some(repo))
 }
 
@@ -192,9 +195,12 @@ fn this_repository(c: &mut Ctx) -> Result<Option<store::RepositoryRow>, Stop> {
 fn project(c: &mut Ctx, name: Option<&str>) -> Result<ProjectRow, Stop> {
     if let Some(name) = name {
         let all = c.store.projects().map_err(said)?;
+        // Two projects can have one name, of the team's and of this machine; their folders differ.
         return all
-            .into_iter()
-            .find(|p| p.name == name || p.id == name)
+            .iter()
+            .find(|p| p.folder == name)
+            .or_else(|| all.iter().find(|p| p.name == name || p.id == name))
+            .cloned()
             .ok_or_else(|| wrong_use(&format!("no project {name} on this machine")));
     }
     let Some(repo) = this_repository(c)? else {
@@ -769,6 +775,43 @@ fn pass_one(c: &mut Ctx, p: &ProjectRow) -> Result<Option<rules::Refusal>, Stop>
     Ok(r.stopped.or(r.failed.map(|f| f.refusal())))
 }
 
+/// What `status` says of a project of this machine whose repository is in `there` now, which has
+/// this folder.
+fn not_in_the_others(
+    p: &api::project::LocalProjectView,
+    there: &api::project::ProjectRef,
+    folder: Option<&str>,
+) -> String {
+    if p.counts.files == 0 {
+        return format!(
+            "  Its repository is in the project {} now. No project file is left here, but \
+             something else is in this folder, so it stays.",
+            there.name
+        );
+    }
+    let saved = if p.repositories.is_empty() {
+        ""
+    } else {
+        ", and neither is what is saved here from now on"
+    };
+    let Some(team) = &p.share_to else {
+        return format!(
+            "  Its repository is in the project {} now. These files are not in it{saved}.\n  \
+             Move what you still need to {}",
+            there.name,
+            folder.unwrap_or("that project's folder")
+        );
+    };
+    let name = std::path::Path::new(&p.folder)
+        .file_name()
+        .map_or(p.project.name.clone().into(), |n| n.to_string_lossy());
+    format!(
+        "  The team has its repository in the project {}. These files are not in it{saved}: they \
+         are only on this computer.\n  Move them there: rondun files share {name} --team \"{}\"",
+        there.name, team.name
+    )
+}
+
 fn status(c: &mut Ctx) -> Result<(), Stop> {
     let all = views::projects(&mut c.store, &c.folders, Surface::Command).map_err(said)?;
     let all = views::projects_answer(all);
@@ -776,6 +819,11 @@ fn status(c: &mut Ctx) -> Result<(), Stop> {
         println!("No project files on this machine yet.");
         return Ok(());
     }
+    let folders: std::collections::BTreeMap<String, String> = all
+        .projects
+        .iter()
+        .map(|p| (p.project.id.as_str().to_owned(), p.folder.clone()))
+        .collect();
     for p in all.projects {
         let home = match p.home.known() {
             Some(rules::repository::Home::Machine) => {
@@ -802,6 +850,16 @@ fn status(c: &mut Ctx) -> Result<(), Stop> {
         }
         if let Some(why) = &p.stopped {
             println!("  Stopped: {}", why.message);
+        }
+        if p.is_looked_up() {
+            println!(
+                "  {}: what is saved now goes along to it, and this folder may be another one then.",
+                ProjectLink::LookedUp.label()
+            );
+        }
+        if let Some(there) = &p.repository_now_in {
+            let folder = folders.get(there.id.as_str()).map(String::as_str);
+            println!("{}", not_in_the_others(&p, there, folder));
         }
         if p.folder_state.known() != Some(FolderState::Ok) {
             println!("  {}", word(&p.folder_state));
@@ -845,6 +903,13 @@ fn status(c: &mut Ctx) -> Result<(), Stop> {
     }
     for what in files::hidden::seen(&c.folders) {
         println!("Take care: {what}");
+    }
+    for folder in files::mirror::without_project(&mut c.store, &c.folders).map_err(said)? {
+        println!(
+            "Take care: the files in {} belong to no project any more and go nowhere. Move what \
+             you still need to the project's folder, or delete that folder.",
+            folder.display()
+        );
     }
     Ok(())
 }

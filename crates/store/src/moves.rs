@@ -253,6 +253,7 @@ impl Store {
                 (NewRepositoryStep::JoinWorkspace, Some(workspace), _) => {
                     let open = open_items(tx, repository)?;
                     crate::team::join_in(tx, repository, workspace, &open, MoveHistory::All, now)?;
+                    crate::links::goes_along(tx, repository, workspace)?;
                 }
                 (NewRepositoryStep::AskTeam, _, Some(copy)) => {
                     tx.execute(
@@ -704,7 +705,7 @@ mod tests {
             .execute_batch(&format!(
                 "INSERT INTO projects (id, name, home, team_id, folder)
                    VALUES ('p1', 'app', 'team', 'ws', 'app');
-                 INSERT INTO project_repositories VALUES ('{}', 'p1');",
+                 INSERT INTO project_repositories (repository_id, project_id) VALUES ('{}', 'p1');",
                 r.id
             ))
             .unwrap();

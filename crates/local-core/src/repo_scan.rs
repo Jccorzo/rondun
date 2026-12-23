@@ -198,18 +198,46 @@ pub fn scan_home(
 }
 
 fn git_dir_config(dot_git: &Path) -> Option<String> {
-    let dir = if dot_git.is_dir() {
-        dot_git.to_path_buf()
-    } else {
-        let text = std::fs::read_to_string(dot_git).ok()?;
-        let gitdir = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
-        let gitdir = dot_git.parent()?.join(gitdir);
-        match std::fs::read_to_string(gitdir.join("commondir")) {
-            Ok(common) => gitdir.join(common.trim()),
-            Err(_) => gitdir,
-        }
+    std::fs::read_to_string(common_dir(dot_git)?.join("config")).ok()
+}
+
+/// The git data of the repository `dot_git` belongs to, which all its worktrees share.
+fn common_dir(dot_git: &Path) -> Option<PathBuf> {
+    if dot_git.is_dir() {
+        return Some(dot_git.to_path_buf());
+    }
+    let text = std::fs::read_to_string(dot_git).ok()?;
+    let gitdir = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
+    let gitdir = dot_git.parent()?.join(gitdir);
+    Some(match std::fs::read_to_string(gitdir.join("commondir")) {
+        Ok(common) => gitdir.join(common.trim()),
+        Err(_) => gitdir,
+    })
+}
+
+/// What tells whether the git data in a folder is the same as before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GitData {
+    /// When it was made, in nanoseconds since 1970. Git writes `description` then and never again.
+    pub made_at: i64,
+    /// It came from another place, so it had an address from the start.
+    pub cloned: bool,
+}
+
+/// [`GitData`] of the repository whose root is `root`. `None` when it can't be told.
+pub fn git_data(root: &Path) -> Option<GitData> {
+    let dir = common_dir(&root.join(".git"))?;
+    let made = match std::fs::symlink_metadata(dir.join("description")) {
+        Ok(m) if m.is_file() => m.modified().ok()?,
+        _ => std::fs::metadata(&dir).ok()?.created().ok()?,
     };
-    std::fs::read_to_string(dir.join("config")).ok()
+    let made = made.duration_since(std::time::UNIX_EPOCH).ok()?;
+    let log = std::fs::read(dir.join("logs").join("HEAD")).unwrap_or_default();
+    let first = log.split(|b| *b == b'\n').next().unwrap_or_default();
+    Some(GitData {
+        made_at: i64::try_from(made.as_nanos()).ok()?,
+        cloned: String::from_utf8_lossy(first).contains("\tclone: from "),
+    })
 }
 
 fn origin_url(config: &str) -> Option<String> {

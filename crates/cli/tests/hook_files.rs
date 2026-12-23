@@ -808,6 +808,141 @@ fn make_a_file_that_does_not_open(w: &World) {
     assert!(made.success());
 }
 
+/// The person of `w` is in a team, so a new repository's project is asked for there.
+fn in_a_team(w: &World) -> String {
+    let id = new_id();
+    let team = store::TeamCacheRow {
+        id: id.clone(),
+        name: "Acme".into(),
+        role: rules::people::Role::Member,
+        is_personal: false,
+        updated_at: now(),
+        cloud: None,
+    };
+    local(w).0.save_teams(&[team], now()).unwrap();
+    id
+}
+
+/// Which project a new repository is in is asked first: until the answer the hook makes no folder
+/// and names none. The first event after it names the folder, once.
+#[test]
+fn a_new_repositorys_folder_is_told_when_its_project_is_known() {
+    const PROMPT: &str = "claude-code/user-prompt-submit";
+    let w = World::new();
+    in_a_team(&w);
+    let start = w.send(START, "conv-new");
+    let looked_up = rules::project::looked_up_line();
+    assert!(start.out.contains(&looked_up), "{}", start.out);
+    w.send("claude-code/stop", "conv-new");
+    let (mut store, folders) = local(&w);
+    let made = std::fs::read_dir(folders.projects()).map_or(0, Iterator::count);
+    assert_eq!(made, 0, "no folder that may have to go away");
+    assert!(!w.files().exists());
+
+    // What a tool saves before that needs a project, and a person can see that it may change.
+    let repo = store.repositories(now()).unwrap().remove(0).id;
+    local_core::files::project_of_repository(&mut store, &folders, &repo, now()).unwrap();
+    let status = w.run(&["files", "status"], b"", &[]).out;
+    let looked_up = rules::ClosedList::label(rules::project::ProjectLink::LookedUp);
+    assert!(status.contains(looked_up), "{status}");
+    let still = w.send(PROMPT, "conv-new");
+    assert!(!still.out.contains(LINE), "{}", still.out);
+
+    let step = rules::moves::NewRepositoryStep::StayHere;
+    store
+        .place_repository(&repo, step, None, None, now())
+        .unwrap();
+    let shop = w.files().join("shop");
+    let told = w.send("claude-code/post-tool-use-edit", "conv-new");
+    assert!(names(&told.out, &shop) && shop.is_dir(), "{}", told.out);
+}
+
+/// The repository gets another project while a session runs: its next event names the new folder,
+/// and what it still writes in the old one is told, and stays where it is.
+#[test]
+fn a_running_session_is_told_the_new_folder() {
+    let w = World::new();
+    let (old, new) = (w.files().join("shop"), w.files().join("other"));
+    let start = w.send(START, "conv-moved");
+    assert!(names(&start.out, &old), "{}", start.out);
+    let (mut store, _) = local(&w);
+    let repo = store.repositories(now()).unwrap().remove(0).id;
+    let was = store.project_of(&repo).unwrap().unwrap().id;
+    let free = |_: &str| false;
+    store
+        .repository_into(&repo, &new_id(), Some("Other"), &free, Some(&was))
+        .unwrap();
+
+    let next = w.send("claude-code/user-prompt-submit", "conv-moved");
+    assert!(names(&next.out, &new) && new.is_dir(), "{}", next.out);
+
+    w.put("shop/late.md", "late");
+    let late = old.join("late.md").to_string_lossy().into_owned();
+    let told = w.send_with("claude-code/post-tool-use-edit", "conv-moved", |v| {
+        v["tool_input"]["file_path"] = late.clone().into();
+        v["tool_response"]["filePath"] = late.clone().into();
+    });
+    let line = rules::project::moved_line(&old.to_string_lossy(), &new.to_string_lossy(), false);
+    let line = serde_json::to_string(&line).unwrap();
+    assert!(told.out.contains(&line[1..line.len() - 1]), "{}", told.out);
+    assert_eq!(std::fs::read_to_string(&late).unwrap(), "late");
+    assert!(!new.join("late.md").exists());
+}
+
+/// The repository `shop` of `w` joined the team `Acme`, whose server has it in the project `Shop
+/// web`, after files were saved here: `rondun files status` says which files the team doesn't have
+/// and how a person moves them there.
+#[test]
+fn status_tells_of_files_the_teams_project_does_not_have() {
+    let w = World::new();
+    w.send(START, "conv-left");
+    let (mut store, folders) = local(&w);
+    let repo = store.repositories(now()).unwrap().remove(0).id;
+    let shop = store.project_of(&repo).unwrap().unwrap();
+    let file = folders.projects().join("shop/notes/rollout.md");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "On Monday.").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(w.run(&["files", "sync"], b"", &[]).code, 0);
+
+    let team = in_a_team(&w);
+    let there = new_id();
+    rusqlite::Connection::open(folders.data().join(store::FILE_NAME))
+        .unwrap()
+        .execute(
+            "UPDATE repositories SET home = 'team', team_id = ?1, team_repository_id = ?2,
+               placing = 0",
+            [&team, &there],
+        )
+        .unwrap();
+    let view: api::project::ProjectView = serde_json::from_value(serde_json::json!({
+        "id": new_id(), "team": team, "name": "Shop web", "state": "active", "seq": 1,
+        "live_files": 0, "stored_bytes": 0, "max_files": 100, "max_bytes": 1000,
+        "repositories": [{"id": there, "name": "shop", "home": "team", "team": team}],
+        "created_at": 0, "actions": [],
+    }))
+    .unwrap();
+    let free = |_: &str| false;
+    let went = store.into_the_teams(&repo, &view, &|_| true, &free);
+    assert_eq!(went.unwrap(), store::IntoTeams::Gone);
+    assert_ne!(store.project_of(&repo).unwrap().unwrap().id, shop.id);
+
+    let status = w.run(&["files", "status"], b"", &[]);
+    for part in [
+        "The team has its repository in the project Shop web.",
+        "they are only on this computer",
+        "rondun files share shop --team \"Acme\"",
+    ] {
+        assert!(status.out.contains(part), "{}{}", status.out, status.err);
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "On Monday.");
+}
+
 /// What the last pass wrote about the files doesn't open. The start has its line all the same.
 #[test]
 fn a_start_has_its_line_while_a_file_does_not_open() {

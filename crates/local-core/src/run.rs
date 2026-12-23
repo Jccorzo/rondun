@@ -601,9 +601,24 @@ impl<L: Local + LocalApi + 'static> Core<L> {
                 {
                     continue;
                 }
-                match store.discover_project(view, &|name: &str| {
-                    crate::files::still_holds(&ctx.folders, name)
-                }) {
+                // Before the project is added: one of this machine may be it, in its folder.
+                match crate::files::left::place(store, &ctx.folders, view) {
+                    Ok(changed) => {
+                        for id in changed {
+                            let _ = self.files_changed.send(api::ProjectId::new(id));
+                        }
+                    }
+                    Err(e) => {
+                        (ctx.log)(&format!(
+                            "rondun core: could not use the team's project {}: {}",
+                            view.id.as_str(),
+                            e.refusal().message
+                        ));
+                        continue;
+                    }
+                }
+                let in_use = |name: &str| crate::files::still_holds(&ctx.folders, name);
+                match store.discover_project(view, &in_use, now) {
                     Ok(true) => {
                         let _ = self.files_changed.send(view.id.clone());
                     }
@@ -632,6 +647,17 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             let Some(mut store) = ctx.store() else {
                 return;
             };
+            match crate::files::identity::settle(&mut store, &ctx.folders) {
+                Ok(changed) => {
+                    for id in changed {
+                        let _ = self.files_changed.send(api::ProjectId::new(id));
+                    }
+                }
+                Err(e) => (ctx.log)(&format!(
+                    "rondun core: could not bring two projects of one repository together: {}",
+                    e.refusal().message
+                )),
+            }
             let lists = match &server {
                 Some(server) => self.discover_projects(ctx, &mut store, server).await,
                 None => Default::default(),
@@ -771,7 +797,9 @@ impl<L: Local + LocalApi + 'static> Core<L> {
                 p.name, p.id
             ));
         }
-        if p.stopped != after {
+        let cleared = r.failed.is_none()
+            && crate::files::left::clear(&mut store, &ctx.folders, &p.id).unwrap_or(false);
+        if p.stopped != after || cleared {
             let _ = self.files_changed.send(api::ProjectId::new(&p.id));
         }
         if r.changed + r.sent + r.fetched + r.conflicts + r.held_back > 0 {

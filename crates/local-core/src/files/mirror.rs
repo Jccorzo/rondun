@@ -12,15 +12,16 @@
 use super::blobs::sha256_hex;
 use super::cloud;
 use super::hidden::{self, Hidden};
+use super::known;
+use super::marker::Marker;
 use super::scan;
 use super::sync::write_whole;
 use super::{
-    FilesError, LOCK_WAIT, folder_of, is_gone, locked, locked_within, project_of_repository,
-    ready_folder,
+    FilesError, LOCK_WAIT, folder_of, is_gone, locked, locked_within, named_project, ready_folder,
 };
 use platform::Folders;
 use rules::Millis;
-use rules::project::{FolderState, Follow};
+use rules::project::{FolderState, Follow, ProjectLink};
 use rules::project_file as pf;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -560,7 +561,8 @@ fn below(root: PathBuf, prefix: &str) -> PathBuf {
 
 /// Where the project files are beside `checkout` when a pass has put them there before: what
 /// [`sync_checkout_for_repository`] says, without a copy and without the project's lock. `None`:
-/// none are there yet, or they may not be there now ([`may_write`], which can start git).
+/// none are there yet, or they may not be there now ([`may_write`], which can start git), or the
+/// project is still looked up ([`named_project`]).
 pub fn found_in_checkout(
     store: &mut Store,
     folders: &Folders,
@@ -568,7 +570,7 @@ pub fn found_in_checkout(
     checkout: &Path,
     now: Millis,
 ) -> Option<WorkspaceMirror> {
-    let project = project_of_repository(store, folders, repository_id, now).ok()?;
+    let project = named_project(store, folders, repository_id, now).ok()??;
     if !is_local_named_project(&project) || project.read_only {
         return None;
     }
@@ -621,8 +623,9 @@ pub fn sync_checkout_for_repository(
 }
 
 /// [`sync_checkout_for_repository`] for a caller that can't wait: `None` too when another program
-/// holds the project for longer than `wait`, and when there was more to do than fits before
-/// `until`. No file is begun after that; the next pass goes on from there.
+/// holds the project for longer than `wait`, while the project is looked up ([`named_project`]),
+/// and when there was more to do than fits before `until`. No file is begun after that; the next
+/// pass goes on from there.
 pub fn sync_checkout_within(
     store: &mut Store,
     folders: &Folders,
@@ -633,7 +636,7 @@ pub fn sync_checkout_within(
     until: Option<Instant>,
 ) -> Option<WorkspaceMirror> {
     let of_repository = |store: &mut Store| {
-        let project = project_of_repository(store, folders, repository_id, now).ok()?;
+        let project = named_project(store, folders, repository_id, now).ok()??;
         (is_local_named_project(&project) && !project.read_only).then_some(project)
     };
     let project = of_repository(store)?;
@@ -700,25 +703,12 @@ pub fn sync_project_mirrors(
         return Ok(MirrorReport::default());
     }
 
-    let mut checkouts: BTreeSet<PathBuf> = BTreeSet::new();
-    for repo_id in store.project_repositories(&p.id)? {
-        let Ok(r) = store.repository(&repo_id, Millis::ZERO) else {
-            continue;
-        };
-        let mut found = store.checkouts(&r.id, Millis::ZERO)?;
-        if found.is_empty() {
-            let fallback = crate::local_routes::folder_of(&r.root_key);
-            if !fallback.is_empty() {
-                found.push(fallback);
-            }
-        }
-        for c in found {
-            let path = PathBuf::from(c);
-            if path.is_dir() {
-                checkouts.insert(path);
-            }
-        }
+    // No copy under a name that may not be the one that stays.
+    let now = super::sync::now();
+    if is_looked_up(store, &p.id, now)? {
+        return Ok(MirrorReport::default());
     }
+    let checkouts = checkouts_of(store, &p)?;
     if checkouts.is_empty() {
         return Ok(MirrorReport::default());
     }
@@ -742,6 +732,198 @@ pub fn sync_project_mirrors(
         }
     }
     Ok(total)
+}
+
+/// Whether a repository of `project` is still looked up, so nothing names its folder yet.
+pub(super) fn is_looked_up(
+    store: &mut Store,
+    project: &str,
+    now: Millis,
+) -> Result<bool, FilesError> {
+    for repository in store.project_repositories(project)? {
+        if store.project_link(&repository, now)? == ProjectLink::LookedUp {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Where copies of `p`'s files are: the checkouts of its repositories, and of those that left it
+/// ([`super::left`]). A session that was told the old place may still write there.
+pub(super) fn checkouts_of(
+    store: &mut Store,
+    p: &ProjectRow,
+) -> Result<BTreeSet<PathBuf>, FilesError> {
+    let mut checkouts: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut repositories = store.project_repositories(&p.id)?;
+    repositories.extend(store.left_by(&p.id)?);
+    for repo_id in repositories {
+        let Ok(r) = store.repository(&repo_id, Millis::ZERO) else {
+            continue;
+        };
+        checkouts.extend(checkouts_on_disk(store, &r)?);
+    }
+    Ok(checkouts)
+}
+
+fn checkouts_on_disk(
+    store: &mut Store,
+    r: &store::RepositoryRow,
+) -> Result<Vec<PathBuf>, FilesError> {
+    let mut found = store.checkouts(&r.id, Millis::ZERO)?;
+    if found.is_empty() {
+        let fallback = crate::local_routes::folder_of(&r.root_key);
+        if !fallback.is_empty() {
+            found.push(fallback);
+        }
+    }
+    Ok(found
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .collect())
+}
+
+/// Every checkout of this machine's repositories that is there.
+fn all_checkouts(store: &mut Store) -> Result<BTreeSet<PathBuf>, FilesError> {
+    let mut all = BTreeSet::new();
+    for r in store.repositories(Millis::ZERO)? {
+        all.extend(checkouts_on_disk(store, &r)?);
+    }
+    Ok(all)
+}
+
+/// The places beside this machine's checkouts where a project with this folder name had its copies
+/// and something still is, and where files may be moved.
+pub(super) fn places_beside(
+    store: &mut Store,
+    folders: &Folders,
+    project_folder: &str,
+) -> Result<Vec<(PathBuf, PathBuf)>, FilesError> {
+    let mut found = Vec::new();
+    for checkout in all_checkouts(store)? {
+        let place = workspace_project_dir(&checkout, project_folder);
+        if is_real_dir(&place) && may_write(folders, &checkout) {
+            found.push((checkout, place));
+        }
+    }
+    Ok(found)
+}
+
+pub(super) fn is_real_dir(path: &Path) -> bool {
+    platform::long_path(path)
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_dir())
+}
+
+/// Takes a project's empty place beside `checkout` away, with what rondun noted about it. Returns
+/// whether the place is gone: with anything in it, it stays.
+pub(super) fn forget_checkout(checkout: &Path, project_folder: &str) -> bool {
+    let place = workspace_project_dir(checkout, project_folder);
+    if is_real_dir(&place) {
+        let _ = std::fs::remove_dir(platform::long_path(&place));
+    }
+    let _ = std::fs::remove_file(platform::long_path(&state_file_path(
+        checkout,
+        project_folder,
+    )));
+    place.symlink_metadata().is_err()
+}
+
+/// What to tell an agent that just wrote below `beside`, a folder in `<checkout>/.rondun/files/`,
+/// when that isn't its repository's project any more: a running session was told that place
+/// before the repository got another project. What it saves there goes along when that project
+/// became part of this one; else it stays on this computer at best.
+pub fn moved_from(
+    store: &mut Store,
+    folders: &Folders,
+    repository: &str,
+    checkout: &Path,
+    beside: &str,
+) -> Option<String> {
+    let own = store.project_of(repository).ok()??;
+    let shows = store.scope_of(repository).ok()?.shortcuts;
+    let is_source = shows
+        .iter()
+        .any(|(id, _)| store.project(id).is_ok_and(|p| p.folder == beside));
+    if own.folder == beside || !is_local_named_project(&own) || is_source {
+        return None;
+    }
+    let place = if may_write(folders, checkout) {
+        workspace_project_dir(checkout, &own.folder)
+    } else {
+        folder_of(folders, &own)
+    };
+    let old = workspace_project_dir(checkout, beside);
+    let goes_along = store
+        .joined_folders(&own.id)
+        .is_ok_and(|all| all.iter().any(|f| f == beside));
+    Some(rules::project::moved_line(
+        &old.to_string_lossy(),
+        &place.to_string_lossy(),
+        goes_along,
+    ))
+}
+
+/// Whether a file is in the folder of `p` or in its copies beside the checkouts. The caller holds
+/// the project's lock.
+pub(super) fn has_files(
+    store: &mut Store,
+    folders: &Folders,
+    p: &ProjectRow,
+) -> Result<bool, FilesError> {
+    let mut places = vec![folder_of(folders, p)];
+    if is_local_named_project(p) {
+        for checkout in checkouts_of(store, p)? {
+            places.push(workspace_project_dir(&checkout, &p.folder));
+        }
+    }
+    for place in places {
+        known::put_back(&platform::long_path(&place))?;
+        match scan::walk(&place, &pf::ignored) {
+            Ok(walked) if walked.files.is_empty() => {}
+            Ok(_) => return Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(false)
+}
+
+/// Folders with files that belong to none of this machine's projects any more, beside its checkouts
+/// and where a project's folder was: nobody syncs them. For `rondun files status`.
+pub fn without_project(store: &mut Store, folders: &Folders) -> Result<Vec<PathBuf>, FilesError> {
+    let projects = store.projects()?;
+    // In a sandbox a project's folder is the one in the checkout.
+    let is_ones = |name: &str, place: &Path| {
+        projects
+            .iter()
+            .any(|p| p.folder == name || folder_of(folders, p) == place)
+    };
+    let has_files = |place: &Path| {
+        is_real_dir(place)
+            && scan::walk(place, &pf::ignored).is_ok_and(|walked| !walked.files.is_empty())
+    };
+    let mut found = BTreeSet::new();
+    for (name, ..) in store.gone_folders()? {
+        let place = folders.projects().join(name);
+        if Marker::read(&place).is_none() && has_files(&place) {
+            found.insert(place);
+        }
+    }
+    for checkout in all_checkouts(store)? {
+        let Ok(entries) = std::fs::read_dir(cloud::files_dir(&checkout)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let place = entry.path();
+            if name != STATE_DIR && !is_ones(&name, &place) && has_files(&place) {
+                found.insert(place);
+            }
+        }
+    }
+    Ok(found.into_iter().collect())
 }
 
 #[cfg(test)]

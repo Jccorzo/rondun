@@ -411,9 +411,13 @@ impl Pass<'_> {
                 self.elsewhere.extend(left);
             }
         }
+        // A new repository's project has no folder before it is known that its name stays.
+        let waits = p.home == Home::Joining
+            && !self.options.sandbox
+            && super::joined::has_nothing_yet(self.store, &p, &folder)?;
         // The join goes by what the store says is in the folder, so it is looked at first: a file
         // the person moved out of the way is no longer in it.
-        let looks_first = p.home == Home::Joining && self.server.is_some();
+        let looks_first = p.home == Home::Joining && self.server.is_some() && !waits;
         if looks_first && !(self.check_folder(&p, &folder)? && self.scan(&p, &folder).await?) {
             return Ok(());
         }
@@ -422,6 +426,12 @@ impl Pass<'_> {
             // The files are the team project's now, under its id and maybe in its folder. This
             // pass was started for the old id: the team project's own pass goes on with them.
             self.report.changed += 1;
+            return Ok(());
+        }
+        if waits
+            && p.home == Home::Joining
+            && super::mirror::is_looked_up(self.store, &p.id, now())?
+        {
             return Ok(());
         }
         let p = self.leave_if_gone(p).await?;
@@ -434,6 +444,9 @@ impl Pass<'_> {
         self.at = None;
         if !self.check_folder(&p, &folder)? {
             return Ok(());
+        }
+        if !self.options.sandbox && super::joined::bring_late(self.store, self.folders, &p)? {
+            self.report.changed += 1;
         }
         let p = self.store.project(project)?;
         let team = matches!(p.home, Home::Team) && self.server.is_some();
@@ -540,16 +553,27 @@ impl Pass<'_> {
         else {
             return Ok(p);
         };
-        let repositories = self.store.project_repositories(&p.id)?;
-        for repository in &repositories {
-            let r = self.store.repository(repository, now())?;
+        let own = self.store.project_repositories(&p.id)?;
+        // Its repository is in a project of this team already: a share brings the files there.
+        let there = self
+            .store
+            .now_in(&p.id)?
+            .filter(|t| t.home == Home::Team && t.team_id.as_deref() == Some(team.as_str()));
+        let to = there.map_or(p.id.clone(), |t| t.id);
+        for repository in self.asks_for(&own, &p.id)? {
+            let r = self.store.repository(&repository, now())?;
             // A repository still joining its team: asked once it has the team's id.
-            let Some(team_repository) = r.team_repository_id else {
+            let is_there = r.team_id.as_deref() == Some(team.as_str());
+            let Some(team_repository) = r
+                .team_repository_id
+                .filter(|_| is_there || own.contains(&repository))
+            else {
                 continue;
             };
+            // The team's answer is the project the repository has there, else this one from now on.
             let body = api::project::RepositoryProjectSet {
-                project: api::ProjectId::new(&p.id),
-                name: Some(p.name.clone()),
+                project: api::ProjectId::new(&to),
+                name: (to == p.id).then(|| p.name.clone()),
                 seen: None,
             };
             let reply: Reply<One<api::project::RepositoryProject>> = server
@@ -568,7 +592,7 @@ impl Pass<'_> {
                 },
             }
         }
-        if !repositories.is_empty() {
+        if !own.is_empty() {
             return Ok(p);
         }
         let body = api::project::ProjectPut {
@@ -591,6 +615,21 @@ impl Pass<'_> {
                 None => Ok(p),
             },
         }
+    }
+
+    /// The repositories whose project says where the joining `project` goes: its own, then those
+    /// that left it, each with the one it became.
+    fn asks_for(&mut self, own: &[String], project: &str) -> Result<Vec<String>, FilesError> {
+        let mut all: Vec<String> = Vec::new();
+        for id in own.iter().cloned().chain(self.store.left_by(project)?) {
+            let became = self.store.repository(&id, now())?.became;
+            for id in [Some(id), became].into_iter().flatten() {
+                if !all.contains(&id) {
+                    all.push(id);
+                }
+            }
+        }
+        Ok(all)
     }
 
     /// The server answered the joining project `p` with the team's. When this machine keeps that
@@ -703,16 +742,31 @@ impl Pass<'_> {
             return Ok(p);
         }
         for repository in had {
-            let Some(team_repository) = self
-                .store
-                .repository(&repository, now())?
+            let row = self.store.repository(&repository, now())?;
+            let Some(team_repository) = row
                 .team_repository_id
+                .filter(|_| row.team_id.as_deref() == Some(team.as_str()))
             else {
                 continue;
             };
-            let reply: Reply<One<api::project::RepositoryProject>> = server
-                .route::<(), _>("repository_project", &[&team, &team_repository], None, None)
+            let path = [team.as_str(), team_repository.as_str()];
+            let mut reply: Reply<One<api::project::RepositoryProject>> = server
+                .route::<(), _>("repository_project", &path, None, None)
                 .await;
+            if let Reply::Refused { body, .. } = &reply
+                && body.error.code.known() == Some(Code::NotFound)
+                && self.store.is_with_its_former(&repository, &p.id)?
+            {
+                // The team has it here under its other key: this is its project too.
+                let body = api::project::RepositoryProjectSet {
+                    project: api::ProjectId::new(&p.id),
+                    name: None,
+                    seen: None,
+                };
+                reply = server
+                    .route("repository_project_set", &path, None, Some(&body))
+                    .await;
+            }
             let Reply::Done { answer, .. } = reply else {
                 continue;
             };

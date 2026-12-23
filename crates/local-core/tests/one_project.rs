@@ -1,0 +1,851 @@
+//! One repository is in one project on this machine, whatever comes first: a hook, the team's list,
+//! a person's change on the web, or a new address of the repository. Each test runs whole rounds of
+//! the core against the test team server, with git repositories and folders on disk.
+
+use api::{MachineId, ProjectId, RepositoryId, TeamId};
+use local_core::backoff::Backoff;
+use local_core::daemon::system_now;
+use local_core::files::blobs::sha256_hex;
+use local_core::files::{mirror, tools, views};
+use local_core::net::{NetConfig, Server, http_client};
+use local_core::run::{Core, FilesCtx};
+use local_core::stored::StoreLocal;
+use rules::Millis;
+use rules::repository::Home;
+use rules::session::{Agent, HookEvent};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
+use store::{Event, Store};
+use testkit::server::{FakeServer, TestPerson, new_id};
+
+const APP: &str = "https://github.com/acme/app.git";
+const APP_KEY: &str = "github.com/acme/app";
+
+/// One machine of a person, with its folders on disk, its store and its core.
+struct Laptop {
+    root: PathBuf,
+    folders: platform::Folders,
+    store: Store,
+    core: Arc<Core<StoreLocal>>,
+    signed_in: Arc<AtomicBool>,
+    seq: i64,
+}
+
+impl Drop for Laptop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", dir.join("no-config"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}");
+}
+
+/// Dates a file a little back: a scan leaves one that changed a moment ago for the next pass.
+fn settle(at: &Path) {
+    let f = std::fs::File::options().write(true).open(at).unwrap();
+    f.set_modified(SystemTime::now() - Duration::from_secs(10))
+        .unwrap();
+}
+
+fn save(at: &Path, text: &str) {
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(at, text).unwrap();
+    settle(at);
+}
+
+/// Every file below `dir` that isn't rondun's own, by its path, with its text.
+fn files_in(dir: &Path) -> BTreeMap<String, String> {
+    fn walk(top: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if e.file_type().unwrap().is_dir() {
+                if name != ".mirror-state" {
+                    walk(top, &e.path(), out);
+                }
+            } else if name != ".rondun-project" {
+                let path = e.path().strip_prefix(top).unwrap().to_owned();
+                let text = std::fs::read_to_string(e.path()).unwrap_or_default();
+                out.insert(path.to_string_lossy().replace('\\', "/"), text);
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+fn folders_in(dir: &Path) -> Vec<String> {
+    let mut all: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name != ".mirror-state")
+        .collect();
+    all.sort();
+    all
+}
+
+impl Laptop {
+    fn new(fake: &FakeServer, person: &TestPerson) -> Laptop {
+        let root = std::env::temp_dir().join(format!("rondun-one-project-{}", new_id()));
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        // As a hook sees it: the real path.
+        let root = platform::canonical_path(&root).unwrap();
+        let vars = platform::Vars {
+            home: Some(root.join("home")),
+            rondun_home: Some(root.join("rondun")),
+            user_id: Some("test".into()),
+            ..platform::Vars::default()
+        };
+        let folders = platform::Folders::resolve(platform::Os::current(), &vars).unwrap();
+        folders.create().unwrap();
+        std::fs::create_dir_all(folders.data()).unwrap();
+        let path = folders.data().join(store::FILE_NAME);
+        let mut store = Store::open(&path).unwrap();
+        let machine = store.machine_id(system_now()).unwrap();
+        let token = fake.add_machine(person, &MachineId::new(machine), "laptop");
+        let server = Server::new(
+            http_client(&NetConfig::default()).unwrap(),
+            &fake.url,
+            Some(token),
+        );
+        let signed_in = Arc::new(AtomicBool::new(true));
+        let is_in = signed_in.clone();
+        let core = Core::new(
+            Arc::new(StoreLocal::new(Store::open(&path).unwrap(), system_now)),
+            Box::new(move || Ok(is_in.load(Ordering::SeqCst).then(|| server.clone()))),
+            system_now,
+        );
+        let files = FilesCtx::new(Store::open(&path).unwrap(), folders.clone());
+        assert!(core.files.set(files).is_ok());
+        Laptop {
+            root,
+            folders,
+            store,
+            core,
+            signed_in,
+            seq: 0,
+        }
+    }
+
+    fn work(&self, name: &str) -> PathBuf {
+        self.root.join("work").join(name)
+    }
+
+    /// A git repository in `work/<name>`, with this remote.
+    fn repository(&self, name: &str, remote: Option<&str>) -> PathBuf {
+        let at = self.work(name);
+        std::fs::create_dir_all(&at).unwrap();
+        git(&at, &["init", "-q", "-b", "main"]);
+        if let Some(remote) = remote {
+            git(&at, &["remote", "add", "origin", remote]);
+        }
+        at
+    }
+
+    /// What a tool's event does in `checkout`: the store hears it, and the project's files are put
+    /// beside the checkout. Returns the repository, and the folder that an agent is told, if one
+    /// is.
+    fn hook(&mut self, checkout: &Path) -> (String, Option<PathBuf>) {
+        self.hook_at(checkout, system_now())
+    }
+
+    fn hook_at(&mut self, checkout: &Path, at: Millis) -> (String, Option<PathBuf>) {
+        let found = local_core::repo_scan::find_git(checkout).unwrap();
+        self.seq += 1;
+        let event = Event {
+            root_key: found.root_key.clone(),
+            repository_name: found.name,
+            agent: api::Word(Agent::ClaudeCode),
+            external_id: checkout.to_string_lossy().into_owned(),
+            parent_id: None,
+            event: api::Word(HookEvent::Prompt),
+            reason: None,
+            attended: None,
+            at: at.0,
+            seq: self.seq,
+            paths: vec![],
+            tool_digests: Vec::new(),
+            title: None,
+            repeat_key: None,
+            ran_shell: false,
+            carries_context: true,
+            transcript_path: None,
+            prompt: None,
+            folder: Some(checkout.to_string_lossy().into_owned()),
+            limit_resets_at: None,
+        };
+        self.store.apply_event(&event, at).unwrap();
+        let repository = self
+            .store
+            .repository_by_key(&found.root_key, at)
+            .unwrap()
+            .unwrap()
+            .id;
+        let beside = mirror::sync_checkout_within(
+            &mut self.store,
+            &self.folders,
+            &repository,
+            checkout,
+            system_now(),
+            Duration::from_secs(5),
+            None,
+        );
+        (repository, beside.map(|w| w.project_dir))
+    }
+
+    /// The agent's tool saves a file of the project.
+    fn write_file(&mut self, repository: &str, path: &str, text: &str) {
+        let session: String =
+            rusqlite::Connection::open(self.folders.data().join(store::FILE_NAME))
+                .unwrap()
+                .query_row(
+                    "SELECT id FROM sessions WHERE repository_id = ?1",
+                    [repository],
+                    |r| r.get(0),
+                )
+                .unwrap();
+        let input = api::project::FileWriteInput {
+            session: api::SessionHandle::new("h"),
+            path: path.into(),
+            project: None,
+            text: text.into(),
+            seen: None,
+        };
+        tools::file_write(
+            &mut self.store,
+            &self.folders,
+            repository,
+            &session,
+            &input,
+            system_now(),
+        )
+        .unwrap();
+        let p = self.store.project_of(repository).unwrap().unwrap();
+        settle(&self.folders.projects().join(&p.folder).join(path));
+    }
+
+    /// The core's rounds, until nothing is left to do.
+    async fn rounds(&mut self) {
+        for _ in 0..4 {
+            for folder in self.project_folders() {
+                let folder = self.folders.projects().join(folder);
+                files_in(&folder)
+                    .keys()
+                    .for_each(|path| settle(&folder.join(path)));
+            }
+            self.core.round(&mut Backoff::default()).await;
+            self.core.files_round().await;
+        }
+    }
+
+    /// The folder of the repository's project here.
+    fn folder(&mut self, repository: &str) -> PathBuf {
+        let p = self.store.project_of(repository).unwrap().unwrap();
+        self.folders.projects().join(p.folder)
+    }
+
+    fn project(&mut self, repository: &str) -> (String, Home) {
+        let p = self.store.project_of(repository).unwrap().unwrap();
+        (p.id, p.home)
+    }
+
+    fn project_folders(&self) -> Vec<String> {
+        folders_in(self.folders.projects())
+    }
+
+    fn view(&mut self, project: &str) -> Value {
+        let p = self.store.project(project).unwrap();
+        let surface = rules::actions::Surface::App;
+        let view = views::project_view(&mut self.store, &self.folders, &p, surface).unwrap();
+        serde_json::to_value(view).unwrap()
+    }
+
+    fn share(&mut self, project: &str, team: &TeamId) {
+        let body = api::project::ProjectShare { team: team.clone() };
+        let surface = rules::actions::Surface::App;
+        views::share(&mut self.store, &self.folders, project, &body, surface).unwrap();
+    }
+
+    /// The store as rondun 0.2.19 left it for a repository that joined its team after its first
+    /// hook: in a project of this machine, in the first free folder.
+    fn left_by_the_old_version(&mut self, repository: &str, folder: &str) -> String {
+        if let Some(p) = self.store.project_of(repository).unwrap()
+            && p.home != Home::Team
+            && self.store.project_repositories(&p.id).unwrap() == [repository]
+        {
+            let _ = std::fs::remove_dir_all(self.folders.projects().join(&p.folder));
+            self.store.delete_project(&p.id).unwrap();
+        }
+        let id = new_id();
+        self.store.create_project(&id, "app", folder).unwrap();
+        let db = rusqlite::Connection::open(self.folders.data().join(store::FILE_NAME)).unwrap();
+        db.execute(
+            "DELETE FROM project_repositories WHERE repository_id = ?1",
+            [repository],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO project_repositories (repository_id, project_id) VALUES (?1, ?2)",
+            [repository, &id],
+        )
+        .unwrap();
+        let at = self.folders.projects().join(folder);
+        std::fs::create_dir_all(&at).unwrap();
+        let marker = serde_json::json!({"project": id, "name": "app"}).to_string();
+        std::fs::write(at.join(".rondun-project"), marker).unwrap();
+        id
+    }
+}
+
+/// The files of a project on the server that aren't deleted, with their text.
+fn there(fake: &FakeServer, project: &ProjectId) -> BTreeMap<String, String> {
+    fake.project_files(project)
+        .into_iter()
+        .filter_map(|f| {
+            let text = String::from_utf8(f.content?).unwrap();
+            Some((f.path, text))
+        })
+        .collect()
+}
+
+fn texts(all: &[(&str, &str)]) -> BTreeMap<String, String> {
+    all.iter()
+        .map(|(path, text)| ((*path).into(), (*text).into()))
+        .collect()
+}
+
+fn repository_there(fake: &FakeServer, root_key: &str) -> RepositoryId {
+    fake.repositories()
+        .into_iter()
+        .find(|(_, _, key)| key == root_key)
+        .map(|(id, ..)| id)
+        .unwrap_or_else(|| panic!("{root_key} is on the server"))
+}
+
+/// A person with their own workspace.
+async fn person(fake: &FakeServer) -> (TestPerson, TeamId) {
+    let ana = fake.add_person("ana");
+    let workspace = fake.add_workspace(&ana);
+    fake.name_team(&workspace, "Ana");
+    (ana, workspace)
+}
+
+/// The project `app` on the server with a file in it, and its repository, which another machine of
+/// the person brought there.
+async fn on_another_machine(fake: &FakeServer, ana: &TestPerson, team: &TeamId) -> ProjectId {
+    let mut other = Laptop::new(fake, ana);
+    let checkout = other.repository("app", Some(APP));
+    other.hook(&checkout);
+    other.core.round(&mut Backoff::default()).await;
+    let project = fake.add_project(team, "app");
+    fake.set_repository_project(&repository_there(fake, APP_KEY), &project);
+    fake.save_project_file(ana, &project, "plans/first.md", b"first", 0);
+    project
+}
+
+/// The second machine keeps the project already, because the team's list names it. A repository of
+/// it is seen for the first time: no other folder is made, not even until the server answers.
+#[tokio::test]
+async fn a_new_repository_makes_no_second_folder() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let project = on_another_machine(&fake, &ana, &workspace).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    mini.rounds().await;
+    assert_eq!(mini.project_folders(), ["app"]);
+
+    let checkout = mini.repository("app", Some(APP));
+    let (repo, told) = mini.hook(&checkout);
+    assert_eq!(told, None, "nobody can say yet which folder it is");
+    assert_eq!(mini.project_folders(), ["app"]);
+    assert_eq!(mini.store.projects().unwrap().len(), 1);
+    assert!(folders_in(&checkout.join(".rondun/files")).is_empty());
+
+    // Each step the core takes from here on.
+    for _ in 0..4 {
+        mini.core.round(&mut Backoff::default()).await;
+        assert_eq!(mini.project_folders(), ["app"]);
+        mini.core.files_round().await;
+        assert_eq!(mini.project_folders(), ["app"]);
+        assert_eq!(mini.store.projects().unwrap().len(), 1);
+    }
+    let (_, told) = mini.hook(&checkout);
+    assert_eq!(told, Some(checkout.join(".rondun/files/app")));
+    assert_eq!(mini.project(&repo), (project.to_string(), Home::Team));
+    assert_eq!(folders_in(&checkout.join(".rondun/files")), ["app"]);
+    let beside = files_in(&checkout.join(".rondun/files/app"));
+    assert_eq!(beside, texts(&[("plans/first.md", "first")]));
+}
+
+/// The same on a machine that has never heard the team's list: the repository, the project and the
+/// answer come in the same round.
+#[tokio::test]
+async fn a_new_machine_makes_one_folder() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let project = on_another_machine(&fake, &ana, &workspace).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    let checkout = mini.repository("app", Some(APP));
+    let (repo, _) = mini.hook(&checkout);
+    mini.rounds().await;
+    assert_eq!(mini.project_folders(), ["app"]);
+    assert_eq!(mini.project(&repo), (project.to_string(), Home::Team));
+    let (_, told) = mini.hook(&checkout);
+    assert_eq!(told, Some(checkout.join(".rondun/files/app")));
+}
+
+/// An agent saves its plan before the server answered: it arrives in the team's project, under
+/// one folder.
+#[tokio::test]
+async fn a_plan_saved_before_the_answer_goes_to_the_teams_project() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let project = on_another_machine(&fake, &ana, &workspace).await;
+    for knows_the_list in [false, true] {
+        let mut mini = Laptop::new(&fake, &ana);
+        if knows_the_list {
+            mini.rounds().await;
+        }
+        let checkout = mini.repository("app", Some(APP));
+        let (repo, _) = mini.hook(&checkout);
+        let name = format!("plans/second-{knows_the_list}.md");
+        mini.write_file(&repo, &name, "second");
+        // The answer to the first question gets lost.
+        fake.lose_answer_once("repository_project_set");
+        mini.rounds().await;
+        mini.rounds().await;
+        assert_eq!(mini.project(&repo), (project.to_string(), Home::Team));
+        assert_eq!(there(&fake, &project).get(&name).unwrap(), "second");
+        assert_eq!(
+            mini.project_folders().len(),
+            1,
+            "{:?}",
+            mini.project_folders()
+        );
+        let folder = mini.folder(&repo);
+        assert_eq!(files_in(&folder), there(&fake, &project));
+        assert!(fake.surfaces("project_file_delete").is_empty());
+    }
+}
+
+/// Nobody answers for longer than a hook waits: a folder is named, and an agent works in it. Then
+/// the server answers. Everything goes to the team's project, also what the agent, which knows the
+/// old folder only, still writes there.
+#[tokio::test]
+async fn what_was_saved_offline_joins_and_so_does_what_comes_later() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let project = on_another_machine(&fake, &ana, &workspace).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    mini.rounds().await;
+    fake.set_reachable(false);
+    let checkout = mini.repository("app", Some(APP));
+    let long_ago = system_now() - Millis(120_000);
+    mini.hook_at(&checkout, long_ago);
+    let (repo, told) = mini.hook(&checkout);
+    let told = told.expect("a folder is named after a while");
+    save(&told.join("plans/offline.md"), "offline");
+    mini.hook(&checkout);
+    mini.rounds().await;
+    assert_eq!(mini.project(&repo).1, Home::Machine);
+
+    fake.set_reachable(true);
+    for _ in 0..3 {
+        mini.rounds().await;
+    }
+    assert_eq!(mini.project(&repo), (project.to_string(), Home::Team));
+    let both = texts(&[("plans/first.md", "first"), ("plans/offline.md", "offline")]);
+    assert_eq!(there(&fake, &project), both);
+    assert_eq!(mini.project_folders(), ["app"]);
+    assert_eq!(folders_in(&checkout.join(".rondun/files")), ["app"]);
+
+    // The agent goes on in the folder it was told, and one more file under a name that is taken.
+    save(&told.join("plans/later.md"), "later");
+    save(&told.join("plans/first.md"), "another first");
+    let old = mini.folders.projects().join(told.file_name().unwrap());
+    save(&old.join("notes.md"), "notes");
+    mini.rounds().await;
+    mini.rounds().await;
+    let all = there(&fake, &project);
+    assert_eq!(all.get("plans/later.md").unwrap(), "later");
+    assert_eq!(all.get("notes.md").unwrap(), "notes");
+    assert_eq!(all.get("plans/first.md").unwrap(), "first", "not replaced");
+    assert!(all.values().any(|text| text == "another first"), "{all:?}");
+    assert_eq!(mini.project_folders(), ["app"]);
+    assert_eq!(folders_in(&checkout.join(".rondun/files")), ["app"]);
+}
+
+/// A pair as rondun 0.2.19 left it: the team's project in one folder, and the repository in an
+/// empty one that only this machine has.
+#[tokio::test]
+async fn an_empty_second_folder_goes_by_itself() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let project = on_another_machine(&fake, &ana, &workspace).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    mini.rounds().await;
+    let checkout = mini.repository("app", Some(APP));
+    let (repo, _) = mini.hook(&checkout);
+    mini.rounds().await;
+    let old = mini.left_by_the_old_version(&repo, "app-2");
+    // What the system leaves in a folder it shows.
+    std::fs::write(mini.folders.projects().join("app-2/.DS_Store"), "x").unwrap();
+    std::fs::create_dir_all(checkout.join(".rondun/files/app-2")).unwrap();
+    assert_eq!(mini.project_folders(), ["app", "app-2"]);
+    mini.rounds().await;
+    assert_eq!(mini.project(&repo), (project.to_string(), Home::Team));
+    assert_eq!(mini.project_folders(), ["app"]);
+    assert_eq!(folders_in(&checkout.join(".rondun/files")), ["app"]);
+    assert!(mini.store.project(&old).is_err());
+    let (_, told) = mini.hook(&checkout);
+    assert_eq!(told, Some(checkout.join(".rondun/files/app")));
+}
+
+/// The other pair of the old version: only this machine's project, with nothing in it, and the
+/// team's never came here. One folder before and after, and it is the team's.
+#[tokio::test]
+async fn an_empty_folder_of_this_machine_becomes_the_teams() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    let checkout = mini.repository("app", Some(APP));
+    let (repo, _) = mini.hook(&checkout);
+    mini.core.round(&mut Backoff::default()).await;
+    let old = mini.left_by_the_old_version(&repo, "app");
+    // Somebody gives the repository a project on the web.
+    let project = fake.add_project(&workspace, "app");
+    fake.save_project_file(&ana, &project, "plan.md", b"plan", 0);
+    fake.set_repository_project(&repository_there(&fake, APP_KEY), &project);
+    mini.rounds().await;
+    assert_eq!(mini.project(&repo), (project.to_string(), Home::Team));
+    assert!(mini.store.project(&old).is_err());
+    assert_eq!(mini.project_folders(), ["app"]);
+    assert_eq!(files_in(&mini.folder(&repo)), texts(&[("plan.md", "plan")]));
+}
+
+/// Files are in the folder that only this machine has. The repository goes to the team's project,
+/// and the files stay, are sent to nobody, and are told. A person's yes moves them.
+#[tokio::test]
+async fn files_of_this_machine_stay_until_a_person_shares_them() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let project = on_another_machine(&fake, &ana, &workspace).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    mini.rounds().await;
+    let checkout = mini.repository("app", Some(APP));
+    let second = mini.repository("app-two", Some(APP));
+    let (repo, _) = mini.hook(&checkout);
+    mini.hook(&second);
+    mini.rounds().await;
+    let old = mini.left_by_the_old_version(&repo, "app-2");
+    let folder = mini.folders.projects().join("app-2");
+    save(&folder.join("plans/mine.md"), "mine");
+    save(&folder.join("personal/notes.md"), "notes");
+    save(
+        &second.join(".rondun/files/app-2/plans/beside.md"),
+        "beside",
+    );
+    for _ in 0..2 {
+        mini.rounds().await;
+    }
+    assert_eq!(mini.project(&repo), (project.to_string(), Home::Team));
+    let (_, told) = mini.hook(&checkout);
+    assert_eq!(told, Some(checkout.join(".rondun/files/app")));
+    let mine = texts(&[
+        ("personal/notes.md", "notes"),
+        ("plans/beside.md", "beside"),
+        ("plans/mine.md", "mine"),
+    ]);
+    assert_eq!(files_in(&folder), mine, "every file is still here");
+    let first = texts(&[("plans/first.md", "first")]);
+    assert_eq!(there(&fake, &project), first, "nothing was shared");
+    assert!(!fake.any_body_holds(b"beside"));
+
+    let view = mini.view(&old);
+    assert_eq!(view["repository_now_in"]["id"], project.as_str());
+    assert_eq!(view["share_to"]["id"], workspace.as_str());
+    // An agent that was told the old place saves there again: it stays with the others.
+    save(
+        &checkout.join(".rondun/files/app-2/plans/again.md"),
+        "again",
+    );
+    mini.rounds().await;
+    assert_eq!(files_in(&folder)["plans/again.md"], "again");
+    assert_eq!(there(&fake, &project), first);
+
+    mini.share(&old, &workspace);
+    for _ in 0..3 {
+        mini.rounds().await;
+    }
+    let all = there(&fake, &project);
+    let went = [
+        "personal/notes.md",
+        "plans/again.md",
+        "plans/beside.md",
+        "plans/mine.md",
+    ];
+    for path in went {
+        assert!(all.contains_key(path), "{path}: {all:?}");
+    }
+    assert_eq!(all["plans/first.md"], "first");
+    assert_eq!(mini.project_folders(), ["app"]);
+    assert!(mini.store.project(&old).is_err());
+    assert_eq!(folders_in(&checkout.join(".rondun/files")), ["app"]);
+    assert_eq!(folders_in(&second.join(".rondun/files")), ["app"]);
+}
+
+/// Two repositories with the same name, one with a project on the server and one without: the
+/// other one stays where it is, and nobody asks about it.
+#[tokio::test]
+async fn a_repository_of_the_same_name_is_let_be() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let project = on_another_machine(&fake, &ana, &workspace).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    let ours = mini.repository("app", Some(APP));
+    let other = mini.repository("other", Some("https://github.com/other/app.git"));
+    let (ours_id, _) = mini.hook(&ours);
+    let (other_id, _) = mini.hook(&other);
+    mini.core.round(&mut Backoff::default()).await;
+    let ours_old = mini.left_by_the_old_version(&ours_id, "app");
+    let other_old = mini.left_by_the_old_version(&other_id, "app-2");
+    save(&mini.folders.projects().join("app-2/a.md"), "other's");
+    let before = fake.count("repository_project_set");
+    mini.rounds().await;
+    assert_eq!(mini.project(&ours_id), (project.to_string(), Home::Team));
+    assert!(mini.store.project(&ours_old).is_err());
+    assert_eq!(mini.project(&other_id), (other_old.clone(), Home::Machine));
+    assert_eq!(mini.project_folders(), ["app", "app-2"]);
+    let folder = mini.folders.projects().join("app-2");
+    assert_eq!(files_in(&folder), texts(&[("a.md", "other's")]));
+    assert_eq!(fake.count("repository_project_set"), before);
+    assert!(mini.view(&other_old)["repository_now_in"].is_null());
+    assert!(!fake.any_body_holds(b"other's"));
+}
+
+/// Two repositories the web put in one project: both are in it here.
+#[tokio::test]
+async fn two_repositories_of_one_project_share_its_folder() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    let mut ids = Vec::new();
+    for name in ["app", "web"] {
+        let at = mini.repository(name, Some(&format!("https://github.com/acme/{name}.git")));
+        ids.push(mini.hook(&at).0);
+    }
+    mini.core.round(&mut Backoff::default()).await;
+    for (id, name) in ids.iter().zip(["app", "web"]) {
+        mini.left_by_the_old_version(id, name);
+    }
+    let project = fake.add_project(&workspace, "shop");
+    for key in [APP_KEY, "github.com/acme/web"] {
+        fake.set_repository_project(&repository_there(&fake, key), &project);
+    }
+    mini.rounds().await;
+    for id in &ids {
+        assert_eq!(mini.project(id), (project.to_string(), Home::Team));
+    }
+    assert_eq!(mini.project_folders(), ["shop"]);
+}
+
+/// A person put the repository into a project of this machine: that is their word, and they are
+/// told where the team has it.
+#[tokio::test]
+async fn a_persons_project_stays_and_they_are_told() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let project = on_another_machine(&fake, &ana, &workspace).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    let checkout = mini.repository("app", Some(APP));
+    let (repo, _) = mini.hook(&checkout);
+    let mine = new_id();
+    let was = mini.store.project_of(&repo).unwrap().map(|p| p.id);
+    mini.store
+        .repository_into(&repo, &mine, Some("Mine"), &|_: &str| false, was.as_deref())
+        .unwrap();
+    mini.rounds().await;
+    assert_eq!(mini.project(&repo), (mine.clone(), Home::Machine));
+    assert_eq!(
+        mini.view(&mine)["repository_now_in"]["id"],
+        project.as_str()
+    );
+}
+
+/// Signed out, a repository's project is this machine's from the start, and nobody has to be
+/// asked: its folder is named at once, and no request is made.
+#[tokio::test]
+async fn signed_out_the_folder_is_named_at_once() {
+    let fake = FakeServer::start().await;
+    let (ana, _) = person(&fake).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    mini.signed_in.store(false, Ordering::SeqCst);
+    let checkout = mini.repository("app", Some(APP));
+    let (repo, told) = mini.hook(&checkout);
+    assert_eq!(told, Some(checkout.join(".rondun/files/app")));
+    save(&told.unwrap().join("a.md"), "a");
+    mini.rounds().await;
+    assert_eq!(mini.project(&repo).1, Home::Machine);
+    assert_eq!(files_in(&mini.folder(&repo)), texts(&[("a.md", "a")]));
+    assert_eq!(fake.count("projects"), 0);
+}
+
+/// A repository of the team whose project is only here, with files, and none on the server: as
+/// rondun 0.2.19 leaves it. Nothing changes and nothing is sent before a person shares it.
+#[tokio::test]
+async fn a_project_nobody_shared_stays_as_it_is() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    let checkout = mini.repository("app", Some(APP));
+    let (repo, _) = mini.hook(&checkout);
+    mini.core.round(&mut Backoff::default()).await;
+    let old = mini.left_by_the_old_version(&repo, "app");
+    save(&mini.folders.projects().join("app/a.md"), "a");
+    mini.rounds().await;
+    assert_eq!(mini.project(&repo), (old.clone(), Home::Machine));
+    assert_eq!(fake.count("repository_project_set"), 0);
+    assert!(!fake.any_body_holds(&sha256_hex(b"a").into_bytes()));
+    let view = mini.view(&old);
+    assert!(view["repository_now_in"].is_null());
+    assert_eq!(view["share_to"]["id"], workspace.as_str());
+}
+
+/// The core stops in the middle of taking the empty folder away: its folder went and its row
+/// stayed, or the copy beside the checkout went and the rest stayed.
+#[tokio::test]
+async fn an_empty_folder_that_went_half_way_goes_the_rest() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let project = on_another_machine(&fake, &ana, &workspace).await;
+    for cut in 0..3 {
+        let mut mini = Laptop::new(&fake, &ana);
+        mini.rounds().await;
+        let checkout = mini.repository("app", Some(APP));
+        let (repo, _) = mini.hook(&checkout);
+        mini.rounds().await;
+        let old = mini.left_by_the_old_version(&repo, "app-2");
+        let folder = mini.folders.projects().join("app-2");
+        let beside = checkout.join(".rondun/files/app-2");
+        std::fs::create_dir_all(&beside).unwrap();
+        match cut {
+            0 => std::fs::remove_dir(&beside).unwrap(),
+            1 => std::fs::remove_file(folder.join(".rondun-project")).unwrap(),
+            _ => std::fs::remove_dir_all(&folder).unwrap(),
+        }
+        mini.rounds().await;
+        assert_eq!(mini.project(&repo), (project.to_string(), Home::Team));
+        assert_eq!(mini.project_folders(), ["app"], "{cut}");
+        assert_eq!(
+            folders_in(&checkout.join(".rondun/files")),
+            ["app"],
+            "{cut}"
+        );
+        assert!(mini.store.project(&old).is_err(), "{cut}");
+    }
+}
+
+/// The repository gets a remote after its first hooks: its agents keep the folder, with what is
+/// in it, signed out and signed in.
+#[tokio::test]
+async fn a_repository_that_gets_an_address_keeps_its_folder() {
+    let fake = FakeServer::start().await;
+    let (ana, _) = person(&fake).await;
+    for signed_in in [false, true] {
+        let mut mini = Laptop::new(&fake, &ana);
+        mini.signed_in.store(signed_in, Ordering::SeqCst);
+        let checkout = mini.repository("app", None);
+        let (before, _) = mini.hook(&checkout);
+        mini.rounds().await;
+        let (_, told) = mini.hook(&checkout);
+        let told = told.unwrap();
+        save(&told.join("plan.md"), "plan");
+        mini.rounds().await;
+
+        let address = format!("https://github.com/acme/app-{signed_in}.git");
+        git(&checkout, &["remote", "add", "origin", &address]);
+        let (after, _) = mini.hook(&checkout);
+        assert_ne!(before, after, "two rows of the store");
+        mini.rounds().await;
+        mini.rounds().await;
+        let (_, now) = mini.hook(&checkout);
+        assert_eq!(now, Some(told.clone()), "signed in: {signed_in}");
+        assert_eq!(files_in(&told), texts(&[("plan.md", "plan")]));
+        assert_eq!(mini.project_folders(), ["app"], "signed in: {signed_in}");
+        assert_eq!(mini.project(&before), mini.project(&after));
+        if signed_in {
+            mini.rounds().await;
+            // The server knows two repositories, and has both in the one project.
+            let key = format!("github.com/acme/app-{signed_in}");
+            let there = fake.project_of(&repository_there(&fake, &key));
+            assert_eq!(there.unwrap().as_str(), mini.project(&after).0);
+        }
+    }
+}
+
+/// The folder holds another repository of the same name now: cloned again, or made anew. They are
+/// not one.
+#[tokio::test]
+async fn another_repository_in_the_same_folder_is_not_the_same() {
+    let fake = FakeServer::start().await;
+    let (ana, _) = person(&fake).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    mini.signed_in.store(false, Ordering::SeqCst);
+    let checkout = mini.repository("app", None);
+    let (before, _) = mini.hook(&checkout);
+    mini.rounds().await;
+    save(&mini.folder(&before).join("plan.md"), "plan");
+    std::fs::remove_dir_all(&checkout).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    mini.repository("app", Some(APP));
+    let (after, _) = mini.hook(&checkout);
+    mini.rounds().await;
+    assert_ne!(mini.project(&before).0, mini.project(&after).0);
+    assert!(files_in(&mini.folder(&after)).is_empty());
+    let plan = texts(&[("plan.md", "plan")]);
+    assert_eq!(files_in(&mini.folder(&before)), plan);
+}
+
+/// Two projects of one repository, made before rondun knew that it is one: the empty one goes.
+#[tokio::test]
+async fn two_folders_of_a_repository_with_a_new_address_become_one() {
+    let fake = FakeServer::start().await;
+    let (ana, _) = person(&fake).await;
+    for files_in_the_old in [false, true] {
+        let mut mini = Laptop::new(&fake, &ana);
+        mini.signed_in.store(false, Ordering::SeqCst);
+        let checkout = mini.repository("app", None);
+        let (before, _) = mini.hook(&checkout);
+        // The old version left each its own folder.
+        let old = mini.left_by_the_old_version(&before, "app");
+        git(&checkout, &["remote", "add", "origin", APP]);
+        let (after, _) = mini.hook(&checkout);
+        mini.left_by_the_old_version(&after, "app-2");
+        if files_in_the_old {
+            save(&mini.folders.projects().join("app/plan.md"), "plan");
+        }
+        mini.rounds().await;
+        assert_eq!(mini.project(&after).0, old);
+        assert_eq!(mini.project(&before).0, old);
+        assert_eq!(mini.project_folders(), ["app"]);
+        assert_eq!(
+            files_in(&mini.folder(&after)).len(),
+            usize::from(files_in_the_old)
+        );
+    }
+}

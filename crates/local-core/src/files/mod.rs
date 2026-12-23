@@ -17,6 +17,8 @@
 //! - [`bucket`], [`upload`], [`previews`]: big files sent to and fetched from the team's file
 //!   storage, and pictures' previews;
 //! - [`stored`]: what a file is and where its bytes are, for the views and the tools;
+//! - `joined`, `left`, `identity`: a repository's one project here, when it joins its team's, when
+//!   its team has it in another, and when the repository gets an address;
 //! - [`mirror`]: two-way repo-local mirror (`.rondun/files/<project>/`) hidden via git exclude.
 
 pub mod blobs;
@@ -24,7 +26,10 @@ pub mod bucket;
 pub mod cloud;
 pub mod find;
 pub mod hidden;
+pub(crate) mod identity;
 mod joined;
+mod known;
+pub(crate) mod left;
 pub mod local;
 pub mod marker;
 pub mod mirror;
@@ -45,7 +50,7 @@ pub use marker::{MARKER, Marker};
 pub use local::{MadeBy, SavedPlan, save_session_plan, write_text};
 pub use sync::{PassFailure, PassOptions, PassReport, pass};
 
-use rules::project::FolderState;
+use rules::project::{FolderState, ProjectLink};
 use rules::{Code, Millis, Refusal};
 use std::path::{Path, PathBuf};
 use store::{ProjectRow, Store, StoreError};
@@ -183,19 +188,44 @@ pub(crate) fn still_holds(folders: &platform::Folders, name: &str) -> bool {
     Marker::read(&folders.projects().join(name)).is_some_and(|m| m.into.is_some())
 }
 
-/// The repository's project, made now if it has none (plan 07, 3.3).
+/// The repository's project, made now if it has none (plan 07, 3.3): for what is saved, which must
+/// have a place at once. Its folder may not be the one that stays ([`named_project`]).
 pub fn project_of_repository(
     store: &mut Store,
     folders: &platform::Folders,
     repository: &str,
     now: Millis,
 ) -> Result<ProjectRow, FilesError> {
+    if let Some(p) = store.project_of(repository)? {
+        return Ok(p);
+    }
+    identity::before_a_project(store, repository)?;
     Ok(store.ensure_project(
         repository,
         &|name: &str| still_holds(folders, name),
         &uuid::Uuid::new_v4().to_string(),
         now,
     )?)
+}
+
+/// The repository's project, made now if it has none, once its folder can be named
+/// ([`Store::project_link`]). `None` while the project is looked up: then nothing is made that
+/// would have to go away later.
+pub fn named_project(
+    store: &mut Store,
+    folders: &platform::Folders,
+    repository: &str,
+    now: Millis,
+) -> Result<Option<ProjectRow>, FilesError> {
+    let looked_up = |store: &mut Store| -> Result<bool, FilesError> {
+        Ok(store.project_link(repository, now)? == ProjectLink::LookedUp)
+    };
+    if looked_up(store)? {
+        return Ok(None);
+    }
+    let p = project_of_repository(store, folders, repository, now)?;
+    // Made just now for a repository of a team, it is on its way there.
+    Ok((!looked_up(store)?).then_some(p))
 }
 
 /// What is on disk where a project's folder should be.

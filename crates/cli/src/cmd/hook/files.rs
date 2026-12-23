@@ -71,6 +71,13 @@ fn line_due(
     took || event == HookEvent::Start
 }
 
+/// Whether the repository's project is still looked up, so its folder can't be named: nothing is
+/// made here then. A store that can't say it keeps nothing back.
+fn is_looked_up(store: &mut Store, folders: &Folders, repository: &str) -> bool {
+    let named = local_core::files::named_project(store, folders, repository, now());
+    matches!(named, Ok(None))
+}
+
 /// A folder as the line shows it: the full path, ending in a separator.
 fn shown(folder: &Path) -> String {
     let mut s = folder.to_string_lossy().into_owned();
@@ -189,8 +196,7 @@ fn laptop_line(
     session: Option<&str>,
     find: impl FnOnce(&str) -> Found,
 ) -> Option<String> {
-    let project =
-        local_core::files::project_of_repository(store, folders, repository, now()).ok()?;
+    let project = local_core::files::named_project(store, folders, repository, now()).ok()??;
     let found = find(&project.id);
     if let Some(sid) = session {
         let t = now();
@@ -232,12 +238,13 @@ fn laptop_line(
     ))
 }
 
-/// Records live session file access when an agent writes inside `<repo>/.rondun/files/<project>/`.
-fn record_workspace_file_touches(store: &mut Store, ev: &Event, repo: &Repo, session: &str) {
+/// The files an agent wrote inside `<repo>/.rondun/files/`: the project's folder there, and the
+/// path below it.
+fn touched_beside(ev: &Event, repo: &Repo) -> Vec<(String, String)> {
     let root = ToolPath::new(&repo.root.to_string_lossy());
     let paths = ev.repo_paths(&root);
     let prefix = format!("{}/", cloud::FILES_DIR);
-    let touched: Vec<(&str, &str)> = paths
+    paths
         .iter()
         .filter_map(|p| {
             let rest = p.strip_prefix(&prefix)?;
@@ -245,9 +252,13 @@ fn record_workspace_file_touches(store: &mut Store, ev: &Event, repo: &Repo, ses
             if proj_folder.starts_with('.') || rel.is_empty() {
                 return None;
             }
-            Some((proj_folder, rel))
+            Some((proj_folder.to_owned(), rel.to_owned()))
         })
-        .collect();
+        .collect()
+}
+
+/// Records live session file access when an agent writes inside `<repo>/.rondun/files/<project>/`.
+fn record_workspace_file_touches(store: &mut Store, touched: &[(String, String)], session: &str) {
     if touched.is_empty() {
         return;
     }
@@ -256,7 +267,7 @@ fn record_workspace_file_touches(store: &mut Store, ev: &Event, repo: &Repo, ses
     };
     let t = now();
     for (proj_folder, rel) in touched {
-        if let Some(proj) = projects.iter().find(|p| p.folder == proj_folder) {
+        if let Some(proj) = projects.iter().find(|p| p.folder == *proj_folder) {
             let _ = store.record_session_access(
                 session,
                 &proj.id,
@@ -306,20 +317,23 @@ pub fn at_event(
     // waits in the spool): the repository is still the checkout's, and in a sandbox any turn's
     // end may be the last chance to send. Only the plan needs the session.
     let repository = ids.repository.clone().or_else(|| {
-        store
-            .ensure_repository(
-                &store::RepositorySpec {
-                    root_key: repo.root_key.clone(),
-                    name: repo.name.clone(),
-                },
-                now(),
-            )
-            .ok()
-            .map(|r| r.id)
+        let spec = store::RepositorySpec {
+            root_key: repo.root_key.clone(),
+            name: repo.name.clone(),
+        };
+        let r = store.ensure_repository(&spec, now()).ok()?;
+        let _ = store.record_checkout(&r.id, &repo.root.to_string_lossy(), now());
+        Some(r.id)
     });
     let Some(repository) = repository else {
         return say(None);
     };
+    let sandbox = in_sandbox(&folders, env);
+    // A new repository's folder may not be the one that stays: the session's start says so, and
+    // the first event after it is known names it. The hook itself asks nobody.
+    if !sandbox && carries && is_looked_up(&mut store, &folders, &repository) {
+        return say((ev.event == HookEvent::Start).then(rules::project::looked_up_line));
+    }
     let due = line_due(
         &mut store,
         ev.event,
@@ -327,7 +341,7 @@ pub fn at_event(
         ids.session.as_deref(),
         ids.item.as_deref(),
     );
-    if !in_sandbox(&folders, env) {
+    if !sandbox {
         // After what is searched for the line, so a slow checkout doesn't cost the plan its place.
         let mut to_sync = false;
         let look = || {
@@ -356,13 +370,22 @@ pub fn at_event(
                 )
             })
             .flatten();
-        say(line);
+        let touched = match ev.event {
+            HookEvent::AfterTools => touched_beside(ev, repo),
+            _ => Vec::new(),
+        };
+        // A session that was told the folder of another project than its repository's now.
+        let moved = touched.first().filter(|_| carries).and_then(|(folder, _)| {
+            mirror::moved_from(&mut store, &folders, &repository, &repo.root, folder)
+        });
+        let lines: Vec<String> = line.into_iter().chain(moved).collect();
+        say((!lines.is_empty()).then(|| lines.join("\n")));
         // After the tool has its answer: record workspace doc writes and mirror changes back to
         // ~/rondun/projects/<project>/ so Desktop and team sync see them right away.
         if ev.event == HookEvent::AfterTools
             && let Some(sid) = ids.session.as_deref()
         {
-            record_workspace_file_touches(&mut store, ev, repo, sid);
+            record_workspace_file_touches(&mut store, &touched, sid);
         }
         if to_sync
             || matches!(

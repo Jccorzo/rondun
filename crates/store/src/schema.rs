@@ -13,6 +13,7 @@
 use rules::ClosedList;
 use rules::claim::{ClaimState, PathMode};
 use rules::item::{Intake, PullRequestState, Source, TrackerState};
+use rules::project::{FolderGone, PlacedBy};
 use rules::repository::{Home, Overlap, UploadState, Watching};
 use rules::session::{Agent, PauseReason, SessionState};
 use rules::sql::{
@@ -21,7 +22,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 27;
+pub const VERSION: i64 = 28;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -54,7 +55,53 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (25, version_removed_projects),
     (26, version_opencode),
     (27, version_message_deliveries),
+    (28, version_one_project),
 ];
+
+/// What one repository needs to be in one project on this machine:
+///
+/// - who put it into its project, and when (`placed_by`, `placed_at`);
+/// - `left_projects`: a project of this machine whose repository is in another one now
+///   (`now_in`), or stays in it because a person chose it (`rules::project::Elsewhere`). Its files
+///   stay here until a person shares them;
+/// - `gone_folders`: a folder name that was a project's and is none's now
+///   (`rules::project::FolderGone`), with the project its repository is in;
+/// - `repositories.became`: the same repository under its address, for one rondun first saw before
+///   it had any (`path:…`), and `checkouts.git_made_at`, by which that is found out.
+///
+/// A program from before this step that still has the store open goes on writing: what it puts
+/// into a project counts as `unknown`.
+fn version_one_project() -> String {
+    format!(
+        r#"
+ALTER TABLE project_repositories ADD COLUMN placed_by TEXT NOT NULL DEFAULT '{unknown}' {placed_by};
+ALTER TABLE project_repositories ADD COLUMN placed_at INTEGER NOT NULL DEFAULT 0;
+-- `ON UPDATE`: a project that joins its team can take another id.
+CREATE TABLE left_projects (
+  repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects ON DELETE CASCADE ON UPDATE CASCADE,
+  now_in TEXT NOT NULL REFERENCES projects ON DELETE CASCADE ON UPDATE CASCADE,
+  PRIMARY KEY (repository_id, project_id),
+  CHECK (project_id <> now_in)
+) STRICT;
+CREATE INDEX left_projects_project ON left_projects (project_id);
+CREATE INDEX left_projects_now_in ON left_projects (now_in);
+CREATE TABLE gone_folders (
+  folder TEXT PRIMARY KEY CHECK (length(folder) > 0),
+  project_id TEXT NOT NULL REFERENCES projects ON DELETE CASCADE ON UPDATE CASCADE,
+  how TEXT NOT NULL {how}
+) STRICT;
+CREATE INDEX gone_folders_project ON gone_folders (project_id);
+ALTER TABLE checkouts ADD COLUMN git_made_at INTEGER;
+ALTER TABLE repositories ADD COLUMN became TEXT REFERENCES repositories ON DELETE SET NULL
+  CHECK (became IS NULL OR became <> id);
+CREATE INDEX repositories_became ON repositories (became) WHERE became IS NOT NULL;
+"#,
+        unknown = PlacedBy::Unknown,
+        placed_by = check_in::<PlacedBy>("placed_by"),
+        how = check_in::<FolderGone>("how"),
+    )
+}
 
 /// Messages on their way to this machine's agents (`rules::message::DeliveryState`), and the
 /// feed number they were last read at. A store from before reads them at its next round.
@@ -2089,6 +2136,15 @@ INSERT INTO message_deliveries (session_id, message_id, state, view, giving_unti
 INSERT INTO message_deliveries (session_id, message_id, state, sent_at, given_at)
   VALUES ('sess-working', 'message-3', 'given', 2002, 2600);
 UPDATE team_copies SET messages_seq = last_seq, messages_as_of = as_of;"#,
+        ),
+        (
+            28,
+            "UPDATE project_repositories SET placed_by = 'rondun', placed_at = 700
+  WHERE repository_id = 'repo-team';
+INSERT INTO left_projects (repository_id, project_id, now_in)
+  VALUES ('repo-team', 'proj-here', 'proj-team');
+INSERT INTO gone_folders (folder, project_id, how) VALUES ('shop-2', 'proj-team', 'joined');
+UPDATE repositories SET became = 'repo-team' WHERE id = 'repo-here';",
         ),
     ];
 

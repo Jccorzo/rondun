@@ -18,7 +18,8 @@ use super::blobs::Blobs;
 use super::marker::{MARKER, Marker};
 use super::sync::{disk_path, disk_sha, now, remove_empty_parents};
 use super::{
-    FilesError, folder_of, is_gone, lock_project, make_folder, put_back, ready_folder, scan,
+    FilesError, folder_of, is_gone, known, lock_project, make_folder, mirror, put_back,
+    ready_folder, scan,
 };
 use rules::project::Follow;
 use rules::project_file as pf;
@@ -53,13 +54,18 @@ pub(crate) fn join(
     let p = &store.project(&p.id)?;
     let old = folder_of(folders, p);
     let kept = store.projects()?.into_iter().find(|k| k.id == team_id);
+    let starts = has_nothing_yet(store, p, &old)?;
     if let Some(team) = &kept {
         // Both folders in place: a file that isn't there for another reason (a disk not
         // plugged in) must not be taken for deleted later.
         let new = folder_of(folders, team);
-        ready_folder(store, p, &old)?;
+        if !starts {
+            ready_folder(store, p, &old)?;
+        }
         ready_folder(store, team, &new)?;
-        can_move(&old, &new)?;
+        if !starts {
+            can_move(&old, &new)?;
+        }
         if team.follow == Follow::Off {
             // Followed from now on. What went from its folder while nobody looked is no delete
             // for the team.
@@ -89,9 +95,19 @@ pub(crate) fn join(
             // The team's list brought it here a moment ago: it has no files yet.
             make_folder(&joined, &new)?;
         }
-        bring(&old, &new)?;
+        bring(store, folders, &joined, &old)?;
     }
     Ok(joined)
+}
+
+/// Whether nothing was ever saved in `p`, and its folder isn't made yet: a repository's new
+/// project, whose name isn't known to stay.
+pub(super) fn has_nothing_yet(
+    store: &mut Store,
+    p: &ProjectRow,
+    folder: &Path,
+) -> Result<bool, FilesError> {
+    Ok(!is_there(&platform::long_path(folder))? && store.files(&p.id)?.is_empty())
 }
 
 /// The folders that still hold files of `p`, from joins that were cut short.
@@ -138,7 +154,7 @@ pub(crate) fn finish(
     }
     let new = folder_of(folders, p);
     ready_folder(store, p, &new)?;
-    bring(old, &new)
+    bring(store, folders, p, old)
 }
 
 fn mark(p: &ProjectRow, folder: &Path, into: Option<&str>) -> Result<(), FilesError> {
@@ -152,7 +168,7 @@ fn mark(p: &ProjectRow, folder: &Path, into: Option<&str>) -> Result<(), FilesEr
 
 /// Puts the files of `p` that are gone from its folder back, or, for one whose bytes this machine
 /// doesn't keep, has it no longer here.
-fn come_back(
+pub(super) fn come_back(
     store: &mut Store,
     folders: &platform::Folders,
     p: &ProjectRow,
@@ -268,13 +284,21 @@ fn same(a: &Path, b: &Path) -> std::io::Result<bool> {
     Ok(x.is_file() && y.is_file() && x.len() == y.len() && disk_sha(a)? == disk_sha(b)?)
 }
 
-/// Moves every file of `old` to its place in `new`. Then the marker goes: `old` is no project's
-/// folder any more. What a project never tracks (links, `node_modules`) stays. So do files that
-/// can't be moved, and then the marker does too.
-fn bring(old: &Path, new: &Path) -> Result<Vec<Left>, FilesError> {
+/// Moves every file of `old` to its place in the folder of `team`. Then its copies beside the
+/// checkouts go ([`bring_beside`]), and then the marker: `old` is no project's folder any more.
+/// What a project never tracks (links, `node_modules`) stays. So do files that can't be moved,
+/// and then the marker does too.
+fn bring(
+    store: &mut Store,
+    folders: &platform::Folders,
+    team: &ProjectRow,
+    old: &Path,
+) -> Result<Vec<Left>, FilesError> {
+    let new = folder_of(folders, team);
+    known::put_back(&platform::long_path(old))?;
     let mut left = Vec::new();
     for f in scan::walk(old, &pf::ignored)?.files {
-        if let Err(why) = bring_one(old, new, &f) {
+        if let Err(why) = bring_one(old, &new, &f) {
             left.push(Left {
                 path: f.path,
                 why: why.refusal(),
@@ -282,6 +306,11 @@ fn bring(old: &Path, new: &Path) -> Result<Vec<Left>, FilesError> {
         }
     }
     if left.is_empty() {
+        if old.parent() == Some(folders.projects())
+            && let Some(name) = old.file_name().and_then(|n| n.to_str())
+        {
+            bring_beside(store, folders, team, name)?;
+        }
         std::fs::remove_file(platform::long_path(&old.join(MARKER)))?;
         // Not empty: what was left in it stays the person's.
         let _ = std::fs::remove_dir(old);
@@ -289,14 +318,85 @@ fn bring(old: &Path, new: &Path) -> Result<Vec<Left>, FilesError> {
     Ok(left)
 }
 
+/// Brings what is in the old places of the projects that became part of `p`
+/// ([`rules::project::FolderGone::Joined`]) into its folder, which is in place: a running agent
+/// was told one of them, and may still write there. What can't be moved stays, and `rondun files
+/// status` names it ([`mirror::without_project`]). Returns whether anything came.
+pub(crate) fn bring_late(
+    store: &mut Store,
+    folders: &platform::Folders,
+    p: &ProjectRow,
+) -> Result<bool, FilesError> {
+    let mut came = false;
+    for name in store.joined_folders(&p.id)? {
+        let old = folders.projects().join(&name);
+        let beside = mirror::places_beside(store, folders, &name)?;
+        let is_ours = mirror::is_real_dir(&old) && Marker::read(&old).is_none();
+        if !is_ours && beside.is_empty() {
+            continue;
+        }
+        let _lock = lock_project(folders, &p.id)?;
+        let p = store.project(&p.id)?;
+        if is_ours {
+            came |= bring_known(store, folders, &p, &old)?;
+            let _ = std::fs::remove_dir(platform::long_path(&old));
+        }
+        came |= bring_beside(store, folders, &p, &name)?;
+    }
+    Ok(came)
+}
+
+/// Brings what is in the copies beside the checkouts of a project that had the folder `name` and
+/// became part of `team`. The caller holds the lock of `team`.
+fn bring_beside(
+    store: &mut Store,
+    folders: &platform::Folders,
+    team: &ProjectRow,
+    name: &str,
+) -> Result<bool, FilesError> {
+    let mut came = false;
+    if team.folder == name {
+        return Ok(came);
+    }
+    for (checkout, place) in mirror::places_beside(store, folders, name)? {
+        came |= bring_known(store, folders, team, &place)?;
+        mirror::forget_checkout(&checkout, name);
+    }
+    Ok(came)
+}
+
+/// Moves every file of `old` that isn't a copy of a version of the file in `team`, and deletes
+/// the copies ([`known::delete`]). Returns whether one was moved.
+fn bring_known(
+    store: &mut Store,
+    folders: &platform::Folders,
+    team: &ProjectRow,
+    old: &Path,
+) -> Result<bool, FilesError> {
+    let new = folder_of(folders, team);
+    known::put_back(&platform::long_path(old))?;
+    let mut came = false;
+    for f in scan::walk(old, &pf::ignored)?.files {
+        let sha = disk_sha(&platform::long_path(&old.join(&f.disk)));
+        if let (Ok(Some(sha)), Some(on_disk)) = (sha, f.disk.to_str())
+            && store.keeps_content(&team.id, &f.path, &sha)?
+        {
+            let _ = known::delete(old, on_disk, &sha);
+            continue;
+        }
+        came |= bring_one(old, &new, &f).is_ok();
+    }
+    Ok(came)
+}
+
 fn bring_one(old: &Path, new: &Path, f: &scan::Found) -> Result<(), FilesError> {
     let from = platform::long_path(&old.join(&f.disk));
     let mut to = f.path.clone();
     way_to(new, &to)?;
     if is_there(&disk_path(new, &to))? {
-        if same(&from, &disk_path(new, &to))? {
-            std::fs::remove_file(&from)?;
-            remove_empty_parents(old, &old.join(&f.disk));
+        if let (Some(sha), Some(on_disk)) = (disk_sha(&disk_path(new, &to))?, f.disk.to_str())
+            && known::delete(old, on_disk, &sha)?
+        {
             return Ok(());
         }
         // Made since the two folders were compared: both stay.
