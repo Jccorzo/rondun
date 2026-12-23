@@ -21,7 +21,7 @@ use rules::Millis;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::future::Future;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Notify, broadcast, watch};
@@ -61,20 +61,30 @@ pub type FindServer = Box<dyn Fn() -> Option<Server> + Send + std::marker::Sync>
 pub const SIGN_IN_READ_EVERY: Millis = Millis::MINUTE;
 
 /// What the core last read of the stored sign-in.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 struct SignInRead {
     /// When it was read (the core's clock); `None`: read it at the next ask.
     at: Option<Millis>,
     /// The token found, `None` when no sign-in was stored. `None` before the first read.
     token: Option<Option<String>>,
+    /// A read that hasn't ended: the system may be asking the person whether rondun may have
+    /// the sign-in. Its answer comes here.
+    reading: Option<mpsc::Receiver<Option<Server>>>,
 }
+
+/// How long the core waits for a read of the sign-in before it goes on with what it knew.
+const SIGN_IN_WAIT: Duration = Duration::from_secs(2);
+
+/// Why a round stops while the first read of the sign-in hasn't ended.
+const SIGN_IN_WAITS: &str = "The sign-in can't be read yet. If your system asks whether rondun \
+                             may use it, answer it.";
 
 /// A running core.
 pub struct Core<L: Local + LocalApi + 'static> {
     pub local: Arc<L>,
     /// `None` until the machine signs in, and again after the server said "signed out".
     server: Mutex<Option<Server>>,
-    find_server: FindServer,
+    find_server: Arc<FindServer>,
     /// The token the server answered 401 to: until another one is found, the core is signed
     /// out and sends nothing.
     refused_token: Mutex<Option<String>>,
@@ -213,7 +223,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             routes,
             local,
             server: Mutex::new(None),
-            find_server,
+            find_server: Arc::new(find_server),
             refused_token: Mutex::new(None),
             sign_in: Mutex::new(SignInRead::default()),
             poke: Arc::new(Notify::new()),
@@ -234,6 +244,9 @@ impl<L: Local + LocalApi + 'static> Core<L> {
     ///
     /// A sign-out (no sign-in stored) or a sign-in with another token empties what this machine
     /// keeps of the person: the list of their teams (`Local::forget_person`).
+    ///
+    /// The read is on a thread of its own: while it hasn't ended, the server stays what it was
+    /// ([`Core::sign_in_waits`] tells "none yet" from "signed out").
     pub fn server(&self) -> Option<Server> {
         let now = (self.now)();
         let mut server = self.server.lock().expect("server lock");
@@ -245,8 +258,31 @@ impl<L: Local + LocalApi + 'static> Core<L> {
         if !due {
             return server.clone();
         }
+        let ended = match read.reading.take() {
+            Some(reading) => match reading.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => Err(reading),
+                ended => Ok(ended.ok().flatten()),
+            },
+            None => {
+                let (tell, reading) = mpsc::channel();
+                let find = self.find_server.clone();
+                std::thread::spawn(move || {
+                    let _ = tell.send(find());
+                });
+                match reading.recv_timeout(SIGN_IN_WAIT) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => Err(reading),
+                    ended => Ok(ended.ok().flatten()),
+                }
+            }
+        };
+        let found = match ended {
+            Ok(found) => found,
+            Err(reading) => {
+                read.reading = Some(reading);
+                return server.clone();
+            }
+        };
         read.at = Some(now);
-        let found = (self.find_server)();
         let token = found.as_ref().and_then(|s| s.token().map(str::to_owned));
         let changed = match &read.token {
             // The first read: only a sign-out is news (the person's teams may still be kept).
@@ -277,9 +313,24 @@ impl<L: Local + LocalApi + 'static> Core<L> {
         self.sign_in.lock().expect("sign-in lock").at = None;
     }
 
+    /// Whether the stored sign-in was never read to the end: nobody knows yet if this machine is
+    /// signed in.
+    pub fn sign_in_waits(&self) -> bool {
+        let read = self.sign_in.lock().expect("sign-in lock");
+        read.token.is_none() && read.reading.is_some()
+    }
+
     /// One round, with its effect on the wait and the health.
     pub async fn round(&self, backoff: &mut Backoff) -> Option<Stop> {
         let Some(server) = self.server() else {
+            if self.sign_in_waits() {
+                let stop = Stop::NoAnswer(SIGN_IN_WAITS.into());
+                self.health.send_modify(|h| {
+                    h.rounds += 1;
+                    h.stopped = Some(stop.clone());
+                });
+                return Some(stop);
+            }
             // Signed out: a repository seen for the first time stays on this machine.
             let _ = crate::homes::place_signed_out(self.local.as_ref());
             self.health.send_modify(|h| {
@@ -674,5 +725,9 @@ impl<L: Local + LocalApi + 'static> crate::socket::ServerSource for Core<L> {
 
     fn signed_out(&self) {
         self.told_signed_out();
+    }
+
+    fn waits(&self) -> bool {
+        self.sign_in_waits()
     }
 }

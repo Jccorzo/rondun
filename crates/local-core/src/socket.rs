@@ -32,6 +32,10 @@ pub trait ServerSource: Send + std::marker::Sync {
     fn current(&self) -> Option<Server>;
     /// The server answered 401: the stored sign-in is read again.
     fn signed_out(&self);
+    /// Whether there is no server only because the stored sign-in couldn't be read yet.
+    fn waits(&self) -> bool {
+        false
+    }
 }
 
 /// What a connection needs besides its stream.
@@ -206,6 +210,15 @@ const ANSWERS_AT_ONCE: usize = 64;
 
 static ANSWERS: Semaphore = Semaphore::const_new(ANSWERS_AT_ONCE);
 
+/// What a client hears when the system keeps an answer waiting.
+fn late() -> Refusal {
+    Refusal::with_message(
+        Code::Unavailable,
+        "This takes long: rondun waits for your system. If it asks whether rondun may read a \
+         folder or use its sign-in, answer it, then try again.",
+    )
+}
+
 /// Runs `answer` on a thread of its own and waits for it, at most `wait` when there is one. An
 /// answer that takes longer goes on without the client.
 async fn apart(
@@ -216,15 +229,8 @@ async fn apart(
         let (status, body) = refused(refusal);
         Some(ApiAnswer { status, body })
     };
-    let late = || {
-        failed(Refusal::with_message(
-            Code::Unavailable,
-            "This takes long: a file may not open. If your system asks whether rondun may read a \
-             folder, answer it, then try again.",
-        ))
-    };
     let Ok(turn) = ANSWERS.try_acquire() else {
-        return late();
+        return failed(late());
     };
     let work = tokio::task::spawn_blocking(move || {
         let _turn = turn;
@@ -233,7 +239,7 @@ async fn apart(
     let done = match wait {
         Some(wait) => match tokio::time::timeout(wait, work).await {
             Ok(done) => done,
-            Err(_) => return late(),
+            Err(_) => return failed(late()),
         },
         None => work.await,
     };
@@ -328,6 +334,7 @@ async fn respond<A: LocalApi + 'static>(c: &Connection<A>, req: &SocketRequest) 
             }
             (status, body)
         }
+        (None, None) if c.source.as_ref().is_some_and(|s| s.waits()) => refused(late()),
         (None, None) => refused(Refusal::new(Code::SignedOut)),
     };
     SocketAnswer {

@@ -253,6 +253,69 @@ async fn a_refused_token_is_not_sent_again_and_a_new_sign_in_is_picked_up() {
     sync.await.unwrap();
 }
 
+/// The system may ask the person before it gives rondun its sign-in (a keychain does, for a new
+/// version): until then nobody knows whether this machine is signed in, and the core goes on.
+#[test]
+fn a_sign_in_that_is_not_given_yet_is_not_a_sign_out_and_stops_nothing() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let fake = runtime.block_on(FakeServer::start());
+    let ana = fake.add_person("Ana");
+    let team = fake.add_team(&ana);
+    let machine = MachineId::new(new_id());
+    let token = fake.add_machine(&ana, &machine, "mac");
+    let local = Arc::new(MemoryLocal::new(machine));
+    let repo = local.add_repository("github:1001", "shop");
+    local.start_join(&repo, &team, &[]).unwrap();
+    let server = Server::new(
+        http_client(&NetConfig::default()).unwrap(),
+        &fake.url,
+        Some(token),
+    );
+    let (allow, asked) = std::sync::mpsc::channel::<()>();
+    let asked = std::sync::Mutex::new(asked);
+    let find: local_core::run::FindServer = Box::new(move || {
+        // Until the person answers; later reads have the answer.
+        let _ = asked.lock().unwrap().recv();
+        Some(server.clone())
+    });
+    let core = Core::new(local.clone(), find, now);
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let sync = runtime.spawn(core.clone().sync_loop(async {
+        let _ = stop_rx.await;
+    }));
+    let soon = |check: &dyn Fn() -> bool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < end && !check() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        check()
+    };
+    // Rounds go on, and say why nothing is sent.
+    let said = soon(&|| {
+        core.poke.notify_one();
+        let health = core.health.borrow();
+        health.rounds >= 2 && matches!(health.stopped, Some(Stop::NoAnswer(_)))
+    });
+    let waits = core.sign_in_waits();
+    // The person allows it.
+    drop(allow);
+    let joined = soon(&|| {
+        core.poke.notify_one();
+        local.home(&repo) == rules::repository::Home::Team
+    });
+    let _ = stop_tx.send(());
+    let stopped = soon(&|| sync.is_finished());
+    runtime.shutdown_timeout(std::time::Duration::from_secs(5));
+    assert!(said, "rounds go on without the sign-in");
+    assert!(waits, "it isn't a sign-out");
+    assert!(joined, "it sends once the sign-in is given");
+    assert!(stopped, "the loop stops when it is told to");
+}
+
 static SIGN_IN_CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 fn sign_in_now() -> rules::Millis {
