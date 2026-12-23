@@ -132,6 +132,18 @@ impl Machine {
         .await
     }
 
+    /// A pass over another project of this machine.
+    async fn pass_of(&mut self, project: &str) -> PassReport {
+        pass(
+            &mut self.store,
+            &self.folders,
+            project,
+            Some(&self.server),
+            &options(),
+        )
+        .await
+    }
+
     fn row(&mut self, path: &str) -> store::FileRow {
         self.store
             .file_at(&self.project, path)
@@ -851,7 +863,8 @@ async fn the_cores_round_passes_over_each_followed_project_and_says_which_change
         open_store(&folders),
         local_core::daemon::system_now,
     ));
-    let core = local_core::run::Core::new(local, Box::new(|| Ok(None)), local_core::daemon::system_now);
+    let core =
+        local_core::run::Core::new(local, Box::new(|| Ok(None)), local_core::daemon::system_now);
     let _ = core
         .files
         .set(local_core::run::FilesCtx::new(store, folders.clone()));
@@ -1832,4 +1845,163 @@ async fn a_web_project_appears_on_an_empty_machine_and_not_again_after_removal()
     store.delete_project(id.as_str()).unwrap();
     core.files_round().await;
     assert!(store.projects().unwrap().is_empty());
+}
+
+/// A machine that keeps the team's project `shop` with two files, and a project of its own
+/// with `mine.md`, whose repository's project is `shop` on the server. The own one is shared,
+/// and not joined yet.
+async fn about_to_join(fake: &FakeServer) -> (Machine, String, store::ProjectRow) {
+    let (ana, team, shop) = team(fake).await;
+    fake.save_project_file(&ana, &shop, "notes/a.md", b"a", 0);
+    fake.save_project_file(&ana, &shop, "notes/b.md", b"b", 0);
+    let server_repo = fake.add_repository(&team, "shop-web");
+    fake.set_repository_project(&server_repo, &shop);
+    let mut m = Machine::of(fake, &ana, &team, &shop).await;
+    m.pass().await;
+    assert_eq!(m.read("notes/a.md").as_deref(), Some(&b"a"[..]));
+    let repo = joined_repository(&mut m, &team, &server_repo);
+    let own = m.store.create_project(&new_id(), "web", "web").unwrap();
+    m.store
+        .set_repository_project(&repo, &own.id, Some(shop.as_str()))
+        .unwrap();
+    m.pass_of(&own.id).await;
+    let at = folder_of(&m.folders, &own).join("mine.md");
+    std::fs::write(&at, b"mine").unwrap();
+    settle(&at);
+    m.pass_of(&own.id).await;
+    local_core::files::views::share(
+        &mut m.store,
+        &m.folders,
+        &own.id,
+        &api::project::ProjectShare { team },
+        rules::actions::Surface::App,
+    )
+    .unwrap();
+    // Files the team's pass just wrote count as old ones, as on a real machine.
+    for path in ["notes/a.md", "notes/b.md"] {
+        settle(&m.folder().join(path));
+    }
+    (m, repo, own)
+}
+
+/// The team's files and the one that joined are in the team's folder and on the server, and no
+/// delete was ever sent.
+async fn all_is_there(fake: &FakeServer, m: &mut Machine, own: &store::ProjectRow) {
+    let shop = ProjectId::new(&m.project);
+    for _ in 0..2 {
+        let r = m.pass().await;
+        assert_eq!(r.stopped, None, "{r:?}");
+    }
+    assert_eq!(fake.surfaces("project_file_delete").len(), 0);
+    for (path, bytes) in [
+        ("notes/a.md", "a"),
+        ("notes/b.md", "b"),
+        ("mine.md", "mine"),
+    ] {
+        assert_eq!(m.read(path).as_deref(), Some(bytes.as_bytes()), "{path}");
+        let there = on_server(fake, &shop, path).and_then(|f| f.content);
+        assert_eq!(there.as_deref(), Some(bytes.as_bytes()), "{path}");
+    }
+    assert!(!folder_of(&m.folders, own).exists(), "nothing left behind");
+}
+
+/// A project shared from this machine joins a team project this machine already keeps, in a
+/// folder of its own. Before, the pass went on with the team's project in the folder of the
+/// project that joined: the team's files were not there, and were deleted on the server. The
+/// next pass then deleted the file that had joined, which was not in the team's folder.
+#[tokio::test]
+async fn a_project_that_joins_one_already_kept_here_deletes_nothing() {
+    let fake = FakeServer::start().await;
+    let (mut m, repo, own) = about_to_join(&fake).await;
+    let r = m.pass_of(&own.id).await;
+    assert_eq!(fake.surfaces("project_file_delete").len(), 0, "{r:?}");
+    assert_eq!(m.store.project_of(&repo).unwrap().unwrap().id, m.project);
+    assert!(m.store.project(&own.id).is_err(), "it is one project now");
+    all_is_there(&fake, &mut m, &own).await;
+}
+
+/// The core stops after the rows moved to the team's project and before the files did: the
+/// team project's next pass brings them, before it looks for them.
+#[tokio::test]
+async fn a_join_cut_short_before_the_files_moved_is_finished_by_the_next_pass() {
+    let fake = FakeServer::start().await;
+    let (mut m, _, own) = about_to_join(&fake).await;
+    let old = folder_of(&m.folders, &own);
+    let shop = m.store.project(&m.project).unwrap();
+    std::fs::write(
+        old.join(".rondun-project"),
+        format!(
+            r#"{{"project":"{}","name":"web","into":"{}"}}"#,
+            own.id, shop.id
+        ),
+    )
+    .unwrap();
+    // Until the rows have moved the folder is still the joining project's: nothing goes.
+    m.pass().await;
+    assert!(old.join("mine.md").is_file());
+    let team = shop.team_id.clone().unwrap();
+    let answer = api::project::RepositoryProject {
+        project: view_of(&m.server, &team, &shop.id).await,
+        shortcuts: Vec::new(),
+        attached_now: false,
+    };
+    m.store.project_joined(&own.id, &answer).unwrap();
+    all_is_there(&fake, &mut m, &own).await;
+}
+
+/// Two different files with one path: the join waits, says which, and moves nothing.
+#[tokio::test]
+async fn a_join_with_two_files_at_one_path_moves_nothing() {
+    let fake = FakeServer::start().await;
+    let (mut m, _, own) = about_to_join(&fake).await;
+    // Not scanned yet: the store doesn't know of it.
+    m.put("mine.md", b"the team's");
+    let r = m.pass_of(&own.id).await;
+    let why = r.stopped.expect("the join waits");
+    assert!(why.message.contains("mine.md"), "{why:?}");
+    assert_eq!(m.store.project(&own.id).unwrap().home, Home::Joining);
+    let old = folder_of(&m.folders, &own);
+    assert_eq!(std::fs::read(old.join("mine.md")).unwrap(), b"mine");
+    assert_eq!(m.read("mine.md").as_deref(), Some(&b"the team's"[..]));
+    // The person moves it: the join goes through.
+    m.remove("mine.md");
+    m.pass_of(&own.id).await;
+    all_is_there(&fake, &mut m, &own).await;
+}
+
+/// The server names a project this machine doesn't keep yet: the joining project takes its id
+/// and keeps its folder, and the next pass sends its files.
+#[tokio::test]
+async fn a_project_that_takes_the_teams_id_keeps_its_files() {
+    let fake = FakeServer::start().await;
+    let (mut m, _, own) = about_to_join(&fake).await;
+    let shop = ProjectId::new(&m.project);
+    m.store.delete_project(shop.as_str()).unwrap();
+    m.pass_of(&own.id).await;
+    let now = m.store.project(shop.as_str()).unwrap();
+    assert_eq!((now.home, &now.folder), (Home::Team, &own.folder));
+    for _ in 0..2 {
+        let r = m.pass().await;
+        assert_eq!(r.stopped, None, "{r:?}");
+    }
+    assert_eq!(fake.surfaces("project_file_delete").len(), 0);
+    let there = on_server(&fake, &shop, "mine.md").and_then(|f| f.content);
+    assert_eq!(there.as_deref(), Some(&b"mine"[..]));
+    assert_eq!(m.read("notes/a.md").as_deref(), Some(&b"a"[..]));
+}
+
+/// The team's project `id`, as the server lists it.
+async fn view_of(server: &Server, team: &str, id: &str) -> api::project::ProjectView {
+    let reply = server
+        .route::<(), One<Projects>>("projects", &[team], None, None)
+        .await;
+    let Reply::Done { answer, .. } = reply else {
+        panic!("the team's projects are listed");
+    };
+    let found = answer
+        .view
+        .projects
+        .into_iter()
+        .find(|p| p.id.as_str() == id);
+    found.expect("the project is listed")
 }
