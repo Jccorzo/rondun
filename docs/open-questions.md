@@ -2072,9 +2072,10 @@ its edit gave the warning at the next step.
 8. **A join leaves the copy in the checkout behind.** The copy's folder is named after the
    project's (`mirror::workspace_project_dir`). When a project joins one with another folder, the
    hooks and the core go on with the new name, and a session that was told the old path goes on
-   writing there: those files stay on the disk and reach no project. The new path is said at the
-   next start. To do: at the join, bring in the old copy once more, take it away, and have the next
-   hook say the new path.
+   writing there.
+   *Settled 2026-12-23:* a running session is told the new folder at its next event, and once more
+   when it writes in the old one. What it writes there after a join is brought along
+   (`files::joined::bring_late`), and the old copy goes away once it is empty.
 9. **On Linux, a Secret Service that doesn't answer reads as "signed out".** `platform::secrets`
    chooses the place of the sign-in once, when the core starts. When the service isn't there yet
    (over ssh, before the desktop's keyring is up), it takes the file store, which has no sign-in,
@@ -2095,3 +2096,35 @@ its edit gave the warning at the next step.
     order could lose it. When the store stays busy until the hook's limit, or the hook is ended in
     between, the next hook gives it again. To do: the message's id in the text, so an agent sees
     that it is the same one.
+
+## One repository, one project (2026-12-23)
+
+A repository's first hook used to make a project on this machine without asking the team. When the
+team had the repository in a project already, there were two folders, and the agents of one
+repository read different files. The link between a repository and its project now has one home
+(`store::links`), and `rules::project` decides its moves.
+
+What it does:
+
+- While nobody knows which project a new repository is in, its link reads `looked_up`
+  (`rules::project::project_link`), at most `FOLDER_LOOKED_UP` (1 minute). No folder is made or
+  named then. What a tool saves meanwhile goes along to the right project.
+- A project rondun made gives way to the team's. An empty one goes away, or becomes the team's in
+  the same folder. One with files keeps them: the repository moves, the files are sent to nobody,
+  and `rondun files status` and the app say where they are and how to share them.
+- A project a person chose stays, and the person is told.
+- The name of a folder that went away is given to no other project, because an agent that was told
+  it may still write there.
+- A repository that gets a remote has a second key in the store. It is taken for the same one when
+  its `.git` folder says so (`files::identity`), never by its name.
+
+Left open, each with what the code does:
+
+1. **History stays under the old key.** The sessions and items from before a repository had a
+   remote stay with its old row. Only the project is shared.
+2. **An empty project of this machine whose repository has none in the team.** It stays on this
+   machine until a person shares it, as before.
+3. **The two keys of one repository in two teams.** Their projects stay two.
+4. **A plain folder that becomes a git repository.** It counts as a new repository.
+5. **The team's project was deleted before the share.** Files that were left out of it are shared
+   to that project, so the share is refused and says why. To do: offer a new project.
