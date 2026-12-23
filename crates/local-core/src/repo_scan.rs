@@ -4,6 +4,7 @@
 //! supports plain non-git folders with a `folder:<canonical_path>` key.
 
 use api::local::ScannedFolder;
+use rules::Millis;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -238,6 +239,35 @@ pub fn git_data(root: &Path) -> Option<GitData> {
         made_at: i64::try_from(made.as_nanos()).ok()?,
         cloned: String::from_utf8_lossy(first).contains("\tclone: from "),
     })
+}
+
+/// Whether the git data in `root` shows that it had a remote before `at`: its settings are older
+/// than that, or it heard of a branch there earlier. `false` when nothing shows it.
+pub fn had_a_remote_before(root: &Path, at: Millis) -> bool {
+    fn heard_before(logs: &Path, at: Millis) -> bool {
+        let entries = std::fs::read_dir(logs).into_iter().flatten().flatten();
+        entries.map(|e| e.path()).any(|log| {
+            if log.is_dir() {
+                return heard_before(&log, at);
+            }
+            // `<old> <new> <name> <address> <seconds> <zone>\t<what>`, the oldest first.
+            let text = std::fs::read(&log).unwrap_or_default();
+            let first = text.split(|b| *b == b'\n').next().unwrap_or_default();
+            let first = String::from_utf8_lossy(first);
+            let head = first.split('\t').next().unwrap_or_default();
+            let seconds = head.rsplit(' ').nth(1).and_then(|s| s.parse::<i64>().ok());
+            seconds.is_some_and(|s| s.saturating_mul(1000) < at.0)
+        })
+    }
+    let Some(dir) = common_dir(&root.join(".git")) else {
+        return false;
+    };
+    let settings = std::fs::metadata(dir.join("config")).and_then(|m| m.modified());
+    let since = settings
+        .ok()
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok());
+    since.is_some_and(|s| (s.as_millis() as i64) < at.0)
+        || heard_before(&dir.join("logs").join("refs").join("remotes"), at)
 }
 
 fn origin_url(config: &str) -> Option<String> {

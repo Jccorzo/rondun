@@ -47,6 +47,7 @@ pub mod views;
 
 pub use marker::{MARKER, Marker};
 
+pub use identity::before_an_event;
 pub use local::{MadeBy, SavedPlan, save_session_plan, write_text};
 pub use sync::{PassFailure, PassOptions, PassReport, pass};
 
@@ -196,6 +197,7 @@ pub fn project_of_repository(
     repository: &str,
     now: Millis,
 ) -> Result<ProjectRow, FilesError> {
+    identity::still_the_same(store, repository)?;
     if let Some(p) = store.project_of(repository)? {
         return Ok(p);
     }
@@ -217,6 +219,7 @@ pub fn named_project(
     repository: &str,
     now: Millis,
 ) -> Result<Option<ProjectRow>, FilesError> {
+    identity::still_the_same(store, repository)?;
     let looked_up = |store: &mut Store| -> Result<bool, FilesError> {
         Ok(store.project_link(repository, now)? == ProjectLink::LookedUp)
     };

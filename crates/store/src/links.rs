@@ -7,6 +7,7 @@
 //! rondun's own project   ── its team's list names another ──▶ in the team's (its old one: left)
 //! a person's project     ── its team's list names another ──▶ stays, and the person is told
 //! under its old key      ── it is known under a new one   ──▶ both in one project
+//! under its old key      ── another repository is there   ──▶ in one of its own, on this machine
 //! ```
 //!
 //! No file moves by any of this. A project that was left keeps its files on this machine until a
@@ -50,6 +51,7 @@ pub struct Former {
     pub root_key: String,
     pub folder: String,
     pub first_seen_at: Millis,
+    pub last_seen_at: Millis,
     /// When the folder's git data was made, as it was while the repository had no address.
     pub git_made_at: Option<i64>,
 }
@@ -505,6 +507,14 @@ fn bring_together(tx: &Transaction<'_>, former: &str, on_disk: OnDisk<'_>) -> Re
     }
 }
 
+fn has_git_data(tx: &Transaction<'_>, repository: &str, at: i64) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM checkouts WHERE repository_id = ?1 AND git_made_at = ?2)",
+        params![repository, at],
+        |r| r.get(0),
+    )?)
+}
+
 impl Store {
     /// Where `repository` stands with its project now ([`rules::project::project_link`]): whether
     /// its folder can be named.
@@ -805,7 +815,7 @@ impl Store {
     pub fn formers(&mut self) -> Result<Vec<Former>> {
         self.read(Millis::ZERO, |tx| {
             let mut stmt = tx.prepare_cached(
-                "SELECT r.id, r.root_key, c.folder, c.first_seen_at, c.git_made_at
+                "SELECT r.id, r.root_key, c.folder, c.first_seen_at, c.last_seen_at, c.git_made_at
                    FROM repositories r JOIN checkouts c ON c.repository_id = r.id
                   WHERE r.became IS NULL AND r.root_key LIKE 'path:%'
                   ORDER BY r.id, c.folder",
@@ -816,7 +826,8 @@ impl Store {
                     root_key: r.get(1)?,
                     folder: r.get(2)?,
                     first_seen_at: Millis(r.get(3)?),
-                    git_made_at: r.get(4)?,
+                    last_seen_at: Millis(r.get(4)?),
+                    git_made_at: r.get(5)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -847,6 +858,91 @@ impl Store {
                 params![former, now],
             )?;
             Ok(changed > 0)
+        })
+    }
+
+    /// The repositories that are known by an address too ([`Store::became`]), whose folder may hold
+    /// another repository today.
+    pub fn known_twice(&mut self) -> Result<Vec<String>> {
+        self.read(Millis::ZERO, |tx| {
+            let mut stmt = tx.prepare_cached(
+                "SELECT id FROM repositories WHERE became IS NOT NULL ORDER BY id",
+            )?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
+        })
+    }
+
+    /// Whether git data made at `at` is what `repository` was seen with ([`Store::git_made_at`]).
+    pub fn is_its_git_data(&mut self, repository: &str, at: i64) -> Result<bool> {
+        self.read(Millis::ZERO, |tx| has_git_data(tx, repository, at))
+    }
+
+    /// The folder of `former`, which [`Store::became`] another key, holds a repository without an
+    /// address again, and it isn't the same one: its git data, in `folder`, was made at `at`.
+    ///
+    /// From this write on the row is the second repository's. It is on this machine only and in no
+    /// project, so it gets one of its own. What the first had here it has under its address: its
+    /// project, and what was left for it. Its checkouts are gone. Returns whether it did: not when
+    /// the git data is what was seen before.
+    pub fn is_another(
+        &mut self,
+        former: &str,
+        folder: &str,
+        at: Option<i64>,
+        now: Millis,
+    ) -> Result<bool> {
+        self.write(now, |tx| {
+            let Some(first) = crate::repositories::get(tx, former)?.became else {
+                return Ok(false);
+            };
+            if let Some(at) = at
+                && has_git_data(tx, former, at)?
+            {
+                return Ok(false);
+            }
+            tx.execute(
+                "UPDATE OR IGNORE left_projects SET repository_id = ?2 WHERE repository_id = ?1",
+                params![former, first],
+            )?;
+            tx.execute(
+                "DELETE FROM left_projects WHERE repository_id = ?1",
+                [former],
+            )?;
+            match (of_repository(tx, former)?, of_repository(tx, &first)?) {
+                (Some(old), Some(there)) if old.id != there.id && old.home == Home::Machine => {
+                    record_left(tx, &first, &old.id, &there.id)?;
+                }
+                (Some(old), None) => move_into(tx, &first, &old.id)?,
+                _ => {}
+            }
+            for table in ["project_repositories", "project_shortcuts"] {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE repository_id = ?1"),
+                    [former],
+                )?;
+            }
+            tx.execute(
+                "DELETE FROM checkouts WHERE repository_id = ?2
+                    AND folder IN (SELECT folder FROM checkouts WHERE repository_id = ?1)",
+                params![former, first],
+            )?;
+            tx.execute("DELETE FROM checkouts WHERE repository_id = ?1", [former])?;
+            tx.execute(
+                "INSERT INTO checkouts (repository_id, folder, first_seen_at, last_seen_at,
+                   git_made_at) VALUES (?1, ?2, ?3, ?3, ?4)",
+                params![former, folder, now.0, at],
+            )?;
+            let body = api::ErrorBody::from_refusal(&rules::Refusal::new(rules::Code::Stale), None);
+            crate::moves::refuse_moves_of(tx, former, &body, now)?;
+            crate::team::leave_in(tx, former)?;
+            tx.execute(
+                "UPDATE repositories SET became = NULL, placing = 0, team_copy = NULL,
+                   team_copy_answer = NULL WHERE id = ?1",
+                [former],
+            )?;
+            tell_again(tx, former)?;
+            Ok(true)
         })
     }
 
@@ -1470,5 +1566,40 @@ mod tests {
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].git_made_at, Some(7));
         assert_eq!(all[0].first_seen_at, T0);
+    }
+
+    /// The folder of a repository that got an address holds another one. It leaves the first one's
+    /// project, which the first keeps, and that is done once. The git data that was there before is
+    /// no other repository.
+    #[test]
+    fn another_repository_in_the_folder_leaves_the_firsts_project() {
+        let mut s = store();
+        let old = known(&mut s, "path:/work/app");
+        s.record_checkout(&old, "/work/app", T0).unwrap();
+        s.git_made_at(&old, "/work/app", 7).unwrap();
+        settled(&s, &old);
+        s.ensure_project(&old, &free, "p-old", T0).unwrap();
+        let new = known(&mut s, "github.com/acme/app");
+        s.record_checkout(&new, "/work/app", T0).unwrap();
+        s.became(&old, &new).unwrap();
+        into_team(&s, &new, "s-1");
+        let v = view("p-team", "app", &["s-1"]);
+        s.into_the_teams(&new, &v, &nothing, &free).unwrap();
+        assert!(s.bring_together(&old, &nothing).unwrap());
+        assert_eq!(s.project_of(&old).unwrap().unwrap().id, "p-team");
+        assert_eq!(s.known_twice().unwrap(), [old.clone()]);
+
+        assert!(!s.is_another(&old, "/work/app", Some(7), T0).unwrap());
+        assert!(s.is_another(&old, "/work/app", Some(9), T0).unwrap());
+        assert!(s.project_of(&old).unwrap().is_none());
+        assert_eq!(s.project_of(&new).unwrap().unwrap().id, "p-team");
+        assert!(s.checkouts(&new, T0).unwrap().is_empty());
+        assert!(s.is_its_git_data(&old, 9).unwrap());
+        assert!(!s.is_its_git_data(&old, 7).unwrap());
+        assert!(s.known_twice().unwrap().is_empty());
+        assert!(!s.is_another(&old, "/work/app", Some(11), T0).unwrap());
+        settled(&s, &old);
+        let own = s.ensure_project(&old, &free, "p-own", T0).unwrap();
+        assert_eq!((own.home, own.id.as_str()), (Home::Machine, "p-own"));
     }
 }

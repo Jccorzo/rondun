@@ -1035,6 +1035,171 @@ async fn another_repository_in_the_same_folder_is_not_the_same() {
     assert_eq!(files_in(&mini.folder(&before)), plan);
 }
 
+/// The repository that got an address is deleted, and another one is made in its folder, without an
+/// address. rondun knows both by the folder alone. The second is another repository all the same:
+/// its agents have a folder of their own, on this machine only, and nothing of it goes to the
+/// first one's project, nor the other way.
+#[tokio::test]
+async fn a_repository_made_anew_in_the_folder_is_another_one() {
+    let fake = FakeServer::start().await;
+    let (ana, _) = person(&fake).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    let checkout = mini.repository("app", None);
+    let (before, _) = mini.hook(&checkout);
+    mini.rounds().await;
+    git(&checkout, &["remote", "add", "origin", APP]);
+    let (first, _) = mini.hook(&checkout);
+    mini.rounds().await;
+    mini.hook(&checkout);
+    mini.rounds().await;
+    let (project, home) = mini.project(&first);
+    assert_eq!(home, Home::Team);
+    assert_eq!(mini.project(&before).0, project);
+    save(&mini.folder(&first).join("plan.md"), "plan of a");
+    mini.rounds().await;
+
+    // The remote goes for a while: that is the same repository.
+    git(&checkout, &["remote", "remove", "origin"]);
+    let (same, told) = mini.hook(&checkout);
+    assert_eq!(told, Some(checkout.join(".rondun/files/app")));
+    assert_eq!(mini.project(&same).0, project);
+
+    std::fs::remove_dir_all(&checkout).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    mini.repository("app", None);
+    let (second, told) = mini.hook(&checkout);
+    let told = told.unwrap();
+    assert_eq!(mini.project(&second).1, Home::Machine);
+    assert_ne!(mini.project(&second).0, project);
+    assert_eq!(files_in(&told), BTreeMap::new());
+    save(&told.join("notes.md"), "secret of b");
+    mini.hook(&checkout);
+    mini.rounds().await;
+    assert!(!fake.any_body_holds(b"secret of b"));
+    let notes = texts(&[("notes.md", "secret of b")]);
+    assert_eq!(files_in(&mini.folder(&second)), notes);
+    assert_eq!(folders_in(&checkout.join(".rondun/files")).len(), 1);
+    assert_eq!(mini.project(&first), (project.clone(), Home::Team));
+
+    // It gets an address of its own, and keeps its folder like any other.
+    let other = "https://github.com/acme/other.git";
+    git(&checkout, &["remote", "add", "origin", other]);
+    let (now, _) = mini.hook(&checkout);
+    mini.rounds().await;
+    mini.hook(&checkout);
+    mini.rounds().await;
+    assert_eq!(mini.project(&now), mini.project(&second));
+    assert_ne!(mini.project(&now).0, project);
+    assert_eq!(mini.hook(&checkout).1, Some(told));
+}
+
+/// The same with rows of rondun 0.2.19, which noted nothing about the folder, in a team that
+/// somebody else is in too. The core alone finds out, also when no hook ran since.
+#[tokio::test]
+async fn a_repository_made_anew_never_feeds_a_teams_project() {
+    let fake = FakeServer::start().await;
+    let (ana, _) = person(&fake).await;
+    let bob = fake.add_person("bob");
+    let team = fake.add_team(&ana);
+    fake.add_member(&team, &bob, rules::people::Role::Member);
+    let there_already = on_another_machine(&fake, &ana, &team).await;
+    let shared = repository_there(&fake, APP_KEY);
+    for hook_first in [true, false] {
+        let mut mini = Laptop::new(&fake, &ana);
+        mini.signed_in.store(false, Ordering::SeqCst);
+        let checkout = mini.repository("app", None);
+        let (before, _) = mini.hook(&checkout);
+        mini.left_by_the_old_version(&before, "app");
+        git(&checkout, &["remote", "add", "origin", APP]);
+        let (after, _) = mini.hook(&checkout);
+        mini.left_by_the_old_version(&after, "app-2");
+        let db = rusqlite::Connection::open(mini.folders.data().join(store::FILE_NAME)).unwrap();
+        let joined = "UPDATE repositories SET home = 'team', team_id = ?1, team_repository_id = ?2,
+                        placing = 0 WHERE id = ?3";
+        db.execute(joined, [team.as_str(), shared.as_str(), &after])
+            .unwrap();
+        db.execute("UPDATE repositories SET placing = 0", [])
+            .unwrap();
+        mini.signed_in.store(true, Ordering::SeqCst);
+        mini.rounds().await;
+        mini.rounds().await;
+        assert_eq!(mini.project(&after).0, there_already.as_str());
+        assert_eq!(mini.project(&before).0, there_already.as_str());
+
+        std::fs::remove_dir_all(&checkout).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        mini.repository("app", None);
+        if !hook_first {
+            mini.rounds().await;
+            assert_ne!(
+                mini.store.project_of(&before).unwrap().map(|p| p.id),
+                Some(there_already.to_string())
+            );
+        }
+        let (second, told) = mini.hook(&checkout);
+        assert_eq!(second, before, "the store knows it by its folder");
+        let text = format!("salaries {hook_first}");
+        save(&told.unwrap().join("salaries.md"), &text);
+        mini.hook(&checkout);
+        mini.rounds().await;
+        assert!(!fake.any_body_holds(text.as_bytes()), "sent to the team");
+        assert!(!there(&fake, &there_already).contains_key("salaries.md"));
+        assert_eq!(mini.project(&second).1, Home::Machine);
+        assert_eq!(mini.project(&after).0, there_already.as_str());
+    }
+}
+
+/// A repository with an address is moved into the folder of one that had none, and is the older of
+/// the two. From before rondun noted anything about the folder's git data, the age alone doesn't
+/// tell them apart, but the address was there while rondun still saw a repository without one.
+#[tokio::test]
+async fn a_repository_moved_into_the_folder_is_not_the_one_that_was_there() {
+    let fake = FakeServer::start().await;
+    let (ana, _) = person(&fake).await;
+    for changed_since in [false, true] {
+        let mut mini = Laptop::new(&fake, &ana);
+        mini.signed_in.store(false, Ordering::SeqCst);
+        let moved = mini.repository("elsewhere", Some(APP));
+        let hour = Duration::from_secs(3600);
+        for name in ["description", "config"] {
+            let at = moved.join(".git").join(name);
+            std::fs::write(&at, std::fs::read(&at).unwrap_or_default()).unwrap();
+            let file = std::fs::File::options().write(true).open(&at).unwrap();
+            file.set_modified(SystemTime::now() - hour).unwrap();
+        }
+        if changed_since {
+            // Git wrote its settings since then, and kept when it first heard of a branch there.
+            let since = (system_now().0 - 3_600_000) / 1000;
+            let zero = "0".repeat(40);
+            let one = "1".repeat(40);
+            let line = format!("{zero} {one} T <t@example.invalid> {since} +0000\tfetch\n");
+            save(&moved.join(".git/logs/refs/remotes/origin/main"), &line);
+        }
+        let checkout = mini.repository("app", None);
+        let (before, _) = mini.hook(&checkout);
+        mini.left_by_the_old_version(&before, "app");
+        save(&mini.folders.projects().join("app/plan.md"), "plan");
+
+        std::fs::remove_dir_all(&checkout).unwrap();
+        std::fs::rename(&moved, &checkout).unwrap();
+        if changed_since {
+            git(&checkout, &["config", "user.name", "T"]);
+        }
+        let (after, _) = mini.hook(&checkout);
+        mini.rounds().await;
+        assert_ne!(
+            mini.project(&before).0,
+            mini.project(&after).0,
+            "changed since: {changed_since}"
+        );
+        assert!(files_in(&mini.folder(&after)).is_empty());
+        assert_eq!(
+            files_in(&mini.folder(&before)),
+            texts(&[("plan.md", "plan")])
+        );
+    }
+}
+
 /// Two projects of one repository, made before rondun knew that it is one: the empty one goes.
 #[tokio::test]
 async fn two_folders_of_a_repository_with_a_new_address_become_one() {

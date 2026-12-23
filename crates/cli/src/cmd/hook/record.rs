@@ -117,6 +117,12 @@ pub fn record(
 ) -> Option<Recorded> {
     let folders = Folders::from_env().ok()?;
     let (now, seq) = clock;
+    if repo.root_key.starts_with("path:")
+        && let Some(mut store) = open(&folders)
+    {
+        // The folder may hold another repository than the one that got an address there.
+        let _ = local_core::files::before_an_event(&mut store, &repo.root_key);
+    }
     let event = store_event(ev, repo, paths, clock);
     unsaved.keep(folders.spool(), vec![event.clone()]);
     let missed = missed_failure(ev);
