@@ -61,11 +61,14 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
 /// What one repository needs to be in one project on this machine:
 ///
 /// - who put it into its project, and when (`placed_by`, `placed_at`);
-/// - `left_projects`: a project of this machine whose repository is in another one now
-///   (`now_in`), or stays in it because a person chose it (`rules::project::Elsewhere`). Its files
-///   stay here until a person shares them;
+/// - `left_projects`: a project whose files are not where its repository is. The repository left it
+///   (`now_in` is null: where it is now is what `project_repositories` says), or it stays in it
+///   because a person chose it, and its team has it in `now_in` (`rules::project::Elsewhere`).
+///   Files that are only on this machine stay here until a person shares them;
 /// - `gone_folders`: a folder name that was a project's and is none's now
-///   (`rules::project::FolderGone`), with the project its repository is in;
+///   (`rules::project::FolderGone`): with the project it joined, or, for one that was cleared, with
+///   a repository that had left it. That one is known as long as the repository is;
+/// - `project_files` made again for the word `not_shared` (`rules::project_file::HeldBack`);
 /// - `repositories.became`: the same repository under its address, for one rondun first saw before
 ///   it had any (`path:…`), and `checkouts.git_made_at`, by which that is found out.
 ///
@@ -80,7 +83,8 @@ ALTER TABLE project_repositories ADD COLUMN placed_at INTEGER NOT NULL DEFAULT 0
 CREATE TABLE left_projects (
   repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
   project_id TEXT NOT NULL REFERENCES projects ON DELETE CASCADE ON UPDATE CASCADE,
-  now_in TEXT NOT NULL REFERENCES projects ON DELETE CASCADE ON UPDATE CASCADE,
+  -- Only for a repository that stays: the project its team has it in.
+  now_in TEXT REFERENCES projects ON DELETE CASCADE ON UPDATE CASCADE,
   PRIMARY KEY (repository_id, project_id),
   CHECK (project_id <> now_in)
 ) STRICT;
@@ -88,18 +92,26 @@ CREATE INDEX left_projects_project ON left_projects (project_id);
 CREATE INDEX left_projects_now_in ON left_projects (now_in);
 CREATE TABLE gone_folders (
   folder TEXT PRIMARY KEY CHECK (length(folder) > 0),
-  project_id TEXT NOT NULL REFERENCES projects ON DELETE CASCADE ON UPDATE CASCADE,
-  how TEXT NOT NULL {how}
+  how TEXT NOT NULL {how},
+  -- The project it became part of. When that one goes, the store makes the row `cleared` first.
+  project_id TEXT REFERENCES projects ON DELETE CASCADE ON UPDATE CASCADE,
+  -- A repository that had left its project. The name stays taken when that one is forgotten.
+  repository_id TEXT REFERENCES repositories ON DELETE SET NULL,
+  CHECK ((how = '{joined}') = (project_id IS NOT NULL)),
+  CHECK (how = '{cleared}' OR repository_id IS NULL)
 ) STRICT;
 CREATE INDEX gone_folders_project ON gone_folders (project_id);
 ALTER TABLE checkouts ADD COLUMN git_made_at INTEGER;
 ALTER TABLE repositories ADD COLUMN became TEXT REFERENCES repositories ON DELETE SET NULL
   CHECK (became IS NULL OR became <> id);
 CREATE INDEX repositories_became ON repositories (became) WHERE became IS NOT NULL;
-"#,
+{files}"#,
         unknown = PlacedBy::Unknown,
         placed_by = check_in::<PlacedBy>("placed_by"),
         how = check_in::<FolderGone>("how"),
+        joined = FolderGone::Joined,
+        cleared = FolderGone::Cleared,
+        files = project_files_again("project_files_28"),
     )
 }
 
@@ -272,6 +284,12 @@ ALTER TABLE asides_now RENAME TO asides;
 /// HeldBack::AskToSend`). `project_files` is made again for its CHECKs: `held` lists the words
 /// of today, and a file present without a hash may be held as `ask_to_send` too.
 fn version_ask_to_send() -> String {
+    project_files_again("project_files_24")
+}
+
+/// Makes `project_files` again, as it is since version 24, with the words of today in its CHECKs.
+/// `new`: its name while the rows are copied.
+fn project_files_again(new: &str) -> String {
     use rules::project_file::{FileSync, HeldBack, Place};
     use rules::project_media::{FileKind, PreviewState};
     use rules::project_presence::{FetchFailure, Presence};
@@ -283,14 +301,14 @@ fn version_ask_to_send() -> String {
         write_size, fetch_failed, fetch_failed_version";
     format!(
         r#"
-CREATE TABLE project_files_24 (
+CREATE TABLE {new} (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects ON DELETE CASCADE,
   path TEXT NOT NULL CHECK (length(path) > 0),
   path_key TEXT NOT NULL,
   personal INTEGER NOT NULL CHECK (personal IN (0, 1)),
   -- What the last scan found on disk. A file over 1 MiB is read too (its bytes are not kept);
-  -- only one held back as too large is present without a hash.
+  -- only one held back unread is present without a hash.
   disk TEXT NOT NULL CHECK (disk IN ('present','gone')),
   disk_sha256 TEXT, disk_size INTEGER, disk_mtime_ns INTEGER,
   executable INTEGER NOT NULL DEFAULT 0 CHECK (executable IN (0, 1)),
@@ -328,7 +346,7 @@ CREATE TABLE project_files_24 (
   CHECK (personal = (path_key LIKE 'personal/%')),
   CHECK (disk = 'present' OR disk_sha256 IS NULL),
   CHECK (disk = 'gone' OR disk_sha256 IS NOT NULL
-         OR held IN ('{too_large}','{over_top}','{ask_to_send}')),
+         OR held IN ('{too_large}','{over_top}','{ask_to_send}','{not_shared}')),
   CHECK ((sync = '{held_back}') = (held IS NOT NULL)),
   CHECK ((sync IN ('{refused}','{conflict}')) = (answer IS NOT NULL)),
   CHECK (base_version > 0 OR base_deleted = 0),
@@ -350,9 +368,9 @@ CREATE TABLE project_files_24 (
   CHECK (presence IS NULL OR head_place = '{bucket}'),
   CHECK (presence IS NULL OR presence NOT IN ('{not_here}','{coming}') OR disk = 'gone')
 ) STRICT;
-INSERT INTO project_files_24 ({columns}) SELECT {columns} FROM project_files;
+INSERT INTO {new} ({columns}) SELECT {columns} FROM project_files;
 DROP TABLE project_files;
-ALTER TABLE project_files_24 RENAME TO project_files;
+ALTER TABLE {new} RENAME TO project_files;
 CREATE UNIQUE INDEX project_files_path ON project_files (project_id, path_key)
   WHERE disk = 'present' AND (held IS NULL OR held <> '{bad_name}');
 CREATE INDEX project_files_sync ON project_files (project_id, sync);
@@ -371,6 +389,7 @@ CREATE INDEX project_files_plan_item ON project_files (project_id, plan_item)
         too_large = HeldBack::TooLarge.as_str(),
         over_top = HeldBack::OverTop.as_str(),
         ask_to_send = HeldBack::AskToSend.as_str(),
+        not_shared = HeldBack::NotShared.as_str(),
         bad_name = HeldBack::BadName.as_str(),
         held_back = FileSync::HeldBack.as_str(),
         refused = FileSync::Refused.as_str(),
@@ -2141,9 +2160,15 @@ UPDATE team_copies SET messages_seq = last_seq, messages_as_of = as_of;"#,
             28,
             "UPDATE project_repositories SET placed_by = 'rondun', placed_at = 700
   WHERE repository_id = 'repo-team';
+INSERT INTO left_projects (repository_id, project_id) VALUES ('repo-team', 'proj-here');
 INSERT INTO left_projects (repository_id, project_id, now_in)
-  VALUES ('repo-team', 'proj-here', 'proj-team');
-INSERT INTO gone_folders (folder, project_id, how) VALUES ('shop-2', 'proj-team', 'joined');
+  VALUES ('repo-here', 'proj-here', 'proj-team');
+INSERT INTO gone_folders (folder, how, project_id) VALUES ('shop-2', 'joined', 'proj-team');
+INSERT INTO gone_folders (folder, how, repository_id) VALUES ('shop-3', 'cleared', 'repo-team');
+INSERT INTO project_files (id, project_id, path, path_key, personal, disk, disk_size, sync, held,
+    changed_at)
+  VALUES ('file-meanwhile', 'proj-team', 'meanwhile.mov', 'meanwhile.mov', 0, 'present', 90000000,
+    'held_back', 'not_shared', 900);
 UPDATE repositories SET became = 'repo-team' WHERE id = 'repo-here';",
         ),
     ];
@@ -2275,6 +2300,11 @@ UPDATE repositories SET became = 'repo-team' WHERE id = 'repo-here';",
                     } else {
                         sql
                     };
+                    let sql = if *step < 28 {
+                        sql.replace(",'not_shared'", "")
+                    } else {
+                        sql
+                    };
                     conn.execute_batch(&sql)
                         .unwrap_or_else(|e| panic!("version {step}: {e}"));
                     conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
@@ -2381,6 +2411,13 @@ UPDATE repositories SET became = 'repo-team' WHERE id = 'repo-here';",
                     store.file("file-big").unwrap().held,
                     Some(rules::project_file::HeldBack::OverTop)
                 );
+                store
+                    .conn()
+                    .execute(
+                        "UPDATE project_files SET held = 'not_shared' WHERE id = 'file-big'",
+                        [],
+                    )
+                    .unwrap_or_else(|e| panic!("from {at}: {e}"));
             }
             // From version 19 a session keeps when its limit resets; before, none is known.
             assert_eq!(s.limit_resets_at, (at >= 19).then_some(rules::Millis(9000)));

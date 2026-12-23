@@ -789,9 +789,12 @@ fn checkouts_on_disk(
 pub(super) fn repositories_at(
     store: &mut Store,
     checkout: &Path,
-    project: &str,
+    project: Option<&str>,
 ) -> Result<Vec<String>, FilesError> {
-    let own = store.project_repositories(project)?;
+    let own = match project {
+        Some(project) => store.project_repositories(project)?,
+        None => Vec::new(),
+    };
     let mut found = Vec::new();
     for r in store.repositories(Millis::ZERO)? {
         if checkouts_on_disk(store, &r)?.iter().any(|c| c == checkout) {
@@ -969,8 +972,8 @@ pub fn without_project(store: &mut Store, folders: &Folders) -> Result<Vec<PathB
             && scan::walk(place, &pf::ignored).is_ok_and(|walked| !walked.files.is_empty())
     };
     let mut found = BTreeSet::new();
-    for (name, ..) in store.gone_folders()? {
-        let place = folders.projects().join(name);
+    for gone in store.gone_folders()? {
+        let place = folders.projects().join(gone.name);
         if Marker::read(&place).is_none() && has_files(&place) {
             found.insert(place);
         }

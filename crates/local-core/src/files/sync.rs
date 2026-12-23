@@ -359,7 +359,7 @@ struct Pulled {
 
 /// The core's own follow decisions (plan 07, 3.9: a team project a repository here reaches is
 /// followed, and one nothing here reaches any more is not), made for the person on this machine.
-fn this_machine() -> rules::actions::Actor {
+pub(super) fn this_machine() -> rules::actions::Actor {
     rules::actions::Actor {
         surface: rules::actions::Surface::Command,
         role: None,

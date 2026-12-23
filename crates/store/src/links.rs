@@ -5,14 +5,19 @@
 //!
 //! ```text
 //! rondun's own project   ── its team's list names another ──▶ in the team's (its old one: left)
+//! a team's project       ── the team has it in another    ──▶ in that one (its old one: left)
 //! a person's project     ── its team's list names another ──▶ stays, and the person is told
 //! under its old key      ── it is known under a new one   ──▶ both in one project
 //! under its old key      ── another repository is there   ──▶ in one of its own, on this machine
 //! ```
 //!
-//! No file moves by any of this. A project that was left keeps its files on this machine until a
-//! person shares it ([`Store::now_in`]); one with nothing in it goes ([`Store::forget_left`]), and
-//! is there again when something is written in its folder later ([`Store::written_again`]).
+//! No file moves by any of this. A project of this machine that was left keeps its files until a
+//! person shares it; one with nothing in it goes ([`Store::forget_left`]), and is there again when
+//! something is written in its folder later ([`Store::written_again`]).
+//!
+//! Where a repository that left is now has one home, `project_repositories`: what the person is
+//! told ([`Store::now_in`]) is read from there, so it is right after each single write, wherever
+//! the repository goes. Only for one that stays, `left_projects.now_in` says where its team has it.
 
 use crate::error::word;
 use crate::projects::{InUse, ProjectRow, adopt, find, get, home_move, insert_seen, of_repository};
@@ -42,6 +47,16 @@ pub enum IntoTeams {
     Gone,
     /// It stays in a project of this machine, and the person is told.
     StaysTold,
+}
+
+/// A folder name that was a project's and is none's now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoneFolder {
+    pub name: String,
+    pub how: FolderGone,
+    /// For one whose project went ([`FolderGone::Cleared`]): a repository that had left it, or was
+    /// in it.
+    pub left_by: Option<String>,
 }
 
 /// A repository that rondun saw before it had an address (`path:…`), and a folder it was seen in.
@@ -92,7 +107,7 @@ fn move_into(tx: &Transaction<'_>, repository: &str, to: &str) -> Result<()> {
         if old.id == to {
             return Ok(());
         }
-        record_left(tx, repository, &old.id, to)?;
+        record_left(tx, repository, &old.id)?;
     }
     tx.execute(
         "INSERT INTO project_repositories (repository_id, project_id) VALUES (?1, ?2)
@@ -103,12 +118,21 @@ fn move_into(tx: &Transaction<'_>, repository: &str, to: &str) -> Result<()> {
     tell_again(tx, repository)
 }
 
-/// `repository` left `project` and is in `now_in`: what is still in the first one's places is told.
-pub(crate) fn record_left(
+/// `repository` left `project`: what is still in that one's places is told.
+pub(crate) fn record_left(tx: &Transaction<'_>, repository: &str, project: &str) -> Result<()> {
+    put_left(tx, repository, project, None)
+}
+
+/// `repository` stays in `project`, and its team has it in `now_in`.
+fn record_told(tx: &Transaction<'_>, repository: &str, project: &str, now_in: &str) -> Result<()> {
+    put_left(tx, repository, project, Some(now_in))
+}
+
+fn put_left(
     tx: &Transaction<'_>,
     repository: &str,
     project: &str,
-    now_in: &str,
+    now_in: Option<&str>,
 ) -> Result<()> {
     tx.execute(
         "INSERT INTO left_projects (repository_id, project_id, now_in) VALUES (?1, ?2, ?3)
@@ -118,7 +142,17 @@ pub(crate) fn record_left(
     Ok(())
 }
 
-fn is_left(tx: &Transaction<'_>, repository: &str, project: &str, now_in: &str) -> Result<bool> {
+/// A person took `repository` out of `project` for another one. If it was told that its team has
+/// it elsewhere, it has left now.
+pub(crate) fn told_one_goes(tx: &Transaction<'_>, repository: &str, project: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE left_projects SET now_in = NULL WHERE repository_id = ?1 AND project_id = ?2",
+        params![repository, project],
+    )?;
+    Ok(())
+}
+
+fn is_told(tx: &Transaction<'_>, repository: &str, project: &str, now_in: &str) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM left_projects
            WHERE repository_id = ?1 AND project_id = ?2 AND now_in = ?3)",
@@ -127,15 +161,54 @@ fn is_left(tx: &Transaction<'_>, repository: &str, project: &str, now_in: &str) 
     )?)
 }
 
-/// The folder name of `p` is no project's any more ([`FolderGone`]): nobody else gets it, because
-/// a running agent may still write there.
-fn folder_gone(tx: &Transaction<'_>, p: &ProjectRow, to: &str, how: FolderGone) -> Result<()> {
+/// The folder name `folder` is no project's any more: nobody else gets it, because a running agent
+/// may still write there. `joined`: the project it became part of ([`FolderGone::Joined`]); else
+/// it went with nothing in it ([`FolderGone::Cleared`]), and `left_by` is of whom that is told.
+fn folder_gone(
+    tx: &Transaction<'_>,
+    folder: &str,
+    joined: Option<&str>,
+    left_by: Option<&str>,
+) -> Result<()> {
+    let how = match joined {
+        Some(_) => FolderGone::Joined,
+        None => FolderGone::Cleared,
+    };
     tx.execute(
-        "INSERT INTO gone_folders (folder, project_id, how) VALUES (?1, ?2, ?3)
-         ON CONFLICT (folder) DO UPDATE SET project_id = excluded.project_id, how = excluded.how",
-        params![p.folder, to, how.as_str()],
+        "INSERT INTO gone_folders (folder, how, project_id, repository_id) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (folder) DO UPDATE SET how = excluded.how, project_id = excluded.project_id,
+           repository_id = excluded.repository_id",
+        params![folder, how.as_str(), joined, left_by],
     )?;
     Ok(())
+}
+
+/// The project `id` goes from this machine: the one place where its row is deleted.
+///
+/// `name_stays`: its folder name is given to nobody ([`folder_gone`]). The folders of the projects
+/// that became part of it are nobody's from now on in any case: what is written there later was for
+/// a project that is gone, so nobody said where it may go.
+pub(crate) fn remove(tx: &Transaction<'_>, id: &str, name_stays: bool) -> Result<bool> {
+    let Some(p) = find(tx, id)? else {
+        return Ok(false);
+    };
+    let repository: Option<String> = tx.query_row(
+        "SELECT coalesce(
+           (SELECT min(repository_id) FROM project_repositories WHERE project_id = ?1),
+           (SELECT min(repository_id) FROM left_projects WHERE project_id = ?1))",
+        [id],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "UPDATE gone_folders SET how = ?2, project_id = NULL, repository_id = ?3
+          WHERE project_id = ?1",
+        params![id, FolderGone::Cleared.as_str(), repository],
+    )?;
+    if name_stays {
+        folder_gone(tx, &p.folder, None, repository.as_deref())?;
+    }
+    tx.execute("DELETE FROM projects WHERE id = ?1", [id])?;
+    Ok(true)
 }
 
 /// `from` becomes part of `to` ([`Store::adopt_project`]), before its rows move: its repositories
@@ -151,10 +224,14 @@ pub(crate) fn becomes_part_of(tx: &Transaction<'_>, from: &str, to: &str) -> Res
     for repository in &repositories {
         tell_again(tx, repository)?;
     }
-    // Its files are in `to` from now on: nobody left them behind.
+    // Its files are in `to` from now on: nobody left them behind. Nor did a repository leave `to`
+    // that comes back to it now, or stay in it while its team has it in `from`.
     tx.execute("DELETE FROM left_projects WHERE project_id = ?1", [from])?;
     tx.execute(
-        "DELETE FROM left_projects WHERE now_in = ?1 AND project_id = ?2",
+        "DELETE FROM left_projects
+          WHERE project_id = ?2
+            AND (now_in = ?1 OR repository_id IN (SELECT repository_id FROM project_repositories
+                                                   WHERE project_id = ?1))",
         params![from, to],
     )?;
     tx.execute(
@@ -167,7 +244,7 @@ pub(crate) fn becomes_part_of(tx: &Transaction<'_>, from: &str, to: &str) -> Res
     )?;
     let (p, target) = (get(tx, from)?, get(tx, to)?);
     if p.folder != target.folder {
-        folder_gone(tx, &p, to, FolderGone::Joined)?;
+        folder_gone(tx, &p.folder, Some(to), None)?;
     }
     Ok(())
 }
@@ -413,7 +490,7 @@ fn out_of_place(
         has_files: here.has_files,
     });
     let known = what == Elsewhere::StaysTold
-        && is_left(tx, repository, &here.project.id, view.id.as_str())?;
+        && is_told(tx, repository, &here.project.id, view.id.as_str())?;
     if what == Elsewhere::Stays || known {
         return Ok(None);
     }
@@ -499,8 +576,8 @@ fn bring_together(tx: &Transaction<'_>, former: &str, on_disk: OnDisk<'_>) -> Re
             Ok(true)
         }
         (OneProject::Told, Some((old, _)), Some((to, _))) => {
-            let news = !is_left(tx, former, &old, &to)?;
-            record_left(tx, former, &old, &to)?;
+            let news = !is_told(tx, former, &old, &to)?;
+            record_told(tx, former, &old, &to)?;
             Ok(news)
         }
         _ => Ok(false),
@@ -590,7 +667,7 @@ impl Store {
             }
             if what == Elsewhere::StaysTold {
                 if let Some(here) = &here {
-                    record_left(tx, repository, &here.project.id, id)?;
+                    record_told(tx, repository, &here.project.id, id)?;
                 }
                 return Ok(IntoTeams::StaysTold);
             }
@@ -610,8 +687,6 @@ impl Store {
             // One that is told because it has a second key isn't in the list by this one.
             let mut stmt = tx.prepare_cached(
                 "SELECT l.repository_id, r.team_repository_id FROM left_projects l
-                   JOIN project_repositories pr
-                     ON pr.repository_id = l.repository_id AND pr.project_id = l.project_id
                    JOIN repositories r ON r.id = l.repository_id
                   WHERE l.now_in = ?1 AND r.became IS NULL",
             )?;
@@ -644,18 +719,20 @@ impl Store {
     }
 
     /// Where a repository of `project` is instead, for a project of this machine whose files
-    /// aren't there: the repository left ([`IntoTeams::Gone`]) or stays ([`IntoTeams::StaysTold`]).
-    /// `None` while a repository is in it that is nowhere else: its files are that one's.
+    /// aren't there: the repository left ([`IntoTeams::Gone`]), and then it is where this machine
+    /// has it now, or it stays ([`IntoTeams::StaysTold`]). `None` while a repository is in it that
+    /// is nowhere else: its files are that one's.
     pub fn now_in(&mut self, project: &str) -> Result<Option<ProjectRow>> {
         self.read(Millis::ZERO, |tx| {
             let there: Option<String> = tx
                 .query_row(
-                    "SELECT coalesce(now.project_id, l.now_in)
+                    "SELECT coalesce(l.now_in, now.project_id)
                        FROM left_projects l
                        JOIN projects p ON p.id = l.project_id AND p.home IN ('machine', 'joining')
                        LEFT JOIN project_repositories now
                          ON now.repository_id = l.repository_id AND now.project_id <> l.project_id
                       WHERE l.project_id = ?1
+                        AND coalesce(l.now_in, now.project_id) IS NOT NULL
                         AND NOT EXISTS (
                           SELECT 1 FROM project_repositories own
                            WHERE own.project_id = ?1
@@ -712,30 +789,19 @@ impl Store {
     /// it. Its folder name stays taken ([`FolderGone::Cleared`]). Returns whether it did.
     pub fn forget_left(&mut self, project: &str) -> Result<bool> {
         self.write(Millis::ZERO, |tx| {
-            let now_in: Option<String> = tx
-                .query_row(
-                    &format!(
-                        "SELECT (SELECT now_in FROM left_projects WHERE project_id = ?1
-                                  ORDER BY repository_id LIMIT 1)
-                           FROM projects WHERE {LEFT_EMPTY}"
-                    ),
-                    [project],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let Some(now_in) = now_in else {
-                return Ok(false);
-            };
-            folder_gone(tx, &get(tx, project)?, &now_in, FolderGone::Cleared)?;
-            tx.execute("DELETE FROM projects WHERE id = ?1", [project])?;
-            Ok(true)
+            let goes: bool = tx.query_row(
+                &format!("SELECT EXISTS (SELECT 1 FROM projects WHERE {LEFT_EMPTY})"),
+                [project],
+                |r| r.get(0),
+            )?;
+            Ok(goes && remove(tx, project, true)?)
         })
     }
 
-    /// Something was written in `folder`, whose project had gone with nothing in it
-    /// ([`FolderGone::Cleared`]): it is a project of this machine again, with the id `id`, which
-    /// `repositories` left. It keeps the file, is told and can be shared, and goes again once
-    /// nothing is in it. Returns whether it did.
+    /// Something was written in `folder`, whose project had gone ([`FolderGone::Cleared`]): it is a
+    /// project of this machine again, with the id `id`, which `repositories` left. It keeps the
+    /// file, is told and can be shared, and goes again once nothing is in it. Returns whether it
+    /// did.
     pub fn written_again(
         &mut self,
         folder: &str,
@@ -743,23 +809,19 @@ impl Store {
         id: &str,
     ) -> Result<bool> {
         self.write(Millis::ZERO, |tx| {
-            let now_in: Option<String> = tx
-                .query_row(
-                    "SELECT project_id FROM gone_folders WHERE folder = ?1 AND how = ?2",
-                    params![folder, FolderGone::Cleared.as_str()],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let Some(now_in) = now_in else {
+            let was_there = tx.execute(
+                "DELETE FROM gone_folders WHERE folder = ?1 AND how = ?2",
+                params![folder, FolderGone::Cleared.as_str()],
+            )?;
+            if was_there == 0 {
                 return Ok(false);
-            };
-            tx.execute("DELETE FROM gone_folders WHERE folder = ?1", [folder])?;
+            }
             tx.execute(
                 "INSERT INTO projects (id, name, folder) VALUES (?1, ?2, ?2)",
                 params![id, folder],
             )?;
             for repository in repositories {
-                record_left(tx, repository, id, &now_in)?;
+                record_left(tx, repository, id)?;
             }
             Ok(true)
         })
@@ -777,17 +839,20 @@ impl Store {
         })
     }
 
-    /// Every folder name that was a project's and is none's now, with the project its repository
-    /// is in.
-    pub fn gone_folders(&mut self) -> Result<Vec<(String, String, FolderGone)>> {
+    /// Every folder name that was a project's and is none's now.
+    pub fn gone_folders(&mut self) -> Result<Vec<GoneFolder>> {
         self.read(Millis::ZERO, |tx| {
             let mut stmt = tx.prepare_cached(
-                "SELECT folder, project_id, how FROM gone_folders ORDER BY folder",
+                "SELECT folder, how, repository_id FROM gone_folders ORDER BY folder",
             )?;
             let mut rows = stmt.query([])?;
             let mut out = Vec::new();
             while let Some(r) = rows.next()? {
-                out.push((r.get(0)?, r.get(1)?, word(&r.get::<_, String>(2)?)?));
+                out.push(GoneFolder {
+                    name: r.get(0)?,
+                    how: word(&r.get::<_, String>(1)?)?,
+                    left_by: r.get(2)?,
+                });
             }
             Ok(out)
         })
@@ -902,7 +967,12 @@ impl Store {
                 return Ok(false);
             }
             tx.execute(
-                "UPDATE OR IGNORE left_projects SET repository_id = ?2 WHERE repository_id = ?1",
+                "UPDATE OR IGNORE left_projects SET repository_id = ?2, now_in = NULL
+                  WHERE repository_id = ?1",
+                params![former, first],
+            )?;
+            tx.execute(
+                "UPDATE gone_folders SET repository_id = ?2 WHERE repository_id = ?1",
                 params![former, first],
             )?;
             tx.execute(
@@ -911,11 +981,18 @@ impl Store {
             )?;
             match (of_repository(tx, former)?, of_repository(tx, &first)?) {
                 (Some(old), Some(there)) if old.id != there.id && old.home == Home::Machine => {
-                    record_left(tx, &first, &old.id, &there.id)?;
+                    record_left(tx, &first, &old.id)?;
                 }
                 (Some(old), None) => move_into(tx, &first, &old.id)?,
                 _ => {}
             }
+            // What is left where the first one is now was never left behind.
+            tx.execute(
+                "DELETE FROM left_projects WHERE repository_id = ?1 AND now_in IS NULL
+                    AND project_id IN (SELECT project_id FROM project_repositories
+                                        WHERE repository_id = ?1)",
+                [&first],
+            )?;
             for table in ["project_repositories", "project_shortcuts"] {
                 tx.execute(
                     &format!("DELETE FROM {table} WHERE repository_id = ?1"),
@@ -1338,6 +1415,117 @@ mod tests {
         assert_eq!(s.project_of(&r).unwrap().unwrap().id, "p-team");
         assert!(s.forget_left("p-back").unwrap());
         assert_eq!(s.gone_folders().unwrap().len(), 1);
+    }
+
+    /// The team doesn't have the project any more: it is this machine's.
+    fn gone_from_the_team(s: &mut Store, project: &str) {
+        for mv in [ProjectHomeMove::Leave, ProjectHomeMove::LeftCleared] {
+            s.project_home(project, mv, None).unwrap();
+        }
+    }
+
+    /// Files were left here. The repository goes from project to project of its team, and the ones
+    /// it was in go: with each single write the files are told where it is.
+    #[test]
+    fn what_was_left_is_told_wherever_the_repository_is() {
+        let mut s = store();
+        let r = known(&mut s, "github.com/acme/app");
+        s.ensure_project(&r, &free, "p-here", T0).unwrap();
+        file(&s, "p-here", "a.md");
+        into_team(&s, &r, "s-1");
+        let v = view("p-1", "one", &["s-1"]);
+        s.into_the_teams(&r, &v, &nothing, &free).unwrap();
+        let told = |s: &mut Store| s.now_in("p-here").unwrap().map(|p| p.id);
+        assert_eq!(told(&mut s).as_deref(), Some("p-1"));
+        let mut was = "p-1";
+        for (n, now) in ["p-2", "p-1", "p-3"].into_iter().enumerate() {
+            s.seen_project(&view(now, now, &["s-1"]), &free).unwrap();
+            assert_eq!(told(&mut s).as_deref(), Some(was));
+            s.set_repository_project(&r, now, Some(was)).unwrap();
+            assert_eq!(told(&mut s).as_deref(), Some(now));
+            gone_from_the_team(&mut s, was);
+            assert_eq!(told(&mut s).as_deref(), Some(now));
+            if n == 1 {
+                s.delete_project(was).unwrap();
+            } else {
+                assert!(s.forget_left(was).unwrap());
+            }
+            assert_eq!(told(&mut s).as_deref(), Some(now));
+            assert_eq!(s.left_by("p-here").unwrap(), std::slice::from_ref(&r));
+            was = now;
+        }
+        // Its project here goes, and it gets another one.
+        s.delete_project("p-3").unwrap();
+        assert_eq!(told(&mut s), None);
+        s.ensure_project(&r, &free, "p-new", T0).unwrap();
+        assert_eq!(told(&mut s).as_deref(), Some("p-new"));
+        assert!(s.project("p-here").is_ok());
+        assert_eq!(s.files("p-here").unwrap().len(), 1);
+    }
+
+    /// The name of a folder that went is given to no project of a team, also when the project its
+    /// repository went to is gone too. What is written there is told where the repository is.
+    #[test]
+    fn the_name_of_a_folder_that_went_outlives_the_next_project() {
+        for removed in [false, true] {
+            let mut s = store();
+            let r = known(&mut s, "github.com/acme/app");
+            s.ensure_project(&r, &free, "p-here", T0).unwrap();
+            into_team(&s, &r, "s-1");
+            s.into_the_teams(&r, &view("p-1", "one", &["s-1"]), &nothing, &free)
+                .unwrap();
+            assert!(s.forget_left("p-here").unwrap());
+            s.seen_project(&view("p-2", "two", &["s-1"]), &free)
+                .unwrap();
+            s.set_repository_project(&r, "p-2", Some("p-1")).unwrap();
+            gone_from_the_team(&mut s, "p-1");
+            if removed {
+                s.delete_project("p-1").unwrap();
+            } else {
+                assert!(s.forget_left("p-1").unwrap());
+            }
+            let folder = |s: &mut Store, id: &str, name: &str| {
+                s.seen_project(&view(id, name, &[]), &free).unwrap().folder
+            };
+            assert_eq!(folder(&mut s, "p-app", "app"), "app-2");
+            let one = if removed { "one" } else { "one-2" };
+            assert_eq!(folder(&mut s, "p-one", "one"), one, "a person removed it");
+            let left = std::slice::from_ref(&r);
+            assert!(s.written_again("app", left, "p-back").unwrap());
+            assert_eq!(s.now_in("p-back").unwrap().unwrap().id, "p-2");
+        }
+    }
+
+    /// A project that another one joined goes. What is still written in the folder of the other
+    /// one was for a project that is gone, so nobody may send it anywhere: it is told.
+    #[test]
+    fn the_folder_of_a_project_that_joined_one_that_goes_is_still_nobodys() {
+        for removed in [false, true] {
+            let mut s = store();
+            let r = known(&mut s, "github.com/acme/app");
+            s.ensure_project(&r, &free, "p-here", T0).unwrap();
+            into_team(&s, &r, "s-1");
+            s.seen_project(&view("p-1", "one", &["s-1"]), &free)
+                .unwrap();
+            s.adopt_project("p-here", "p-1").unwrap();
+            assert_eq!(s.joined_folders("p-1").unwrap(), ["app"]);
+            s.seen_project(&view("p-2", "two", &["s-1"]), &free)
+                .unwrap();
+            s.set_repository_project(&r, "p-2", Some("p-1")).unwrap();
+            assert_eq!(s.joined_folders("p-1").unwrap(), ["app"]);
+            gone_from_the_team(&mut s, "p-1");
+            if removed {
+                s.delete_project("p-1").unwrap();
+            } else {
+                assert!(s.forget_left("p-1").unwrap());
+            }
+            assert!(s.joined_folders("p-2").unwrap().is_empty());
+            let p = s.seen_project(&view("p-app", "app", &[]), &free).unwrap();
+            assert_eq!(p.folder, "app-2");
+            let left = std::slice::from_ref(&r);
+            assert!(s.written_again("app", left, "p-back").unwrap());
+            assert_eq!(s.now_in("p-back").unwrap().unwrap().id, "p-2");
+        }
     }
 
     #[test]

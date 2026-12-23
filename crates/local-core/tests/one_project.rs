@@ -602,8 +602,11 @@ async fn what_a_stopped_program_left_of_a_folder_goes_later() {
         let db = rusqlite::Connection::open(mini.folders.data().join(store::FILE_NAME)).unwrap();
         let known = db
             .execute(
-                "UPDATE gone_folders SET how = ?1 WHERE folder = 'app-2'",
-                [how],
+                "UPDATE gone_folders SET how = ?1,
+                   project_id = CASE WHEN ?1 = 'joined' THEN ?2 END,
+                   repository_id = CASE WHEN ?1 = 'cleared' THEN repository_id END
+                  WHERE folder = 'app-2'",
+                [how, &mini.project(&repo).0],
             )
             .unwrap();
         assert_eq!(known, 1);

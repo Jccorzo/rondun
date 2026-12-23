@@ -281,7 +281,7 @@ fn merge_into(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
            (SELECT repository_id FROM project_repositories WHERE project_id = ?1)",
         [to],
     )?;
-    tx.execute("DELETE FROM projects WHERE id = ?1", [from])?;
+    crate::links::remove(tx, from, false)?;
     Ok(())
 }
 
@@ -411,10 +411,11 @@ fn attach(
                 return Err(Refusal::new(Code::Stale).into());
             }
             crate::links::tell_again(tx, repository)?;
-            if by == PlacedBy::Rondun
-                && let Some(old) = &current
-            {
-                crate::links::record_left(tx, repository, &old.id, to)?;
+            if let Some(old) = &current {
+                match by {
+                    PlacedBy::Rondun => crate::links::record_left(tx, repository, &old.id)?,
+                    _ => crate::links::told_one_goes(tx, repository, &old.id)?,
+                }
             }
             wanted
         }
@@ -773,10 +774,7 @@ impl Store {
                 "DELETE FROM project_shortcuts WHERE source_project_id = ?1",
                 [id],
             )?;
-            let changed = tx.execute("DELETE FROM projects WHERE id = ?1", [id])?;
-            if changed == 0 {
-                return Err(Refusal::new(Code::NotFound).into());
-            }
+            crate::links::remove(tx, id, false)?;
             Ok(current)
         })
     }

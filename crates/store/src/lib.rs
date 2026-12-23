@@ -52,7 +52,7 @@ pub use deliveries::{DeliveriesDue, TakenMessages};
 pub use error::StoreError;
 pub use items::ItemRow;
 pub use launches::Launch;
-pub use links::{Former, IntoTeams};
+pub use links::{Former, GoneFolder, IntoTeams};
 pub use loops::ToolDigest;
 pub use machine::MachineCheck;
 pub use moves::MoveRow;

@@ -9,6 +9,7 @@
 //! rondun's, nothing in it   ── the team's list names another ──▶ is the team's now, same folder
 //! rondun's, files in it     ── the team's list names another ──▶ left: agents save in the team's
 //! a person's                ── the team's list names another ──▶ stays here, and is told
+//! only here, the team has it ── the team's list names it ──▶ the team's again, same folder
 //! left, nothing in it       ── the next pass ──▶ gone, with its folder
 //! gone, a file is there     ── the next round ──▶ left: an agent saved there once more
 //! left or told, files in it ── a person shares it ──▶ its files are in the team's project
@@ -20,14 +21,22 @@
 //! project (`LocalProjectView::repository_now_in`). A project a person chose for the repository
 //! isn't touched; from before that was recorded, files in one with another name than the
 //! repository's count as a person's choice (`rules::project::team_has_it_elsewhere`).
+//!
+//! A project of the team that a repository left is another matter: the team still has it, so it
+//! stays here as it is, followed, in its folder and under its name, like every project in the
+//! team's list. It leaves this machine only when the team doesn't list it any more. One that an
+//! older rondun left, or that this machine kept when it left the team, is the team's again at its
+//! next pass, and what was saved in it meanwhile waits for a person's yes
+//! (`rules::project::ProjectHomeMove::BackInTeam`).
 
 use super::marker::{MARKER, Marker};
-use super::sync::is_stray_temp;
+use super::sync::{is_stray_temp, this_machine};
 use super::{FilesError, folder_of, joined, lock_project, locked_within, mirror, still_holds};
 use rules::project::{FolderGone, Follow};
+use rules::repository::Home;
 use std::collections::BTreeSet;
 use std::path::Path;
-use store::{IntoTeams, ProjectRow, Store};
+use store::{GoneFolder, IntoTeams, ProjectRow, Store};
 
 /// Puts each repository of this machine that the team has in `view` into that project here, or
 /// records that it stays elsewhere. Returns the ids of the projects that changed.
@@ -39,6 +48,12 @@ pub(crate) fn place(
     let id = view.id.as_str();
     let mut changed = Vec::new();
     if store.no_longer_in(view)? {
+        changed.push(id.to_owned());
+    }
+    // Its next pass makes it the team's again (`Pass::back_in_team`), so it has to have one.
+    let is_off = |p: &ProjectRow| p.home == Home::Machine && p.follow == Follow::Off;
+    if store.projects()?.iter().any(|p| p.id == id && is_off(p)) {
+        store.set_follow(id, Follow::On, &this_machine())?;
         changed.push(id.to_owned());
     }
     for repository in store.out_of_place(view)? {
@@ -125,11 +140,11 @@ pub(crate) fn clear(
     Ok(store.forget_left(id)?)
 }
 
-/// Something is in the folder of a project that went with nothing in it, or in its place beside a
-/// checkout: an agent that was told it saved there once more. Nobody said that this may go to the
-/// project its repository is in now. So the folder is a project of this machine again, which that
-/// repository left: its files are kept and told, and a person can share them. Returns the ids of
-/// these projects.
+/// Something is in the folder of a project that is gone ([`FolderGone::Cleared`]), or in its place
+/// beside a checkout: an agent that was told it saved there once more. Nobody said that this may go
+/// to the project its repository is in now. So the folder is a project of this machine again, which
+/// that repository left: its files are kept and told, and a person can share them. Returns the ids
+/// of these projects.
 ///
 /// What a program that was stopped half way left of such a folder goes instead.
 pub(crate) fn come_again(
@@ -138,11 +153,11 @@ pub(crate) fn come_again(
 ) -> Result<Vec<String>, FilesError> {
     let mut again = Vec::new();
     let mut failed = None;
-    for (name, now_in, how) in store.gone_folders()? {
-        if how != FolderGone::Cleared {
+    for gone in store.gone_folders()? {
+        if gone.how != FolderGone::Cleared {
             continue;
         }
-        match comes_again(store, folders, &name, &now_in) {
+        match comes_again(store, folders, &gone) {
             Ok(id) => again.extend(id),
             // The others go on; this one is tried again at the next round.
             Err(e) => failed = failed.or(Some(e)),
@@ -154,26 +169,35 @@ pub(crate) fn come_again(
     }
 }
 
-/// [`come_again`] for the folder `name`, whose repository is in the project `now_in`.
+/// [`come_again`] for one folder.
 fn comes_again(
     store: &mut Store,
     folders: &platform::Folders,
-    name: &str,
-    now_in: &str,
+    gone: &GoneFolder,
 ) -> Result<Option<String>, FilesError> {
+    let name = gone.name.as_str();
     let own = folders.projects().join(name);
     let is_ours = mirror::is_real_dir(&own) && Marker::read(&own).is_none();
     let beside = mirror::places_beside(store, folders, name)?;
     if !is_ours && beside.is_empty() {
         return Ok(None);
     }
-    let _lock = lock_project(folders, now_in)?;
+    // No pass of the project its repository is in now, which looks beside the same checkouts.
+    let now_in = match &gone.left_by {
+        Some(repository) => store.project_of(repository)?.map(|p| p.id),
+        None => None,
+    };
+    let _lock = match &now_in {
+        Some(id) => Some(lock_project(folders, id)?),
+        None => None,
+    };
     let mut written = is_ours && mirror::has_files_in(&own)?;
     let mut left_by = BTreeSet::new();
     for (checkout, place) in &beside {
         if mirror::has_files_in(place)? {
             written = true;
-            left_by.extend(mirror::repositories_at(store, checkout, now_in)?);
+            let of = now_in.as_deref();
+            left_by.extend(mirror::repositories_at(store, checkout, of)?);
         }
     }
     if !written {
@@ -186,7 +210,7 @@ fn comes_again(
         return Ok(None);
     }
     if left_by.is_empty() {
-        left_by.extend(store.project_repositories(now_in)?);
+        left_by.extend(gone.left_by.clone());
     }
     let left_by: Vec<String> = left_by.into_iter().collect();
     let id = super::new_id();
