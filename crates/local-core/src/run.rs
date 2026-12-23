@@ -54,16 +54,16 @@ pub struct Health {
 }
 
 /// Where the core finds its server: the address and the machine token, read again whenever the
-/// core has none, every [`SIGN_IN_READ_EVERY`], and after a 401, so a sign-in, a sign-out or a
-/// sign-in as another person while it runs takes effect within a minute. `Ok(None)`: no sign-in is
-/// stored.
+/// core has none, every [`SIGN_IN_READ_EVERY`], after a 401, and when a sign-in or a sign-out left
+/// its mark ([`Core::sign_in_mark`]), which then takes effect at the next ask. `Ok(None)`: no
+/// sign-in is stored.
 pub type FindServer = Box<dyn Fn() -> Result<Option<Server>, NotRead> + Send + std::marker::Sync>;
 
 /// How often the core reads the stored sign-in again while it has a server.
 pub const SIGN_IN_READ_EVERY: Millis = Millis::MINUTE;
 
 /// After the person refused rondun its sign-in, how long until it asks again: each time shows
-/// them the system's question.
+/// them the system's question. A new sign-in or a sign-out ends the wait.
 pub const SIGN_IN_ASK_AGAIN: Millis = Millis::minutes(5);
 
 /// What is known of the stored sign-in, from the last read that had an answer.
@@ -86,11 +86,27 @@ struct SignInRead {
     /// When the read that gave `known` started (the core's clock): the answer is that old.
     /// `None`: read it at the next ask.
     at: Option<Millis>,
-    /// The last read had no answer, and why. The next one is at this time, whoever asks before.
-    unread: Option<(Millis, NotRead)>,
+    /// The last read had no answer. The next one is when its wait is over, whoever asks before.
+    unread: Option<Unread>,
+    /// The mark of the last change ([`Core::sign_in_mark`]) that this state counts with.
+    mark: Option<Vec<u8>>,
     /// The read that hasn't ended: the system may be asking the person whether rondun may have the
     /// sign-in. There is one at a time, so the person never sees two questions.
     reading: Option<Reading>,
+}
+
+/// A read without an answer: when it ended, how long until the next one, and why.
+#[derive(Debug)]
+struct Unread {
+    at: Millis,
+    wait: Millis,
+    why: NotRead,
+}
+
+/// Whether `wait` is over since `at`. A clock that was set back in between ends it: the wait gets
+/// no longer by that.
+fn is_over(at: Millis, wait: Millis, now: Millis) -> bool {
+    now < at || now - at >= wait
 }
 
 #[derive(Debug)]
@@ -116,6 +132,9 @@ pub struct Core<L: Local + LocalApi + 'static> {
     refused_token: Mutex<Option<String>>,
     /// When the stored sign-in was last read, and what it said.
     sign_in: Mutex<SignInRead>,
+    /// The file whose content changes with each sign-in and sign-out on this machine
+    /// (`config::mark_sign_in_change`). Unset in tests that don't need it.
+    pub sign_in_mark: std::sync::OnceLock<std::path::PathBuf>,
     pub poke: Arc<Notify>,
     pub events: broadcast::Sender<SocketEvent>,
     /// Projects whose files changed on this machine (a scan, a send or a fetch settled):
@@ -264,6 +283,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             find_server: Arc::new(find_server),
             refused_token: Mutex::new(None),
             sign_in: Mutex::new(SignInRead::default()),
+            sign_in_mark: std::sync::OnceLock::new(),
             poke: Arc::new(Notify::new()),
             events: broadcast::channel(256).0,
             files_changed: broadcast::channel(256).0,
@@ -286,8 +306,9 @@ impl<L: Local + LocalApi + 'static> Core<L> {
     }
 
     /// Whether this machine is signed in. The stored sign-in is read again when there is none, every
-    /// [`SIGN_IN_READ_EVERY`], and after a 401 ([`Core::told_signed_out`]): another address or
-    /// token replaces the one in use. A token the server refused counts as none.
+    /// [`SIGN_IN_READ_EVERY`], after a 401 ([`Core::told_signed_out`]), and when another process
+    /// changed it ([`Core::sign_in_mark`]): another address or token replaces the one in use. A
+    /// token the server refused counts as none.
     ///
     /// A sign-out (no sign-in stored) or a sign-in with another token empties what this machine
     /// keeps of the person: the list of their teams (`Local::forget_person`).
@@ -298,6 +319,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
     pub fn sign_in(&self) -> SignIn {
         let mut server = self.server.lock().expect("server lock");
         let mut read = self.sign_in.lock().expect("sign-in lock");
+        self.look_at_mark(&mut read);
         self.read_again_when_due(&mut server, &mut read);
         if let Some(server) = &*server {
             return SignIn::In(server.clone());
@@ -308,22 +330,46 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             return SignIn::Waiting;
         }
         match (&read.unread, &read.known) {
-            (Some((_, why)), _) => SignIn::Unreadable(why.clone()),
+            (Some(unread), _) => SignIn::Unreadable(unread.why.clone()),
             (None, StoredSignIn::In { .. }) => SignIn::Ended,
             (None, StoredSignIn::Unknown) => SignIn::Waiting,
             (None, StoredSignIn::Out) => SignIn::Out,
         }
     }
 
+    /// Another process stored a sign-in or took it away since the last look: what was read, or
+    /// refused, is about the one before. One change is one new read, so the person isn't asked
+    /// more often than they sign in.
+    fn look_at_mark(&self, read: &mut SignInRead) {
+        let Some(file) = self.sign_in_mark.get() else {
+            return;
+        };
+        let mark = match std::fs::read(file) {
+            Ok(mark) => Some(mark),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            // It can't be looked at now: that is no news.
+            Err(_) => return,
+        };
+        if mark == read.mark {
+            return;
+        }
+        read.mark = mark;
+        read.at = None;
+        read.unread = None;
+        if let Some(reading) = &mut read.reading {
+            reading.outdated = true;
+        }
+    }
+
     fn read_again_when_due(&self, server: &mut Option<Server>, read: &mut SignInRead) {
         let now = (self.now)();
-        let due = match read.unread {
-            Some((until, _)) => now >= until,
+        let due = match &read.unread {
+            Some(unread) => is_over(unread.at, unread.wait, now),
             None => {
                 server.is_none()
                     || read
                         .at
-                        .is_none_or(|at| now < at || now - at >= SIGN_IN_READ_EVERY)
+                        .is_none_or(|at| is_over(at, SIGN_IN_READ_EVERY, now))
             }
         };
         if !due {
@@ -339,7 +385,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
                     NotRead::Refused(_) => SIGN_IN_ASK_AGAIN,
                     NotRead::Failed(_) => SIGN_IN_READ_EVERY,
                 };
-                read.unread = Some((now + wait, why));
+                read.unread = Some(Unread { at: now, wait, why });
                 return;
             }
         };

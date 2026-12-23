@@ -601,6 +601,102 @@ fn a_refused_sign_in_is_not_a_sign_out_and_is_not_asked_for_at_once() {
     assert!(matches!(s.core.sign_in(), SignIn::In(_)));
 }
 
+/// The folders of one test, where another process marks a sign-in; removed with it.
+struct Marked {
+    root: std::path::PathBuf,
+    folders: platform::Folders,
+}
+
+impl Marked {
+    fn for_core(s: &SignIns) -> Marked {
+        let root = std::env::temp_dir().join(format!("rondun-mark-{}", store::new_id()));
+        let vars = platform::Vars {
+            home: Some(root.join("home")),
+            rondun_home: Some(root.join("rondun-home")),
+            user_id: Some("test".into()),
+            ..Default::default()
+        };
+        let folders = platform::Folders::resolve(platform::Os::current(), &vars).unwrap();
+        folders.create().unwrap();
+        let mark = local_core::config::sign_in_mark(&folders);
+        s.core.sign_in_mark.set(mark).unwrap();
+        Marked { root, folders }
+    }
+
+    fn change(&self) {
+        local_core::config::mark_sign_in_change(&self.folders);
+    }
+}
+
+impl Drop for Marked {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// After Deny, the person signs in with `rondun sign-in` or the app: the core uses that at once.
+/// One change is one read, so another Deny is not followed by a question at every ask.
+#[test]
+fn a_new_sign_in_after_a_refusal_is_used_at_once() {
+    let s = SignIns::new(Read::Refused);
+    let m = Marked::for_core(&s);
+    assert_eq!(s.token(), None);
+    assert_eq!(s.token(), None);
+    assert_eq!(s.reads(), 1, "asked once");
+    m.change();
+    for _ in 0..3 {
+        assert!(matches!(s.core.sign_in(), SignIn::Unreadable(_)));
+    }
+    assert_eq!(s.reads(), 2, "refused again: once per change");
+    s.read_as(Read::Token);
+    *s.token.lock().unwrap() = "token-new".into();
+    m.change();
+    assert_eq!(s.token().as_deref(), Some("token-new"));
+    assert_eq!(s.reads(), 3);
+    assert_eq!(s.token().as_deref(), Some("token-new"));
+    assert_eq!(s.reads(), 3, "nothing changed since");
+}
+
+/// A sign-out, and a sign-in as someone else, are seen at once too. An answer that is still on its
+/// way when the change comes is about the sign-in before it.
+#[test]
+fn a_change_outdates_what_was_read_before_it() {
+    let s = SignIns::new(Read::Token);
+    let m = Marked::for_core(&s);
+    assert_eq!(s.token().as_deref(), Some("token-ana"));
+    s.read_as(Read::Nothing);
+    m.change();
+    assert!(matches!(s.core.sign_in(), SignIn::Out));
+    assert_eq!(s.teams(), 0);
+    s.read_as(Read::Waits);
+    assert!(matches!(s.core.sign_in(), SignIn::Waiting));
+    let before = s.reads();
+    s.read_as(Read::Token);
+    *s.token.lock().unwrap() = "token-bob".into();
+    m.change();
+    s.go_on.send(()).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut seen = Vec::new();
+    while seen.is_empty() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        seen.extend(s.token());
+    }
+    assert_eq!(seen, ["token-bob"], "the first answer is the new one");
+    assert_eq!(s.reads(), before + 1);
+}
+
+/// The clock is set back while rondun waits to ask again: the wait gets no longer by that.
+#[test]
+fn a_clock_set_back_does_not_make_the_wait_after_a_refusal_longer() {
+    let s = SignIns::new(Read::Refused);
+    assert_eq!(s.token(), None);
+    s.read_as(Read::Token);
+    later(rules::Millis(-rules::Millis::HOUR.0));
+    let token = s.token();
+    later(rules::Millis::HOUR);
+    assert_eq!(token.as_deref(), Some("token-ana"));
+}
+
 /// A round, and how many new repositories still wait for their first place after it.
 async fn unplaced_after_a_round(s: &SignIns) -> usize {
     use local_core::local::Local as _;

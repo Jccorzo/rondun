@@ -223,11 +223,16 @@ pub async fn sign_in_and_keep(
     secrets
         .set(TOKEN_SECRET, &token.token)
         .map_err(|e| local(e.to_string()))?;
+    crate::config::mark_sign_in_change(folders);
     Ok(token)
 }
 
 /// Forgets this machine's token. `true` when there was one. The repositories and their records
 /// stay, and so does the server's address.
-pub fn sign_out(secrets: &dyn Secrets) -> Result<bool, String> {
-    secrets.delete(TOKEN_SECRET).map_err(|e| e.to_string())
+pub fn sign_out(folders: &Folders, secrets: &dyn Secrets) -> Result<bool, String> {
+    let had = secrets.delete(TOKEN_SECRET).map_err(|e| e.to_string())?;
+    if had {
+        crate::config::mark_sign_in_change(folders);
+    }
+    Ok(had)
 }
