@@ -1236,12 +1236,23 @@ fn antigravity_gets_a_message_in_the_middle_of_a_turn() {
     assert_eq!(w.given(&me), 1);
 }
 
-/// Codex names a subagent's session as its parent's and doesn't say which of the two runs the
-/// hook: after a tool nothing is given, and the prompt gives it.
+/// Codex says when a hook runs in an agent it started, but a hook without that isn't proven to be
+/// the session's own: after a tool nothing is given, and the prompt gives it.
 #[test]
 fn codex_gives_nothing_after_a_tool() {
     let (w, me) = with_a_message("messages-codex-tool", "codex");
     let out = w.tool("codex/post-tool-use-bash", |_| {});
+    assert!(!out.contains("The tests moved"), "{out}");
+    assert_eq!(w.given(&me), 0);
+    assert!(w.prompt("codex", "s-1").contains("> The tests moved."));
+}
+
+/// Codex runs the prompt it gives an agent it started under the id of the root thread's session.
+/// That agent doesn't take the session's message: the person's next prompt gives it.
+#[test]
+fn an_agent_codex_started_leaves_the_message_waiting() {
+    let (w, me) = with_a_message("messages-codex-agent", "codex");
+    let out = w.tool("codex/user-prompt-submit-subagent", |_| {});
     assert!(!out.contains("The tests moved"), "{out}");
     assert_eq!(w.given(&me), 0);
     assert!(w.prompt("codex", "s-1").contains("> The tests moved."));

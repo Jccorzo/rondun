@@ -193,10 +193,10 @@ fn only_an_input_that_proves_the_main_thread_gives_messages_after_a_tool() {
 }
 
 /// At a start and a prompt, messages are kept only from an input that proves a subagent under the
-/// session's own id: Claude Code's `agent_id`. A subagent with a session of its own gets that
-/// session's messages.
+/// session's own id: `agent_id` in Claude Code and Codex. A subagent with a session of its own
+/// gets that session's messages.
 #[test]
-fn a_start_or_a_prompt_of_a_claude_code_subagent_gives_no_messages() {
+fn a_start_or_a_prompt_inside_a_subagent_of_the_session_gives_no_messages() {
     use rules::session::Thread::{Main, Subagent, SubagentSession, Unknown};
     let named = |v: &mut Value| v["agent_id"] = json!("a0b1c2d3e4f5a6b7c");
     let below = |v: &mut Value| v["rootConversationId"] = json!("another");
@@ -205,6 +205,9 @@ fn a_start_or_a_prompt_of_a_claude_code_subagent_gives_no_messages() {
     let compact = "claude-code/session-start-subagent-compact";
     let agy = "antigravity/session-start";
     let first = "antigravity/pre-invocation-first";
+    let codex = "codex/user-prompt-submit";
+    let spawned = "codex/user-prompt-submit-subagent";
+    let unnamed = |v: &mut Value| v["agent_id"] = json!("");
     for (what, ev, thread) in [
         ("a start", changed(start, |_| {}), Unknown),
         ("a prompt", changed(prompt, |_| {}), Unknown),
@@ -218,8 +221,11 @@ fn a_start_or_a_prompt_of_a_claude_code_subagent_gives_no_messages() {
             changed(first, below),
             SubagentSession,
         ),
-        // Codex doesn't say what the field means there.
-        ("Codex", changed("codex/session-start", named), Unknown),
+        // Codex runs both under the id of the root thread's session.
+        ("Codex", changed(codex, |_| {}), Unknown),
+        ("Codex, no name", changed(codex, unnamed), Unknown),
+        ("an agent Codex started", changed(codex, named), Subagent),
+        ("the same as a sample", changed(spawned, |_| {}), Subagent),
     ] {
         assert_eq!(ev.thread, thread, "{what}");
         assert_eq!(ev.gives_messages(), thread != Subagent, "{what}");
