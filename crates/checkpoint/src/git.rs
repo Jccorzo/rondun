@@ -59,7 +59,36 @@ pub struct Env {
     pub extra: Vec<(String, String)>,
 }
 
+/// A checkout's own git folder and the one all its worktrees share, from its `.git`: a folder, or
+/// the file a worktree or a submodule has. Read from files, without starting git.
+pub fn git_dirs(dot_git: &Path) -> Option<(PathBuf, PathBuf)> {
+    if dot_git.is_dir() {
+        return Some((dot_git.to_path_buf(), dot_git.to_path_buf()));
+    }
+    let text = std::fs::read_to_string(dot_git).ok()?;
+    let git_dir = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
+    let git_dir = dot_git.parent()?.join(git_dir);
+    let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(common) => platform::canonical_path(&git_dir.join(common.trim())).ok()?,
+        Err(_) => git_dir.clone(),
+    };
+    Some((git_dir, common))
+}
+
 impl Repo {
+    /// The repository that holds `folder`, read from its files, without starting git: for a hook,
+    /// which lives a few milliseconds. `None`: no folder up from there has a `.git` that git would
+    /// open.
+    pub fn at(folder: &Path) -> Option<Repo> {
+        let top = folder.ancestors().find(|dir| dir.join(".git").exists())?;
+        let (git_dir, common_dir) = git_dirs(&top.join(".git"))?;
+        (git_dir.join("HEAD").exists() && common_dir.join("objects").is_dir()).then(|| Repo {
+            top: top.to_path_buf(),
+            git_dir,
+            common_dir,
+        })
+    }
+
     /// Finds the repository that holds `folder`.
     pub fn discover(folder: &Path) -> Result<Repo, GitError> {
         let mut cmd = bare_command();
