@@ -726,6 +726,37 @@ fn files_left_out_of_the_teams_project_are_offered_with_their_folder() {
     assert_eq!(offer.share, Some(("t1".into(), "Share with Acme".into())));
 }
 
+/// The team has the project again, and files in it were saved while it was only here: one offer
+/// for all of them, not a line for each.
+#[test]
+fn files_that_wait_for_a_yes_are_one_offer() {
+    let mut p = project("p1", "shop", &["r1"], "ok");
+    p["counts"]["held_back"] = 2.into();
+    p["share_to"] = json!({"id": "t1", "name": "Acme"});
+    let mut m = connected(&[]);
+    let out = m.update(Msg::FilesChanged {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    let out = answer(&mut m, &ask_for(&out, "/local/projects"), projects(&[p]));
+    let mut list = files_of("p1", &[("a.md", "held_back"), ("b.md", "held_back")]);
+    for n in 0..2 {
+        list["files"][n]["held"] = "not_shared".into();
+    }
+    answer(&mut m, &ask_for(&out, "/projects/p1/files"), list);
+    let props = files_props(&m);
+    let texts: Vec<&str> = props.needs.iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "Some files of project shop were saved while it was only on this computer. Team Acme \
+          doesn't have them. Sharing sends them."
+        ]
+    );
+    let share = Some(("t1".into(), "Share with Acme".into()));
+    assert_eq!(props.needs[0].share, share);
+}
+
 #[test]
 fn a_project_that_is_looked_up_says_so() {
     let mut p = project("p1", "shop", &["r1"], "ok");

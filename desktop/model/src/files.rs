@@ -24,7 +24,7 @@ use rules::ClosedList;
 use rules::Millis;
 use rules::actions::Action as Do;
 use rules::project::{FolderChoice, FolderState, Follow, ProjectLink};
-use rules::project_file::{CopyAnswer, FileWord, Visibility, copy_moved_line};
+use rules::project_file::{CopyAnswer, FileWord, HeldBack, Visibility, copy_moved_line};
 use rules::repository::Home;
 
 use crate::app::WorkspaceFilter;
@@ -678,18 +678,20 @@ impl Files {
                             f.refused.as_ref().map_or("", |r| r.message.as_str())
                         ),
                     )),
-                    // A shortcut's file is read only by design: nothing to decide.
+                    // A shortcut's file is read only by design: nothing to decide. The files that
+                    // wait for the person's yes are one offer for all of them, below.
                     Some(FileWord::HeldBack)
-                        if f.held.as_ref().and_then(OpenWord::known)
-                            == Some(rules::project_file::HeldBack::ReadOnly) => {}
+                        if matches!(
+                            f.held.as_ref().and_then(OpenWord::known),
+                            Some(HeldBack::ReadOnly | HeldBack::NotShared)
+                        ) => {}
                     Some(FileWord::HeldBack) => out.push(need(
                         NeedKind::HeldBack,
                         format!(
                             "{} wasn't sent: {}.",
                             f.path,
                             match (f.held.as_ref().and_then(OpenWord::known), &f.secret) {
-                                (Some(rules::project_file::HeldBack::Secret), Some(kind)) =>
-                                    format!("it holds {kind}"),
+                                (Some(HeldBack::Secret), Some(kind)) => format!("it holds {kind}"),
                                 _ => f.held.as_ref().map_or_else(
                                     || "it stays here".into(),
                                     |h| in_sentence(&label(h)),
@@ -731,6 +733,10 @@ impl Files {
                         .find(|r| r.home.known() == Some(Home::Team)),
                     &v.repository_now_in,
                 ) {
+                    _ if v.home.known() == Some(Home::Team) => format!(
+                        "Some files of project {name} were saved while it was only on this computer. Team {} doesn't have them. Sharing sends them.",
+                        team.name
+                    ),
                     (_, Some(now_in)) => format!(
                         "The files in {} are only on this computer. Their repository is in project {} of team {} now. Sharing moves them there.",
                         v.folder, now_in.name, team.name
