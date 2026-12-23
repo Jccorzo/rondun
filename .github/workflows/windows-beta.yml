@@ -44,7 +44,7 @@ jobs:
         run: cargo clippy -p platform --all-targets --locked -- -D warnings
       - name: local-test-windows
         if: ${{ !cancelled() }}
-        run: cargo nextest run -p store -p local-core -p cli -p update -p release --locked --no-fail-fast
+        run: cargo nextest run -p store -p local-core -p cli -p update -p release --locked --no-fail-fast --success-output final
       - name: checkpoint-test-windows
         if: ${{ !cancelled() }}
         run: cargo nextest run -p checkpoint --locked --no-fail-fast
@@ -152,7 +152,7 @@ jobs:
         run: cargo clippy -p platform --all-targets --locked -- -D warnings
       - name: local-test
         if: ${{ !cancelled() }}
-        run: cargo nextest run -p store -p local-core -p cli -p update -p release --locked --no-fail-fast
+        run: cargo nextest run -p store -p local-core -p cli -p update -p release --locked --no-fail-fast --success-output final
       - name: local-clippy
         if: ${{ !cancelled() }}
         run: cargo clippy -p store -p local-core -p cli -p update -p release --all-targets --locked -- -D warnings
