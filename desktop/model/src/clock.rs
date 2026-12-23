@@ -1,7 +1,7 @@
 //! Times as people read them. The app passes the system's offset from UTC; nothing here reads a
 //! clock.
 
-use rules::Millis;
+pub use rules::Millis;
 
 /// The local wall clock's offset from UTC, in minutes, as the app read it at start.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

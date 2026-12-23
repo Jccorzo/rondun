@@ -8,6 +8,7 @@
 
 use std::io;
 
+use desktop_model::clock::Millis;
 use desktop_model::menu::{Menu, MenuAction};
 
 /// The tray's state lives in the model; this crate's watcher is the only one that sets it.
@@ -35,13 +36,13 @@ mod system {
     pub struct StatusItem;
 
     impl StatusItem {
-        pub fn new(_on_pick: Box<dyn Fn(usize) + Send>) -> io::Result<StatusItem> {
+        pub fn new(_on_pick: OnPick) -> io::Result<StatusItem> {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "no tray on this system",
             ))
         }
-        pub fn set(&mut self, _menu: &Menu, _lines: &[MenuLine], _badge: &str) {}
+        pub fn set(&mut self, _lines: &[MenuLine], _badge: &str) {}
     }
 
     pub fn open_terminal(_folder: &str, _command: &str) -> io::Result<()> {
@@ -58,39 +59,29 @@ mod system {
     }
 }
 
-/// One line of the system menu, as every system draws it.
+/// Gets what the person chose, on the main thread (on Linux, on the tray's own).
+pub type OnPick = Box<dyn Fn(MenuAction) + Send>;
+
+/// One line of the menu, as Linux and Windows draw it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuLine {
     pub text: String,
-    /// A second line where the system shows one (macOS: the item's tooltip).
-    pub detail: String,
+    /// What choosing the line does. The line carries it, so a menu that is open keeps meaning
+    /// what it says when a newer one comes.
+    pub action: MenuAction,
     /// Lines that only inform are greyed out.
     pub enabled: bool,
     /// A separator goes above this line.
     pub separated: bool,
 }
 
-/// Tag offset for quick-continue buttons in native menus (macOS popover).
-/// Tags `< CONTINUE_TAG_OFFSET` trigger `menu.rows[tag].action`; tags `>= CONTINUE_TAG_OFFSET`
-/// trigger `menu.rows[tag - CONTINUE_TAG_OFFSET].continue_action`.
-pub const CONTINUE_TAG_OFFSET: usize = 100_000;
-
-/// Resolves a native menu tag back to its [`MenuAction`].
-pub fn action_for_tag(menu: &Menu, tag: usize) -> Option<MenuAction> {
-    if let Some(idx) = tag.checked_sub(CONTINUE_TAG_OFFSET) {
-        menu.rows.get(idx).and_then(|r| r.continue_action.clone())
-    } else {
-        menu.rows.get(tag).map(|r| r.action.clone())
-    }
-}
-
-/// The lines of the menu. Line `i` does `menu.rows[i].action`.
+/// The lines of the menu.
 pub fn menu_lines(menu: &Menu) -> Vec<MenuLine> {
     menu.rows
         .iter()
         .map(|r| MenuLine {
             text: r.text.clone(),
-            detail: r.detail.clone(),
+            action: r.action.clone(),
             enabled: r.action != MenuAction::None,
             separated: r.separated,
         })
@@ -106,35 +97,49 @@ pub fn badge_text(menu: &Menu) -> String {
     }
 }
 
-/// The menu bar item or tray icon. Choosing line `i` calls `on_pick(i)` on the main thread.
+/// The menu bar item or tray icon. What the person chooses in it goes to `on_pick`.
 pub struct StatusItem {
     inner: system::StatusItem,
-    menu: Menu,
+    /// The lines and the number drawn last.
+    #[cfg(not(target_os = "macos"))]
+    drawn: (Vec<MenuLine>, String),
 }
 
 impl StatusItem {
     /// Adds the item. Fails where the system has no tray (then the window is the app).
-    pub fn new(on_pick: impl Fn(usize) + Send + 'static) -> io::Result<StatusItem> {
+    pub fn new(on_pick: impl Fn(MenuAction) + Send + 'static) -> io::Result<StatusItem> {
         Ok(StatusItem {
             inner: system::StatusItem::new(Box::new(on_pick))?,
-            menu: Menu::default(),
+            #[cfg(not(target_os = "macos"))]
+            drawn: Default::default(),
         })
     }
 
-    /// Draws the menu as the model gives it; does nothing when it didn't change.
-    pub fn set(&mut self, menu: &Menu) {
-        if *menu == self.menu {
-            return;
-        }
-        self.menu = menu.clone();
-        self.inner.set(menu, &menu_lines(menu), &badge_text(menu));
+    /// Takes the menu as the model gives it at `now`, about every second. macOS draws it while
+    /// its popover is open, and compares it with what it shows.
+    #[cfg(target_os = "macos")]
+    pub fn set(&mut self, menu: &Menu, now: Millis) {
+        self.inner.set(menu, &badge_text(menu), now);
     }
 
-    /// What line `i` (or a quick-continue button at `i + CONTINUE_TAG_OFFSET`) does, in the menu
-    /// drawn last.
-    pub fn action(&self, i: usize) -> Option<MenuAction> {
-        action_for_tag(&self.menu, i)
+    /// Takes the menu as the model gives it, about every second, and draws it when its lines
+    /// changed. They say nothing about the time.
+    #[cfg(not(target_os = "macos"))]
+    pub fn set(&mut self, menu: &Menu, _now: Millis) {
+        let lines = (menu_lines(menu), badge_text(menu));
+        if lines != self.drawn {
+            self.inner.set(&lines.0, &lines.1);
+            self.drawn = lines;
+        }
     }
+}
+
+/// The macOS popover without a window or a menu bar item, for the tests in `tests/popover.rs` and
+/// the pictures of `examples/menu_pictures.rs`.
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub mod popover {
+    pub use super::macos::{Area, Control, Offscreen};
 }
 
 /// Opens a terminal in `folder` that runs `command`.
@@ -254,6 +259,7 @@ mod tests {
             tone: None,
             agent: None,
             plan_badge: None,
+            context: None,
             provenance: None,
             continue_action: None,
             section: MenuSection::Info,
@@ -275,35 +281,14 @@ mod tests {
                 row("Quit", MenuAction::Quit, true),
             ],
             badge: 1,
-            active_team: Some("Acme".into()),
-            providers: Vec::new(),
+            ..Menu::default()
         };
         let lines = menu_lines(&menu);
         assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].action, MenuAction::OpenWork("a".into()));
         assert!(lines[0].enabled && !lines[1].enabled && lines[1].separated);
         assert_eq!(badge_text(&menu), "1");
         assert_eq!(badge_text(&Menu::default()), "");
-    }
-
-    #[test]
-    fn continue_tags_decode_to_continue_action() {
-        let mut r = row("Checkout", MenuAction::OpenWork("s1".into()), false);
-        r.continue_action = Some(MenuAction::ContinueWork("s1".into()));
-        let menu = Menu {
-            rows: vec![r],
-            badge: 1,
-            active_team: None,
-            providers: Vec::new(),
-        };
-        assert_eq!(
-            action_for_tag(&menu, 0),
-            Some(MenuAction::OpenWork("s1".into()))
-        );
-        assert_eq!(
-            action_for_tag(&menu, CONTINUE_TAG_OFFSET),
-            Some(MenuAction::ContinueWork("s1".into()))
-        );
-        assert_eq!(action_for_tag(&menu, CONTINUE_TAG_OFFSET + 1), None);
     }
 
     #[test]

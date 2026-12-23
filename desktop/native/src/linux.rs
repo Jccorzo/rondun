@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ksni::blocking::{Handle, TrayMethods as _};
 use ksni::menu::{MenuItem, StandardItem};
 
-use crate::{MenuLine, Tray};
+use desktop_model::menu::MenuAction;
+
+use crate::{MenuLine, OnPick, Tray};
 
 /// Whether a tray host shows our item now. Only the tray's callbacks write it.
 static SHOWN: AtomicBool = AtomicBool::new(false);
@@ -20,7 +22,7 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 struct SyncTray {
     lines: Vec<MenuLine>,
     badge: String,
-    on_pick: Arc<dyn Fn(usize) + Send + Sync>,
+    on_pick: Arc<dyn Fn(MenuAction) + Send + Sync>,
 }
 
 impl ksni::Tray for SyncTray {
@@ -51,11 +53,12 @@ impl ksni::Tray for SyncTray {
                 items.push(MenuItem::Separator);
             }
             let pick = self.on_pick.clone();
+            let action = line.action.clone();
             items.push(
                 StandardItem {
                     label: line.text.clone(),
                     enabled: line.enabled,
-                    activate: Box::new(move |_: &mut SyncTray| pick(i)),
+                    activate: Box::new(move |_: &mut SyncTray| pick(action.clone())),
                     ..Default::default()
                 }
                 .into(),
@@ -80,14 +83,14 @@ pub struct StatusItem {
 }
 
 impl StatusItem {
-    pub fn new(on_pick: Box<dyn Fn(usize) + Send>) -> io::Result<StatusItem> {
+    pub fn new(on_pick: OnPick) -> io::Result<StatusItem> {
         let on_pick = std::sync::Mutex::new(on_pick);
         let tray = SyncTray {
             lines: Vec::new(),
             badge: String::new(),
-            on_pick: Arc::new(move |i| {
+            on_pick: Arc::new(move |action| {
                 if let Ok(pick) = on_pick.lock() {
-                    pick(i);
+                    pick(action);
                 }
             }),
         };
@@ -98,7 +101,7 @@ impl StatusItem {
         Ok(StatusItem { handle })
     }
 
-    pub fn set(&mut self, _menu: &desktop_model::menu::Menu, lines: &[MenuLine], badge: &str) {
+    pub fn set(&mut self, lines: &[MenuLine], badge: &str) {
         let lines = lines.to_vec();
         let badge = badge.to_owned();
         self.handle.update(move |t| {

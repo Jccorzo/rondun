@@ -26,5 +26,10 @@ ksni.workspace = true
 
 [dev-dependencies]
 
+[[test]]
+# AppKit makes views on the main thread only: the file has its own main.
+name = "popover"
+harness = false
+
 [lints]
 workspace = true

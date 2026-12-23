@@ -810,16 +810,67 @@ fn a_shortcuts_read_only_file_needs_nobody() {
     assert!(files_props(&m).needs.is_empty());
 }
 
+/// Two teams may each have a project called "web": they are two projects of the menu, and a
+/// project is remembered by its id, so a new name or another team in the window's filter keeps
+/// what the person closed.
+#[test]
+fn the_menu_tells_projects_apart_by_id_and_names_the_team_of_equal_names() {
+    use crate::menu::ViewChange;
+    let mut one = project("p1", "web", &[REPO], "ok");
+    one["team"] = "t1".into();
+    one["team_name"] = "Acme".into();
+    let mut two = project("p2", "web", &["r2"], "ok");
+    two["team"] = Value::Null;
+    two["team_name"] = Value::Null;
+    let mut m = with_projects(&[("working", "a")], &[one.clone(), two.clone()]);
+    // The second repository's board.
+    let mut board = m.boards.values().next().unwrap().data().unwrap().clone();
+    board.repository.id = RepositoryId::new("r2");
+    board.sessions[0].id = SessionId::new("b");
+    board.sessions[0].last_event_at.0 -= 1;
+    let load = Load::Idle.request(1, T0).answer(1, Ok(board), T0);
+    m.boards.insert(RepositoryId::new("r2"), load);
+
+    let shown = |m: &AppModel| -> Vec<(String, String)> {
+        let projects = m.menu(T0).projects.into_iter();
+        projects.map(|p| (p.id, p.name)).collect()
+    };
+    let pair = |id: &str, name: &str| (id.to_owned(), name.to_owned());
+    assert_eq!(
+        shown(&m),
+        [pair("p1", "web · Acme"), pair("p2", "web · Local only")]
+    );
+    let rows = m.menu(T0).rows;
+    let of = |id: &str| rows.iter().find(|r| r.session() == Some(id)).unwrap();
+    assert_eq!(of("b").context.as_ref().unwrap().project_id, "p2");
+    assert!(of("b").detail.contains("web · Local only"), "{:?}", of("b"));
+
+    m.update(Msg::ChangeMenuView(ViewChange::Project {
+        id: "p1".into(),
+        open: false,
+    }));
+    m.workspace_filter = crate::app::WorkspaceFilter::LocalOnly;
+    assert!(!m.menu(T0).view.is_open("p1") && m.menu(T0).view.is_open("p2"));
+
+    // Renamed: the names are told apart by themselves, and p1 is still closed.
+    one["project"]["name"] = "shop".into();
+    let out = m.update(Msg::FilesChanged {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/projects"),
+        projects(&[one, two]),
+    );
+    assert_eq!(shown(&m), [pair("p1", "shop"), pair("p2", "web")]);
+    assert!(!m.menu(T0).view.is_open("p1"));
+}
+
 #[test]
 fn the_menu_says_when_project_files_need_you() {
     let m = with_projects(&[], &[project("p2", "zulu", &[], "missing")]);
-    let menu = crate::menu::menu_with_files(
-        &m.rows(),
-        m.needs_you(),
-        T0,
-        m.offset,
-        m.files_need().is_some(),
-    );
+    let menu = m.menu(T0);
     assert_eq!(menu.rows[0].text, "Project files need you");
     assert_eq!(menu.rows[0].action, crate::menu::MenuAction::OpenFiles);
     assert_eq!(menu.rows[1].text, "No agent is working");

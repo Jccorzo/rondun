@@ -4,7 +4,8 @@
 //! One loop owns everything: link events, menu picks, view actions and a one-second tick each
 //! become a model message; the model's answer is requests for the socket, things to do
 //! (a terminal, a notification, the clipboard), and new props for the window and the menu. The
-//! app keeps nothing on disk: closing it loses nothing, because the core has it all.
+//! app keeps nothing on disk but how two of its views were left (Sessions' inspector and the
+//! menu): closing it loses nothing, because the core has it all.
 
 pub mod account;
 mod launch_models;
@@ -18,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use desktop_link::{Link, LinkEvent};
 use desktop_model::app::{Section, ThemeChoice};
 use desktop_model::clock::Offset;
-use desktop_model::menu::{MenuAction, menu_rich, with_update};
+use desktop_model::menu::{MenuAction, MenuView};
 use desktop_model::notifications;
 use desktop_model::{AppModel, Msg, Out};
 use desktop_native::StatusItem;
@@ -48,6 +49,9 @@ pub fn core_address(folders: Option<&platform::Folders>) -> Option<platform::Cor
     }
     folders.map(|f| f.core_address().clone())
 }
+
+/// The file in the data folder that keeps how the menu bar's popover was left.
+const MENU_VIEW: &str = "menu-view.json";
 
 /// The clock, in the core's unit.
 pub fn now() -> Millis {
@@ -134,7 +138,7 @@ struct Desk {
     model: AppModel,
     link: Link,
     events: Receiver<LinkEvent>,
-    picks: Receiver<usize>,
+    picks: Receiver<MenuAction>,
     status: Option<StatusItem>,
     window: Option<(AnyWindowHandle, Entity<Root>)>,
     /// Whether the first-open screen was decided, once the first answers were in.
@@ -175,14 +179,19 @@ pub fn run() {
             let _ = tx.send(e);
         });
         let (pick_tx, picks) = channel();
-        let status = StatusItem::new(move |i| {
-            let _ = pick_tx.send(i);
+        let status = StatusItem::new(move |action| {
+            let _ = pick_tx.send(action);
         })
         .ok();
         let mut model = AppModel::new(offset_at(now()));
         model.inspector_collapsed = folders.as_ref().is_some_and(|f| {
             std::fs::read(f.data().join("sessions-inspector")).is_ok_and(|v| v == b"collapsed")
         });
+        model.menu_view = folders
+            .as_ref()
+            .and_then(|f| std::fs::read(f.data().join(MENU_VIEW)).ok())
+            .map(|text| MenuView::read(&text))
+            .unwrap_or_default();
         model.update(Msg::ReduceMotion(desktop_native::reduce_motion()));
         let tray = if status.is_some() {
             desktop_native::tray()
@@ -289,8 +298,8 @@ fn pump(cx: &mut App) {
         while let Ok(e) = desk.events.try_recv() {
             msgs.push(wire::msg(e, t));
         }
-        while let Ok(i) = desk.picks.try_recv() {
-            picked.push(i);
+        while let Ok(action) = desk.picks.try_recv() {
+            picked.push(action);
         }
         while let Ok(m) = desk.account_msgs.try_recv() {
             msgs.push(m);
@@ -312,68 +321,64 @@ fn pump(cx: &mut App) {
         // The core went away or never was: start it (a running one keeps its lock).
         start_core(cx.global::<Desk>().folders.as_ref());
     }
-    for i in picked {
-        let action = cx
-            .global::<Desk>()
-            .status
-            .as_ref()
-            .and_then(|s| s.action(i));
+    for action in picked {
         match action {
-            Some(MenuAction::OpenWork(id)) => {
+            MenuAction::OpenWork(id) => {
                 show_window(cx);
                 msgs.push(Msg::OpenWork {
                     session: api::SessionId::new(id),
                 });
             }
-            Some(MenuAction::ContinueWork(id)) => {
+            MenuAction::ContinueWork(id) => {
                 show_window(cx);
                 msgs.push(Msg::OpenWorkHandover {
                     session: api::SessionId::new(id),
                 });
             }
-            Some(MenuAction::OpenNow) => {
+            MenuAction::OpenNow => {
                 show_window(cx);
                 msgs.push(Msg::Show {
                     section: Section::Now,
                     now: t,
                 });
             }
-            Some(MenuAction::OpenHistory) => {
+            MenuAction::OpenHistory => {
                 show_window(cx);
                 msgs.push(Msg::Show {
                     section: Section::History,
                     now: t,
                 });
             }
-            Some(MenuAction::OpenFiles) => {
+            MenuAction::OpenFiles => {
                 show_window(cx);
                 msgs.push(Msg::Show {
                     section: Section::Files,
                     now: t,
                 });
             }
-            Some(MenuAction::OpenTools) => {
+            MenuAction::OpenTools => {
                 show_window(cx);
                 msgs.push(Msg::Show {
                     section: Section::Tools,
                     now: t,
                 });
             }
-            Some(MenuAction::OpenSettings) => {
+            MenuAction::OpenSettings => {
                 show_window(cx);
                 msgs.push(Msg::Show {
                     section: Section::Settings,
                     now: t,
                 });
             }
-            Some(MenuAction::AddRepo) => {
+            MenuAction::AddRepo => {
                 show_window(cx);
                 msgs.push(Msg::OpenAddRepo { now: t });
             }
-            Some(MenuAction::CheckForUpdates) => msgs.push(Msg::CheckForUpdates { now: t }),
-            Some(MenuAction::Update) => msgs.push(Msg::UpdateNow),
-            Some(MenuAction::Quit) => cx.quit(),
-            Some(MenuAction::None) | None => {}
+            MenuAction::CheckForUpdates => msgs.push(Msg::CheckForUpdates { now: t }),
+            MenuAction::Update => msgs.push(Msg::UpdateNow),
+            MenuAction::Quit => cx.quit(),
+            MenuAction::View(change) => msgs.push(Msg::ChangeMenuView(change)),
+            MenuAction::None => {}
         }
     }
     if msgs.is_empty() {
@@ -588,6 +593,12 @@ fn apply(cx: &mut App, msg: Msg) {
                 })
                 .detach();
             }
+            Out::SaveMenuView(text) => {
+                // A read-only data folder still changes the view for this run.
+                if let Some(f) = &cx.global::<Desk>().folders {
+                    let _ = platform::replace_file(&f.data().join(MENU_VIEW), text.as_bytes());
+                }
+            }
             Out::SetTheme(choice) => {
                 if let Some((handle, _)) = cx.global::<Desk>().window.clone() {
                     let _ = handle.update(cx, |_, window, cx| match choice {
@@ -606,34 +617,15 @@ fn refresh(cx: &mut App) {
     let t = now();
     let (shell, screen, window, m) = {
         let desk = cx.global::<Desk>();
-        let m = with_update(
-            menu_rich(
-                &desk.model.rows(),
-                desk.model.needs_you_parts(),
-                t,
-                desk.model.offset,
-                desk.model.files_need().is_some(),
-                desk.model.active_team_name(),
-                desk.model.menu_providers(),
-                &desk.model.plan_badges(),
-                &desk.model.session_provenances(),
-            ),
-            desk.model.update.props().menu_rows(),
-        );
-        let m = if desk.model.offers_continue() {
-            m
-        } else {
-            desktop_model::menu::without_continue(m)
-        };
         (
             desk.model.shell_props(),
             desk.model.screen_props(t),
             desk.window.clone(),
-            m,
+            desk.model.menu(t),
         )
     };
     if let Some(status) = cx.global_mut::<Desk>().status.as_mut() {
-        status.set(&m);
+        status.set(&m, t);
     }
     if let Some((_, root)) = window {
         root.update(cx, |r, cx| r.set(shell, screen, cx));
