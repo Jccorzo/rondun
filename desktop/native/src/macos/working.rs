@@ -377,7 +377,7 @@ impl Layout<'_> {
                     Rect::new(265., y + 22., 72., 16.),
                     does,
                     &font_system(11.5, 0.3),
-                    &accent,
+                    &color_label(),
                     Some(ALIGN_CENTER),
                 ),
             );

@@ -1094,7 +1094,7 @@ fn add_session_row(page: &mut Page<'_>, doc: &AnyObject, y: f64, row: &MenuRow) 
             Rect::new(rx, y + 14.5, pw, 15.),
             prov,
             &font_system(10.0, 0.25),
-            &color_accent(),
+            &color_label(),
             Some(ALIGN_CENTER),
         );
         add_subview(doc, &pill);
@@ -1378,7 +1378,7 @@ fn build_popover_view(
             Rect::new(POPOVER_WIDTH - 76., bottom_y + 9., 64., 15.),
             &button.text,
             &font_system(11.0, 0.3),
-            &color_accent(),
+            &color_label(),
             Some(ALIGN_CENTER),
         );
         add_subview(&root, &btn_lbl);
