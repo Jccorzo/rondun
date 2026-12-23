@@ -966,9 +966,25 @@ fn lower_heights(menu: &Menu, layout: &Layout<'_>) -> Vec<f64> {
     out
 }
 
-/// How much of a scroll area shows: everything when it fits in `room`.
+/// How much of a scroll area shows: everything when it fits in `room`, else as much as ends in
+/// the middle of a row. The scrollers hide themselves, so the row that is cut says that there is
+/// more. `heights` are the rows', from the top.
 fn shown_height(heights: &[f64], room: f64) -> f64 {
-    heights.iter().sum::<f64>().min(room)
+    let all: f64 = heights.iter().sum();
+    if all <= room {
+        return all;
+    }
+    let mut top = 0.;
+    let mut shown = room;
+    for h in heights {
+        let middle = (top + h / 2.).floor();
+        if middle > room {
+            break;
+        }
+        shown = middle;
+        top += h;
+    }
+    shown
 }
 
 /// The heights of the popover's parts that change with the menu.
@@ -1672,7 +1688,7 @@ pub fn ask_notifications(done: impl FnOnce(NotificationAnswer) + Send + 'static)
 
 #[cfg(test)]
 mod tests {
-    use desktop_model::menu::{MenuParts, MenuProject, MenuSession};
+    use desktop_model::menu::{MenuParts, MenuProject, MenuSession, WorkingList};
 
     use super::*;
 
@@ -1779,5 +1795,37 @@ mod tests {
         let mut folded = few.clone();
         folded.view.closed.insert("p1".into());
         assert!(of(&folded).popover < of(&few).popover);
+    }
+
+    /// A scroll area with more in it ends in the middle of a row, never between two: that is all
+    /// that shows there is more, because the scrollers hide themselves.
+    #[test]
+    fn a_scroll_area_with_more_in_it_ends_inside_a_row() {
+        assert_eq!(shown_height(&[57.; 3], 200.), 171., "all of it fits");
+        assert_eq!(shown_height(&[57.; 8], 226.), 199.);
+        for (cards, working) in [(8, 12), (0, 40), (3, 40), (1, 0), (20, 1), (5, 5)] {
+            let rows = many(MenuSection::Attention, cards)
+                .chain(many(MenuSection::Active, working))
+                .collect();
+            let mut m = menu(rows);
+            for list in [WorkingList::Projects, WorkingList::Recent] {
+                m.view.list = list;
+                let layout = Layout::new(&m);
+                let h = heights(&m, &layout);
+                for (shown, rows) in [
+                    (h.cards, layout.card_heights()),
+                    (h.list, lower_heights(&m, &layout)),
+                ] {
+                    let mut edge = 0.;
+                    let all: f64 = rows.iter().sum();
+                    let cut = rows.iter().any(|r| {
+                        edge += r;
+                        // At least a third of the row shows, and a third is missing.
+                        (edge - r + r / 3. ..edge - r / 3.).contains(&shown)
+                    });
+                    assert!(shown >= all || cut, "{shown} of {all}: {m:?}");
+                }
+            }
+        }
     }
 }
