@@ -131,7 +131,7 @@ pub fn restated(facts: &LedgerFacts, week: &str) -> serde_json::Value {
 /// only while sharing is on (`pilot_sends`). Run with every tidy pass; nothing about a session
 /// but numbers is in either. Whether anything was queued.
 pub fn queue_counts(local: &StoreLocal) -> bool {
-    let now = local.with(|_, t| t);
+    let now = local.clock();
     let names = weeks(now, WEEKS_SENT);
     let mut queued = false;
     let repos = local
@@ -198,7 +198,7 @@ pub fn facts(
 /// `GET /v0/local/ledger?weeks=`: the weeks, newest first, and the watched sessions' loops.
 pub fn local_ledger(local: &StoreLocal, n: usize) -> Result<api::local::LocalLedger, Refusal> {
     let n = n.clamp(1, WEEKS_MAX);
-    let now = local.with(|_, t| t);
+    let now = local.clock();
     let names = weeks(now, n);
     let facts = facts(local, &names, None)?;
     let loops = local

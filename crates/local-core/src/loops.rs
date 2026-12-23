@@ -431,7 +431,7 @@ mod tests {
         assert_eq!(w.state, LoopState::Warned);
         assert_eq!(w.facts.failing_repeats, 3);
         assert_eq!(
-            local.with(|_, now| w.signal(now)),
+            local.try_with(|_, now| w.signal(now)).unwrap(),
             Some(rules::ledger::LoopSignal::SameTestFailing)
         );
         assert_eq!(tally(&local, rules::ledger::TallyKind::LoopWarning), 1);

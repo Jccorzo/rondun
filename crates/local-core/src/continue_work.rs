@@ -402,12 +402,14 @@ fn fallback_checkpoint(
             "No saved checkpoint for this session, and its folder is not a git repository.",
         )
     })?;
-    let (prompts, item) = local.with(|s, t| {
-        (
-            s.prompts(&session.id, t).unwrap_or_default(),
-            held_item(s, &session.id, t),
-        )
-    });
+    let (prompts, item) = local
+        .try_with(|s, t| {
+            (
+                s.prompts(&session.id, t).unwrap_or_default(),
+                held_item(s, &session.id, t),
+            )
+        })
+        .map_err(store_refusal)?;
     let redactor = Redactor::for_checkout(&repo.top);
     let attempt = shelf.take(Take {
         session: &session.id,
@@ -634,7 +636,7 @@ pub fn sweep_old_processes(local: &StoreLocal) -> bool {
             Ok(platform::StopOutcome::Signalled) => {
                 // Give the old process a brief moment; if it exits quickly, mark done right away,
                 // otherwise escalate to SIGTERM on a subsequent sweep (> 10 s after offer).
-                let elapsed = local.with(|_, t| t - p.offered_at);
+                let elapsed = local.clock() - p.offered_at;
                 if elapsed >= Millis(10_000) {
                     let _ = platform::stop_process(
                         p.pid,

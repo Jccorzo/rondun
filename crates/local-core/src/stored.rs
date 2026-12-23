@@ -19,6 +19,36 @@ use rules::{Code, Millis, Refusal};
 use std::sync::Arc;
 use store::{ClaimRow, OutboxKind, RepositoryRow, Store, StoreError};
 
+/// What a caller of [`StoreLocal::with`] gets when the store can't be opened: a newer rondun
+/// wrote the file, or the disk doesn't let it be read for a while.
+pub trait WithoutStore {
+    fn without_store(e: StoreError) -> Self;
+}
+
+impl<T, E: From<StoreError>> WithoutStore for Result<T, E> {
+    fn without_store(e: StoreError) -> Self {
+        Err(e.into())
+    }
+}
+
+impl WithoutStore for ApiAnswer {
+    fn without_store(e: StoreError) -> Self {
+        error_answer(e, None)
+    }
+}
+
+/// Nothing was done.
+impl WithoutStore for () {
+    fn without_store(_: StoreError) -> Self {}
+}
+
+/// Nothing moved.
+impl WithoutStore for bool {
+    fn without_store(_: StoreError) -> Self {
+        false
+    }
+}
+
 /// How long a caller waits for its turn on the store before it opens another connection.
 const TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -132,11 +162,25 @@ impl StoreLocal {
         store_moved || stopped || counted
     }
 
+    /// The core's clock.
+    pub fn clock(&self) -> Millis {
+        (self.now)()
+    }
+
+    /// [`StoreLocal::with`] for an answer that has no word of its own for a store that can't be
+    /// opened.
+    pub fn try_with<T>(&self, f: impl FnOnce(&mut Store, Millis) -> T) -> Result<T, StoreError> {
+        self.with(|s, now| Ok(f(s, now)))
+    }
+
     /// Runs `f` on the store with the core's clock. Callers take turns; one that takes longer
-    /// than [`TURN_WAIT`] doesn't hold up the next.
-    pub fn with<T>(&self, f: impl FnOnce(&mut Store, Millis) -> T) -> T {
-        let mut store = self.store.take();
-        f(&mut store, (self.now)())
+    /// than [`TURN_WAIT`] doesn't hold up the next. When the store can't be opened, `f` doesn't
+    /// run and the answer says so ([`WithoutStore`]).
+    pub fn with<T: WithoutStore>(&self, f: impl FnOnce(&mut Store, Millis) -> T) -> T {
+        match self.store.take() {
+            Ok(mut store) => f(&mut store, (self.now)()),
+            Err(e) => T::without_store(e),
+        }
     }
 
     /// The repository a path's `{team}` and `{repository}` name: `local` and this machine's id
@@ -731,7 +775,7 @@ impl crate::local::LocalApi for StoreLocal {
         let json = |v: Result<serde_json::Value, serde_json::Error>| {
             v.map_err(|e| Refusal::with_message(Code::Internal, e.to_string()))
         };
-        self.with(|s, now| match call {
+        self.try_with(|s, now| match call {
             FilesCall::List(i) => tools::files_list(s, folders, repository, i, now)
                 .map_err(|e| e.refusal())
                 .and_then(|v| json(serde_json::to_value(v))),
@@ -763,6 +807,7 @@ impl crate::local::LocalApi for StoreLocal {
                 Ok(v)
             }
         })
+        .map_err(|e| Refusal::with_message(Code::LocalStore, e.to_string()))?
     }
 
     fn file_look(

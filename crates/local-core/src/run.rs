@@ -174,6 +174,16 @@ impl FilesCtx {
         self
     }
 
+    /// A connection for one piece of work. `None`, with a line in the log, when the store can't be
+    /// opened: the next round tries again.
+    fn store(&self) -> Option<crate::connections::Lent<'_>> {
+        let taken = self.stores.take();
+        if let Err(e) = &taken {
+            (self.log)(&format!("rondun core: files: {e}"));
+        }
+        taken.ok()
+    }
+
     fn passes(&self) -> MutexGuard<'_, HashMap<String, Pass>> {
         self.passes.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -568,7 +578,9 @@ impl<L: Local + LocalApi + 'static> Core<L> {
         };
         let server = self.server();
         let (projects, lists) = {
-            let mut store = ctx.stores.take();
+            let Some(mut store) = ctx.store() else {
+                return;
+            };
             let lists = match &server {
                 Some(server) => self.discover_projects(ctx, &mut store, server).await,
                 None => Default::default(),
@@ -614,7 +626,10 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             }
             due
         };
-        if due && let Ok(freed) = ctx.stores.take().prune_file_history((self.now)()) {
+        if due
+            && let Some(mut store) = ctx.store()
+            && let Ok(freed) = store.prune_file_history((self.now)())
+        {
             let blobs = crate::files::blobs::Blobs::new(&ctx.folders);
             for sha in freed {
                 let _ = blobs.remove(&sha);
@@ -633,7 +648,9 @@ impl<L: Local + LocalApi + 'static> Core<L> {
         let Some(ctx) = self.files.get() else {
             return;
         };
-        let mut store = ctx.stores.take();
+        let Some(mut store) = ctx.store() else {
+            return;
+        };
         let pre_mirror =
             crate::files::mirror::sync_project_mirrors(&mut store, &ctx.folders, &p.id).ok();
         let mut options = crate::files::PassOptions::core(FILES_PASS_BUDGET);

@@ -6,11 +6,15 @@
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard};
-use std::time::Duration;
-use store::Store;
+use std::time::{Duration, Instant};
+use store::{Store, StoreError};
 
 /// The least a caller waits between two tries to open another connection.
 const TRY_AGAIN: Duration = Duration::from_millis(50);
+
+/// How long a caller goes on trying while the store can't be opened for a reason that may pass
+/// (the disk is full, too many open files).
+const GIVE_UP: Duration = Duration::from_secs(10);
 
 pub struct Connections {
     /// The store's file; `None` for a store in memory, which has one connection only.
@@ -20,6 +24,7 @@ pub struct Connections {
     given_back: Condvar,
     /// How long a caller waits for its turn before it opens another connection.
     wait: Duration,
+    give_up: Duration,
 }
 
 impl Connections {
@@ -29,6 +34,7 @@ impl Connections {
             idle: Mutex::new(Some(store)),
             given_back: Condvar::new(),
             wait: wait.max(TRY_AGAIN),
+            give_up: GIVE_UP,
         }
     }
 
@@ -36,12 +42,15 @@ impl Connections {
         self.idle.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A connection for one piece of work, given back when it is dropped.
-    pub fn take(&self) -> Lent<'_> {
+    /// A connection for one piece of work, given back when it is dropped. An error is the store's:
+    /// at once for one that stays (a newer rondun wrote the file), else after [`GIVE_UP`]. No
+    /// caller waits for ever: the core couldn't stop then, and keep the next one from starting.
+    pub fn take(&self) -> Result<Lent<'_>, StoreError> {
+        let start = Instant::now();
         let mut idle = self.idle();
         loop {
             if let Some(store) = idle.take() {
-                return self.lend(store);
+                return Ok(self.lend(store));
             }
             let (next, waited) = self
                 .given_back
@@ -53,9 +62,11 @@ impl Connections {
                 && let Some(path) = &self.path
             {
                 drop(idle);
-                // Not now (the disk is full, too many open files): wait for a turn again.
-                if let Ok(store) = Store::open(path) {
-                    return self.lend(store);
+                match Store::open(path) {
+                    Ok(store) => return Ok(self.lend(store)),
+                    Err(e) if !may_pass(&e) || start.elapsed() >= self.give_up => return Err(e),
+                    // Not now: wait for a turn again.
+                    Err(_) => {}
                 }
                 idle = self.idle();
             }
@@ -67,6 +78,17 @@ impl Connections {
             of: self,
             store: Some(store),
         }
+    }
+}
+
+/// Whether opening the store again in a moment may go through.
+fn may_pass(e: &StoreError) -> bool {
+    match e {
+        StoreError::Busy | StoreError::Io(_) | StoreError::Sql(_) => true,
+        StoreError::NewerSchema(_)
+        | StoreError::Refused(_)
+        | StoreError::UnknownWord(_)
+        | StoreError::Json(_) => false,
     }
 }
 
@@ -106,7 +128,6 @@ impl Drop for Lent<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     fn file() -> (PathBuf, Store) {
         let dir = std::env::temp_dir().join(format!("as-connections-{}", store::new_id()));
@@ -118,19 +139,67 @@ mod tests {
     fn a_connection_kept_for_long_does_not_stop_the_next_caller() {
         let (dir, store) = file();
         let all = Connections::new(store, Duration::from_millis(100));
-        let kept = all.take();
-        let mut other = all.take();
+        let kept = all.take().unwrap();
+        let mut other = all.take().unwrap();
         other
             .create_project(&store::new_id(), "notes", "notes")
             .unwrap();
         drop(other);
-        // The next one has its turn at once, and sees what the other wrote.
-        let start = Instant::now();
-        assert_eq!(all.take().projects().unwrap().len(), 1);
-        assert!(start.elapsed() < Duration::from_millis(100));
+        // The next one gets the connection that was given back: none is opened for it.
+        assert!(all.idle().is_some());
+        let next = all.take().unwrap();
+        assert!(all.idle().is_none());
+        drop(next);
+        assert_eq!(all.take().unwrap().projects().unwrap().len(), 1);
         drop(kept);
-        assert_eq!(all.take().projects().unwrap().len(), 1);
+        assert_eq!(all.take().unwrap().projects().unwrap().len(), 1);
         drop(all);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// While the only connection is kept (its file doesn't open), a newer rondun writes the store:
+    /// this one can't open it any more, and says so instead of waiting for ever.
+    #[test]
+    fn a_store_this_version_cannot_open_ends_the_wait() {
+        let (dir, store) = file();
+        let all = Connections::new(store, Duration::from_millis(50));
+        let kept = all.take().unwrap();
+        let newer = rusqlite::Connection::open(dir.join(store::FILE_NAME)).unwrap();
+        newer
+            .pragma_update(None, "user_version", 1_000_000)
+            .unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let taken = all.take().map(|_| ());
+                let _ = tell.send(taken);
+            });
+            let taken = told.recv_timeout(GIVE_UP * 2);
+            // Given back in any case, or the thread above never ends.
+            drop(kept);
+            assert!(
+                matches!(taken, Ok(Err(StoreError::NewerSchema(1_000_000)))),
+                "{taken:?}"
+            );
+        });
+        drop(all);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An error that may pass is tried again, and not for ever.
+    #[test]
+    fn a_store_that_does_not_open_is_an_error_after_a_while() {
+        let (dir, store) = file();
+        drop(store);
+        // A folder where the file should be, and no connection to wait for.
+        let all = Connections {
+            path: Some(dir.clone()),
+            idle: Mutex::new(None),
+            given_back: Condvar::new(),
+            wait: TRY_AGAIN,
+            give_up: Duration::from_millis(300),
+        };
+        assert!(matches!(all.take(), Err(StoreError::Sql(_))));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -138,10 +207,10 @@ mod tests {
     fn callers_take_turns_on_one_connection() {
         let store = Store::open_in_memory().unwrap();
         let all = Connections::new(store, Duration::from_millis(50));
-        let held = all.take();
+        let held = all.take().unwrap();
         std::thread::scope(|s| {
             // In memory there is no second one: it waits for as long as the first is kept.
-            let next = s.spawn(|| all.take().projects().unwrap().len());
+            let next = s.spawn(|| all.take().unwrap().projects().unwrap().len());
             std::thread::sleep(Duration::from_millis(200));
             assert!(!next.is_finished());
             drop(held);

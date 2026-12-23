@@ -60,20 +60,22 @@ impl Setup {
 
     /// A repository of this machine, placed already.
     fn here(&self, root_key: &str) -> String {
-        self.local.with(|s, now| {
-            let r = s
-                .ensure_repository(
-                    &RepositorySpec {
-                        root_key: root_key.into(),
-                        name: root_key.into(),
-                    },
-                    now,
-                )
-                .unwrap();
-            s.place_repository(&r.id, NewRepositoryStep::StayHere, None, None, now)
-                .unwrap();
-            r.id
-        })
+        self.local
+            .try_with(|s, now| {
+                let r = s
+                    .ensure_repository(
+                        &RepositorySpec {
+                            root_key: root_key.into(),
+                            name: root_key.into(),
+                        },
+                        now,
+                    )
+                    .unwrap();
+                s.place_repository(&r.id, NewRepositoryStep::StayHere, None, None, now)
+                    .unwrap();
+                r.id
+            })
+            .unwrap()
     }
 
     /// A repository joined to `team` and answered.
@@ -270,26 +272,28 @@ fn the_card_is_answered_once_either_way() {
         root_key: root_key.into(),
     };
     let asked = |root_key: &str| {
-        s.local.with(|st, now| {
-            let r = st
-                .ensure_repository(
-                    &RepositorySpec {
-                        root_key: root_key.into(),
-                        name: "shop".into(),
-                    },
+        s.local
+            .try_with(|st, now| {
+                let r = st
+                    .ensure_repository(
+                        &RepositorySpec {
+                            root_key: root_key.into(),
+                            name: "shop".into(),
+                        },
+                        now,
+                    )
+                    .unwrap();
+                st.place_repository(
+                    &r.id,
+                    NewRepositoryStep::AskTeam,
+                    None,
+                    Some(&copy(root_key)),
                     now,
                 )
                 .unwrap();
-            st.place_repository(
-                &r.id,
-                NewRepositoryStep::AskTeam,
-                None,
-                Some(&copy(root_key)),
-                now,
-            )
-            .unwrap();
-            r.id
-        })
+                r.id
+            })
+            .unwrap()
     };
     let kept = asked("github:7");
     assert_eq!(s.view(&kept)["team_copy"]["team_name"], "Acme");

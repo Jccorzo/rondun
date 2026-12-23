@@ -727,8 +727,14 @@ exec "$@""#,
         String::from_utf8(out.stdout).unwrap()
     };
     call("session-start");
-    let session = local.with(|s, t| s.launch(&id, t).unwrap().session.unwrap());
-    let word = || local.with(|s, t| s.session(&session, t).unwrap().word);
+    let session = local
+        .try_with(|s, t| s.launch(&id, t).unwrap().session.unwrap())
+        .unwrap();
+    let word = || {
+        local
+            .try_with(|s, t| s.session(&session, t).unwrap().word)
+            .unwrap()
+    };
     assert_eq!(word(), SessionWord::Working);
     assert_eq!(
         told(&call("pre-tool-use-apply-patch")),
@@ -755,7 +761,9 @@ exec "$@""#,
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let state = local.with(|s, t| s.takeover(&offer.id, t).unwrap().state);
+    let state = local
+        .try_with(|s, t| s.takeover(&offer.id, t).unwrap().state)
+        .unwrap();
     assert!(!rules::takeover::edits_wait_for_confirm(Some(state)));
     // A message for the session comes through the private socket too, once.
     let message = api::MessageId::new("m-1");
@@ -779,7 +787,9 @@ exec "$@""#,
     );
     call("session-end");
     assert_eq!(
-        local.with(|s, t| s.launch(&id, t).unwrap().state),
+        local
+            .try_with(|s, t| s.launch(&id, t).unwrap().state)
+            .unwrap(),
         rules::launch::LaunchState::Ended
     );
 }

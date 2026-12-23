@@ -1226,7 +1226,9 @@ fn the_command_and_the_route_produce_the_same_handover() {
         let output = app.join().unwrap();
         assert!(output.status.success(), "{}", text(&output));
         assert_eq!(
-            local.with(|s, t| s.launch(&launch.id, t).unwrap().state),
+            local
+                .try_with(|s, t| s.launch(&launch.id, t).unwrap().state)
+                .unwrap(),
             rules::launch::LaunchState::Ended
         );
     });
@@ -1370,7 +1372,9 @@ async fn stopped_session_continues_in_place_replaces_fenced_launch_and_inherits_
     // 1. Legacy fenced launch was retired and NOT reused.
     assert_ne!(started.launch.as_str(), stale_launch_id);
     assert_eq!(
-        local.with(|db, t| db.launch(&stale_launch_id, t).unwrap().state),
+        local
+            .try_with(|db, t| db.launch(&stale_launch_id, t).unwrap().state)
+            .unwrap(),
         rules::launch::LaunchState::Ended
     );
     // 2. Stopped session continued in-place in `w.work` (no sibling worktree).

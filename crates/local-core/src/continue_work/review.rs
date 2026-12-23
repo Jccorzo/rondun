@@ -77,7 +77,10 @@ fn review_with(
         },
         &Redactor::for_checkout(&folder),
     );
-    let item = local.with(|s, t| held_item(s, &row.id, t));
+    let item = local
+        .try_with(|s, t| held_item(s, &row.id, t))
+        .ok()
+        .flatten();
     let title = row
         .title
         .clone()
@@ -238,13 +241,15 @@ mod tests {
             shelf.newest(&session, now).is_some(),
             "a checkpoint is saved"
         );
-        let (claim_after, launch, open) = local.with(|s, t| {
-            (
-                s.held_claim(&session, t).unwrap(),
-                s.active_launch_for_session(&session, t).unwrap(),
-                s.session(&session, t).unwrap().state.is_open(),
-            )
-        });
+        let (claim_after, launch, open) = local
+            .try_with(|s, t| {
+                (
+                    s.held_claim(&session, t).unwrap(),
+                    s.active_launch_for_session(&session, t).unwrap(),
+                    s.session(&session, t).unwrap().state.is_open(),
+                )
+            })
+            .unwrap();
         assert_eq!(
             claim_after.map(|c| (c.id, c.state)),
             claim_before.map(|c| (c.id, c.state))

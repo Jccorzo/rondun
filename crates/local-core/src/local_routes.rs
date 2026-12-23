@@ -699,7 +699,7 @@ impl MachineFacts for StoreLocal {
                 };
                 match moved {
                     Ok(w) => {
-                        let now = self.with(|_, t| t);
+                        let now = self.clock();
                         ok(&One {
                             server_time: now.into(),
                             view: crate::loops::view(&w, now),
@@ -829,7 +829,7 @@ impl MachineFacts for StoreLocal {
                         None,
                     ));
                 };
-                let now = self.with(|_, t| t);
+                let now = self.clock();
                 match crate::continue_work::start_with_server(self, &folders, sign_in, &req, now) {
                     Ok(started) => ok(&started),
                     Err(r) => {
@@ -856,7 +856,7 @@ impl MachineFacts for StoreLocal {
                         None,
                     ));
                 };
-                let now = self.with(|_, t| t);
+                let now = self.clock();
                 match crate::continue_work::start_review(self, &folders, &req, now) {
                     Ok(started) => ok(&started),
                     Err(r) => {
@@ -891,7 +891,7 @@ impl MachineFacts for StoreLocal {
                     call.surface,
                 ) {
                     crate::files::resolve::Answered::File(view) => {
-                        let now = self.with(|_, t| t);
+                        let now = self.clock();
                         ok(&One {
                             server_time: now.into(),
                             view,

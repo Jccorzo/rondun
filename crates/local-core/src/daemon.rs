@@ -19,6 +19,30 @@ pub const TIDY_EVERY: Duration = Duration::from_secs(30);
 /// desktop app waits before it starts the core again.
 const STOP_WAIT: Duration = Duration::from_secs(3);
 
+/// How long the core's work may go on after it is asked to stop. Then its lock is let go all the
+/// same, so the next core can start: the desktop app waits 10 seconds for that after an update.
+const STOP_WITHIN: Duration = Duration::from_secs(5);
+
+/// Waits on a thread of its own until the core is asked to stop (Ctrl-C, or `platform::stop_core`),
+/// tells `stop`, and [`STOP_WITHIN`] later `late`. Not on the core's threads: with all of them
+/// stuck in a file that doesn't open, their clock stands still, and nobody would hear the signal.
+fn wait_for_stop(
+    stop: tokio::sync::watch::Sender<bool>,
+    late: tokio::sync::oneshot::Sender<()>,
+) -> Result<(), String> {
+    let signals = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        let _ = signals.block_on(tokio::signal::ctrl_c());
+        let _ = stop.send(true);
+        std::thread::sleep(STOP_WITHIN);
+        let _ = late.send(());
+    });
+    Ok(())
+}
+
 /// The machine's clock, in milliseconds since 1970.
 pub fn system_now() -> Millis {
     let since = std::time::SystemTime::now()
@@ -69,6 +93,9 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
         .build()
         .map_err(|e| e.to_string())?;
     let spool = folders.spool();
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let (late_tx, late) = tokio::sync::oneshot::channel();
+    wait_for_stop(stop_tx, late_tx)?;
     let end = runtime.block_on(async move {
         let listener = platform::socket::CoreListener::bind(folders.core_address(), &lock)
             .map_err(|e| format!("the core's socket {}: {e}", folders.core_address()))?;
@@ -85,7 +112,6 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
         let _ = core
             .files
             .set(crate::run::FilesCtx::new(files_store, folders.clone()));
-        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let stopped = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
             let _ = rx.wait_for(|s| *s).await;
         };
@@ -137,9 +163,10 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
                 }
             }
         });
-        let _ = tokio::signal::ctrl_c().await;
-        let _ = stop_tx.send(true);
-        let _ = tokio::join!(sync, serve, tidy, loops, me_feed);
+        tokio::select! {
+            _ = async { tokio::join!(sync, serve, tidy, loops, me_feed) } => {}
+            _ = late => {}
+        }
         drop(lock);
         Ok(CoreEnd::Stopped)
     });

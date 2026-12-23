@@ -101,14 +101,16 @@ impl Setup {
     }
 
     fn folder_of(&self, repository: &str) -> PathBuf {
-        self.local.with(|s, now| {
-            let r = s
-                .repository_by_key(&format!("path:/work/{repository}"), now)
-                .unwrap()
-                .unwrap();
-            let p = s.project_of(&r.id).unwrap().unwrap();
-            local_core::files::folder_of(&self.folders, &p)
-        })
+        self.local
+            .try_with(|s, now| {
+                let r = s
+                    .repository_by_key(&format!("path:/work/{repository}"), now)
+                    .unwrap()
+                    .unwrap();
+                let p = s.project_of(&r.id).unwrap().unwrap();
+                local_core::files::folder_of(&self.folders, &p)
+            })
+            .unwrap()
     }
 }
 
@@ -267,14 +269,17 @@ fn the_tools_work_while_the_core_is_down() {
         json!({"session": h, "path": "plans/next.md", "text": "next"}),
     );
     // The change waits in the store for the core.
-    let pending = s.local.with(|st, now| {
-        let r = st
-            .repository_by_key("path:/work/shop", now)
-            .unwrap()
-            .unwrap();
-        let p = st.project_of(&r.id).unwrap().unwrap();
-        st.file_at(&p.id, "plans/next.md").unwrap().unwrap().sync
-    });
+    let pending = s
+        .local
+        .try_with(|st, now| {
+            let r = st
+                .repository_by_key("path:/work/shop", now)
+                .unwrap()
+                .unwrap();
+            let p = st.project_of(&r.id).unwrap().unwrap();
+            st.file_at(&p.id, "plans/next.md").unwrap().unwrap().sync
+        })
+        .unwrap();
     assert_eq!(pending, rules::project_file::FileSync::Pending);
 }
 

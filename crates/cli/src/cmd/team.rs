@@ -1057,14 +1057,17 @@ fn join_many(
                 });
                 // `stale` says only that the repository changed meanwhile: say where it is now.
                 if let Some((rules::Code::Stale, _)) = why
-                    && let Some(now) = local.with(|s, now| {
-                        let now_row = s.repository(&row.id, now).ok()?;
-                        let own = own_workspace(s, &now_row);
-                        let argument = rules::moves::team_argument(team, &team_id);
-                        let from =
-                            JoinFrom::of(now_row.team_id.as_deref(), own, &team_id, &argument);
-                        rules::repository::join_ask(now_row.home, from).err()
-                    })
+                    && let Some(now) = local
+                        .try_with(|s, now| {
+                            let now_row = s.repository(&row.id, now).ok()?;
+                            let own = own_workspace(s, &now_row);
+                            let argument = rules::moves::team_argument(team, &team_id);
+                            let from =
+                                JoinFrom::of(now_row.team_id.as_deref(), own, &team_id, &argument);
+                            rules::repository::join_ask(now_row.home, from).err()
+                        })
+                        .ok()
+                        .flatten()
                 {
                     why = Some((now.code, now.message));
                 }

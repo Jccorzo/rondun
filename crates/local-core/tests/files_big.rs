@@ -1137,17 +1137,19 @@ impl Socket {
             folder: Some("/work/shop".into()),
             limit_resets_at: None,
         };
-        self.local.with(|s, now| {
-            let session = s.apply_event(&event, now).unwrap().session.unwrap();
-            let own = s.project_of(&session.repository_id).unwrap();
-            s.set_repository_project(
-                &session.repository_id,
-                project,
-                own.as_ref().map(|p| p.id.as_str()),
-            )
-            .unwrap();
-            session.handle
-        })
+        self.local
+            .try_with(|s, now| {
+                let session = s.apply_event(&event, now).unwrap().session.unwrap();
+                let own = s.project_of(&session.repository_id).unwrap();
+                s.set_repository_project(
+                    &session.repository_id,
+                    project,
+                    own.as_ref().map(|p| p.id.as_str()),
+                )
+                .unwrap();
+                session.handle
+            })
+            .unwrap()
     }
 
     fn mcp(&self) -> local_core::mcp::Mcp<'_, local_core::stored::StoreLocal> {

@@ -185,7 +185,9 @@ pub fn prepare(
                             s.facts.session == *wanted
                                 || s.facts.item.as_ref().is_some_and(same)
                                 || local
-                                    .with(|db, t| held_item(db, &s.facts.session, t))
+                                    .try_with(|db, t| held_item(db, &s.facts.session, t))
+                                    .ok()
+                                    .flatten()
                                     .as_ref()
                                     .is_some_and(same)
                         })
@@ -352,12 +354,19 @@ pub(super) fn live_plan(
     folder: &Path,
 ) -> (Option<String>, Option<String>) {
     let mirror = repository.and_then(|repository| {
-        local.with(|s, t| {
-            crate::files::mirror::sync_checkout_for_repository(s, folders, repository, folder, t)
-        })
+        local
+            .try_with(|s, t| {
+                crate::files::mirror::sync_checkout_for_repository(
+                    s, folders, repository, folder, t,
+                )
+            })
+            .ok()
+            .flatten()
     });
-    let session_plan =
-        local.with(|s, t| crate::files::views::session_plan(s, folders, session, t).ok());
+    let session_plan = local
+        .try_with(|s, t| crate::files::views::session_plan(s, folders, session, t).ok())
+        .ok()
+        .flatten();
     let live_plan_path = session_plan
         .as_ref()
         .and_then(|sp| sp.file_path.as_deref())

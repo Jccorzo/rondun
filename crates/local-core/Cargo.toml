@@ -30,6 +30,7 @@ image.workspace = true
 
 [dev-dependencies]
 testkit.workspace = true
+rusqlite.workspace = true
 rcgen.workspace = true
 tokio-rustls.workspace = true
 

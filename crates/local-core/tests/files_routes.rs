@@ -79,24 +79,30 @@ impl Setup {
             .unwrap()
             .session
             .unwrap();
-        let (project, repository) = local.with(|s, now| {
-            let p =
-                local_core::files::project_of_repository(s, &folders, &session.repository_id, now)
-                    .unwrap();
-            local_core::files::write_text(
-                s,
-                &folders,
-                &p.id,
-                "notes.md",
-                "one",
-                None,
-                rules::project_file::VersionSource::Tool,
-                Some(&session.id),
-                now,
-            )
+        let (project, repository) = local
+            .try_with(|s, now| {
+                let p = local_core::files::project_of_repository(
+                    s,
+                    &folders,
+                    &session.repository_id,
+                    now,
+                )
+                .unwrap();
+                local_core::files::write_text(
+                    s,
+                    &folders,
+                    &p.id,
+                    "notes.md",
+                    "one",
+                    None,
+                    rules::project_file::VersionSource::Tool,
+                    Some(&session.id),
+                    now,
+                )
+                .unwrap();
+                (p.id, session.repository_id.clone())
+            })
             .unwrap();
-            (p.id, session.repository_id.clone())
-        });
         let routes = LocalRoutes {
             setup: Err("no settings files in this test".into()),
             facts: local.clone(),
@@ -139,7 +145,8 @@ impl Setup {
 
     fn file_id(&self) -> String {
         self.local
-            .with(|s, _| s.file_at(&self.project, "notes.md").unwrap().unwrap().id)
+            .try_with(|s, _| s.file_at(&self.project, "notes.md").unwrap().unwrap().id)
+            .unwrap()
     }
 }
 
@@ -148,7 +155,11 @@ impl Setup {
 fn follow_goes_through_the_rule() {
     let s = Setup::new();
     let p = s.project.as_str();
-    let follow_now = || s.local.with(|st, _| st.project(p).unwrap().follow);
+    let follow_now = || {
+        s.local
+            .try_with(|st, _| st.project(p).unwrap().follow)
+            .unwrap()
+    };
     let off = || Some(json!({"follow": "off"}));
 
     let (status, body) = s.ask("local_project_follow", &[p], off());
@@ -219,7 +230,8 @@ fn each_local_files_route_answers() {
     assert_eq!(status, 200, "{body}");
     let folder = s
         .local
-        .with(|st, _| local_core::files::folder_of(&s.folders, &st.project(p).unwrap()));
+        .try_with(|st, _| local_core::files::folder_of(&s.folders, &st.project(p).unwrap()))
+        .unwrap();
     assert_eq!(
         std::fs::read_to_string(folder.join("notes.md")).unwrap(),
         "one"
@@ -285,7 +297,8 @@ fn each_local_files_route_answers() {
     // A shortcut from shop into another project of this machine, then removed.
     let brand = s
         .local
-        .with(|st, _| st.create_project(&new_id(), "brand", "brand").unwrap());
+        .try_with(|st, _| st.create_project(&new_id(), "brand", "brand").unwrap())
+        .unwrap();
     let shortcut = new_id();
     let (status, body) = s.ask(
         "local_shortcut",
@@ -305,7 +318,8 @@ fn each_local_files_route_answers() {
     assert_eq!(body["project"]["name"], "shop-notes");
     assert!(
         s.local
-            .with(|st, _| st.project_of(&s.repository).unwrap())
+            .try_with(|st, _| st.project_of(&s.repository).unwrap())
+            .unwrap()
             .is_none()
     );
     answered.push("local_repository_project_remove");
@@ -322,7 +336,8 @@ fn a_folder_decision_with_an_old_seen_state_is_409() {
     let p = s.project.as_str();
     let folder = s
         .local
-        .with(|st, _| local_core::files::folder_of(&s.folders, &st.project(p).unwrap()));
+        .try_with(|st, _| local_core::files::folder_of(&s.folders, &st.project(p).unwrap()))
+        .unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
     s.local.with(|st, _| {
         st.folder_move(
@@ -345,7 +360,8 @@ fn a_folder_decision_with_an_old_seen_state_is_409() {
     assert_eq!(body["current"]["missing"]["count"], 1);
     let file = s
         .local
-        .with(|st, _| st.file_at(p, "notes.md").unwrap().unwrap());
+        .try_with(|st, _| st.file_at(p, "notes.md").unwrap().unwrap())
+        .unwrap();
     assert!(file.on_disk, "no delete was recorded");
     // With what the person saw, it is decided.
     let (status, body) = s.ask(
@@ -451,7 +467,8 @@ fn new_local_routes_add_folder_create_file_and_summarize_plan_and_workspace() {
     // Save a session plan and verify local_session_plan, local_session_workspace, and summary.
     let session_id = s
         .local
-        .with(|st, now| st.open_sessions(&s.repository, now).unwrap()[0].id.clone());
+        .try_with(|st, now| st.open_sessions(&s.repository, now).unwrap()[0].id.clone())
+        .unwrap();
     s.local.with(|st, now| {
         local_core::files::save_session_plan(
             st,
@@ -548,7 +565,8 @@ fn move_plan_between_projects_and_delete_project() {
     let src = s.project.as_str();
     let dst = s
         .local
-        .with(|st, _| st.create_project(&new_id(), "backend", "backend").unwrap());
+        .try_with(|st, _| st.create_project(&new_id(), "backend", "backend").unwrap())
+        .unwrap();
 
     let (status, created) = s.ask(
         "local_project_file_create",
@@ -651,15 +669,18 @@ fn prompt_referenced_plan_links_to_session_and_enriches_board_title() {
         folder: Some("/work/shop".into()),
         limit_resets_at: None,
     };
-    let codex_session = s.local.with(|st, now| {
-        let id = st.apply_event(&ev, now).unwrap().session.unwrap().id;
-        ev.event = Word(HookEvent::Prompt);
-        ev.seq = 2;
-        ev.at = T0.0 + 1100;
-        ev.prompt = Some(prompt_text);
-        st.apply_event(&ev, now).unwrap();
-        id
-    });
+    let codex_session = s
+        .local
+        .try_with(|st, now| {
+            let id = st.apply_event(&ev, now).unwrap().session.unwrap().id;
+            ev.event = Word(HookEvent::Prompt);
+            ev.seq = 2;
+            ev.at = T0.0 + 1100;
+            ev.prompt = Some(prompt_text);
+            st.apply_event(&ev, now).unwrap();
+            id
+        })
+        .unwrap();
 
     let (status, plan) = s.ask("local_session_plan", &[&codex_session], None);
     assert_eq!(status, 200, "{plan}");
@@ -783,7 +804,8 @@ fn a_sessions_changed_files_carry_the_line_counts_of_its_checkpoint() {
     let s = Setup::new();
     let session = s
         .local
-        .with(|st, now| st.open_sessions(&s.repository, now).unwrap()[0].id.clone());
+        .try_with(|st, now| st.open_sessions(&s.repository, now).unwrap()[0].id.clone())
+        .unwrap();
     let edit = store::Event {
         root_key: "path:/work/shop".into(),
         repository_name: "shop".into(),
@@ -895,16 +917,18 @@ fn a_join_to_another_team_is_refused_and_a_refused_share_is_said() {
     );
 
     // The team refuses the project's share.
-    s.local.with(|st, _| {
-        st.project_share_refused(
-            &s.project,
-            &rules::Refusal::with_message(
-                rules::Code::NameTaken,
-                "Another project of this team has that name.",
-            ),
-        )
-        .unwrap()
-    });
+    s.local
+        .try_with(|st, _| {
+            st.project_share_refused(
+                &s.project,
+                &rules::Refusal::with_message(
+                    rules::Code::NameTaken,
+                    "Another project of this team has that name.",
+                ),
+            )
+            .unwrap()
+        })
+        .unwrap();
     let (status, body) = s.ask("local_projects", &[], None);
     assert_eq!(status, 200, "{body}");
     let p = &body["projects"][0];
@@ -973,22 +997,25 @@ fn files_deleted_from_the_app_go_from_the_folder_and_an_edit_not_seen_stays() {
     let p = s.project.as_str();
     let folder = s
         .local
-        .with(|st, _| local_core::files::folder_of(&s.folders, &st.project(p).unwrap()));
+        .try_with(|st, _| local_core::files::folder_of(&s.folders, &st.project(p).unwrap()))
+        .unwrap();
     for (path, text) in [("plans/a.md", "a"), ("plans/b.md", "b")] {
-        s.local.with(|st, now| {
-            local_core::files::write_text(
-                st,
-                &s.folders,
-                p,
-                path,
-                text,
-                None,
-                rules::project_file::VersionSource::Folder,
-                None,
-                now,
-            )
-            .unwrap()
-        });
+        s.local
+            .try_with(|st, now| {
+                local_core::files::write_text(
+                    st,
+                    &s.folders,
+                    p,
+                    path,
+                    text,
+                    None,
+                    rules::project_file::VersionSource::Folder,
+                    None,
+                    now,
+                )
+                .unwrap()
+            })
+            .unwrap();
     }
     let (status, list) = s.ask("local_project_files", &[p], None);
     assert_eq!(status, 200, "{list}");
@@ -1028,9 +1055,13 @@ fn files_deleted_from_the_app_go_from_the_folder_and_an_edit_not_seen_stays() {
     );
     let row = s
         .local
-        .with(|st, _| st.file_at(p, "plans/a.md").unwrap().unwrap());
+        .try_with(|st, _| st.file_at(p, "plans/a.md").unwrap().unwrap())
+        .unwrap();
     assert!(!row.on_disk);
-    let versions = s.local.with(|st, _| st.versions(&row.id).unwrap());
+    let versions = s
+        .local
+        .try_with(|st, _| st.versions(&row.id).unwrap())
+        .unwrap();
     assert_eq!(
         versions[0].kind,
         rules::project_file::VersionKind::Delete,
@@ -1042,7 +1073,10 @@ fn files_deleted_from_the_app_go_from_the_folder_and_an_edit_not_seen_stays() {
     assert_eq!(status, 200, "{again}");
     assert!(again["results"][0]["error"].is_null(), "{again}");
     assert_eq!(again["results"][1]["error"]["error"]["code"], "stale");
-    let versions_again = s.local.with(|st, _| st.versions(&row.id).unwrap());
+    let versions_again = s
+        .local
+        .try_with(|st, _| st.versions(&row.id).unwrap())
+        .unwrap();
     assert_eq!(
         versions_again.len(),
         versions.len(),
