@@ -128,11 +128,20 @@ pub(crate) fn lock_project(
     folders: &platform::Folders,
     project: &str,
 ) -> Result<platform::FileLock, FilesError> {
+    lock_project_within(folders, project, LOCK_WAIT)
+}
+
+/// [`lock_project`], waiting at most `wait` for another program that holds it.
+pub(crate) fn lock_project_within(
+    folders: &platform::Folders,
+    project: &str,
+    wait: std::time::Duration,
+) -> Result<platform::FileLock, FilesError> {
     let dir = folders.locks();
     std::fs::create_dir_all(&dir)?;
     Ok(platform::FileLock::acquire(
         &dir.join(format!("files-{project}.lock")),
-        LOCK_WAIT,
+        wait,
     )?)
 }
 

@@ -6,12 +6,13 @@ use serde_json::Value;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use testkit::hooks::sample;
 use testkit::server::{FakeServer, new_id};
 
 const BIN: &str = env!("CARGO_BIN_EXE_rondun");
 const LINE: &str = "Project files (not in git):";
+const START: &str = "claude-code/session-start";
 
 /// A temporary home and a git checkout named `shop`.
 struct World {
@@ -726,4 +727,71 @@ fn the_agent_is_told_once_that_git_sees_the_files() {
     assert!(!w.files().join("shop/notes.md").exists());
     let status = w.run(&["files", "status"], b"", &[]);
     assert!(status.out.contains(warning), "{}{}", status.out, status.err);
+}
+
+/// Whether `out`, the JSON a tool reads, names `folder`.
+fn names(out: &str, folder: &Path) -> bool {
+    let text = serde_json::to_string(&folder.to_string_lossy()).unwrap();
+    out.contains(&text[1..text.len() - 1])
+}
+
+/// Another program of this machine holds the project, as the core does in a pass. No hook waits
+/// for it: a start names the folder in the checkout before it brings the files along, or the
+/// project's own folder when there is none in the checkout yet.
+#[test]
+fn a_hook_does_not_wait_for_a_project_another_program_holds() {
+    const TOOL: &str = "claude-code/post-tool-use-edit";
+    const STOP: &str = "claude-code/stop";
+    let w = World::new();
+    let timed = |name: &str| {
+        let started = Instant::now();
+        let ran = w.send(name, "conv-held");
+        (ran.out, started.elapsed())
+    };
+    timed(START);
+    let free = [START, TOOL, STOP].map(|name| timed(name).1);
+    let (mut store, folders) = local(&w);
+    let project = store.projects().unwrap().pop().unwrap();
+    let lock = folders.locks().join(format!("files-{}.lock", project.id));
+    let held = platform::FileLock::acquire(&lock, Duration::from_secs(5)).unwrap();
+    let beside = w.files().join("shop");
+    let own = folders.projects().join("shop");
+
+    for (name, free) in [START, TOOL, STOP].into_iter().zip(free) {
+        let (out, took) = timed(name);
+        assert_eq!(names(&out, &beside), name == START, "{name}: {out}");
+        let most = free + Duration::from_secs(1);
+        assert!(took < most, "{name}: {took:?}, and {free:?} when free");
+    }
+    std::fs::remove_dir_all(w.files()).unwrap();
+    let (out, _) = timed(START);
+    assert!(names(&out, &own), "{out}");
+    assert!(!beside.exists());
+
+    drop(held);
+    let (out, _) = timed(START);
+    assert!(names(&out, &beside) && beside.is_dir(), "{out}");
+    std::fs::write(own.join("notes.md"), "hi\n").unwrap();
+    timed(START);
+    assert!(
+        beside.join("notes.md").is_file(),
+        "brought along at a start"
+    );
+}
+
+/// What the last pass wrote about the files doesn't open. The start has its line all the same.
+#[test]
+fn a_start_has_its_line_while_a_file_does_not_open() {
+    if platform::Os::current() == platform::Os::Windows {
+        return;
+    }
+    let w = World::new();
+    w.send(START, "conv-stuck");
+    let state = w.files().join(".mirror-state/shop.json");
+    std::fs::remove_file(&state).unwrap();
+    let made = Command::new("mkfifo").arg(&state).status().unwrap();
+    assert!(made.success());
+    let start = w.send(START, "conv-stuck");
+    let own = local(&w).1.projects().join("shop");
+    assert!(names(&start.out, &own), "{}", start.out);
 }

@@ -12,6 +12,7 @@ use super::limits::Deadline;
 use super::repo::Repo;
 use adapters::{Event, Reply, ToolPath};
 use local_core::files::cloud::{self, CloudStep, RealSandbox};
+use local_core::files::mirror::WorkspaceMirror;
 use local_core::files::{hidden, mirror};
 use platform::Folders;
 use rules::Millis;
@@ -82,26 +83,85 @@ fn shown(folder: &Path) -> String {
 /// How long before the watchdog's deadline the search for what the line names gives up.
 const FIND_MARGIN: Duration = Duration::from_millis(400);
 
-/// How long the line may wait for what is found: at most `FIND_WAIT`, and never past the hook's
-/// deadline less a margin.
-fn find_wait(deadline: &Deadline) -> Duration {
+/// The time left before the answer: until the hook's deadline, less a margin.
+fn time_left(deadline: &Deadline) -> Duration {
     deadline
         .get()
         .saturating_duration_since(Instant::now())
         .saturating_sub(FIND_MARGIN)
-        .min(local_core::files::find::FIND_WAIT)
 }
 
-/// The line on a laptop (plan 07, 4.5): mirrors project files into `<repo>/.rondun/files/<project>/`
-/// (hidden via `.git/info/exclude`, never touching `.gitignore`) when inside a git repository so
-/// desktop IDEs can open and edit plans inside the session's workspace, falling back to
-/// `~/rondun/projects/<project>/` otherwise. Then appends what `find` gives for the project. No
-/// network request of any kind.
+/// How long the line may wait for what is found: at most `FIND_WAIT`.
+fn find_wait(deadline: &Deadline) -> Duration {
+    time_left(deadline).min(local_core::files::find::FIND_WAIT)
+}
+
+/// How long a hook waits for a project another program holds. That one, or the core's next pass,
+/// brings the files along; the tool doesn't wait for it.
+const LOCK_WAIT: Duration = Duration::from_millis(100);
+
+/// The project's folder in the checkout, as the line names it.
+struct Beside {
+    /// The folders. `None`: the files stay outside the checkout, or nothing said so in time.
+    found: Option<WorkspaceMirror>,
+    /// The files are still to be brought along, after the answer.
+    to_sync: bool,
+}
+
+/// Where the project files are in the checkout, known in `wait` at most. When a pass has put them
+/// there before, it is enough to look; the copy comes after the answer. The first time the files
+/// are copied now, because the line would name a folder that isn't there. On a thread of its own:
+/// git may be asked, and a file may not open.
+fn beside(folders: &Folders, repository: &str, checkout: &Path, wait: Duration) -> Beside {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let folders = folders.clone();
+    let repository = repository.to_owned();
+    let checkout = checkout.to_path_buf();
+    let look = move || {
+        let mut store = open(&folders)?;
+        if let Some(found) =
+            mirror::found_in_checkout(&mut store, &folders, &repository, &checkout, now())
+        {
+            return Some((found, true));
+        }
+        let made = sync_checkout(&mut store, &folders, &repository, &checkout)?;
+        Some((made, false))
+    };
+    let started = std::thread::Builder::new()
+        .name("files-beside".into())
+        .spawn(move || {
+            let _ = tx.send(look());
+        });
+    let found = started
+        .ok()
+        .and_then(|_| rx.recv_timeout(wait).ok())
+        .flatten();
+    Beside {
+        to_sync: found.as_ref().is_some_and(|(_, to_sync)| *to_sync),
+        found: found.map(|(found, _)| found),
+    }
+}
+
+/// Brings the project's files along between the checkout and the project's folder, unless another
+/// program holds the project.
+fn sync_checkout(
+    store: &mut Store,
+    folders: &Folders,
+    repository: &str,
+    checkout: &Path,
+) -> Option<WorkspaceMirror> {
+    mirror::sync_checkout_within(store, folders, repository, checkout, now(), LOCK_WAIT)
+}
+
+/// The line on a laptop (plan 07, 4.5): names `<repo>/.rondun/files/<project>/` (hidden via
+/// `.git/info/exclude`, never touching `.gitignore`) when `beside` finds it, so desktop IDEs can
+/// open and edit plans inside the session's workspace, and `~/rondun/projects/<project>/`
+/// otherwise. Then appends what `find` gives for the project. No network request of any kind.
 fn laptop_line(
     store: &mut Store,
     folders: &Folders,
     repository: &str,
-    checkout: Option<&Path>,
+    beside: impl FnOnce() -> Option<WorkspaceMirror>,
     session: Option<&str>,
     find: impl FnOnce(&str) -> Found,
 ) -> Option<String> {
@@ -119,9 +179,7 @@ fn laptop_line(
                 store.record_session_access(sid, &project.id, path, "read", "Session briefing", t);
         }
     }
-    let (folder, read_only) = if let Some(wm) = checkout.and_then(|root| {
-        mirror::sync_checkout_for_repository(store, folders, repository, root, now())
-    }) {
+    let (folder, read_only) = if let Some(wm) = beside() {
         let ro: Vec<String> = wm.read_only.iter().map(|p| shown(p)).collect();
         (wm.project_dir, ro)
     } else {
@@ -244,6 +302,13 @@ pub fn at_event(
         ids.item.as_deref(),
     );
     if !in_sandbox(&folders, env) {
+        // After what is searched for the line, so a slow checkout doesn't cost the plan its place.
+        let mut to_sync = false;
+        let look = || {
+            let beside = beside(&folders, &repository, &repo.root, time_left(deadline));
+            to_sync = beside.to_sync;
+            beside.found
+        };
         let line = due
             .then(|| {
                 let wait = find_wait(deadline);
@@ -251,7 +316,7 @@ pub fn at_event(
                     &mut store,
                     &folders,
                     &repository,
-                    Some(&repo.root),
+                    look,
                     ids.session.as_deref(),
                     |project| {
                         local_core::files::find::found_in_time(
@@ -273,17 +338,16 @@ pub fn at_event(
         {
             record_workspace_file_touches(&mut store, ev, repo, sid);
         }
-        if matches!(
-            ev.event,
-            HookEvent::AfterTools | HookEvent::TurnDone | HookEvent::TurnFailed | HookEvent::End
-        ) {
-            let _ = mirror::sync_checkout_for_repository(
-                &mut store,
-                &folders,
-                &repository,
-                &repo.root,
-                now(),
-            );
+        if to_sync
+            || matches!(
+                ev.event,
+                HookEvent::AfterTools
+                    | HookEvent::TurnDone
+                    | HookEvent::TurnFailed
+                    | HookEvent::End
+            )
+        {
+            let _ = sync_checkout(&mut store, &folders, &repository, &repo.root);
         }
         return;
     }
@@ -496,19 +560,26 @@ mod tests {
     fn a_slow_store_gives_the_line_in_time_without_what_it_would_find() {
         let (root, folders, mut store, repo) = home("slow");
         let started = Instant::now();
-        let line = laptop_line(&mut store, &folders, &repo, None, None, |_| {
-            local_core::files::find::found_within(
-                || {
-                    std::thread::sleep(Duration::from_secs(5));
-                    Some(Found {
-                        item: Some("#42".into()),
-                        plan: Some("personal/plans/p.md".into()),
-                        ..Found::default()
-                    })
-                },
-                local_core::files::find::FIND_WAIT,
-            )
-        })
+        let line = laptop_line(
+            &mut store,
+            &folders,
+            &repo,
+            || None,
+            None,
+            |_| {
+                local_core::files::find::found_within(
+                    || {
+                        std::thread::sleep(Duration::from_secs(5));
+                        Some(Found {
+                            item: Some("#42".into()),
+                            plan: Some("personal/plans/p.md".into()),
+                            ..Found::default()
+                        })
+                    },
+                    local_core::files::find::FIND_WAIT,
+                )
+            },
+        )
         .unwrap();
         assert!(
             started.elapsed() < Duration::from_secs(2),
@@ -518,11 +589,18 @@ mod tests {
         assert!(line.starts_with("Project files (not in git): "), "{line}");
         assert!(!line.contains("A plan for"), "{line}");
         // In time, the same call names the plan.
-        let line = laptop_line(&mut store, &folders, &repo, None, None, |_| Found {
-            item: Some("#42".into()),
-            plan: Some("personal/plans/p.md".into()),
-            ..Found::default()
-        })
+        let line = laptop_line(
+            &mut store,
+            &folders,
+            &repo,
+            || None,
+            None,
+            |_| Found {
+                item: Some("#42".into()),
+                plan: Some("personal/plans/p.md".into()),
+                ..Found::default()
+            },
+        )
         .unwrap();
         assert!(
             line.contains("A plan for #42 exists: personal/plans/p.md."),
@@ -566,9 +644,23 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success());
-        let line = laptop_line(&mut store, &folders, &repo, Some(&checkout), None, |_| {
-            Found::default()
-        })
+        let wait = Duration::from_secs(20);
+        let first = beside(&folders, &repo, &checkout, wait);
+        assert!(
+            !first.to_sync,
+            "the files are copied before their folder is named"
+        );
+        assert!(beside(&folders, &repo, &checkout, wait).to_sync);
+        let late = beside(&folders, &repo, &checkout, Duration::ZERO);
+        assert!(late.found.is_none() && !late.to_sync);
+        let line = laptop_line(
+            &mut store,
+            &folders,
+            &repo,
+            || first.found,
+            None,
+            |_| Found::default(),
+        )
         .unwrap();
         let expected = format!(
             "Project files (not in git): {}",
