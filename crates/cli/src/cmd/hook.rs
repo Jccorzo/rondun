@@ -107,20 +107,34 @@ pub fn run(cmd: Command) -> Exit {
     std::panic::set_hook(Box::new(|_| {}));
     let _ =
         std::panic::catch_unwind(|| handle(flag, &event, started, &answer, &deadline, &unsaved));
-    // Whatever happened, the tool has its answer.
+    // Whatever happened, the tool has its answer, and the event is kept.
     answer.give(&quiet);
+    unsaved.spool();
     Exit::Done
 }
 
 /// The hook's events the store hasn't taken yet, and the spool they go to then. An event is
-/// here from the moment it is known until the store or the spool has it. One written to the
-/// spool that the store took after all changes nothing when it is read back (`store::spool`).
+/// here from the moment it is read until the store or the spool has it, or nothing is left to
+/// record. One written to the spool that the store took after all changes nothing when it is read
+/// back (`store::spool`): both have the same number.
+///
+/// ```text
+/// (nothing) ─ the input is read ─▶ Unplaced ─ the repository is found ─▶ Placed
+///     ▲                               │ no repository here                 │ the store has them,
+///     └───────────────────────────────┴────────────────────────────────────┘ or never will
+/// ```
 #[derive(Clone, Default)]
 pub(crate) struct Unsaved(Arc<Mutex<Option<ForSpool>>>);
 
 struct ForSpool {
     spool: PathBuf,
-    events: Vec<store::Event>,
+    kept: Kept,
+}
+
+enum Kept {
+    /// The repository isn't known yet; it is found when the event is read back.
+    Unplaced(Box<store::spool::Unplaced>),
+    Placed(Vec<store::Event>),
 }
 
 impl Unsaved {
@@ -128,20 +142,37 @@ impl Unsaved {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(crate) fn keep(&self, spool: PathBuf, events: Vec<store::Event>) {
-        *self.lock() = Some(ForSpool { spool, events });
+    fn keep_unplaced(&self, spool: PathBuf, event: store::spool::Unplaced) {
+        let kept = Kept::Unplaced(Box::new(event));
+        *self.lock() = Some(ForSpool { spool, kept });
     }
 
-    /// The store has them, or never will.
+    pub(crate) fn keep(&self, spool: PathBuf, events: Vec<store::Event>) {
+        let kept = Kept::Placed(events);
+        *self.lock() = Some(ForSpool { spool, kept });
+    }
+
+    /// The store or the spool has them, or there is nothing to record.
     pub(crate) fn done(&self) {
         *self.lock() = None;
     }
 
+    /// Writes what is left to the spool. The lock is held until it is written, so the hook doesn't
+    /// end while the watchdog writes, nor the other way round.
     fn spool(&self) {
-        if let Some(waiting) = self.lock().take() {
-            for event in &waiting.events {
-                let _ = store::spool::write(&waiting.spool, event);
-            }
+        let mut waiting = self.lock();
+        match waiting.take() {
+            None => {}
+            Some(ForSpool { spool, kept }) => match kept {
+                Kept::Unplaced(event) => {
+                    let _ = store::spool::write_unplaced(&spool, &event);
+                }
+                Kept::Placed(events) => {
+                    for event in &events {
+                        let _ = store::spool::write(&spool, event);
+                    }
+                }
+            },
         }
     }
 }
@@ -221,6 +252,13 @@ fn handle(
         return Some(());
     }
     let folders = platform::Folders::from_env().ok();
+    // The search for the repository may take all the time the hook has.
+    let clock = record::clock();
+    if let Some(folders) = &folders
+        && let Some(event) = record::unplaced(&ev, clock)
+    {
+        unsaved.keep_unplaced(folders.spool(), event);
+    }
     // That the tool runs its hooks at all, whatever the event. After the event: it may be lost.
     let note_tool = || {
         if let Some(folders) = &folders
@@ -230,6 +268,7 @@ fn handle(
         }
     };
     let Some(repo) = resolve_repo(&ev, folders.as_ref()) else {
+        unsaved.done();
         note_tool();
         return None;
     };
@@ -247,8 +286,7 @@ fn handle(
         return None;
     }
     let carries = adapters::carries_lines(ev.agent, ev.dialect, &ev.tool_event);
-    let done = record::record(&ev, &repo, &code_paths, carries, unsaved).unwrap_or_default();
-    unsaved.done();
+    let done = record::record(&ev, &repo, &code_paths, carries, clock, unsaved).unwrap_or_default();
     note_tool();
     let record::Recorded {
         mut reply,

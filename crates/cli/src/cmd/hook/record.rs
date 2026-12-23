@@ -1,8 +1,8 @@
 //! Recording an event in the local store, and what the store has to say back.
 //!
 //! One event is one short write in the store (`store::spool::record`). When the store's lock
-//! isn't free in 500 ms, the event goes to `spool/` as a whole file and the tool goes on; the
-//! next hook, or the core, reads it back.
+//! isn't free in 500 ms, or the store can't be written, the event goes to `spool/` as a whole
+//! file and the tool goes on; the next hook, or the core, reads it back.
 //!
 //! After the store's write, the hook also:
 //!
@@ -71,19 +71,37 @@ fn missed_failure(ev: &Event) -> Option<(String, rules::session::PauseReason)> {
     adapters::claude_shutdown(&ev.session, &text)
 }
 
+/// `ev` as it is kept until its repository is found. `None` for an event about files: without the
+/// repository it says nothing.
+pub fn unplaced(ev: &Event, clock: (Millis, i64)) -> Option<store::spool::Unplaced> {
+    if matches!(ev.event, HookEvent::BeforeEdit | HookEvent::AfterTools) {
+        return None;
+    }
+    let works_in = ev.cwd.as_ref().or(ev.workspace.as_ref());
+    let nowhere = Repo {
+        root: works_in.map(|p| PathBuf::from(&p.text)).unwrap_or_default(),
+        root_key: String::new(),
+        name: String::new(),
+    };
+    let event = store_event(ev, &nowhere, &[], false, clock);
+    Some(store::spool::Unplaced::new(event))
+}
+
 /// Records `ev` for `repo`, with its files as repository paths. `carries`: rondun's own lines go
-/// with this event's answer (`adapters::carries_lines`). Until the store has the event it is in
-/// `unsaved`. `None`: nothing to say, nothing to do (no store folder, a broken store).
+/// with this event's answer (`adapters::carries_lines`). `clock`: the event's time and number.
+/// Until the store or the spool has the event it is in `unsaved`. `None`: nothing to say, nothing
+/// to do (no store folder, an event refused for good, or one that is still in `unsaved`).
 pub fn record(
     ev: &Event,
     repo: &Repo,
     paths: &[String],
     carries: bool,
+    clock: (Millis, i64),
     unsaved: &super::Unsaved,
 ) -> Option<Recorded> {
     let folders = Folders::from_env().ok()?;
-    let (now, seq) = clock();
-    let event = store_event(ev, repo, paths, carries, now, seq);
+    let (now, seq) = clock;
+    let event = store_event(ev, repo, paths, carries, clock);
     unsaved.keep(folders.spool(), vec![event.clone()]);
     let missed = missed_failure(ev);
     if let Some((uuid, reason)) = &missed {
@@ -93,14 +111,22 @@ pub fn record(
         failure.seq = seq - 1;
         failure.repeat_key = Some(format!("claude-shutdown:{}:{uuid}", ev.session));
         unsaved.keep(folders.spool(), vec![failure.clone(), event.clone()]);
-        store::spool::record(folders.data(), &failure, now).ok()?;
+        match store::spool::record(folders.data(), &failure, now) {
+            Ok(_) | Err(store::StoreError::Refused(_)) => {
+                unsaved.keep(folders.spool(), vec![event.clone()]);
+            }
+            Err(_) => return None,
+        }
     }
-    let answer = match store::spool::record(folders.data(), &event, now).ok()? {
+    let recorded = store::spool::record(folders.data(), &event, now);
+    if let Ok(_) | Err(store::StoreError::Refused(_)) = &recorded {
+        unsaved.done();
+    }
+    let answer = match recorded.ok()? {
         store::spool::Recorded::Applied(answer) => answer,
-        // Busy: the event waits in the spool; nothing to say this time.
+        // The event waits in the spool; nothing to say this time.
         store::spool::Recorded::Spooled(_) => return Some(Recorded::default()),
     };
-    unsaved.done();
     let mut reply = reply_of(ev.event, answer.verdict, answer.context.clone());
     let Some(session) = answer.session.as_ref() else {
         return Some(Recorded {
@@ -193,7 +219,7 @@ fn open(folders: &Folders) -> Option<store::Store> {
 
 /// The time by the machine's clock, and the event's number: nanoseconds, so it grows with time
 /// and two events of one session never share one.
-fn clock() -> (Millis, i64) {
+pub fn clock() -> (Millis, i64) {
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
@@ -208,8 +234,7 @@ pub fn store_event(
     repo: &Repo,
     paths: &[String],
     carries: bool,
-    now: Millis,
-    seq: i64,
+    (now, seq): (Millis, i64),
 ) -> store::Event {
     store::Event {
         root_key: repo.root_key.clone(),
@@ -659,7 +684,7 @@ mod tests {
         *seq += 1_000_000;
         let now = Millis(*seq / 1_000_000);
         store
-            .apply_event(&store_event(&ev, &repo, &paths, carries, now, *seq), now)
+            .apply_event(&store_event(&ev, &repo, &paths, carries, (now, *seq)), now)
             .unwrap()
     }
 
