@@ -77,6 +77,7 @@ pub fn run(cmd: Command) -> Exit {
         };
     }
     let started = Instant::now();
+    store::marks::mark(format!("hook {event}"));
     let Some(flag) = Agent::parse(&agent) else {
         // A hook line this version doesn't know: say nothing.
         return Exit::Done;
@@ -100,6 +101,7 @@ pub fn run(cmd: Command) -> Exit {
         std::thread::spawn(move || {
             deadline.wait();
             answer.give(&quiet);
+            store::marks::write("WATCHDOG");
             std::process::exit(0);
         });
     }
@@ -109,6 +111,7 @@ pub fn run(cmd: Command) -> Exit {
     let _ = std::panic::catch_unwind(|| handle(flag, &event, started, budget, &answer, &deadline));
     // Whatever happened, the tool has its answer.
     answer.give(&quiet);
+    store::marks::write("end");
     Exit::Done
 }
 
@@ -193,6 +196,7 @@ fn handle(
     deadline: &Deadline,
 ) -> Option<()> {
     let bytes = input::read(READ_WAIT.min(budget.saturating_sub(started.elapsed())))?;
+    store::marks::mark("input read");
     let vars: Vec<(String, String)> = std::env::vars_os()
         .filter_map(|(n, v)| Some((n.into_string().ok()?, v.into_string().ok()?)))
         .collect();
@@ -229,13 +233,16 @@ fn handle(
         }
         return Some(());
     }
+    store::marks::mark("parsed");
     let folders = platform::Folders::from_env().ok();
     if let Some(folders) = &folders
         && let Ok(mut store) = store::Store::open(&folders.data().join(store::FILE_NAME))
     {
         let _ = store.note_tool_event(ev.agent, local_core::daemon::system_now());
     }
+    store::marks::mark("tool noted");
     let repo = resolve_repo(&ev, folders.as_ref())?;
+    store::marks::mark("repository found");
     let root = ToolPath::new(&repo.root.to_string_lossy());
     let paths = ev.repo_paths(&root);
     // Project files mirrored under `.rondun/files/` are docs/plans, never code claims.
@@ -250,6 +257,7 @@ fn handle(
     }
     let carries = adapters::carries_context(ev.agent, ev.dialect, &ev.tool_event);
     let done = record::record(&ev, &repo, &code_paths, carries).unwrap_or_default();
+    store::marks::mark("recorded");
     let record::Recorded {
         mut reply,
         then,
@@ -356,6 +364,7 @@ fn handle(
             output.stdout = response.to_string();
         }
         let printed = answer.give(&output);
+        store::marks::mark("ANSWERED");
         if printed && let (Some(m), Some(taken)) = (&messages, &taken) {
             m.printed(taken);
         }

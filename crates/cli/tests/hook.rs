@@ -50,12 +50,14 @@ impl World {
             .env("RONDUN_HOME", &self.home)
             .env("HOME", &self.dir)
             .env("USERPROFILE", &self.dir)
+            .envs(std::env::var_os("RONDUN_MARKS").map(|d| ("RONDUN_MARKS", d)))
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        let (id, spawned) = (child.id(), started.elapsed());
         child
             .stdin
             .take()
@@ -63,10 +65,20 @@ impl World {
             .write_all(input.to_string().as_bytes())
             .unwrap();
         let out = child.wait_with_output().unwrap();
+        let took = started.elapsed();
+        if let Some(dir) = std::env::var_os("RONDUN_MARKS") {
+            let test = std::thread::current().name().unwrap_or("").to_string();
+            let text = format!(
+                "{test}\t{event}\t{}\t{}\n",
+                spawned.as_micros(),
+                took.as_micros()
+            );
+            std::fs::write(Path::new(&dir).join(format!("{id}.took")), text).unwrap();
+        }
         (
             String::from_utf8(out.stdout).unwrap(),
             out.status.code().unwrap_or(-1),
-            started.elapsed(),
+            took,
         )
     }
 

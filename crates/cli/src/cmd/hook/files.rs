@@ -107,7 +107,9 @@ fn laptop_line(
 ) -> Option<String> {
     let project =
         local_core::files::project_of_repository(store, folders, repository, now()).ok()?;
+    store::marks::mark("line: project");
     let found = find(&project.id);
+    store::marks::mark("line: plans found");
     if let Some(sid) = session {
         let t = now();
         if let Some(plan) = &found.plan {
@@ -119,6 +121,7 @@ fn laptop_line(
                 store.record_session_access(sid, &project.id, path, "read", "Session briefing", t);
         }
     }
+    store::marks::mark("line: noted");
     let (folder, read_only) = if let Some(wm) = checkout.and_then(|root| {
         mirror::sync_checkout_for_repository(store, folders, repository, root, now())
     }) {
@@ -251,6 +254,7 @@ pub fn at_event(
                 )
             })
             .flatten();
+        store::marks::mark("line made");
         say(line);
         // After the tool has its answer: record workspace doc writes and mirror changes back to
         // ~/rondun/projects/<project>/ so Desktop and team sync see them right away.

@@ -531,6 +531,7 @@ pub fn sync_checkout_for_repository(
     now: Millis,
 ) -> Option<WorkspaceMirror> {
     let project = project_of_repository(store, folders, repository_id, now).ok()?;
+    store::marks::mark("mirror: project known");
     if !is_local_named_project(&project) || project.read_only {
         return None;
     }
@@ -542,9 +543,12 @@ pub fn sync_checkout_for_repository(
     let state_file = state_file_path(checkout, &project.folder);
     let report = {
         let _lock = lock_project(folders, &project.id).ok()?;
+        store::marks::mark("mirror: locked");
         ready_folder(store, &project, &canonical).ok()?;
+        store::marks::mark("mirror: folder ready");
         sync_two_way(&canonical, &mirror_dir, &state_file).ok()?
     };
+    store::marks::mark("mirror: two ways");
 
     let mut read_only = Vec::new();
     if let Ok(scope) = store.scope_of(repository_id) {

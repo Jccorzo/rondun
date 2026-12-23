@@ -22,6 +22,7 @@ mod items;
 mod launches;
 pub mod loops;
 mod machine;
+pub mod marks;
 mod moves;
 mod outbox;
 pub mod pilot;
@@ -84,7 +85,9 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 
 /// An open store: one connection.
 pub struct Store {
+    _closing: marks::Says,
     conn: Connection,
+    _closed: marks::Says,
 }
 
 /// A new id for a record made on this machine: a UUID (plan 01, "Every record gets its final id
@@ -97,11 +100,13 @@ impl Store {
     /// Opens the store at `path`, creating it and its private folder if needed, and brings its
     /// schema up to date. Waits at most [`LOCK_WAIT`] for another writer.
     pub fn open(path: &Path) -> Result<Store> {
+        marks::mark("store: opening");
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
             platform::make_private_dir(parent)?;
         }
+        marks::mark("store: folder is private");
         let conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -129,10 +134,17 @@ impl Store {
             .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
             .map_err(StoreError::from)?;
         let _ = mode; // `memory` for an in-memory store.
+        marks::mark("store: wal");
         conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")?;
-        let mut store = Store { conn };
+        let mut store = Store {
+            _closing: marks::Says("store: closing"),
+            conn,
+            _closed: marks::Says("store: closed"),
+        };
         store.migrate(steps, target)?;
+        marks::mark("store: migrated");
         store.conn.execute_batch(&schema::views())?;
+        marks::mark("store: open");
         Ok(store)
     }
 
@@ -327,7 +339,7 @@ mod tests {
     fn a_newer_schema_is_refused() {
         let s = Store::open_in_memory().unwrap();
         s.conn().execute_batch("PRAGMA user_version = 99").unwrap();
-        let Store { conn } = s;
+        let Store { conn, .. } = s;
         assert!(matches!(
             Store::setup(conn),
             Err(StoreError::NewerSchema(99))

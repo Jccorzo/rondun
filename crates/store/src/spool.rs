@@ -139,7 +139,10 @@ pub fn record(data_dir: &Path, event: &Event, now: Millis) -> Result<Recorded> {
         Err(e) => return Err(e),
     };
     store.drain_spool(&spool, now)?;
-    match store.apply_event(event, now) {
+    crate::marks::mark("spool drained");
+    let applied = store.apply_event(event, now);
+    crate::marks::mark("event applied");
+    match applied {
         Ok(answer) => Ok(Recorded::Applied(Box::new(answer))),
         Err(StoreError::Busy) => Ok(Recorded::Spooled(write(&spool, event)?)),
         Err(e) => Err(e),

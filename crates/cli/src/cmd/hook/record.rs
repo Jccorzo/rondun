@@ -112,8 +112,11 @@ pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Optio
             ..Recorded::default()
         });
     }
+    store::marks::mark("tool process: asking");
     // The tool's process, so a commit made below it names this session (open question G1).
-    if let Some(tool) = platform::tool_process()
+    let tool_process = platform::tool_process();
+    store::marks::mark("tool process: known");
+    if let Some(tool) = tool_process
         && let Some(mut store) = open(&folders)
     {
         let tool = store::ToolProcess {

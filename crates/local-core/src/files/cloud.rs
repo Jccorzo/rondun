@@ -642,21 +642,27 @@ pub fn hide_from_git(top: &Path, lock: &Path, outside: &Path) -> FilesPlace {
     let out = || FilesPlace::Outside {
         root: outside.to_path_buf(),
     };
+    store::marks::mark("hide: start");
     let Ok(repo) = checkpoint::git::Repo::discover(top) else {
+        store::marks::mark("git: discover failed");
         return out();
     };
+    store::marks::mark("git: discover");
     let exclude = repo.common_dir.join("info").join("exclude");
     if add_exclude_line(&exclude, lock).is_err() {
         return out();
     }
+    store::marks::mark("exclude file");
     let env = checkpoint::git::Env::default();
     let probe = format!("{FILES_DIR}/x");
     let ignored = repo
         .git(&env, &["check-ignore", "-q", "--", &probe])
         .is_ok();
+    store::marks::mark("git: check-ignore");
     let tracked = repo
         .git(&env, &["ls-files", "-z", "--", FILES_DIR])
         .map(|o| !o.is_empty());
+    store::marks::mark("git: ls-files");
     if ignored && matches!(tracked, Ok(false)) {
         // The caller's own spelling of the folder, which the agent sees (not git's, which
         // resolves links).
