@@ -1,0 +1,28 @@
+{
+  "source": "derived",
+  "note": "the recorded user-prompt-submit of codex-cli 0.177.4 with the two fields its public source (tag rust-v0.177.4) adds for an agent that another one started with a prompt: the hook runs with the session id of the root thread, and `agent_id` is the started agent's own thread",
+  "agent_flag": "codex",
+  "event_arg": "UserPromptSubmit",
+  "env": {},
+  "input": {
+    "session_id": "01a271fd-0bf1-7db3-bb52-bfcb97d05601",
+    "turn_id": "01a271fd-3c5e-7a11-9d04-5be0c7a1f2d3",
+    "agent_id": "01a271fd-3b90-7c42-8e6f-1f0a9b8c7d6e",
+    "agent_type": "default",
+    "transcript_path": "/Users/someone/.codex/sessions/2026/12/13/rollout-2026-12-13T19-39-10-01a271fd-3b90-7c42-8e6f-1f0a9b8c7d6e.jsonl",
+    "cwd": "/Users/someone/work/shop",
+    "hook_event_name": "UserPromptSubmit",
+    "model": "gpt-5.5",
+    "permission_mode": "default",
+    "prompt": "Find where the login form is checked"
+  },
+  "expect": {
+    "agent": "codex",
+    "session": "01a271fd-0bf1-7db3-bb52-bfcb97d05601",
+    "root": "/Users/someone/work/shop",
+    "event": "prompt",
+    "title": "Find where the login form is checked",
+    "turn": "01a271fd-3c5e-7a11-9d04-5be0c7a1f2d3",
+    "thread": "subagent"
+  }
+}
