@@ -1172,6 +1172,7 @@ async fn a_pass_that_fails_is_logged_once_and_the_project_reads_as_stopped() {
     let stopped = |folders: &platform::Folders| {
         let mut s = open_store(folders);
         local_core::files::views::projects(&mut s, folders, rules::actions::Surface::App)
+            .map(local_core::files::views::projects_answer)
             .unwrap()
             .projects
             .into_iter()

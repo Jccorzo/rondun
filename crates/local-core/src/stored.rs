@@ -200,15 +200,19 @@ impl StoreLocal {
     fn board(&self, repository: &str, call: &ApiCall<'_>) -> Result<Board, StoreError> {
         let mut board = self.with(|s, now| s.board(repository, call.surface, now))?;
         if let Some(folders) = self.files_folders() {
-            self.with(|s, now| {
-                crate::files::views::enrich_board_plan_titles(s, folders, &mut board, now);
-            });
+            let titles = self.try_with(|s, now| {
+                crate::files::views::enrich_board_plan_titles(s, folders, &board, now)
+            })?;
+            titles(folders, &mut board);
         }
         Ok(board)
     }
 
     fn item_view(&self, repository: &str, item: &str, call: &ApiCall<'_>) -> Option<Current> {
-        let board = self.board(repository, call).ok()?;
+        // Without the titles of its sessions, which are read from files.
+        let board = self
+            .with(|s, now| s.board(repository, call.surface, now))
+            .ok()?;
         // A joined repository uses the team's item ids on its cached board.
         let shared = self
             .with(|s, now| s.shared_id(repository, item, now))

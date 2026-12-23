@@ -65,15 +65,18 @@ fn part_of(at: &Path) -> PathBuf {
     at.with_file_name(format!(".{name}.{}.rondun.part", uuid::Uuid::new_v4()))
 }
 
-/// The first step of a put: checks the file and the path, and writes a file up to 1 MiB at once.
-pub fn plan(
-    store: &mut Store,
-    folders: &platform::Folders,
-    project: &str,
-    body: &LocalFilePut,
-    made_by: VersionSource,
-    now: Millis,
-) -> Result<Put, FilesError> {
+/// The file to put, as [`source`] found it.
+#[derive(Debug)]
+pub enum Source {
+    /// Up to 1 MiB: its bytes.
+    Small(Vec<u8>),
+    /// A bigger one, with its size.
+    Big(u64),
+}
+
+/// Before the first step, and without the store: checks the path and the file, which may be
+/// anywhere on this machine and take its time to open.
+pub fn source(body: &LocalFilePut) -> Result<Source, FilesError> {
     pf::check_path(&body.path)?;
     if pf::ignored(&body.path) {
         return Err(bad(format!(
@@ -100,19 +103,38 @@ pub fn plan(
         if bytes.len() > pf::MAX_FILE_BYTES {
             return Err(bad(format!("{} grew while it was read.", body.from)));
         }
-        let row = write_bytes(
-            store,
-            folders,
-            project,
-            &body.path,
-            &bytes,
-            body.seen.as_deref(),
-            made_by,
-            None,
-            now,
-        )?;
-        return Ok(Put::Done(Box::new(row)));
+        return Ok(Source::Small(bytes));
     }
+    Ok(Source::Big(size))
+}
+
+/// The first step of a put: writes a file up to 1 MiB at once, and finds a bigger one its place.
+pub fn plan(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    body: &LocalFilePut,
+    source: Source,
+    made_by: VersionSource,
+    now: Millis,
+) -> Result<Put, FilesError> {
+    let size = match source {
+        Source::Big(size) => size,
+        Source::Small(bytes) => {
+            let row = write_bytes(
+                store,
+                folders,
+                project,
+                &body.path,
+                &bytes,
+                body.seen.as_deref(),
+                made_by,
+                None,
+                now,
+            )?;
+            return Ok(Put::Done(Box::new(row)));
+        }
+    };
     let p = store.project(project)?;
     if p.read_only {
         return Err(FilesError::Refused(Refusal::with_message(
@@ -129,7 +151,7 @@ pub fn plan(
     Ok(Put::Copy(Planned {
         project: project.to_owned(),
         path: body.path.clone(),
-        from,
+        from: PathBuf::from(&body.from),
         size,
         part: part_of(&target),
     }))
@@ -403,7 +425,7 @@ pub fn put(
     made_by: VersionSource,
     now: Millis,
 ) -> Result<FileRow, FilesError> {
-    match plan(store, folders, project, body, made_by, now)? {
+    match plan(store, folders, project, body, source(body)?, made_by, now)? {
         Put::Done(row) => Ok(*row),
         Put::Copy(planned) => {
             let copied = copy(&planned)?;

@@ -95,6 +95,50 @@ pub fn project_view(
     p: &ProjectRow,
     surface: Surface,
 ) -> Result<LocalProjectView, FilesError> {
+    Ok(project_facts(store, folders, p, surface)?.look())
+}
+
+/// What the store knows of a project; [`ProjectFacts::look`] adds what only its folders tell. A
+/// folder can keep its reader waiting, and nobody should hold the store meanwhile.
+pub struct ProjectFacts {
+    view: LocalProjectView,
+    /// The files that should be in its folder, when that isn't as it should be.
+    expected: Option<Vec<String>>,
+}
+
+impl ProjectFacts {
+    pub fn look(self) -> LocalProjectView {
+        let mut view = self.view;
+        let folder = std::path::Path::new(&view.folder);
+        view.missing = self.expected.map(|expected| {
+            let gone: Vec<String> = expected
+                .into_iter()
+                .filter(|path| {
+                    platform::long_path(&folder.join(path))
+                        .symlink_metadata()
+                        .is_err()
+                })
+                .collect();
+            MissingFiles {
+                count: gone.len() as i64,
+                paths: gone.into_iter().take(MISSING_SHOWN).collect(),
+            }
+        });
+        for r in &mut view.repository_details {
+            if r.is_git {
+                r.cloud_agents = crate::local_routes::cloud_agents_in(&r.checkouts);
+            }
+        }
+        view
+    }
+}
+
+fn project_facts(
+    store: &mut Store,
+    folders: &platform::Folders,
+    p: &ProjectRow,
+    surface: Surface,
+) -> Result<ProjectFacts, FilesError> {
     let folder = folder_of(folders, p);
     let files = store.files(&p.id)?;
     let on_disk: Vec<&FileRow> = files.iter().filter(|f| f.on_disk).collect();
@@ -120,21 +164,8 @@ pub fn project_view(
             .filter(|f| matches!(f.presence, Some(Presence::NotHere | Presence::Coming)))
             .count() as i64,
     };
-    let missing = (p.folder_state != FolderState::Ok).then(|| {
-        let gone: Vec<String> = on_disk
-            .iter()
-            .filter(|f| {
-                platform::long_path(&folder.join(&f.path))
-                    .symlink_metadata()
-                    .is_err()
-            })
-            .map(|f| f.path.clone())
-            .collect();
-        MissingFiles {
-            count: gone.len() as i64,
-            paths: gone.into_iter().take(MISSING_SHOWN).collect(),
-        }
-    });
+    let expected = (p.folder_state != FolderState::Ok)
+        .then(|| on_disk.iter().map(|f| f.path.clone()).collect());
     let mut repositories = Vec::new();
     let mut repository_details = Vec::new();
     let mut shortcuts = Vec::new();
@@ -150,11 +181,6 @@ pub fn project_view(
         }
         let is_git = !r.root_key.starts_with("folder:");
         let remote = crate::local_routes::remote_of(&r.root_key);
-        let cloud_agents = if is_git {
-            crate::local_routes::cloud_agents_in(&checkouts)
-        } else {
-            Vec::new()
-        };
         for s in store.shortcuts(&repository)? {
             shortcuts.push(shortcut_view(&s, surface));
         }
@@ -183,7 +209,7 @@ pub fn project_view(
             is_git,
             remote,
             checkouts,
-            cloud_agents,
+            cloud_agents: Vec::new(),
             refused,
         });
         repositories.push(RepositoryRef {
@@ -203,7 +229,7 @@ pub fn project_view(
         Some(tid) => store.team_name(tid).ok().flatten(),
         None => None,
     };
-    Ok(LocalProjectView {
+    let view = LocalProjectView {
         project: ProjectRef {
             id: api::ProjectId::new(&p.id),
             name: p.name.clone(),
@@ -214,7 +240,7 @@ pub fn project_view(
         follow: p.follow.into(),
         folder: folder.to_string_lossy().into_owned(),
         folder_state: p.folder_state.into(),
-        missing,
+        missing: None,
         repositories,
         repository_details,
         shortcuts,
@@ -235,20 +261,28 @@ pub fn project_view(
             p.folder_state,
             &actor(surface),
         )),
-    })
+    };
+    Ok(ProjectFacts { view, expected })
 }
 
-/// `local_projects`.
+/// `local_projects`: what the store knows. The answer looks at the folders.
 pub fn projects(
     store: &mut Store,
     folders: &platform::Folders,
     surface: Surface,
-) -> Result<LocalProjects, FilesError> {
+) -> Result<Vec<ProjectFacts>, FilesError> {
     let mut out = Vec::new();
     for p in store.projects()? {
-        out.push(project_view(store, folders, &p, surface)?);
+        out.push(project_facts(store, folders, &p, surface)?);
     }
-    Ok(LocalProjects { projects: out })
+    Ok(out)
+}
+
+/// The end of [`projects`], without the store.
+pub fn projects_answer(facts: Vec<ProjectFacts>) -> LocalProjects {
+    LocalProjects {
+        projects: facts.into_iter().map(ProjectFacts::look).collect(),
+    }
 }
 
 /// `local_project_files`: every file on disk, waiting to be sent, or in the file storage and not
@@ -1138,14 +1172,16 @@ fn extract_plan_heading(markdown: &str, file_path: &str) -> Option<String> {
 
 /// Replaces generic plan-launch or handover prompt titles (or empty titles) on a board with the
 /// linked plan file's `# Heading` (or the previous session's title across a handover) so sessions
-/// always show a meaningful title.
+/// always show a meaningful title. The store only says which plan it is: what this returns reads
+/// them and is called without the store.
 pub fn enrich_board_plan_titles(
     store: &mut Store,
     folders: &platform::Folders,
-    board: &mut api::requests::Board,
+    board: &api::requests::Board,
     now: Millis,
-) {
-    for sv in &mut board.sessions {
+) -> impl FnOnce(&platform::Folders, &mut api::requests::Board) + use<> {
+    let mut found = Vec::new();
+    for sv in &board.sessions {
         let should_enrich = sv
             .title
             .as_deref()
@@ -1156,15 +1192,25 @@ pub fn enrich_board_plan_titles(
         let Ok(session) = store.session(sv.id.as_str(), now) else {
             continue;
         };
-        if let Ok(Some((proj, file))) = find_plan_for_session(store, folders, &session, now)
-            && let Some(md) = read_plan_markdown(folders, &proj, &file)
-            && let Some(heading) = extract_plan_heading(&md, &file.path)
-        {
-            sv.title = Some(heading);
-            continue;
+        let plan = find_plan_for_session(store, folders, &session, now)
+            .ok()
+            .flatten();
+        let inherited = inherited_handover_title(store, &session.id, now);
+        if plan.is_some() || inherited.is_some() {
+            found.push((sv.id.clone(), plan, inherited));
         }
-        if let Some(inherited) = inherited_handover_title(store, &session.id, now) {
-            sv.title = Some(inherited);
+    }
+    move |folders, board| {
+        for (id, plan, inherited) in found {
+            let heading = plan.and_then(|(project, file)| {
+                let text = read_plan_markdown(folders, &project, &file)?;
+                extract_plan_heading(&text, &file.path)
+            });
+            if let Some(title) = heading.or(inherited)
+                && let Some(sv) = board.sessions.iter_mut().find(|s| s.id == id)
+            {
+                sv.title = Some(title);
+            }
         }
     }
 }
@@ -1180,16 +1226,26 @@ fn plan_summary_of(parsed: &pf::ParsedPlan) -> PlanSummary {
     }
 }
 
-/// `local_session_plan`: the parsed plan steps and markdown for one session.
+/// `local_session_plan`: the parsed plan steps and markdown for one session. The store says which
+/// file it is; what this returns reads it and is called without the store.
 pub fn session_plan(
     store: &mut Store,
     folders: &platform::Folders,
     session_id: &str,
     now: Millis,
-) -> Result<LocalSessionPlan, FilesError> {
+) -> Result<impl FnOnce(&platform::Folders) -> LocalSessionPlan + use<>, FilesError> {
     let session = store.session(session_id, now)?;
-    let Some((project, file)) = find_plan_for_session(store, folders, &session, now)? else {
-        return Ok(LocalSessionPlan {
+    let plan = find_plan_for_session(store, folders, &session, now)?;
+    Ok(move |folders: &platform::Folders| session_plan_of(folders, &session, plan))
+}
+
+fn session_plan_of(
+    folders: &platform::Folders,
+    session: &store::SessionRow,
+    plan: Option<(ProjectRow, FileRow)>,
+) -> LocalSessionPlan {
+    let Some((project, file)) = plan else {
+        return LocalSessionPlan {
             session: api::SessionId::new(&session.id),
             project: None,
             file_path: None,
@@ -1197,7 +1253,7 @@ pub fn session_plan(
             summary: None,
             steps: Vec::new(),
             markdown: None,
-        });
+        };
     };
     let markdown = read_plan_markdown(folders, &project, &file);
     let (approved, summary, steps) = match markdown.as_deref() {
@@ -1216,7 +1272,7 @@ pub fn session_plan(
         }
         None => (None, None, Vec::new()),
     };
-    Ok(LocalSessionPlan {
+    LocalSessionPlan {
         session: api::SessionId::new(&session.id),
         project: Some(api::ProjectId::new(&project.id)),
         file_path: Some(file.path),
@@ -1224,7 +1280,7 @@ pub fn session_plan(
         summary,
         steps,
         markdown,
-    })
+    }
 }
 
 /// `local_session_workspace`: which project folders a session can access and which project files
@@ -1338,12 +1394,13 @@ fn changed_files(
 /// `local_plans`: every plan this machine has, the one changed last first. A plan is a Markdown
 /// file under a `plans/` folder of a project, or the file a session's plan was saved to or that
 /// a session works from ([`find_plan_for_session`]). Each names the tools whose sessions wrote
-/// or carried it, so the app can list the plans of every tool in one place.
+/// or carried it, so the app can list the plans of every tool in one place. The store says which
+/// files they are; what this returns reads them and is called without the store.
 pub fn plans(
     store: &mut Store,
     folders: &platform::Folders,
     now: Millis,
-) -> Result<LocalPlans, FilesError> {
+) -> Result<impl FnOnce(&platform::Folders) -> LocalPlans + use<>, FilesError> {
     use std::collections::{BTreeMap, BTreeSet};
 
     let mut session_ids = BTreeSet::new();
@@ -1377,16 +1434,30 @@ pub fn plans(
         }
     }
 
-    let mut plans = Vec::new();
-    for (p, files) in projects.iter().zip(files_of) {
+    let mut found = Vec::new();
+    for (p, files) in projects.into_iter().zip(files_of) {
+        let mut of_project = Vec::new();
         for f in files {
-            let mut sessions = sessions_of.remove(&f.id).unwrap_or_default();
+            let sessions = sessions_of.remove(&f.id).unwrap_or_default();
             let is_plan =
                 is_plan_path(&f.path) || f.plan_of_session.is_some() || !sessions.is_empty();
-            if !is_plan || !f.on_disk || f.conflict_of.is_some() {
-                continue;
+            if is_plan && f.on_disk && f.conflict_of.is_none() {
+                of_project.push((f, sessions));
             }
-            let text = read_plan_markdown(folders, p, &f);
+        }
+        found.push((p, of_project));
+    }
+    Ok(move |folders: &platform::Folders| plans_of(folders, found, now))
+}
+
+/// Plan files by project, each with the sessions that wrote or carried it.
+type PlanFiles = Vec<(ProjectRow, Vec<(FileRow, Vec<store::SessionRow>)>)>;
+
+fn plans_of(folders: &platform::Folders, found: PlanFiles, now: Millis) -> LocalPlans {
+    let mut plans = Vec::new();
+    for (p, files) in found {
+        for (f, mut sessions) in files {
+            let text = read_plan_markdown(folders, &p, &f);
             let parsed = text
                 .as_deref()
                 .map(pf::parse_plan_steps)
@@ -1428,19 +1499,20 @@ pub fn plans(
             &b.path,
         ))
     });
-    Ok(LocalPlans {
+    LocalPlans {
         server_time: Time(now.0),
         plans,
-    })
+    }
 }
 
 /// `local_sessions_summary`: batch plan progress and live project file usage across all local
-/// sessions for the desktop Sessions view.
+/// sessions for the desktop Sessions view. The store says which plans they have; what this returns
+/// reads them and is called without the store.
 pub fn sessions_summary(
     store: &mut Store,
     folders: &platform::Folders,
     now: Millis,
-) -> Result<LocalSessionsSummary, FilesError> {
+) -> Result<impl FnOnce(&platform::Folders) -> LocalSessionsSummary + use<>, FilesError> {
     use std::collections::{BTreeMap, BTreeSet};
 
     let mut session_ids = BTreeSet::new();
@@ -1474,32 +1546,38 @@ pub fn sessions_summary(
         }
     }
 
-    let mut sessions = Vec::new();
+    let mut found = Vec::new();
     for sid in session_ids {
         let Ok(s) = store.session(&sid, now) else {
             continue;
         };
-        let plan = match find_plan_for_session(store, folders, &s, now)? {
-            Some((proj, file)) => read_plan_markdown(folders, &proj, &file)
-                .map(|md| plan_summary_of(&pf::parse_plan_steps(&md)))
-                .filter(|sum| sum.done + sum.in_progress + sum.pending + sum.dropped > 0),
-            None => None,
+        let plan = find_plan_for_session(store, folders, &s, now)?;
+        let summary = SessionActivitySummary {
+            plan: None,
+            writing_projects: writes_by_session.remove(&sid).unwrap_or_default(),
+            reading_projects: reads_by_session.remove(&sid).unwrap_or_default(),
+            session: api::SessionId::new(sid),
         };
-        let writing_projects = writes_by_session.remove(&sid).unwrap_or_default();
-        let reading_projects = reads_by_session.remove(&sid).unwrap_or_default();
-        if plan.is_some() || !writing_projects.is_empty() || !reading_projects.is_empty() {
-            sessions.push(SessionActivitySummary {
-                session: api::SessionId::new(sid),
-                plan,
-                writing_projects,
-                reading_projects,
-            });
-        }
+        found.push((summary, plan));
     }
-    Ok(LocalSessionsSummary {
-        server_time: Time(now.0),
-        sessions,
-        asides: card_asides(store, now)?,
+    let asides = card_asides(store, now)?;
+    Ok(move |folders: &platform::Folders| {
+        let mut sessions = Vec::new();
+        for (mut s, plan) in found {
+            s.plan = plan
+                .and_then(|(project, file)| read_plan_markdown(folders, &project, &file))
+                .map(|md| plan_summary_of(&pf::parse_plan_steps(&md)))
+                .filter(|sum| sum.done + sum.in_progress + sum.pending + sum.dropped > 0);
+            if s.plan.is_some() || !s.writing_projects.is_empty() || !s.reading_projects.is_empty()
+            {
+                sessions.push(s);
+            }
+        }
+        LocalSessionsSummary {
+            server_time: Time(now.0),
+            sessions,
+            asides,
+        }
     })
 }
 

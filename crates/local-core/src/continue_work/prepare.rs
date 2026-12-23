@@ -364,9 +364,9 @@ pub(super) fn live_plan(
             .flatten()
     });
     let session_plan = local
-        .try_with(|s, t| crate::files::views::session_plan(s, folders, session, t).ok())
+        .with(|s, t| crate::files::views::session_plan(s, folders, session, t))
         .ok()
-        .flatten();
+        .map(|read| read(folders));
     let live_plan_path = session_plan
         .as_ref()
         .and_then(|sp| sp.file_path.as_deref())

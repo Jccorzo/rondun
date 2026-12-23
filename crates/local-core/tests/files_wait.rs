@@ -271,6 +271,113 @@ fn the_other_projects_files_go_on_while_one_waits_and_it_goes_on_when_it_can() {
     assert!(stopped, "the loop stops when it is told to");
 }
 
+/// The lists the desktop app asks for again and again read files of a checkout or a plan. The store
+/// is let go before: this one is in memory, with one connection for everybody.
+#[test]
+fn no_list_holds_the_store_while_it_reads_files() {
+    if platform::Os::current() == platform::Os::Windows {
+        return;
+    }
+    use local_core::local::{ApiCall, LocalApi};
+    use local_core::local_routes::MachineFacts;
+    let mut place = Place::new();
+    place.never.take();
+    let shop = place._home.0.join("shop");
+    let local = local_core::stored::StoreLocal::new(Store::open_in_memory().unwrap(), system_now);
+    local.keep_files_in(place.folders.clone());
+    let start = store::Event {
+        root_key: format!("path:{}", shop.display()),
+        repository_name: "shop".into(),
+        agent: api::Word(rules::session::Agent::ClaudeCode),
+        external_id: "c1".into(),
+        parent_id: None,
+        event: api::Word(rules::session::HookEvent::Start),
+        reason: None,
+        attended: None,
+        at: system_now().0,
+        seq: 1,
+        paths: vec![],
+        tool_digests: vec![],
+        title: None,
+        repeat_key: None,
+        ran_shell: false,
+        carries_context: true,
+        transcript_path: None,
+        prompt: None,
+        folder: Some(shop.to_string_lossy().into_owned()),
+        limit_resets_at: None,
+    };
+    let session = local
+        .with(|s, now| s.apply_event(&start, now))
+        .unwrap()
+        .session
+        .unwrap();
+    let plan = "# Shop\n\n- [ ] one\n";
+    let plan = local
+        .with(|s, now| {
+            local_core::files::save_session_plan(s, &place.folders, &session.id, plan, now)
+        })
+        .unwrap();
+    let plan = plan.expect("the plan is saved");
+    let project = local
+        .with(|s, _| s.project_of(&session.repository_id))
+        .unwrap()
+        .unwrap();
+    let plan = local_core::files::folder_of(&place.folders, &project).join(&plan.path);
+    std::fs::remove_file(&plan).unwrap();
+    std::fs::create_dir_all(shop.join(settings_writer::cloud::INSTALL_PATH)).unwrap();
+    let files = [plan, shop.join(".claude/settings.json")];
+
+    let board = api::routes::fill(
+        api::routes::route("board").unwrap().path,
+        &[api::LOCAL_TEAM, &session.repository_id],
+    );
+    let own = |name: &str| api::routes::route(name).unwrap().path.to_owned();
+    let of_session = |name: &str| api::routes::fill(&own(name), &[&session.id]);
+    for path in [
+        own("local_repositories"),
+        own("local_projects"),
+        own("local_plans"),
+        own("local_sessions_summary"),
+        of_session("local_session_plan"),
+        board,
+    ] {
+        let never = files.clone().map(NeverOpens::at);
+        let (waits, list) = std::sync::mpsc::channel();
+        let (listing, asked) = (local.clone(), path.clone());
+        let lister = std::thread::spawn(move || {
+            let call = ApiCall {
+                method: api::routes::Method::Get,
+                path: &asked,
+                body: None,
+                surface: rules::actions::Surface::App,
+            };
+            let name = api::routes::find(call.method, &asked).unwrap().route.name;
+            let status = match name {
+                "local_repositories" => listing.repositories().map(|_| 200).unwrap_or(500),
+                "local_projects" => listing.project_route(&call).unwrap().status,
+                "board" => listing.answer(&call).unwrap().status,
+                _ => listing.session_route(&call).unwrap().status,
+            };
+            let _ = waits.send(status);
+        });
+        let early = list.recv_timeout(Duration::from_millis(300));
+        let (done, other) = std::sync::mpsc::channel();
+        let sending = local.clone();
+        let sender = std::thread::spawn(move || {
+            let _ = done.send(sending.with(|s, now| s.repositories(now)).unwrap().len());
+        });
+        let other = other.recv_timeout(Duration::from_secs(5));
+        drop(never);
+        let listed = list.recv_timeout(SOON);
+        lister.join().unwrap();
+        sender.join().unwrap();
+        assert!(early.is_err(), "{path} waits for the file: {early:?}");
+        assert_eq!(other, Ok(1), "{path}: the store answers others");
+        assert_eq!(listed, Ok(200), "{path} comes once the file opens");
+    }
+}
+
 /// The desktop app's list of repositories reads each one's settings files.
 #[test]
 fn a_repository_list_that_waits_for_a_file_does_not_hold_the_store() {

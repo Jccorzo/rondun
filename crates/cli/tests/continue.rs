@@ -1407,10 +1407,12 @@ async fn stopped_session_continues_in_place_replaces_fenced_launch_and_inherits_
         db.accept_takeover(&active.takeover, &new_id, Some(1), t)
             .unwrap();
         let sp = local_core::files::views::session_plan(db, &folders, &new_id, t).unwrap();
+        let sp = sp(&folders);
         assert_eq!(sp.file_path.as_deref(), Some(plan_rel));
         assert_eq!(sp.steps.len(), 2);
         let mut board = db.board(&repo_id, rules::actions::Surface::App, t).unwrap();
-        local_core::files::views::enrich_board_plan_titles(db, &folders, &mut board, t);
+        let titles = local_core::files::views::enrich_board_plan_titles(db, &folders, &board, t);
+        titles(&folders, &mut board);
         let agy_sv = board
             .sessions
             .iter()

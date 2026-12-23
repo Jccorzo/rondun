@@ -166,12 +166,21 @@ pub fn cloud_agents_in(checkouts: &[String]) -> Vec<String> {
     found
 }
 
+/// A repository as the app shows it.
 fn local_repo_view(
     s: &mut store::Store,
     r: store::RepositoryRow,
     now: Millis,
 ) -> Result<LocalRepository, store::StoreError> {
-    let mut checkouts = s.checkouts(&r.id, now)?;
+    let folder = folder_of(&r.root_key);
+    Ok(look_at_checkouts(repo_facts(s, r, now)?, folder))
+}
+
+/// What only the checkouts tell of a repository. One of them can keep its reader waiting, and
+/// nobody should hold the store meanwhile. `folder`: the one its key names, for a repository
+/// without a checkout.
+fn look_at_checkouts(mut view: LocalRepository, folder: String) -> LocalRepository {
+    let checkouts = &mut view.checkouts;
     // Prefer the primary git checkout (`.git` is a directory) over linked `git worktree`
     // folders (`.git` is a file) so launching a plan or opening a repo targets the main tree.
     if checkouts.len() > 1 {
@@ -186,31 +195,34 @@ fn local_repo_view(
             checkouts.insert(0, primary);
         }
     }
-    let folder = checkouts
-        .first()
-        .cloned()
-        .unwrap_or_else(|| folder_of(&r.root_key));
-    if checkouts.is_empty() && !folder.is_empty() {
-        checkouts.push(folder.clone());
+    view.folder = checkouts.first().cloned().unwrap_or(folder);
+    if checkouts.is_empty() && !view.folder.is_empty() {
+        checkouts.push(view.folder.clone());
     }
+    if view.is_git {
+        view.cloud_agents = cloud_agents_in(checkouts);
+    }
+    view
+}
+
+fn repo_facts(
+    s: &mut store::Store,
+    r: store::RepositoryRow,
+    now: Millis,
+) -> Result<LocalRepository, store::StoreError> {
     let project = s.project_of(&r.id)?.map(|p| api::ProjectId::new(p.id));
     let is_git = !r.root_key.starts_with("folder:");
     let remote = remote_of(&r.root_key);
     let refused = refusal_of_repository(s, &r, now)?;
-    let cloud_agents = if is_git {
-        cloud_agents_in(&checkouts)
-    } else {
-        Vec::new()
-    };
     Ok(LocalRepository {
         team_repository: r.team_repository_id.clone().map(RepositoryId::new),
-        folder,
+        folder: String::new(),
         is_git,
         team: r.team_id.clone().map(api::TeamId::new),
         project,
-        checkouts,
+        checkouts: s.checkouts(&r.id, now)?,
         remote,
-        cloud_agents,
+        cloud_agents: Vec::new(),
         refused,
         moving_to: s.moving_to(&r.id, now)?.map(api::TeamId::new),
         team_copy: r.team_copy.clone().filter(|_| r.team_copy_answer.is_none()),
@@ -266,14 +278,19 @@ pub(crate) fn detail_of_kept(v: &serde_json::Value) -> Option<api::ErrorDetail> 
 
 impl MachineFacts for StoreLocal {
     fn repositories(&self) -> Result<Vec<LocalRepository>, String> {
-        self.with(|s, now| {
+        let facts = self.with(|s, now| {
             let mut out = Vec::new();
             for r in s.repositories(now)? {
-                out.push(local_repo_view(s, r, now)?);
+                let folder = folder_of(&r.root_key);
+                out.push((repo_facts(s, r, now)?, folder));
             }
             Ok::<_, store::StoreError>(out)
-        })
-        .map_err(|e| e.to_string())
+        });
+        let facts = facts.map_err(|e| e.to_string())?;
+        Ok(facts
+            .into_iter()
+            .map(|(view, folder)| look_at_checkouts(view, folder))
+            .collect())
     }
 
     fn repository_keys(&self) -> Result<Vec<String>, String> {
@@ -294,13 +311,20 @@ impl MachineFacts for StoreLocal {
     }
 
     fn project_route(&self, call: &ApiCall<'_>) -> Option<ApiAnswer> {
+        use crate::files::views;
         let folders = self.files_folders()?.clone();
-        if api::routes::find(call.method, call.path)
-            .is_some_and(|m| m.route.name == "local_project_file_put")
-        {
-            return Some(self.put_file(&folders, call));
-        }
-        Some(self.with(|s, now| project_answer(s, &folders, call, now)))
+        let name = api::routes::find(call.method, call.path).map(|m| m.route.name);
+        Some(match name {
+            Some("local_project_file_put") => self.put_file(&folders, call),
+            Some("local_projects") => {
+                let now = self.clock();
+                let facts = self.with(|s, _| views::projects(s, &folders, call.surface));
+                files_answer(facts.map(|facts| {
+                    serde_json::to_value(views::projects_answer(facts)).map(|v| with_time(v, now))
+                }))
+            }
+            _ => self.with(|s, now| project_answer(s, &folders, call, now)),
+        })
     }
 
     fn add_repository(&self, req: &LocalRepositoryAdd, surface: Surface) -> Option<ApiAnswer> {
@@ -607,8 +631,38 @@ impl MachineFacts for StoreLocal {
     }
 
     fn session_route(&self, call: &ApiCall<'_>) -> Option<ApiAnswer> {
+        use crate::files::views;
         let folders = self.files_folders()?.clone();
-        Some(self.with(|s, now| session_answer(s, &folders, call, now)))
+        let matched = api::routes::find(call.method, call.path)?;
+        let session = matched.param("session").unwrap_or_default();
+        // As of when the store was read: the files may take long.
+        let server_time = self.clock().into();
+        // Each says what it needs from the store, and reads the files once that is let go.
+        let answer = match matched.route.name {
+            "local_sessions_summary" => {
+                let read = self.with(|s, now| views::sessions_summary(s, &folders, now));
+                read.map(|read| serde_json::to_value(read(&folders)))
+            }
+            "local_plans" => {
+                let read = self.with(|s, now| views::plans(s, &folders, now));
+                read.map(|read| serde_json::to_value(read(&folders)))
+            }
+            "local_session_plan" => {
+                let read = self.with(|s, now| views::session_plan(s, &folders, session, now));
+                read.map(|read| {
+                    serde_json::to_value(One {
+                        server_time,
+                        view: read(&folders),
+                    })
+                })
+            }
+            "local_session_workspace" => {
+                let view = self.with(|s, now| views::session_workspace(s, &folders, session, now));
+                view.map(|view| serde_json::to_value(One { server_time, view }))
+            }
+            _ => return Some(refuse(Code::NotFound, "No such route.", None)),
+        };
+        Some(files_answer(answer))
     }
 
     fn continue_with_server(&self, call: &ApiCall<'_>, sign_in: &SignIn) -> Option<ApiAnswer> {
@@ -947,48 +1001,27 @@ impl MachineFacts for StoreLocal {
     }
 }
 
-fn session_answer(
-    s: &mut store::Store,
-    folders: &platform::Folders,
-    call: &ApiCall<'_>,
-    now: Millis,
+/// A view of the project files, or its refusal.
+fn files_answer(
+    view: Result<serde_json::Result<serde_json::Value>, crate::files::FilesError>,
 ) -> ApiAnswer {
-    use crate::files::views;
-    let Some(matched) = api::routes::find(call.method, call.path) else {
-        return refuse(Code::NotFound, "No such route.", None);
-    };
-    let param = |name: &str| matched.param(name).unwrap_or_default().to_owned();
-    let result = match matched.route.name {
-        "local_sessions_summary" => views::sessions_summary(s, folders, now)
-            .map(|v| serde_json::to_value(v).unwrap_or_default()),
-        "local_plans" => {
-            views::plans(s, folders, now).map(|v| serde_json::to_value(v).unwrap_or_default())
-        }
-        "local_session_plan" => views::session_plan(s, folders, &param("session"), now).map(|v| {
-            serde_json::to_value(One {
-                server_time: now.into(),
-                view: v,
-            })
-            .unwrap_or_default()
-        }),
-        "local_session_workspace" => views::session_workspace(s, folders, &param("session"), now)
-            .map(|v| {
-                serde_json::to_value(One {
-                    server_time: now.into(),
-                    view: v,
-                })
-                .unwrap_or_default()
-            }),
-        _ => return refuse(Code::NotFound, "No such route.", None),
-    };
-    match result {
-        Ok(body) => ApiAnswer { status: 200, body },
+    match view {
+        Ok(Ok(body)) => ApiAnswer { status: 200, body },
+        Ok(Err(e)) => broken(&e.to_string()),
         Err(e) => {
-            let r = e.refusal();
-            let body = ErrorBody::from_refusal(&r, None);
+            let body = ErrorBody::from_refusal(&e.refusal(), None);
             json(body.http_status(), &body)
         }
     }
+}
+
+/// `view` with the core's time beside its fields.
+fn with_time(mut view: serde_json::Value, now: Millis) -> serde_json::Value {
+    if let Some(o) = view.as_object_mut() {
+        let time = serde_json::to_value(api::Time::from(now)).unwrap_or_default();
+        o.insert("server_time".into(), time);
+    }
+    view
 }
 
 /// The answer to a project files route, from the store and the folders (plan 07, 4.6).
@@ -1005,16 +1038,7 @@ fn project_answer(
     let param = |name: &str| matched.param(name).unwrap_or_default().to_owned();
     let one = |view: serde_json::Value| ApiAnswer {
         status: 200,
-        body: {
-            let mut body = view;
-            if let Some(o) = body.as_object_mut() {
-                o.insert(
-                    "server_time".into(),
-                    serde_json::to_value(api::Time::from(now)).unwrap_or_default(),
-                );
-            }
-            body
-        },
+        body: with_time(view, now),
     };
     fn view<T: serde::Serialize>(
         r: Result<T, FilesError>,
@@ -1032,7 +1056,6 @@ fn project_answer(
     let surface = call.surface;
     let project = param("project");
     let answer = match matched.route.name {
-        "local_projects" => view(views::projects(s, folders, surface)),
         "local_project_files" => view(views::files(s, folders, &project)),
         "local_project_file_create" => input(call)
             .and_then(|b| view(views::create_file(s, folders, &project, &b, surface, now))),
@@ -1163,7 +1186,9 @@ impl StoreLocal {
         } else {
             rules::project_file::VersionSource::Tool
         };
-        let planned = self.with(|s, now| put::plan(s, folders, &project, &body, made_by, now));
+        let planned = put::source(&body).and_then(|source| {
+            self.with(|s, now| put::plan(s, folders, &project, &body, source, made_by, now))
+        });
         let row = match planned {
             Ok(put::Put::Done(row)) => Ok(*row),
             Ok(put::Put::Copy(planned)) => put::copy(&planned).and_then(|copied| {

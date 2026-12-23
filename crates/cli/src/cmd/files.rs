@@ -769,6 +769,7 @@ fn pass_one(c: &mut Ctx, p: &ProjectRow) -> Result<Option<rules::Refusal>, Stop>
 
 fn status(c: &mut Ctx) -> Result<(), Stop> {
     let all = views::projects(&mut c.store, &c.folders, Surface::Command).map_err(said)?;
+    let all = views::projects_answer(all);
     if all.projects.is_empty() {
         println!("No project files on this machine yet.");
         return Ok(());
