@@ -254,6 +254,7 @@ mod tests {
             tone: None,
             agent: None,
             plan_badge: None,
+            context: None,
             provenance: None,
             continue_action: None,
             section: MenuSection::Info,

@@ -66,6 +66,15 @@ pub struct MenuProvider {
     pub connected: bool,
 }
 
+/// Structured session context for the popover. Keep the full detail for tooltips.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct MenuSession {
+    pub project: String,
+    pub person: Option<String>,
+    pub age: String,
+    pub reason: Option<String>,
+}
+
 /// One row of the menu.
 #[derive(Clone, Debug, PartialEq, Eq, HotValue)]
 pub struct MenuRow {
@@ -73,6 +82,7 @@ pub struct MenuRow {
     pub text: String,
     /// A second line where the system shows one (macOS): provider and project.
     pub detail: String,
+    pub context: Option<MenuSession>,
     /// The mark's tone, for systems that draw a coloured dot.
     pub tone: Option<Tone>,
     /// Provider word for icon/badge rendering on macOS, if this row is a session.
@@ -104,6 +114,7 @@ pub struct Menu {
 
 fn work_row(
     r: &Row,
+    now: Millis,
     section: MenuSection,
     plan_badge: Option<String>,
     provenance: Option<String>,
@@ -122,6 +133,16 @@ fn work_row(
         .then(|| MenuAction::ContinueWork(r.session.0.clone()));
     MenuRow {
         text: r.title.clone(),
+        context: Some(MenuSession {
+            project: r.project.clone(),
+            reason: (section == MenuSection::Attention).then(|| r.style.word.clone()),
+            person: r.person.clone(),
+            age: if now - r.last_event_at < Millis(60_000) {
+                "now".into()
+            } else {
+                r.short_since(now)
+            },
+        }),
         detail: if section == MenuSection::Attention {
             format!("{} · {detail}", r.style.word)
         } else {
@@ -145,6 +166,7 @@ fn line(text: String, section: MenuSection, action: MenuAction, separated: bool)
         tone: None,
         agent: None,
         plan_badge: None,
+        context: None,
         provenance: None,
         continue_action: None,
         section,
@@ -243,6 +265,7 @@ pub fn menu_rich(
             tone: Some(Tone::Warn),
             agent: None,
             plan_badge: None,
+            context: None,
             provenance: None,
             continue_action: None,
             section: MenuSection::Attention,
@@ -258,6 +281,7 @@ pub fn menu_rich(
     {
         out.push(work_row(
             r,
+            now,
             MenuSection::Attention,
             plan_badges.get(&r.session).cloned(),
             provenances.get(&r.session).cloned(),
@@ -273,6 +297,7 @@ pub fn menu_rich(
         for r in by_time.iter().filter(|r| r.group == group) {
             out.push(work_row(
                 r,
+                now,
                 section,
                 plan_badges.get(&r.session).cloned(),
                 provenances.get(&r.session).cloned(),
@@ -428,6 +453,17 @@ mod tests {
         );
         // All 5 working sessions, the 2 that wait and the quiet one that holds no work.
         assert_eq!(active.len(), 5);
+        let latest = active[0].context.as_ref().unwrap();
+        assert_eq!(latest.age, "now");
+        assert_eq!(active[0].action, MenuAction::OpenWork("w1".into()));
+        assert!(latest.reason.is_none());
+        let later = menu(&all, 2, Millis(now + 120_000), Offset(0));
+        let aged = later
+            .rows
+            .iter()
+            .find(|r| r.action == active[0].action)
+            .unwrap();
+        assert_eq!(aged.context.as_ref().unwrap().age, "2m");
         assert_eq!(waiting.len(), 2);
         assert_eq!(quiet.len(), 1);
         // The order of Sessions: Needs you, Your turn, Working, Quiet.
