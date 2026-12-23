@@ -298,13 +298,13 @@ pub(crate) fn adopt(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
 }
 
 /// The project `id`, kept here from before, is the one the team's server just named for a project
-/// that joined: it is the team's and followed, whatever it was. Not followed, or this machine's
-/// own again after it left the team, nothing in it would ever be sent. One that is being left
-/// waits until it is: its files on disk are half way.
+/// that joins it: it is the team's and followed, whatever it was. Not followed, or this machine's
+/// own again after it left the team, nothing in it would ever be sent. What was in it before waits
+/// for a yes of its own ([`back_in_team`]): the person's was for the project that joins. One that
+/// is being left waits until it is: its files on disk are half way.
 fn kept_is_the_teams(tx: &Transaction<'_>, id: &str, team: &str) -> Result<()> {
-    let p = get(tx, id)?;
-    let home = match p.home {
-        Home::Machine => project_home_step(p.home, ProjectHomeMove::Share)?,
+    match get(tx, id)?.home {
+        Home::Machine => back_in_team(tx, id, team)?,
         Home::Leaving => {
             return Err(Refusal::with_message(
                 Code::WrongState,
@@ -312,19 +312,35 @@ fn kept_is_the_teams(tx: &Transaction<'_>, id: &str, team: &str) -> Result<()> {
             )
             .into());
         }
-        home => home,
-    };
-    let home = project_home_step(home, ProjectHomeMove::Joined)?;
+        from @ (Home::Joining | Home::Team) => {
+            tx.execute(
+                "UPDATE projects SET home = ?3, team_id = ?4 WHERE id = ?1 AND home = ?2",
+                params![
+                    id,
+                    from.as_str(),
+                    project_home_step(from, ProjectHomeMove::Joined)?.as_str(),
+                    team
+                ],
+            )?;
+        }
+    }
     tx.execute(
-        "UPDATE projects SET home = ?3, team_id = ?4, follow = ?5, share_refused = NULL
-         WHERE id = ?1 AND home = ?2",
-        params![
-            id,
-            p.home.as_str(),
-            home.as_str(),
-            team,
-            Follow::On.as_str()
-        ],
+        "UPDATE projects SET follow = ?2, share_refused = NULL WHERE id = ?1",
+        params![id, Follow::On.as_str()],
+    )?;
+    Ok(())
+}
+
+/// The team has the project `id`, which is only this machine's here
+/// ([`ProjectHomeMove::BackInTeam`]): it is the team's again, and followed. The files in it were
+/// saved while nobody else could see them, so they wait for a person's yes
+/// ([`Store::share_waiting`]).
+fn back_in_team(tx: &Transaction<'_>, id: &str, team: &str) -> Result<()> {
+    crate::project_files::wait_for_a_yes(tx, id)?;
+    home_move(tx, id, ProjectHomeMove::BackInTeam, Some(team))?;
+    tx.execute(
+        "UPDATE projects SET follow = ?2 WHERE id = ?1",
+        params![id, Follow::On.as_str()],
     )?;
     Ok(())
 }
@@ -342,7 +358,7 @@ pub(crate) fn home_move(
         return Ok(p);
     }
     let team_id: Option<String> = match mv {
-        ProjectHomeMove::Share => Some(
+        ProjectHomeMove::Share | ProjectHomeMove::BackInTeam => Some(
             team.ok_or_else(|| {
                 Refusal::with_message(Code::BadInput, "Say which team to share it with.")
             })?
@@ -365,7 +381,7 @@ pub(crate) fn home_move(
             p.home.as_str(),
             to.as_str(),
             team_id,
-            mv == ProjectHomeMove::Share
+            matches!(mv, ProjectHomeMove::Share | ProjectHomeMove::BackInTeam)
         ],
     )?;
     if changed == 0 {
@@ -607,11 +623,11 @@ impl Store {
                     answer.project.name
                 ],
             )?;
-            let kept = p.id != id && find(tx, id)?.is_some();
-            adopt(tx, &p.id, id)?;
-            if kept {
+            // Before its files and those of the one that joins are together.
+            if p.id != id && find(tx, id)?.is_some() {
                 kept_is_the_teams(tx, id, team)?;
             }
+            adopt(tx, &p.id, id)?;
             let repositories: Vec<String> = {
                 let mut stmt = tx.prepare_cached(
                     "SELECT repository_id FROM project_repositories WHERE project_id = ?1",
@@ -623,6 +639,27 @@ impl Store {
                 save_shortcuts(tx, &repository, &answer.shortcuts)?;
             }
             get(tx, id)
+        })
+    }
+
+    /// The team's list has `view`, and this machine keeps that project as its own: an older program
+    /// left it, or this machine left the team and is in it again. It is the team's from now on, in
+    /// the folder it has, and followed. The caller has just looked at that folder: what this
+    /// machine knows of it waits for a person's yes ([`Store::share_waiting`]). Returns whether it
+    /// moved.
+    pub fn back_in_team(&mut self, view: &api::project::ProjectView) -> Result<bool> {
+        rules::project::check_name(&view.name)?;
+        let id = view.id.as_str();
+        self.write(Millis::ZERO, |tx| {
+            if find(tx, id)?.is_none_or(|p| p.home != Home::Machine) {
+                return Ok(false);
+            }
+            back_in_team(tx, id, view.team.as_str())?;
+            tx.execute(
+                "UPDATE projects SET name = ?2 WHERE id = ?1",
+                params![id, view.name],
+            )?;
+            Ok(true)
         })
     }
 
@@ -1207,6 +1244,171 @@ mod tests {
             assert_eq!(p.follow, Follow::On, "{left}");
             assert_eq!(s.project_of(&r.id).unwrap().unwrap().id, "p-team");
         }
+    }
+
+    /// Saves `path` in `project` with this content, by its hash, over what was there.
+    fn save(s: &mut crate::Store, project: &str, path: &str, sha: &str) -> crate::FileRow {
+        let was = s.file_at(project, path).unwrap();
+        let was = was.filter(|f| f.path == path);
+        let change = crate::DiskChange {
+            project: project.into(),
+            path: path.into(),
+            new_id: format!("{project}:{path}"),
+            content: Some(crate::DiskStat {
+                sha256: Some(sha.into()),
+                size: 3,
+                mtime_ns: 1,
+                executable: false,
+            }),
+            seen: was.and_then(|f| f.disk_sha256),
+            made_by: rules::project_file::VersionSource::Folder,
+            session: None,
+        };
+        s.record_change(&change, T0).unwrap()
+    }
+
+    /// Each file of `project` as `path sync held`.
+    fn files(s: &mut crate::Store, project: &str) -> Vec<String> {
+        let rows = s.files(project).unwrap();
+        rows.iter()
+            .map(|f| {
+                let held = f.held.map(|h| format!(" {h}")).unwrap_or_default();
+                format!("{} {}{held}", f.path, f.sync)
+            })
+            .collect()
+    }
+
+    /// A project of this machine that the team has: it is the team's again. What is in it waits for
+    /// a person's yes, whatever happens to it meanwhile. What is saved from then on doesn't.
+    #[test]
+    fn a_project_the_team_has_is_its_again_and_what_was_saved_waits() {
+        use rules::project::ProjectHomeMove;
+        use rules::project_file::HeldBack;
+        let mut s = store();
+        let v = view("p-team", "app");
+        s.create_project("p-team", "old", "shop").unwrap();
+        for path in ["changed.md", "gone.md", "secret.md", "twin.md", "TWIN.md"] {
+            save(&mut s, "p-team", path, "aa");
+        }
+        s.hold("p-team:secret.md", HeldBack::Secret).unwrap();
+        let mut big = crate::DiskChange {
+            project: "p-team".into(),
+            path: "video.mov".into(),
+            new_id: "p-team:video.mov".into(),
+            content: Some(crate::DiskStat {
+                sha256: None,
+                size: 9_000_000,
+                mtime_ns: 1,
+                executable: false,
+            }),
+            seen: None,
+            made_by: rules::project_file::VersionSource::Folder,
+            session: None,
+        };
+        s.record_change(&big, T0).unwrap();
+
+        assert!(s.back_in_team(&v).unwrap());
+        assert!(!s.back_in_team(&v).unwrap(), "once");
+        let p = s.project("p-team").unwrap();
+        assert_eq!((p.home, p.follow), (Home::Team, Follow::On));
+        assert_eq!((p.name.as_str(), p.folder.as_str()), ("app", "shop"));
+        assert_eq!(p.team_id.as_deref(), Some(v.team.as_str()));
+        let waits = |path: &str| format!("{path} held_back not_shared");
+        let mut all = vec![
+            "TWIN.md held_back bad_name".to_owned(),
+            waits("changed.md"),
+            waits("gone.md"),
+            waits("secret.md"),
+            waits("twin.md"),
+            waits("video.mov"),
+        ];
+        assert_eq!(files(&mut s, "p-team"), all);
+
+        save(&mut s, "p-team", "changed.md", "bb");
+        if let Some(content) = &mut big.content {
+            content.size += 1;
+        }
+        s.record_change(&big, T0).unwrap();
+        assert_eq!(files(&mut s, "p-team"), all, "changed again, they wait");
+        save(&mut s, "p-team", "new.md", "aa");
+        all.insert(3, "new.md pending".into());
+        // Gone before anybody said yes: nothing is left to say it for.
+        let gone = crate::DiskChange {
+            path: "gone.md".into(),
+            seen: Some("aa".into()),
+            content: None,
+            ..big.clone()
+        };
+        s.record_change(&gone, T0).unwrap();
+        assert!(s.claim_write("p-team:gone.md", "w-1").unwrap().is_none());
+        all[2] = "gone.md synced".into();
+        assert_eq!(files(&mut s, "p-team"), all);
+        for id in ["p-team:changed.md", "p-team:secret.md", "p-team:video.mov"] {
+            assert!(s.claim_write(id, "w-2").unwrap().is_none(), "{id}");
+        }
+
+        assert_eq!(s.share_waiting("p-team").unwrap(), 4);
+        assert_eq!(s.share_waiting("p-team").unwrap(), 0);
+        let sent = [
+            "TWIN.md held_back bad_name",
+            "changed.md pending",
+            "gone.md synced",
+            "new.md pending",
+            "secret.md pending",
+            "twin.md pending",
+            "video.mov held_back too_large",
+        ];
+        assert_eq!(files(&mut s, "p-team"), sent);
+
+        // It leaves the team again before the yes: then it is only here, and nothing waits.
+        let mut s = store();
+        s.create_project("p-team", "app", "app").unwrap();
+        save(&mut s, "p-team", "a.md", "aa");
+        s.back_in_team(&v).unwrap();
+        for mv in [ProjectHomeMove::Leave, ProjectHomeMove::LeftCleared] {
+            assert!(!s.back_in_team(&v).unwrap());
+            s.project_home("p-team", mv, None).unwrap();
+        }
+        assert_eq!(files(&mut s, "p-team"), ["a.md pending"]);
+        assert!(s.back_in_team(&v).unwrap());
+        assert_eq!(files(&mut s, "p-team"), [waits("a.md")]);
+    }
+
+    /// A project that a person shares joins one that is only this machine's here, and the team
+    /// has. The yes was for the files of the first: those of the other wait for their own, but for
+    /// one that both have.
+    #[test]
+    fn a_yes_for_one_project_is_none_for_the_one_it_joins() {
+        use rules::project::ProjectHomeMove;
+        let mut s = store();
+        let answer = api::project::RepositoryProject {
+            project: view("p-team", "app"),
+            shortcuts: Vec::new(),
+            attached_now: false,
+        };
+        s.create_project("p-team", "app", "app").unwrap();
+        save(&mut s, "p-team", "both.md", "aa");
+        save(&mut s, "p-team", "kept.md", "aa");
+        let r = repo(&mut s);
+        s.ensure_project(&r.id, &free, "p-own", T0).unwrap();
+        save(&mut s, "p-own", "both.md", "aa");
+        save(&mut s, "p-own", "shared.md", "aa");
+        let team = answer.project.team.as_str();
+        s.project_home("p-own", ProjectHomeMove::Share, Some(team))
+            .unwrap();
+        s.project_joined("p-own", &answer).unwrap();
+        let rows = files(&mut s, "p-team");
+        let there: Vec<&str> = rows
+            .iter()
+            .map(String::as_str)
+            .filter(|f| !f.ends_with("synced"))
+            .collect();
+        let want = [
+            "both.md pending",
+            "kept.md held_back not_shared",
+            "shared.md pending",
+        ];
+        assert_eq!(there, want);
     }
 
     fn other_repo(s: &mut crate::Store, name: &str) -> crate::RepositoryRow {

@@ -1035,6 +1035,54 @@ fn status_tells_of_files_the_teams_project_does_not_have() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "On Monday.");
 }
 
+/// The team has the project again that was only this machine's: `rondun files status` says which
+/// files wait for a person, and what they run to send them.
+#[test]
+fn status_tells_of_files_that_wait_for_a_persons_yes() {
+    let w = World::new();
+    w.send(START, "conv-back");
+    let (mut store, folders) = local(&w);
+    let repo = store.repositories(now()).unwrap().remove(0).id;
+    let shop = store.project_of(&repo).unwrap().unwrap();
+    let file = folders.projects().join("shop/notes/rollout.md");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "On Monday.").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(w.run(&["files", "sync"], b"", &[]).code, 0);
+    let status = || w.run(&["files", "status"], b"", &[]).out;
+    assert!(status().contains("shop (Only on this machine)"));
+
+    let team = in_a_team(&w);
+    let view: api::project::ProjectView = serde_json::from_value(serde_json::json!({
+        "id": shop.id, "team": team, "name": "shop", "state": "active", "seq": 1,
+        "live_files": 0, "stored_bytes": 0, "max_files": 100, "max_bytes": 1000,
+        "repositories": [], "created_at": 0, "actions": [],
+    }))
+    .unwrap();
+    assert!(store.back_in_team(&view).unwrap());
+    let command = "rondun files share shop --team \"Acme\"";
+    let said = status();
+    for part in [
+        "Not sent: notes/rollout.md (It was saved while the project was only on this machine)",
+        "Team Acme doesn't have them.",
+        command,
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+    assert!(!said.contains("Only on this machine"), "{said}");
+    // The command asks for a person; this is what it does.
+    assert_eq!(store.share_waiting(&shop.id).unwrap(), 1);
+    let said = status();
+    assert!(!said.contains("Not sent"), "{said}");
+    assert!(!said.contains(command), "{said}");
+    assert!(said.contains("1 waiting to send"), "{said}");
+}
+
 /// What the last pass wrote about the files doesn't open. The start has its line all the same.
 #[test]
 fn a_start_has_its_line_while_a_file_does_not_open() {

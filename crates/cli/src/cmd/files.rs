@@ -802,14 +802,34 @@ fn not_in_the_others(
             folder.unwrap_or("that project's folder")
         );
     };
+    format!(
+        "  The team has its repository in the project {}. These files are not in it{saved}: they \
+         are only on this computer.\n  Move them there: {}",
+        there.name,
+        share_command(p, team)
+    )
+}
+
+/// What a person runs to share the files of `p` with `team`.
+fn share_command(p: &api::project::LocalProjectView, team: &api::project::TeamRef) -> String {
     let name = std::path::Path::new(&p.folder)
         .file_name()
         .map_or(p.project.name.clone().into(), |n| n.to_string_lossy());
-    format!(
-        "  The team has its repository in the project {}. These files are not in it{saved}: they \
-         are only on this computer.\n  Move them there: rondun files share {name} --team \"{}\"",
-        there.name, team.name
-    )
+    format!("rondun files share {name} --team \"{}\"", team.name)
+}
+
+/// What `status` says of a project of a team in which files wait for a person's yes
+/// (`rules::project_file::HeldBack::NotShared`).
+fn waits_for_a_yes(p: &api::project::LocalProjectView) -> Option<String> {
+    let team = p.share_to.as_ref()?;
+    (p.home.known() == Some(rules::repository::Home::Team)).then(|| {
+        format!(
+            "  Some files were saved while this project was only on this computer. Team {} \
+             doesn't have them.\n  Send them: {}",
+            team.name,
+            share_command(p, team)
+        )
+    })
 }
 
 fn status(c: &mut Ctx) -> Result<(), Stop> {
@@ -860,6 +880,9 @@ fn status(c: &mut Ctx) -> Result<(), Stop> {
         if let Some(there) = &p.repository_now_in {
             let folder = folders.get(there.id.as_str()).map(String::as_str);
             println!("{}", not_in_the_others(&p, there, folder));
+        }
+        if let Some(line) = waits_for_a_yes(&p) {
+            println!("{line}");
         }
         if p.folder_state.known() != Some(FolderState::Ok) {
             println!("  {}", word(&p.folder_state));

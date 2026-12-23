@@ -12,7 +12,7 @@ use api::project::{ProjectChanges, ProjectFileContent, ProjectFileView, Projects
 use api::requests::One;
 use api::{Current, ErrorBody};
 use base64::Engine as _;
-use rules::project::{FolderMove, FolderState, Follow, ProjectHomeMove};
+use rules::project::{FolderMove, FolderState, Follow, ProjectHomeMove, ProjectState};
 use rules::project_file::{self as pf, FileSync, HeldBack, Place, SyncMove, VersionSource};
 use rules::project_media::{self as pm, PreviewSize, PreviewState};
 use rules::project_presence::{Presence, fetches_again_by_itself};
@@ -436,10 +436,25 @@ impl Pass<'_> {
             && super::joined::has_nothing_yet(self.store, &p, &folder)?;
         // The join goes by what the store says is in the folder, so it is looked at first: a file
         // the person moved out of the way is no longer in it.
-        let looks_first = p.home == Home::Joining && self.server.is_some() && !waits;
-        if looks_first && !(self.check_folder(&p, &folder)? && self.scan(&p, &folder).await?) {
+        let joins = p.home == Home::Joining && self.server.is_some() && !waits;
+        // So does the way back to the team: what is there by now waits for a person's yes.
+        let team_has_it = self.is_in_a_team_again(&p);
+        let looks_first = joins || team_has_it.is_some();
+        let depth = team_has_it.is_some().then_some(Depth::Last);
+        if looks_first
+            && !(self.check_folder(&p, &folder)? && self.scan(&p, &folder, depth).await?)
+        {
             return Ok(());
         }
+        let p = match &team_has_it {
+            Some(view) => {
+                if self.store.back_in_team(view)? {
+                    self.report.changed += 1;
+                }
+                self.store.project(project)?
+            }
+            None => p,
+        };
         let p = self.join(p).await?;
         if p.id != project {
             // The files are the team project's now, under its id and maybe in its folder. This
@@ -474,7 +489,7 @@ impl Pass<'_> {
         }
         // 3. Scan.
         self.at = None;
-        if !looks_first && !self.scan(&p, &folder).await? {
+        if !looks_first && !self.scan(&p, &folder, None).await? {
             return Ok(());
         }
         // 4. Send.
@@ -661,6 +676,17 @@ impl Pass<'_> {
         let p = self.store.project_share_refused(project, &why)?;
         self.report.stopped = Some(why);
         Ok(p)
+    }
+
+    /// The project as the team's list has it, for one that is only this machine's here: the team
+    /// has it, so it is the team's again ([`ProjectHomeMove::BackInTeam`]).
+    fn is_in_a_team_again(&self, p: &ProjectRow) -> Option<api::project::ProjectView> {
+        let is_it = |v: &&api::project::ProjectView| {
+            v.id.as_str() == p.id && v.state.known() == Some(ProjectState::Active)
+        };
+        (p.home == Home::Machine && !self.options.sandbox)
+            .then(|| self.team_projects.iter().find(is_it).cloned())
+            .flatten()
     }
 
     /// The team no longer lists the project (it was deleted, or this person left): it moves to
@@ -1021,7 +1047,13 @@ impl Pass<'_> {
 
     // ---- 3. Scan (5.3) ----
 
-    async fn scan(&mut self, p: &ProjectRow, folder: &Path) -> Result<bool, FilesError> {
+    /// `depth`: another one than this pass would take by itself.
+    async fn scan(
+        &mut self,
+        p: &ProjectRow,
+        folder: &Path,
+        depth: Option<Depth>,
+    ) -> Result<bool, FilesError> {
         let _lock = lock_project(self.folders, &p.id)?;
         // A Free cut short: finished before the scan, so the file's absence is never a delete.
         for f in self.store.files(&p.id)? {
@@ -1054,7 +1086,9 @@ impl Pass<'_> {
                 .flatten(),
             })
             .collect();
-        let depth = if self.options.last {
+        let depth = if let Some(depth) = depth {
+            depth
+        } else if self.options.last {
             Depth::Last
         } else if due(&FULL_SCANS, &p.id, pf::FULL_SCAN_EVERY) {
             Depth::Full

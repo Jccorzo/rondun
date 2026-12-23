@@ -790,6 +790,69 @@ async fn a_project_the_team_still_has_keeps_its_folder() {
     }
 }
 
+/// A project of the team is only this machine's, as an older rondun left it when the web took its
+/// repository out while something in it wasn't sent. The team still has it. So it is the team's
+/// again, and what is saved in it goes there; only what was saved meanwhile waits for a person's
+/// yes, also when it is changed again, and the person is told.
+#[tokio::test]
+async fn a_project_the_team_has_is_the_teams_again() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let first = on_another_machine(&fake, &ana, &workspace).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    mini.rounds().await;
+    let checkout = mini.repository("app", Some(APP));
+    let (repo, _) = mini.hook(&checkout);
+    mini.rounds().await;
+    let folder = mini.folder(&repo);
+    let leave = rules::project::ProjectHomeMove::Leave;
+    mini.store
+        .project_home(first.as_str(), leave, None)
+        .unwrap();
+    save(&folder.join("plans/mine.md"), "mine");
+    save(&folder.join("personal/notes.md"), "notes");
+    // Saved a moment ago: a scan leaves such a file for the next one.
+    mini.core.files_round().await;
+    std::fs::write(folder.join("plans/now.md"), "just now").unwrap();
+    mini.core.files_round().await;
+    for _ in 0..2 {
+        mini.rounds().await;
+    }
+
+    assert_eq!(mini.project(&repo), (first.to_string(), Home::Team));
+    assert_eq!(mini.project_folders(), ["app"]);
+    let all = texts(&[
+        ("personal/notes.md", "notes"),
+        ("plans/first.md", "first"),
+        ("plans/mine.md", "mine"),
+        ("plans/now.md", "just now"),
+    ]);
+    assert_eq!(files_in(&folder), all, "the team's file is here again");
+    save(&folder.join("plans/mine.md"), "mine, changed");
+    save(&folder.join("plans/new.md"), "new");
+    mini.rounds().await;
+    let sent = texts(&[("plans/first.md", "first"), ("plans/new.md", "new")]);
+    assert_eq!(there(&fake, &first), sent, "what is saved now goes there");
+    for unsent in ["mine", "notes", "just now"] {
+        assert!(!fake.any_body_holds(unsent.as_bytes()), "{unsent}");
+    }
+    let view = mini.view(first.as_str());
+    assert_eq!(view["home"], "team");
+    assert_eq!(view["counts"]["held_back"], 3);
+    assert_eq!(view["share_to"]["id"], workspace.as_str());
+
+    mini.share(first.as_str(), &workspace);
+    mini.rounds().await;
+    let mut all = there(&fake, &first);
+    assert_eq!(all.remove("plans/mine.md").unwrap(), "mine, changed");
+    assert_eq!(all.remove("personal/notes.md").unwrap(), "notes");
+    assert_eq!(all.remove("plans/now.md").unwrap(), "just now");
+    assert_eq!(all, sent);
+    let view = mini.view(first.as_str());
+    assert_eq!(view["counts"]["held_back"], 0);
+    assert!(view["share_to"].is_null());
+}
+
 /// The other pair of the old version: only this machine's project, with nothing in it, and the
 /// team's never came here. One folder before and after, and it is the team's.
 #[tokio::test]

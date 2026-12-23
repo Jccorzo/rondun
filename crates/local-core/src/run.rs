@@ -749,7 +749,13 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             // The team's cloud ended: its files are read, not sent, until it is on again.
             options.push = false;
         }
-        let list = p.team_id.as_ref().and_then(|id| lists.get(id));
+        let list = match &p.team_id {
+            Some(team) => lists.get(team),
+            // Only here: a team may have it all the same.
+            None => lists
+                .values()
+                .find(|l| l.projects.iter().any(|v| v.id.as_str() == p.id)),
+        };
         let r = crate::files::sync::pass_with_list(
             &mut store,
             &ctx.folders,

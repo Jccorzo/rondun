@@ -21,6 +21,7 @@ use rules::actions::{Actor, Surface};
 use rules::project::{FolderChoice, FolderMove, FolderState, local_project_actions};
 use rules::project_file::{self as pf, FileSync, VersionKind, VersionSource};
 use rules::project_presence::Presence;
+use rules::repository::Home;
 use rules::{ClosedList, Code, Millis, Refusal};
 use store::{FileRow, ProjectRow, Store};
 
@@ -196,7 +197,7 @@ fn project_facts(
         for s in store.shortcuts(&repository)? {
             shortcuts.push(shortcut_view(&s, surface));
         }
-        if p.home == rules::repository::Home::Machine
+        if p.home == Home::Machine
             && share_to.is_none()
             && let Some(team) = &r.team_id
         {
@@ -238,6 +239,15 @@ fn project_facts(
             name: there.name,
         });
     }
+    // The team has the project, and files in it were saved while it was only here.
+    if p.home == Home::Team
+        && files
+            .iter()
+            .any(|f| f.held == Some(pf::HeldBack::NotShared))
+        && let Some(team) = p.team_id.as_deref()
+    {
+        share_to = Some(team_ref(store, team));
+    }
     let stopped = p.stopped.as_ref().and_then(|v| {
         Some(ErrorDetail {
             code: rules::Code::parse(v.get("code")?.as_str()?)?.into(),
@@ -268,7 +278,7 @@ fn project_facts(
         stopped,
         share_to,
         repository_now_in,
-        share_refused: if p.home == rules::repository::Home::Machine {
+        share_refused: if p.home == Home::Machine {
             p.share_refused
                 .as_ref()
                 .and_then(crate::local_routes::detail_of_kept)
@@ -318,9 +328,7 @@ pub fn files(
     let mut files = Vec::new();
     let mut more = false;
     for f in rows.iter().filter(|f| {
-        f.on_disk
-            || f.presence.is_some()
-            || (p.home != rules::repository::Home::Machine && f.sync != FileSync::Synced)
+        f.on_disk || f.presence.is_some() || (p.home != Home::Machine && f.sync != FileSync::Synced)
     }) {
         if files.len() >= pf::LIST_LIMIT {
             more = true;
@@ -629,7 +637,8 @@ pub fn follow(
 }
 
 /// `local_project_share`: a project of this machine starts its way to a team. The core's next
-/// pass asks the server.
+/// pass asks the server. For one that is this team's already, the files that wait for this yes
+/// (`rules::project_file::HeldBack::NotShared`) are sent, and asked again it changes nothing.
 pub fn share(
     store: &mut Store,
     folders: &platform::Folders,
@@ -643,11 +652,18 @@ pub fn share(
             "Only a person shares a project. Ask your person to run this.",
         ));
     }
-    let p = store.project_home(
-        project,
-        rules::project::ProjectHomeMove::Share,
-        Some(body.team.as_str()),
-    )?;
+    let p = store.project(project)?;
+    let is_its = p.home == Home::Team && p.team_id.as_deref() == Some(body.team.as_str());
+    let p = if is_its {
+        store.share_waiting(project)?;
+        p
+    } else {
+        store.project_home(
+            project,
+            rules::project::ProjectHomeMove::Share,
+            Some(body.team.as_str()),
+        )?
+    };
     project_view(store, folders, &p, surface)
 }
 

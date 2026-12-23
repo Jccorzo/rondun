@@ -431,6 +431,45 @@ fn size_hold(why: HeldBack) -> bool {
     )
 }
 
+/// What is on disk in `project`, a project of this machine that is the team's from now on, waits
+/// for a person's yes ([`HeldBack::NotShared`]). A second file of a name (`bad_name`) waits already,
+/// for another name.
+pub(crate) fn wait_for_a_yes(tx: &Transaction<'_>, project: &str) -> Result<()> {
+    for from in [FileSync::Pending, FileSync::HeldBack] {
+        let to = file_sync_step(from, SyncMove::Hold(HeldBack::NotShared))?;
+        tx.execute(
+            "UPDATE project_files SET sync = ?3, held = ?4
+              WHERE project_id = ?1 AND sync = ?2 AND disk = 'present' AND write_id IS NULL
+                AND held IS NOT 'bad_name'",
+            params![
+                project,
+                from.as_str(),
+                to.as_str(),
+                HeldBack::NotShared.as_str()
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// The person's yes for one file that waited for it: it is sent, or held back for what is in it.
+fn let_go(tx: &Transaction<'_>, row: &FileRow, project: &crate::ProjectRow) -> Result<()> {
+    match hold_for(tx, row, project.read_only, project.bucket)? {
+        Some(why) => hold_row(tx, row, why),
+        None => {
+            move_sync(
+                tx,
+                row,
+                SyncMove::Shared,
+                "held = NULL",
+                "AND held = ?2",
+                &[&HeldBack::NotShared.as_str()],
+            )?;
+            Ok(())
+        }
+    }
+}
+
 fn hold_row(tx: &Transaction<'_>, row: &FileRow, why: HeldBack) -> Result<()> {
     move_sync(
         tx,
@@ -601,8 +640,12 @@ fn record_change(tx: &Transaction<'_>, c: &DiskChange, now: Millis) -> Result<Fi
         )?;
     }
     let r = get(tx, &id)?;
+    let still = row.and_then(|r| r.held).filter(|h| h.outlives_a_change());
     if r.sync == FileSync::Pending
-        && let Some(why) = hold_for(tx, &r, project.read_only, project.bucket)?
+        && let Some(why) = match still {
+            Some(why) => Some(why),
+            None => hold_for(tx, &r, project.read_only, project.bucket)?,
+        }
     {
         // A write in flight is finished first; a file held for its size has no bytes to send.
         if r.write_id.is_none() || size_hold(why) {
@@ -1369,7 +1412,8 @@ pub(crate) fn forget_server(tx: &Transaction<'_>, project: &str) -> Result<()> {
 
 /// Files of `from` that `to` has too, with the same name and content, are gone from `from`: `to`'s
 /// is the one that stays when the two become one project. Their history stays, and a session's
-/// saved plan is `to`'s file from now on.
+/// saved plan is `to`'s file from now on. A yes for one of them is one for that content: `to`'s
+/// doesn't wait for its own ([`HeldBack::NotShared`]).
 pub(crate) fn yield_twins(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
     let twins: Vec<(String, String, Option<String>)> = {
         let mut stmt = tx.prepare_cached(
@@ -1381,7 +1425,13 @@ pub(crate) fn yield_twins(tx: &Transaction<'_>, from: &str, to: &str) -> Result<
         stmt.query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?
     };
+    let project = crate::projects::get(tx, to)?;
     for (twin, stays, plan_of) in twins {
+        let waits = |f: &FileRow| f.held == Some(HeldBack::NotShared);
+        let row = get(tx, &stays)?;
+        if waits(&row) && !waits(&get(tx, &twin)?) {
+            let_go(tx, &row, &project)?;
+        }
         tx.execute(
             "UPDATE project_files SET disk = 'gone', disk_sha256 = NULL, disk_size = NULL,
                disk_mtime_ns = NULL, held = NULL, answer = NULL, presence = NULL, sync = 'synced',
@@ -1425,7 +1475,24 @@ pub(crate) fn left_cleared(tx: &Transaction<'_>, project: &str) -> Result<()> {
            AND EXISTS (SELECT 1 FROM projects WHERE id = ?1 AND home = ?2)",
         params![project, rules::repository::Home::Leaving.as_str()],
     )?;
-    forget_server(tx, project)
+    forget_server(tx, project)?;
+    // The project is only on this machine: nothing in it waits for a yes of its own any more.
+    share_waiting(tx, project)?;
+    Ok(())
+}
+
+/// [`Store::share_waiting`], inside a write.
+fn share_waiting(tx: &Transaction<'_>, project: &str) -> Result<usize> {
+    let p = crate::projects::get(tx, project)?;
+    let waiting = query(
+        tx,
+        "f.project_id = ?1 AND f.held = 'not_shared' ORDER BY f.path, f.id",
+        [project],
+    )?;
+    for row in &waiting {
+        let_go(tx, row, &p)?;
+    }
+    Ok(waiting.len())
 }
 
 impl Store {
@@ -1474,6 +1541,12 @@ impl Store {
             hold_row(tx, &r, why)?;
             get(tx, id)
         })
+    }
+
+    /// A person shares what waits for their yes in `project`, a project of a team
+    /// ([`HeldBack::NotShared`]). Returns how many files waited.
+    pub fn share_waiting(&mut self, project: &str) -> Result<usize> {
+        self.write(Millis::ZERO, |tx| share_waiting(tx, project))
     }
 
     /// The write to send for a pending file. A write already claimed is returned as it is,
