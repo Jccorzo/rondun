@@ -1,7 +1,8 @@
 //! Starting a short process that outlives the hook that started it (plan 05, 9.1): the sender of
-//! the outbox, for example. On macOS and Linux it gets a process group of its own; on Windows no
-//! console (so no window flashes on every hook), its own group, and it leaves the hook's job
-//! object when the job allows it.
+//! the outbox, for example. On macOS and Linux it gets a process group of its own; on Windows a
+//! console without a window (so none flashes on every hook, nor for a program it starts itself),
+//! its own group, and it leaves the hook's job object when the job allows it. It never holds the
+//! hook's own output open.
 //!
 //! Adapted from hushrun's `crates/hushrun/src/detach.rs` (MIT, commit 827d2ba), which doesn't
 //! detach on Windows at all.
@@ -161,6 +162,7 @@ pub fn spawn_detached(cmd: &mut Command) -> io::Result<u32> {
 #[cfg(test)]
 mod every_system {
     use super::*;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn program_names_follow_pathext_with_exe_first() {
@@ -234,6 +236,68 @@ mod every_system {
             assert!(pair[1].started <= pair[0].started);
         }
         println!("ancestors read");
+    }
+
+    /// A hook starts a process that goes on without it, and the tool waits until nobody has the
+    /// hook's output open any more. The process here ends only after that.
+    #[test]
+    fn a_detached_process_does_not_keep_the_callers_output_open() {
+        let dir = crate::test_dir::TestDir::new("detach-output");
+        let (go, done) = (dir.path().join("go"), dir.path().join("done"));
+        let hook = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "process::every_system::be_a_hook"])
+            .args(["--ignored", "--nocapture"])
+            .env("RONDUN_TEST_GO", &go)
+            .env("RONDUN_TEST_DONE", &done)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tell.send(hook.wait_with_output());
+        });
+        let out = told.recv_timeout(HELPERS_WAIT / 2);
+        std::fs::write(&go, "").unwrap();
+        let out = out.expect("the output is open for as long as the process runs");
+        assert!(out.unwrap().status.success());
+        let start = Instant::now();
+        while !done.exists() {
+            assert!(start.elapsed() < HELPERS_WAIT, "the process went on");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// How long the helpers of the test above wait for each other at most.
+    const HELPERS_WAIT: Duration = Duration::from_secs(60);
+
+    /// Run only as a child of the test above: starts [`go_on_without_the_hook`] and ends.
+    #[test]
+    #[ignore = "a helper process, started by another test"]
+    fn be_a_hook() {
+        if std::env::var_os("RONDUN_TEST_GO").is_none() {
+            return;
+        }
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "process::every_system::go_on_without_the_hook"])
+            .arg("--ignored");
+        spawn_detached(&mut cmd).unwrap();
+    }
+
+    /// Run only by [`be_a_hook`]: goes on until the test says so, then says that it did.
+    #[test]
+    #[ignore = "a helper process, started by another test"]
+    fn go_on_without_the_hook() {
+        let var = |name| std::env::var_os(name).map(std::path::PathBuf::from);
+        let (Some(go), Some(done)) = (var("RONDUN_TEST_GO"), var("RONDUN_TEST_DONE")) else {
+            return;
+        };
+        let start = Instant::now();
+        while !go.exists() && start.elapsed() < HELPERS_WAIT {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::write(done, "").unwrap();
     }
 }
 
