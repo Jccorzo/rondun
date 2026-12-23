@@ -691,6 +691,19 @@ fn a_compacting_subagent_neither_asks_for_nor_gets_a_message() {
     assert_eq!(fake.shown(), ["m-1"]);
 }
 
+/// When the session's own conversation compacts, its agent gets what waits at that start.
+#[test]
+fn a_compacting_session_gets_its_message() {
+    let fake = Fake::with_messages(&[]);
+    let w = World::new();
+    w.send(&fake, "claude-code/session-start");
+    fake.message("m-1", "The tests moved.");
+    let out = w.send(&fake, "claude-code/session-start-compact");
+    assert!(out.contains("> The tests moved."), "{out}");
+    assert!(!w.send(&fake, BATCH).contains("The tests moved"));
+    assert_eq!(fake.shown(), ["m-1"]);
+}
+
 /// A slow server never holds a tool up: the answer, with a message that is here already, comes at
 /// once, and the hook ends before Claude Code stops it (after 5 seconds) and drops what it
 /// printed.

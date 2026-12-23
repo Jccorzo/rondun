@@ -1,0 +1,27 @@
+{
+  "source": "recorded",
+  "note": "Claude Code 2.1.357 on macOS, recorded 2026-12-22 with `claude -p` in a throwaway folder and an early automatic compaction: the start after the main conversation compacted. It names no agent, and the main conversation's next PostToolBatch doesn't either. Ids replaced",
+  "agent_flag": "claude-code",
+  "event_arg": "SessionStart",
+  "env": {
+    "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop",
+    "CLAUDECODE": "1",
+    "CLAUDE_CODE_SESSION_ATTENDED": "0"
+  },
+  "input": {
+    "session_id": "eb96eaea-0bd7-4c74-8ff1-a848839b515d",
+    "transcript_path": "/Users/someone/.claude/projects/-Users-someone-work-shop/eb96eaea-0bd7-4c74-8ff1-a848839b515d.jsonl",
+    "cwd": "/Users/someone/work/shop",
+    "prompt_id": "fc5b1a78-7f64-4439-9f70-3185782ccbcf",
+    "hook_event_name": "SessionStart",
+    "source": "compact",
+    "model": "claude-haiku-5-5"
+  },
+  "expect": {
+    "agent": "claude-code",
+    "session": "eb96eaea-0bd7-4c74-8ff1-a848839b515d",
+    "root": "/Users/someone/work/shop",
+    "event": "start",
+    "attended": false
+  }
+}

@@ -193,6 +193,7 @@ mod tests {
             "claude-code/post-tool-use-edit",
             "claude-code/pre-tool-use-edit",
             "claude-code/session-start",
+            "claude-code/session-start-compact",
             "claude-code/user-prompt-submit",
             "codex/post-tool-use-bash",
             "antigravity/pre-invocation-later-subagent",
