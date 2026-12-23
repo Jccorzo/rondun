@@ -94,14 +94,20 @@ pub struct Store {
 /// Whenever a store's last connection closes, SQLite writes its log back into the file, forces both
 /// to the disk and deletes the log, and the next one to open it starts a new log. While this is
 /// held, that happens once: at its own end, or never when another program has the store open.
+/// Each of these is a wait for the disk, and on a busy one they add up to a hook's whole time.
 pub struct HeldOpen {
     _conn: Connection,
 }
 
 impl HeldOpen {
-    /// Holds the store at `path`. `None` when there is none yet, or it can't be read now: this only
-    /// saves time, so it never waits for a lock.
+    /// Holds the store at `path`. The first event on a machine makes the store, and is held up the
+    /// most, so a store that isn't there yet is made here. `None` when it can't be opened now: this
+    /// only saves time, so for a store that is there it never waits for a lock.
     pub fn of(path: &Path) -> Option<HeldOpen> {
+        if !path.exists() {
+            let made = Store::open(path).ok()?;
+            return Some(HeldOpen { _conn: made.conn });
+        }
         let conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -321,19 +327,22 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// While the file is held, closing the store leaves its log; the end of the hold tidies up.
-    /// Holding never makes a store and never waits.
+    /// While the file is held, closing the store leaves its log; the end of the hold tidies up. A
+    /// store that isn't there yet is made and held; one that is there never makes the hold wait.
     #[test]
     fn a_held_store_is_tidied_up_once() {
         let dir = std::env::temp_dir().join(format!("as-store-held-{}", new_id()));
         let path = dir.join(FILE_NAME);
-        assert!(HeldOpen::of(&path).is_none());
-        assert!(!dir.exists());
         let log = dir.join(format!("{FILE_NAME}-wal"));
         let write = || {
             let mut s = Store::open(&path).unwrap();
             s.machine_id(Millis(1)).unwrap();
         };
+        let first = HeldOpen::of(&path).unwrap();
+        write();
+        assert!(log.exists(), "the first event on a machine");
+        drop(first);
+        assert!(!log.exists());
         write();
         assert!(!log.exists(), "tidied up at each close");
         let held = HeldOpen::of(&path).unwrap();
