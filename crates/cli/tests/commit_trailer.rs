@@ -130,3 +130,25 @@ fn a_commit_below_a_live_session_names_it_once() {
     let later = w.commit_message("Tidy up\n");
     assert_eq!(w.prepare(&later, &["message"]), "Tidy up\n");
 }
+
+/// The store is busy for longer than a session's end may take (another program is writing): the
+/// end is kept, and the next one to look at the store reads it first.
+#[test]
+fn an_end_the_store_had_no_time_for_still_ends_the_session() {
+    if platform::process_info(std::process::id()).is_none() {
+        return;
+    }
+    let w = World::new("busy");
+    w.tool_event("claude-code/session-start", "conv-1");
+    let file = w.commit_message("Fix the login page\n");
+    assert!(w.prepare(&file, &["message"]).contains("Rondun-Session"));
+
+    let db = w.home.join("data").join(store::FILE_NAME);
+    let db = rusqlite::Connection::open(db).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    w.tool_event("claude-code/session-end", "conv-1");
+    db.execute_batch("COMMIT").unwrap();
+    drop(db);
+    let later = w.commit_message("Tidy up\n");
+    assert_eq!(w.prepare(&later, &["message"]), "Tidy up\n");
+}

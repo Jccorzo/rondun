@@ -72,12 +72,19 @@ fn missed_failure(ev: &Event) -> Option<(String, rules::session::PauseReason)> {
 }
 
 /// Records `ev` for `repo`, with its files as repository paths. `carries`: text given at this
-/// event reaches the agent. `None`: nothing to say, nothing to do (no store folder, a broken
-/// store).
-pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Option<Recorded> {
+/// event reaches the agent. Until the store has the event it is in `unsaved`. `None`: nothing to
+/// say, nothing to do (no store folder, a broken store).
+pub fn record(
+    ev: &Event,
+    repo: &Repo,
+    paths: &[String],
+    carries: bool,
+    unsaved: &super::Unsaved,
+) -> Option<Recorded> {
     let folders = Folders::from_env().ok()?;
     let (now, seq) = clock();
     let event = store_event(ev, repo, paths, carries, now, seq);
+    unsaved.keep(folders.spool(), vec![event.clone()]);
     let missed = missed_failure(ev);
     if let Some((uuid, reason)) = &missed {
         let mut failure = event.clone();
@@ -85,6 +92,7 @@ pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Optio
         failure.reason = Some(Word(*reason));
         failure.seq = seq - 1;
         failure.repeat_key = Some(format!("claude-shutdown:{}:{uuid}", ev.session));
+        unsaved.keep(folders.spool(), vec![failure.clone(), event.clone()]);
         store::spool::record(folders.data(), &failure, now).ok()?;
     }
     let answer = match store::spool::record(folders.data(), &event, now).ok()? {
@@ -92,6 +100,7 @@ pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Optio
         // Busy: the event waits in the spool; nothing to say this time.
         store::spool::Recorded::Spooled(_) => return Some(Recorded::default()),
     };
+    unsaved.done();
     let mut reply = reply_of(ev.event, answer.verdict, answer.context.clone());
     let Some(session) = answer.session.as_ref() else {
         return Some(Recorded {
