@@ -1,0 +1,309 @@
+//! A file whose open doesn't come back: a named pipe nobody writes to, a disk that doesn't
+//! answer, a system that waits for the person to allow the folder. The core waits for that file
+//! alone: what is sent and the other projects go on. Not on Windows, whose folders hold no pipes.
+
+use api::MachineId;
+use local_core::daemon::system_now;
+use local_core::memory::MemoryLocal;
+use local_core::net::{NetConfig, Server, http_client};
+use local_core::run::{Core, FilesCtx};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use store::Store;
+use testkit::server::{FakeServer, new_id};
+use tokio::runtime::Runtime;
+
+/// Long enough for a loaded machine, and short beside a wait that never ends.
+const SOON: Duration = Duration::from_secs(20);
+
+/// A temporary folder, removed at the end.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Temp {
+        let p = std::env::temp_dir().join(format!("as-files-wait-{}", new_id()));
+        std::fs::create_dir_all(&p).unwrap();
+        Temp(p)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A file that can't be opened for reading until this is dropped.
+struct NeverOpens(PathBuf);
+
+impl NeverOpens {
+    fn at(path: PathBuf) -> NeverOpens {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let made = Command::new("mkfifo").arg(&path).status().unwrap();
+        assert!(made.success());
+        NeverOpens(path)
+    }
+}
+
+impl Drop for NeverOpens {
+    fn drop(&mut self) {
+        // With both ends here, whoever waits to open it gets it, and reads its end at once.
+        let both = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&self.0);
+        let _ = std::fs::remove_file(&self.0);
+        std::thread::sleep(Duration::from_millis(100));
+        drop(both);
+    }
+}
+
+/// A machine with two projects: `shop`, whose repository has a file that never opens, and
+/// `team notes`, a plain folder. A round takes them by name: `shop` first.
+struct Place {
+    never: Option<NeverOpens>,
+    folders: platform::Folders,
+    stuck: String,
+    notes: String,
+    _home: Temp,
+}
+
+impl Place {
+    fn new() -> Place {
+        let home = Temp::new();
+        let vars = platform::Vars {
+            rondun_home: Some(home.0.join("rondun")),
+            user_id: Some("test".into()),
+            ..platform::Vars::default()
+        };
+        let folders = platform::Folders::resolve(platform::Os::current(), &vars).unwrap();
+        folders.create().unwrap();
+        let checkout = home.0.join("shop");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let git = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&checkout)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap();
+        assert!(git.success());
+        let mut store = open_store(&folders);
+        let repository = store
+            .ensure_repository(
+                &store::RepositorySpec {
+                    root_key: format!("path:{}", checkout.display()),
+                    name: "shop".into(),
+                },
+                system_now(),
+            )
+            .unwrap();
+        let stuck = local_core::files::project_of_repository(
+            &mut store,
+            &folders,
+            &repository.id,
+            system_now(),
+        )
+        .unwrap();
+        let notes = store
+            .create_project(&new_id(), "team notes", "team-notes")
+            .unwrap();
+        let order: Vec<String> = store
+            .projects()
+            .unwrap()
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(order.first(), Some(&stuck.id), "the stuck one comes first");
+        // One pass as any other, which leaves both folders and what they agree on.
+        local_core::files::mirror::sync_checkout_for_repository(
+            &mut store,
+            &folders,
+            &repository.id,
+            &checkout,
+            system_now(),
+        )
+        .expect("the repository's files are mirrored");
+        let state = local_core::files::mirror::workspace_project_dir(&checkout, ".mirror-state")
+            .join(format!("{}.json", stuck.folder));
+        std::fs::remove_file(&state).unwrap();
+        Place {
+            never: Some(NeverOpens::at(state)),
+            folders,
+            stuck: stuck.id,
+            notes: notes.id,
+            _home: home,
+        }
+    }
+
+    fn notes(&self) -> PathBuf {
+        self.folders.projects().join("team-notes")
+    }
+}
+
+fn open_store(folders: &platform::Folders) -> Store {
+    Store::open(&folders.data().join(store::FILE_NAME)).unwrap()
+}
+
+/// Makes a file look settled: one that changed a moment ago waits for the next pass.
+fn settle(path: &Path) {
+    let old = std::time::SystemTime::now() - Duration::from_secs(60);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+}
+
+/// Waits until `check` holds, at most [`SOON`]; says whether it did. On the test's own thread:
+/// a file that blocks one of the core's threads can stop the clock of the whole runtime.
+fn soon(mut check: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + SOON;
+    while Instant::now() < end {
+        if check() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    check()
+}
+
+/// The threads the core runs on, as `rondun core` makes them.
+fn runtime() -> Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn what_is_sent_goes_on_while_a_file_never_opens() {
+    if platform::Os::current() == platform::Os::Windows {
+        return;
+    }
+    let mut place = Place::new();
+    let runtime = runtime();
+    let fake = runtime.block_on(FakeServer::start());
+    let ana = fake.add_person("Ana");
+    let team = fake.add_team(&ana);
+    let machine = MachineId::new(new_id());
+    let token = fake.add_machine(&ana, &machine, "mac");
+    let local = Arc::new(MemoryLocal::new(machine));
+    let repo = local.add_repository("github:1001", "shop");
+    local.start_join(&repo, &team, &[]).unwrap();
+    let http = http_client(&NetConfig::default()).unwrap();
+    let server = Server::new(http, &fake.url, Some(token));
+    let core = Core::new(
+        local.clone(),
+        Box::new(move || Some(server.clone())),
+        system_now,
+    );
+    let files = FilesCtx::new(open_store(&place.folders), place.folders.clone());
+    let _ = core.files.set(files);
+
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let sync = runtime.spawn(core.clone().sync_loop(async {
+        let _ = stop_rx.await;
+    }));
+    // The first round is over: from here on, only a later one can send.
+    let health = core.health.subscribe();
+    let first = soon(|| health.borrow().rounds >= 1);
+    local.start_session(&repo, system_now());
+    core.poke.notify_one();
+    let sent = soon(|| local.pending_count() == 0);
+    // Told to stop, it stops, with the file still not open.
+    let _ = stop_tx.send(());
+    let stopped = soon(|| sync.is_finished());
+    // Released before the asserts: a thread that still waits would keep the test from ending.
+    place.never.take();
+    runtime.shutdown_timeout(SOON);
+    assert!(first, "the first round ends");
+    assert!(sent, "a session started after it reaches the server");
+    assert!(stopped, "the loop stops when it is told to");
+}
+
+#[test]
+fn the_other_projects_files_go_on_while_one_waits_and_it_goes_on_when_it_can() {
+    if platform::Os::current() == platform::Os::Windows {
+        return;
+    }
+    let mut place = Place::new();
+    let runtime = runtime();
+    let local = Arc::new(MemoryLocal::new(MachineId::new(new_id())));
+    let core = Core::new(local, Box::new(|| None), system_now);
+    let _ = core.files.set(
+        FilesCtx::new(open_store(&place.folders), place.folders.clone())
+            .waiting_at_most(Duration::from_millis(300)),
+    );
+    let mut changed = core.files_changed.subscribe();
+    let mut heard = Vec::new();
+
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let sync = runtime.spawn(core.clone().sync_loop(async {
+        let _ = stop_rx.await;
+    }));
+    let mut hears = |project: &str| {
+        soon(|| {
+            core.poke.notify_one();
+            heard.extend(std::iter::from_fn(|| changed.try_recv().ok()));
+            heard.iter().any(|p| p.as_str() == project)
+        })
+    };
+    if soon(|| place.notes().join(".rondun-project").is_file()) {
+        std::fs::write(place.notes().join("a.md"), b"one").unwrap();
+        settle(&place.notes().join("a.md"));
+    }
+    let other = hears(&place.notes);
+    // The file opens: the project that waited has its pass too.
+    place.never.take();
+    let folder = place.folders.projects().join("shop");
+    std::fs::write(folder.join("b.md"), b"two").unwrap();
+    settle(&folder.join("b.md"));
+    let own = hears(&place.stuck);
+    let _ = stop_tx.send(());
+    let stopped = soon(|| sync.is_finished());
+    runtime.shutdown_timeout(SOON);
+    assert!(other, "the other project's file is seen: {heard:?}");
+    assert!(own, "the project that waited goes on: {heard:?}");
+    assert!(stopped, "the loop stops when it is told to");
+}
+
+/// The desktop app's list of repositories reads each one's settings files.
+#[test]
+fn a_repository_list_that_waits_for_a_file_does_not_hold_the_store() {
+    if platform::Os::current() == platform::Os::Windows {
+        return;
+    }
+    use local_core::local_routes::MachineFacts;
+    let place = Place::new();
+    let shop = place._home.0.join("shop");
+    std::fs::create_dir_all(shop.join(".rondun/cloud")).unwrap();
+    let install = shop.join(settings_writer::cloud::INSTALL_PATH);
+    std::fs::create_dir_all(install.parent().unwrap()).unwrap();
+    std::fs::write(install, "").unwrap();
+    let never = NeverOpens::at(shop.join(".claude/settings.json"));
+    let local = local_core::stored::StoreLocal::new(open_store(&place.folders), system_now);
+    let (waits, list) = std::sync::mpsc::channel();
+    let listing = local.clone();
+    let lister = std::thread::spawn(move || {
+        let _ = waits.send(listing.repositories().map(|all| all.len()));
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(list.try_recv().is_err(), "the list waits for the file");
+    // Someone else needs the store meanwhile, as the sending does.
+    let (done, other) = std::sync::mpsc::channel();
+    let sending = local.clone();
+    let sender = std::thread::spawn(move || {
+        let _ = done.send(sending.with(|s, now| s.repositories(now)).unwrap().len());
+    });
+    let other = other.recv_timeout(SOON);
+    drop(never);
+    let listed = list.recv_timeout(SOON);
+    lister.join().unwrap();
+    sender.join().unwrap();
+    assert_eq!(other, Ok(1), "the store answers others");
+    assert_eq!(listed, Ok(Ok(1)), "the list comes once the file opens");
+}
