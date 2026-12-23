@@ -51,6 +51,7 @@ impl World {
             .env("HOME", &self.dir)
             .env("USERPROFILE", &self.dir)
             .envs(std::env::var_os("RONDUN_MARKS").map(|d| ("RONDUN_MARKS", d)))
+            .envs(std::env::var_os("RONDUN_MARKS_NOT_HELD").map(|d| ("RONDUN_MARKS_NOT_HELD", d)))
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

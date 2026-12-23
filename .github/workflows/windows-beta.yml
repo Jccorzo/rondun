@@ -8,7 +8,7 @@ permissions:
 jobs:
   measure:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     env:
       RONDUN_MARKS: ${{ github.workspace }}\marks
     steps:
@@ -23,14 +23,31 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo nextest run -p store -p local-core -p cli -p update -p release --locked --no-run
-      # As in ci.yml, but to the end: the first minute after the build, then everything.
-      - name: All tests, right after the build
-        shell: bash
-        run: mkdir -p marks && cargo nextest run -p store -p local-core -p cli -p update -p release --locked --no-fail-fast; mv marks marks-all
-      - name: The hook tests alone, one at a time
+      # As in ci.yml, but to the end. Each way twice, so what the machine keeps in memory counts for both.
+      - name: All tests 1, the store held open
         if: ${{ !cancelled() }}
         shell: bash
-        run: mkdir -p marks && for i in 1 2 3; do cargo nextest run -p cli --test hook --locked --no-fail-fast -j 1; done; mv marks marks-alone
+        run: mkdir -p marks && cargo nextest run -p store -p local-core -p cli -p update -p release --locked --no-fail-fast; mv marks marks-all-held-1
+      - name: All tests 1, the store not held open
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: mkdir -p marks && RONDUN_MARKS_NOT_HELD=1 cargo nextest run -p store -p local-core -p cli -p update -p release --locked --no-fail-fast; mv marks marks-all-not-1
+      - name: All tests 2, the store not held open
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: mkdir -p marks && RONDUN_MARKS_NOT_HELD=1 cargo nextest run -p store -p local-core -p cli -p update -p release --locked --no-fail-fast; mv marks marks-all-not-2
+      - name: All tests 2, the store held open
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: mkdir -p marks && cargo nextest run -p store -p local-core -p cli -p update -p release --locked --no-fail-fast; mv marks marks-all-held-2
+      - name: The hook tests alone, the store held open
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: mkdir -p marks && for i in 1 2 3; do cargo nextest run -p cli --test hook --locked --no-fail-fast -j 1; done; mv marks marks-alone-held
+      - name: The hook tests alone, the store not held open
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: mkdir -p marks && for i in 1 2 3; do RONDUN_MARKS_NOT_HELD=1 cargo nextest run -p cli --test hook --locked --no-fail-fast -j 1; done; mv marks marks-alone-not
       - name: The time a program takes to start
         if: ${{ !cancelled() }}
         shell: pwsh

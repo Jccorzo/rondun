@@ -235,6 +235,10 @@ fn handle(
     }
     store::marks::mark("parsed");
     let folders = platform::Folders::from_env().ok();
+    // Each step below opens the store for itself.
+    let _held = folders
+        .as_ref()
+        .and_then(|f| store::HeldOpen::of(&f.data().join(store::FILE_NAME)));
     if let Some(folders) = &folders
         && let Ok(mut store) = store::Store::open(&folders.data().join(store::FILE_NAME))
     {
