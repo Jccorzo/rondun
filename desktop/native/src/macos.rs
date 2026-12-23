@@ -9,10 +9,12 @@
 // Calls into the system: every unsafe block says why it is sound.
 #![allow(unsafe_code)]
 
+mod working;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::io;
 use std::process::Command;
+use working::Layout;
 
 use desktop_model::menu::{Menu, MenuAction, MenuRow, MenuSection};
 use desktop_model::notifications::NotificationAnswer;
@@ -276,6 +278,8 @@ impl HoverOwner {
 }
 
 pub struct Ivars {
+    menu: RefCell<Menu>,
+    list: RefCell<Option<Retained<AnyObject>>>,
     on_pick: RefCell<Box<dyn Fn(usize) + Send>>,
     popover: RefCell<Option<Retained<AnyObject>>>,
     item: RefCell<Option<Retained<AnyObject>>>,
@@ -323,6 +327,20 @@ define_class!(
             }
         }
 
+        #[unsafe(method(changeView:))]
+        fn change_view(&self, sender: &AnyObject) {
+            // SAFETY: only local NSButton controls use this selector.
+            let tag: isize = unsafe { msg_send![sender, tag] };
+            let menu = self.ivars().menu.borrow();
+            if let Ok(tag) = usize::try_from(tag) {
+                if matches!(tag, 1 | 2) {
+                    self.ivars().list.borrow_mut().take();
+                }
+                Layout::new(&menu).change(&menu, tag);
+                self.render(&menu);
+            }
+        }
+
         #[unsafe(method(pick:))]
         fn pick(&self, sender: &AnyObject) {
             // SAFETY: NSButton and NSMenuItem both expose `tag`.
@@ -343,6 +361,8 @@ define_class!(
 impl MenuTarget {
     fn new(mtm: MainThreadMarker, on_pick: Box<dyn Fn(usize) + Send>) -> Retained<MenuTarget> {
         let this = MenuTarget::alloc(mtm).set_ivars(Ivars {
+            menu: RefCell::default(),
+            list: RefCell::default(),
             on_pick: RefCell::new(on_pick),
             popover: RefCell::new(None),
             item: RefCell::new(None),
@@ -536,6 +556,7 @@ fn make_hit_button(
         if !tooltip.is_empty() {
             let tip = NSString::from_str(tooltip);
             let _: () = msg_send![&*btn, setToolTip: &*tip];
+            let _: () = msg_send![&*btn, setAccessibilityLabel: &*tip];
         }
         btn
     }
@@ -601,36 +622,8 @@ fn update_ready_banner(menu: &Menu) -> Option<(usize, String, usize, String)> {
 }
 
 /// Natural height of the scrollable sessions body (before clamping to `MAX_BODY_HEIGHT`).
-fn body_natural_height(menu: &Menu) -> f64 {
-    let mut h = 8.0; // top & bottom breathing room
-    let attention: Vec<_> = menu
-        .rows
-        .iter()
-        .filter(|r| r.section == MenuSection::Attention)
-        .collect();
-    if !attention.is_empty() {
-        h += 22.0; // section label
-        for r in &attention {
-            h += if r.detail.is_empty() { 38.0 } else { 52.0 } + 6.0;
-        }
-        h += 4.0;
-    }
-    let active_count = menu
-        .rows
-        .iter()
-        .filter(|r| r.section == MenuSection::Active)
-        .count();
-    if active_count > 0 {
-        h += 22.0 + active_count as f64 * 44.0 + 4.0;
-    }
-    let waiting_count = menu
-        .rows
-        .iter()
-        .filter(|r| r.section == MenuSection::Waiting)
-        .count();
-    if waiting_count > 0 {
-        h += 22.0 + waiting_count as f64 * 44.0 + 4.0;
-    }
+fn body_natural_height(menu: &Menu, layout: &Layout<'_>) -> f64 {
+    let mut h = 8. + layout.cards_height() + layout.bar_height() + layout.list_height();
     let theirs_count = menu
         .rows
         .iter()
@@ -655,8 +648,8 @@ fn body_natural_height(menu: &Menu) -> f64 {
 }
 
 /// Total height of the popover window, capping the scrollable sessions area at `MAX_BODY_HEIGHT`.
-fn popover_height(menu: &Menu) -> f64 {
-    let body_h = body_natural_height(menu).min(MAX_BODY_HEIGHT);
+fn popover_height(menu: &Menu, layout: &Layout<'_>) -> f64 {
+    let body_h = body_natural_height(menu, layout).min(MAX_BODY_HEIGHT);
     let update_h = if update_ready_banner(menu).is_some() {
         UPDATE_BANNER_HEIGHT + 1.0
     } else {
@@ -680,7 +673,7 @@ fn popover_height(menu: &Menu) -> f64 {
     (HEADER_HEIGHT + 1.0 + body_h + update_h + toolbar_h).max(112.0)
 }
 
-/// Adds a hoverable session row for `Active` or `Waiting` sections inside the scroll document.
+/// Adds a hoverable session row for `TheirTurn` or `Quiet` sections inside the scroll document.
 #[allow(clippy::too_many_arguments)]
 fn add_session_row(
     mtm: MainThreadMarker,
@@ -818,13 +811,57 @@ fn add_toolbar_button(
     add_subview(parent, &hit);
 }
 
+fn scroll_document(
+    root: &AnyObject,
+    bottom_y: f64,
+    scroll_h: f64,
+    doc_h: f64,
+    offset: f64,
+) -> Retained<AnyObject> {
+    // SAFETY: NSScrollView and document NSView created on the main thread.
+    let (scroll, doc): (Retained<AnyObject>, Retained<AnyObject>) = unsafe {
+        let s_alloc: Allocated<AnyObject> = msg_send![class!(NSScrollView), alloc];
+        let s: Retained<AnyObject> =
+            msg_send![s_alloc, initWithFrame: Rect::new(0., bottom_y, POPOVER_WIDTH, scroll_h)];
+        let _: () = msg_send![&*s, setHasVerticalScroller: true];
+        let _: () = msg_send![&*s, setHasHorizontalScroller: false];
+        let _: () = msg_send![&*s, setAutohidesScrollers: true];
+        let _: () = msg_send![&*s, setDrawsBackground: false];
+        let _: () = msg_send![&*s, setBorderType: SCROLL_NO_BORDER];
+
+        let d_alloc: Allocated<AnyObject> = msg_send![class!(NSView), alloc];
+        let d: Retained<AnyObject> =
+            msg_send![d_alloc, initWithFrame: Rect::new(0., 0., POPOVER_WIDTH, doc_h)];
+        (s, d)
+    };
+
+    // AppKit measures from the bottom. Keep the offset from the top across refreshes.
+    // SAFETY: documented NSScrollView / NSClipView methods on the main thread.
+    unsafe {
+        let _: () = msg_send![&*scroll, setDocumentView: &*doc];
+        let clip: *mut AnyObject = msg_send![&*scroll, contentView];
+        if !clip.is_null() {
+            let top = Point {
+                x: 0.0,
+                y: (doc_h - scroll_h - offset).max(0.0),
+            };
+            let _: () = msg_send![clip, scrollToPoint: top];
+            let _: () = msg_send![&*scroll, reflectScrolledClipView: clip];
+        }
+    }
+    add_subview(root, &scroll);
+
+    doc
+}
+
 /// Builds the AppKit `NSView` for the popover from the model's [`Menu`].
 fn build_popover_view(
     mtm: MainThreadMarker,
     menu: &Menu,
     target: &MenuTarget,
 ) -> (Retained<AnyObject>, Size, Vec<Retained<HoverOwner>>) {
-    let height = popover_height(menu);
+    let layout = &Layout::new(menu);
+    let height = popover_height(menu, layout);
     let size = Size {
         width: POPOVER_WIDTH,
         height,
@@ -846,14 +883,16 @@ fn build_popover_view(
         x += 21.0;
     }
     let header_title = match &menu.active_team {
-        Some(team) if !team.is_empty() => format!("{} · {team}", desktop_model::PRODUCT),
+        Some(team) if !team.is_empty() => team.clone(),
         _ => desktop_model::PRODUCT.to_owned(),
     };
-    let providers_width = if menu.providers.is_empty() {
-        0.0
-    } else {
-        menu.providers.len() as f64 * 28.0 + 4.0
-    };
+    let providers: Vec<_> = menu
+        .providers
+        .iter()
+        .filter(|p| p.connected)
+        .filter_map(|p| Some((p, provider_image(&p.word, 15.)?)))
+        .collect();
+    let providers_width = providers.len() as f64 * 26.;
     let title_lbl = make_label(
         Rect::new(
             x,
@@ -869,46 +908,29 @@ fn build_popover_view(
     add_subview(&root, &title_lbl);
 
     // Real provider icon pills on the right of the header (clicking opens Providers).
-    if !menu.providers.is_empty() {
+    if !providers.is_empty() {
         let tools_idx = menu
             .rows
             .iter()
             .position(|r| r.action == MenuAction::OpenTools);
-        let mut px = POPOVER_WIDTH - 12.0 - menu.providers.len() as f64 * 28.0 + 4.0;
-        for prov in &menu.providers {
+        let mut px = POPOVER_WIDTH - 12.0 - providers_width;
+        for (prov, img) in providers {
             let pill_rect = Rect::new(px, header_y + 10., 24., 24.);
-            let rest = color_surface_soft();
+            let rest = color_clear();
             let hover = color_surface_hover();
             let pill = make_box(pill_rect, 6.0, &rest, None);
             add_subview(&root, &pill);
             if tools_idx.is_some() {
                 hovers.push(HoverOwner::attach(mtm, pill, rest, hover));
             }
-            if let Some(img) = provider_image(&prov.word, 14.0) {
-                let alpha = if prov.connected { 1.0 } else { 0.35 };
-                let iv = make_image_view(Rect::new(px + 5., header_y + 15., 14., 14.), &img, alpha);
-                add_subview(&root, &iv);
-            }
-            if prov.connected {
-                let dot = make_box(
-                    Rect::new(px + 18., header_y + 9., 6., 6.),
-                    3.0,
-                    &color_tone(Some(Tone::Ok)),
-                    None,
-                );
-                add_subview(&root, &dot);
-            }
+            let iv = make_image_view(Rect::new(px + 4.5, header_y + 14.5, 15., 15.), &img, 1.);
+            add_subview(&root, &iv);
             if let Some(idx) = tools_idx {
-                let status = if prov.connected {
-                    "Connected"
-                } else {
-                    "Not connected"
-                };
-                let tip = format!("{} · {status}", prov.name);
+                let tip = format!("{} · Connected", prov.name);
                 let hit = make_hit_button(pill_rect, idx, &tip, target);
                 add_subview(&root, &hit);
             }
-            px += 28.0;
+            px += 26.0;
         }
     }
 
@@ -944,13 +966,13 @@ fn build_popover_view(
     if has_toolbar {
         let mut lx = 10.0;
         if let Some(idx) = open_now_idx {
-            let w = 88.0;
+            let w = 102.0;
             add_toolbar_button(
                 mtm,
                 &root,
                 &mut hovers,
                 Rect::new(lx, 7., w, 24.),
-                "Open rondun",
+                "Open rondun ↗",
                 0.25,
                 &color_label(),
                 idx,
@@ -994,14 +1016,14 @@ fn build_popover_view(
             rx -= 2.0;
         }
         if let Some(idx) = settings_idx {
-            let w = 58.0;
+            let w = 30.0;
             rx -= w;
             add_toolbar_button(
                 mtm,
                 &root,
                 &mut hovers,
                 Rect::new(rx, 7., w, 24.),
-                "Settings",
+                "⚙",
                 0.0,
                 &color_secondary(),
                 idx,
@@ -1078,229 +1100,46 @@ fn build_popover_view(
         bottom_y += 1.0;
     }
 
-    // 3. Scrollable sessions body filling [bottom_y .. header_div_y]
-    let scroll_h = (header_div_y - bottom_y).max(46.0);
-    let doc_h = body_natural_height(menu).max(scroll_h);
-
-    // SAFETY: NSScrollView and document NSView created on the main thread.
-    let (scroll, doc): (Retained<AnyObject>, Retained<AnyObject>) = unsafe {
-        let s_alloc: Allocated<AnyObject> = msg_send![class!(NSScrollView), alloc];
-        let s: Retained<AnyObject> =
-            msg_send![s_alloc, initWithFrame: Rect::new(0., bottom_y, POPOVER_WIDTH, scroll_h)];
-        let _: () = msg_send![&*s, setHasVerticalScroller: true];
-        let _: () = msg_send![&*s, setHasHorizontalScroller: false];
-        let _: () = msg_send![&*s, setAutohidesScrollers: true];
-        let _: () = msg_send![&*s, setDrawsBackground: false];
-        let _: () = msg_send![&*s, setBorderType: SCROLL_NO_BORDER];
-
-        let d_alloc: Allocated<AnyObject> = msg_send![class!(NSView), alloc];
-        let d: Retained<AnyObject> =
-            msg_send![d_alloc, initWithFrame: Rect::new(0., 0., POPOVER_WIDTH, doc_h)];
-        (s, d)
-    };
-
-    let indexed: Vec<(usize, &MenuRow)> = menu.rows.iter().enumerate().collect();
-    let mut y = doc_h - 4.0;
-
-    // 3a. Needs you (Attention)
-    let attention: Vec<(usize, &MenuRow)> = indexed
-        .iter()
-        .copied()
-        .filter(|(_, r)| r.section == MenuSection::Attention)
-        .collect();
-    if !attention.is_empty() {
-        y -= 22.0;
-        let lbl = make_label(
-            Rect::new(14., y + 4., POPOVER_WIDTH - 60., 14.),
-            "NEEDS YOU",
-            &font_system(10.0, 0.35),
-            &color_tertiary(),
-            None,
-        );
-        let cnt = make_label(
-            Rect::new(POPOVER_WIDTH - 46., y + 4., 32., 14.),
-            &attention.len().to_string(),
-            &font_mono(10.0, 0.2),
-            &color_tertiary(),
-            Some(ALIGN_RIGHT),
-        );
-        add_subview(&doc, &lbl);
-        add_subview(&doc, &cnt);
-
-        for (idx, row) in attention {
-            let card_h = if row.detail.is_empty() { 38.0 } else { 52.0 };
-            y -= card_h;
-            let card_rect = Rect::new(8., y, POPOVER_WIDTH - 16., card_h);
-            let rest = color_surface_soft();
-            let hover = color_surface_hover();
-            let card = make_box(card_rect, 8.0, &rest, None);
-            add_subview(&doc, &card);
-            if row.action != MenuAction::None {
-                hovers.push(HoverOwner::attach(mtm, card, rest, hover));
-            }
-
-            add_provider_avatar(
-                &doc,
-                16.,
-                y + (card_h - 24.) * 0.5,
-                row.agent.as_deref(),
-                row.tone,
+    // Keep the actions above Working, with their own scroll area on busy days.
+    let available = header_div_y - bottom_y;
+    let lower = body_natural_height(menu, layout) - layout.cards_height() - layout.bar_height();
+    let pinned = layout
+        .cards_height()
+        .min(available - layout.bar_height() - lower.min(130.));
+    let bar_y = header_div_y - pinned - layout.bar_height();
+    if pinned > 0. {
+        layout.turn(&root, header_div_y - working::TURN_H, target);
+        if pinned > working::TURN_H {
+            let cards = scroll_document(
+                &root,
+                header_div_y - pinned,
+                pinned - working::TURN_H,
+                layout.cards_height() - working::TURN_H,
+                0.,
             );
-
-            let has_continue = row.continue_action.is_some();
-            let continue_w = if has_continue { 72.0 } else { 0.0 };
-            let badge_w = if row.plan_badge.is_some() { 40.0 } else { 0.0 };
-            let text_x = 48.0;
-            let title_w = (POPOVER_WIDTH - text_x - 16. - continue_w - badge_w).max(80.);
-            let sub_w = (POPOVER_WIDTH - text_x - 16. - continue_w).max(80.);
-
-            if row.detail.is_empty() {
-                let title = make_label(
-                    Rect::new(text_x, y + 11., title_w, 16.),
-                    &row.text,
-                    &font_system(12.5, 0.25),
-                    &color_label(),
-                    None,
-                );
-                add_subview(&doc, &title);
-            } else {
-                let title = make_label(
-                    Rect::new(text_x, y + card_h - 22., title_w, 16.),
-                    &row.text,
-                    &font_system(12.5, 0.25),
-                    &color_label(),
-                    None,
-                );
-                let sub_text = match &row.provenance {
-                    Some(p) => format!("{} · {p}", row.detail),
-                    None => row.detail.clone(),
-                };
-                let sub = make_label(
-                    Rect::new(text_x, y + 8., sub_w, 15.),
-                    &sub_text,
-                    &font_system(11.0, 0.0),
-                    &color_secondary(),
-                    None,
-                );
-                add_subview(&doc, &title);
-                add_subview(&doc, &sub);
-            }
-
-            if let Some(badge) = &row.plan_badge {
-                let bx = POPOVER_WIDTH - 16. - continue_w - 36.;
-                let b = make_label(
-                    Rect::new(bx, y + card_h - 22., 34., 16.),
-                    badge,
-                    &font_mono(10.5, 0.1),
-                    &color_secondary(),
-                    Some(ALIGN_RIGHT),
-                );
-                add_subview(&doc, &b);
-            }
-
-            if row.action != MenuAction::None {
-                let hit = make_hit_button(card_rect, idx, &row.detail, target);
-                add_subview(&doc, &hit);
-            }
-
-            // Quick-continue pill button layered on top of the card hit region.
-            if has_continue {
-                let btn_rect = Rect::new(
-                    POPOVER_WIDTH - 16. - 66.,
-                    y + (card_h - 22.) * 0.5,
-                    66.,
-                    22.,
-                );
-                let c_rest = color_continue_bg();
-                let c_hover = color_continue_hover();
-                let c_box = make_box(btn_rect, 6.0, &c_rest, None);
-                add_subview(&doc, &c_box);
-                hovers.push(HoverOwner::attach(mtm, c_box, c_rest, c_hover));
-                let c_lbl = make_label(
-                    Rect::new(btn_rect.origin.x, btn_rect.origin.y + 3.5, 66., 15.),
-                    "Continue",
-                    &font_system(11.0, 0.3),
-                    &color_accent(),
-                    Some(ALIGN_CENTER),
-                );
-                add_subview(&doc, &c_lbl);
-                let c_hit = make_hit_button(
-                    btn_rect,
-                    idx + CONTINUE_TAG_OFFSET,
-                    "Continue session",
-                    target,
-                );
-                add_subview(&doc, &c_hit);
-            }
-
-            y -= 6.0;
+            layout.cards(&cards, menu, target, &mut hovers);
         }
-        y -= 4.0;
     }
-
-    // 3b. Your turn (Waiting)
-    let waiting: Vec<(usize, &MenuRow)> = indexed
-        .iter()
-        .copied()
-        .filter(|(_, r)| r.section == MenuSection::Waiting)
-        .collect();
-    if !waiting.is_empty() {
-        y -= 22.0;
-        let lbl = make_label(
-            Rect::new(14., y + 4., POPOVER_WIDTH - 60., 14.),
-            "YOUR TURN",
-            &font_system(10.0, 0.35),
-            &color_tertiary(),
-            None,
-        );
-        let cnt = make_label(
-            Rect::new(POPOVER_WIDTH - 46., y + 4., 32., 14.),
-            &waiting.len().to_string(),
-            &font_mono(10.0, 0.2),
-            &color_tertiary(),
-            Some(ALIGN_RIGHT),
-        );
-        add_subview(&doc, &lbl);
-        add_subview(&doc, &cnt);
-
-        for (idx, row) in waiting {
-            y -= 44.0;
-            add_session_row(mtm, &doc, &mut hovers, y, idx, row, target);
-        }
-        y -= 4.0;
-    }
-
-    // 3c. Working (Active)
-    let active: Vec<(usize, &MenuRow)> = indexed
-        .iter()
-        .copied()
-        .filter(|(_, r)| r.section == MenuSection::Active)
-        .collect();
-    if !active.is_empty() {
-        y -= 22.0;
-        let lbl = make_label(
-            Rect::new(14., y + 4., POPOVER_WIDTH - 60., 14.),
-            "WORKING",
-            &font_system(10.0, 0.35),
-            &color_tertiary(),
-            None,
-        );
-        let cnt = make_label(
-            Rect::new(POPOVER_WIDTH - 46., y + 4., 32., 14.),
-            &active.len().to_string(),
-            &font_mono(10.0, 0.2),
-            &color_tertiary(),
-            Some(ALIGN_RIGHT),
-        );
-        add_subview(&doc, &lbl);
-        add_subview(&doc, &cnt);
-
-        for (idx, row) in active {
-            y -= 44.0;
-            add_session_row(mtm, &doc, &mut hovers, y, idx, row, target);
-        }
-        y -= 4.0;
-    }
+    layout.bar(&root, bar_y, target);
+    let scroll_h = bar_y - bottom_y;
+    let doc_h = lower.max(scroll_h);
+    let offset = target
+        .ivars()
+        .list
+        .borrow_mut()
+        .take()
+        .map_or(0., |previous| {
+            // SAFETY: the retained document is an NSView in the previous scroll view.
+            unsafe {
+                let bounds: Rect = msg_send![&*previous, bounds];
+                let visible: Rect = msg_send![&*previous, visibleRect];
+                (bounds.size.height - visible.origin.y - visible.size.height).max(0.)
+            }
+        });
+    let doc = scroll_document(&root, bottom_y, scroll_h, doc_h, offset);
+    target.ivars().list.replace(Some(doc.clone()));
+    let indexed: Vec<(usize, &MenuRow)> = menu.rows.iter().enumerate().collect();
+    let mut y = layout.list(&doc, menu, target, &mut hovers, doc_h - 4.);
 
     // 3d. Their turn
     let theirs: Vec<(usize, &MenuRow)> = indexed
@@ -1312,7 +1151,7 @@ fn build_popover_view(
         y -= 22.0;
         let lbl = make_label(
             Rect::new(14., y + 4., POPOVER_WIDTH - 60., 14.),
-            "THEIR TURN",
+            "Their turn",
             &font_system(10.0, 0.35),
             &color_tertiary(),
             None,
@@ -1344,7 +1183,7 @@ fn build_popover_view(
         y -= 22.0;
         let lbl = make_label(
             Rect::new(14., y + 4., POPOVER_WIDTH - 60., 14.),
-            "QUIET",
+            "Quiet",
             &font_system(10.0, 0.35),
             &color_tertiary(),
             None,
@@ -1400,27 +1239,10 @@ fn build_popover_view(
         }
     }
 
-    // Attach document view and start scrolled to the TOP (highest y in non-flipped coordinates).
-    // SAFETY: documented NSScrollView / NSClipView methods on the main thread.
-    unsafe {
-        let _: () = msg_send![&*scroll, setDocumentView: &*doc];
-        let clip: *mut AnyObject = msg_send![&*scroll, contentView];
-        if !clip.is_null() {
-            let top = Point {
-                x: 0.0,
-                y: (doc_h - scroll_h).max(0.0),
-            };
-            let _: () = msg_send![clip, scrollToPoint: top];
-            let _: () = msg_send![&*scroll, reflectScrolledClipView: clip];
-        }
-    }
-    add_subview(&root, &scroll);
-
     (root, size, hovers)
 }
 
 pub struct StatusItem {
-    mtm: MainThreadMarker,
     item: Retained<AnyObject>,
     popover: Retained<AnyObject>,
     target: Retained<MenuTarget>,
@@ -1464,7 +1286,6 @@ impl StatusItem {
             }
         }
         let mut this = StatusItem {
-            mtm,
             item,
             popover,
             target,
@@ -1491,16 +1312,36 @@ impl StatusItem {
                 let _: () = msg_send![button, setToolTip: &*tip];
             }
         }
-        let (content_view, size, hovers) = build_popover_view(self.mtm, menu, &self.target);
+        // SAFETY: NSPopover exposes isShown on the main thread.
+        let shown: bool = unsafe { msg_send![&*self.popover, isShown] };
+        if !shown || self.target.ivars().menu.borrow().active_team != menu.active_team {
+            self.target.ivars().list.borrow_mut().take();
+        }
+        self.target.ivars().menu.replace(menu.clone());
+        self.target.render(menu);
+    }
+}
+
+impl MenuTarget {
+    fn render(&self, menu: &Menu) {
+        let Some(popover) = self.ivars().popover.borrow().clone() else {
+            return;
+        };
+        let (content_view, size, hovers) = build_popover_view(self.mtm(), menu, self);
         // SAFETY: NSViewController and NSPopover setters on the main thread.
         unsafe {
-            let vc_alloc: Allocated<AnyObject> = msg_send![class!(NSViewController), alloc];
-            let vc: Retained<AnyObject> = msg_send![vc_alloc, init];
-            let _: () = msg_send![&*vc, setView: &*content_view];
-            let _: () = msg_send![&*self.popover, setContentViewController: &*vc];
-            let _: () = msg_send![&*self.popover, setContentSize: size];
+            let current: Option<Retained<AnyObject>> = msg_send![&*popover, contentViewController];
+            if let Some(vc) = current {
+                let _: () = msg_send![&*vc, setView: &*content_view];
+            } else {
+                let vc_alloc: Allocated<AnyObject> = msg_send![class!(NSViewController), alloc];
+                let vc: Retained<AnyObject> = msg_send![vc_alloc, init];
+                let _: () = msg_send![&*vc, setView: &*content_view];
+                let _: () = msg_send![&*popover, setContentViewController: &*vc];
+            }
+            let _: () = msg_send![&*popover, setContentSize: size];
         }
-        self.target.replace_hovers(hovers);
+        self.replace_hovers(hovers);
     }
 }
 
@@ -1657,6 +1498,7 @@ mod tests {
             tone: Some(Tone::Ok),
             agent: Some("claude-code".into()),
             plan_badge: Some("3/6".into()),
+            context: None,
             provenance: (section == MenuSection::Active).then(|| "Cloud".into()),
             continue_action: (section == MenuSection::Attention)
                 .then(|| MenuAction::ContinueWork(format!("s{i}"))),
@@ -1689,6 +1531,7 @@ mod tests {
                     tone: None,
                     agent: None,
                     plan_badge: None,
+                    context: None,
                     provenance: None,
                     continue_action: None,
                     section: MenuSection::Footer,
@@ -1701,6 +1544,7 @@ mod tests {
                     tone: None,
                     agent: None,
                     plan_badge: None,
+                    context: None,
                     provenance: None,
                     continue_action: None,
                     section: MenuSection::Footer,
@@ -1709,15 +1553,25 @@ mod tests {
                 },
             ],
         };
-        assert!(popover_height(&rich) > popover_height(&empty));
+        assert!(
+            popover_height(&rich, &Layout::with_preferences(&rich, |_| None))
+                > popover_height(&empty, &Layout::with_preferences(&empty, |_| None))
+        );
 
         // 20 live sessions should exceed MAX_BODY_HEIGHT naturally but clamp popover_height cleanly.
         let mut huge = rich.clone();
         for i in 10..30 {
             huge.rows.insert(1, make_row(i, MenuSection::Active));
         }
-        assert!(body_natural_height(&huge) > MAX_BODY_HEIGHT);
+        assert!(
+            body_natural_height(&huge, &Layout::with_preferences(&huge, |_| None))
+                > MAX_BODY_HEIGHT
+        );
         let expected_cap = HEADER_HEIGHT + 1.0 + MAX_BODY_HEIGHT + TOOLBAR_HEIGHT + 1.0;
-        assert!((popover_height(&huge) - expected_cap).abs() < 0.01);
+        assert!(
+            (popover_height(&huge, &Layout::with_preferences(&huge, |_| None)) - expected_cap)
+                .abs()
+                < 0.01
+        );
     }
 }
