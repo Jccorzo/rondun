@@ -75,7 +75,8 @@ impl World {
     }
 
     fn files(&self) -> PathBuf {
-        self.repo().join(".rondun/files")
+        // Name by name: on Windows the hook names the folder with one kind of separator.
+        self.repo().join(".rondun").join("files")
     }
 
     /// Runs the binary with `args`, `input` on stdin, in the checkout.
@@ -730,13 +731,7 @@ fn the_agent_is_told_once_that_git_sees_the_files() {
     let warning = "git no longer ignores";
     let start = w.send("claude-code/session-start", "conv-seen");
     assert!(!start.out.contains(warning), "{}", start.out);
-    let vars = platform::Vars {
-        home: Some(w.dir.join("home")),
-        rondun_home: Some(w.dir.join("home/.rondun")),
-        ..Default::default()
-    };
-    let folders = platform::Folders::resolve(platform::Os::current(), &vars).unwrap();
-    let project = folders.projects().join("shop");
+    let project = local(&w).1.projects().join("shop");
     assert!(project.is_dir(), "{}", project.display());
     std::fs::write(project.join("notes.md"), "private\n").unwrap();
     std::fs::write(w.repo().join(".gitignore"), "!/.rondun/\n").unwrap();
