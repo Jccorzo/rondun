@@ -28,18 +28,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR, w};
 
-use crate::{MenuLine, Tray};
+use crate::{MenuLine, OnPick, Tray};
 
 /// The message the icon sends to the window.
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 /// Menu ids start here, so 0 stays "nothing chosen".
 const FIRST_ID: usize = 1;
 
-/// What choosing a menu line calls, with the line's index.
-type Pick = Box<dyn Fn(usize) + Send>;
-
 thread_local! {
-    static PICK: RefCell<Option<Pick>> = const { RefCell::new(None) };
+    static PICK: RefCell<Option<OnPick>> = const { RefCell::new(None) };
     static LINES: RefCell<Vec<MenuLine>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -88,10 +85,11 @@ fn show_menu(hwnd: HWND) {
         let _ = DestroyMenu(menu);
         chosen.0 as usize
     };
-    if chosen >= FIRST_ID {
+    // `lines` are the ones the menu showed: a newer menu may have come while it was open.
+    if let Some(line) = chosen.checked_sub(FIRST_ID).and_then(|i| lines.get(i)) {
         PICK.with(|p| {
             if let Some(pick) = p.borrow().as_ref() {
-                pick(chosen - FIRST_ID);
+                pick(line.action.clone());
             }
         });
     }
@@ -115,7 +113,7 @@ pub struct StatusItem {
 }
 
 impl StatusItem {
-    pub fn new(on_pick: Pick) -> io::Result<StatusItem> {
+    pub fn new(on_pick: OnPick) -> io::Result<StatusItem> {
         PICK.with(|p| *p.borrow_mut() = Some(on_pick));
         // SAFETY: registers a window class and makes a message-only window on this thread.
         unsafe {
@@ -164,7 +162,7 @@ impl StatusItem {
         }
     }
 
-    pub fn set(&mut self, _menu: &desktop_model::menu::Menu, lines: &[MenuLine], badge: &str) {
+    pub fn set(&mut self, lines: &[MenuLine], badge: &str) {
         LINES.with(|l| *l.borrow_mut() = lines.to_vec());
         let text = if badge.is_empty() {
             desktop_model::PRODUCT.to_owned()

@@ -354,6 +354,9 @@ pub enum Out {
     PickFile,
     /// Apply the requested appearance theme.
     SetTheme(ThemeChoice),
+    /// Keep how the menu bar's popover was left, for the next start
+    /// ([`crate::menu::MenuView::read`]).
+    SaveMenuView(String),
 }
 
 /// How often the account is read again on the clock while signed in, so a team made on the web
@@ -797,6 +800,8 @@ pub enum Msg {
     /// Sidebar workspace / team switcher & native team creation.
     ToggleTeamMenu,
     ToggleInspector,
+    /// A click on one of the menu bar popover's own controls.
+    ChangeMenuView(crate::menu::ViewChange),
     ToggleAgentsNow,
     SetHistorySearch(String),
     CloseTeamMenu,
@@ -1092,6 +1097,8 @@ pub struct AppModel {
     /// The cards put aside are shown at the end of the list.
     pub show_aside: bool,
     pub inspector_collapsed: bool,
+    /// How the person left the menu bar's popover, as read from the app's data folder at start.
+    pub menu_view: crate::menu::MenuView,
     /// The one undo of the Sessions screen.
     pub undo: crate::undo::Undo,
     /// Answers about a team's copy sent and not answered yet.
@@ -1217,6 +1224,7 @@ impl AppModel {
             aside_sent: BTreeMap::new(),
             show_aside: false,
             inspector_collapsed: false,
+            menu_view: crate::menu::MenuView::default(),
             undo: crate::undo::Undo::Nothing,
             team_copy_busy: BTreeSet::new(),
             team_copy_said: BTreeMap::new(),
@@ -3864,6 +3872,11 @@ impl AppModel {
             Msg::SetLaunchEffort { tool, effort } => self.set_launch_effort(tool, effort),
             Msg::SetHistorySearch(q) => self.history_search = q,
             Msg::ToggleInspector => self.inspector_collapsed = !self.inspector_collapsed,
+            Msg::ChangeMenuView(change) => {
+                let known = self.known_places();
+                self.menu_view.change(change, known.as_ref());
+                out.push(Out::SaveMenuView(self.menu_view.text()));
+            }
             Msg::ToggleAgentsNow => self.agents_now_collapsed = !self.agents_now_collapsed,
             Msg::ToggleTeamMenu => {
                 self.team_menu_open = !self.team_menu_open;

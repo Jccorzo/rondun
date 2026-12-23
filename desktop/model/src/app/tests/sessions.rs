@@ -357,6 +357,37 @@ fn the_menu_pins_every_session_its_number_counts() {
 }
 
 #[test]
+fn a_click_in_the_menu_changes_the_view_and_saves_it() {
+    use crate::menu::{MenuView, ViewChange, WorkingList};
+    let mut m = connected(&[("working", "w")]);
+    assert_eq!(m.menu(T0).view, MenuView::default());
+    let place = m.menu(T0).projects[0].id.clone();
+    let mut saved = String::new();
+    for change in [
+        ViewChange::List(WorkingList::Recent),
+        ViewChange::Turn { open: false },
+        ViewChange::Project {
+            id: place.clone(),
+            open: false,
+        },
+    ] {
+        let out = m.update(Msg::ChangeMenuView(change));
+        let [Out::SaveMenuView(text)] = out.as_slice() else {
+            panic!("one file to write: {out:?}");
+        };
+        saved = text.clone();
+        assert_eq!(MenuView::read(saved.as_bytes()), m.menu_view);
+    }
+    let view = m.menu(T0).view;
+    assert_eq!(view.list, WorkingList::Recent);
+    assert!(view.turn_closed && !view.is_open(&place));
+    // The next start reads the same view.
+    let mut next = connected(&[("working", "w")]);
+    next.menu_view = MenuView::read(saved.as_bytes());
+    assert_eq!(next.menu(T0).view, view);
+}
+
+#[test]
 fn your_turn_opens_the_session() {
     let m = connected(&[("waiting", "y")]);
     let c = card(&m, "y");

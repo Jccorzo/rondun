@@ -1,8 +1,8 @@
 //! Draws the macOS popover into pictures, light and dark, with made-up sessions:
 //! `cargo run -p desktop-native --example menu_pictures -- <folder>`.
 //!
-//! No window, no menu bar item, and no saved view setting is read or written: every scene says
-//! which settings it has.
+//! No window and no menu bar item is shown, and no setting is read or written: every scene says
+//! how its popover was left.
 
 #[cfg(target_os = "macos")]
 fn main() -> std::io::Result<()> {
@@ -16,15 +16,18 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod pictures {
-    use std::collections::BTreeMap;
     use std::io;
     use std::path::PathBuf;
 
+    use desktop_model::clock::Millis;
     use desktop_model::menu::{
-        self, Menu, MenuAction, MenuParts, MenuProvider, MenuRow, MenuSection, MenuSession,
-        with_update,
+        self, Menu, MenuAction, MenuParts, MenuProject, MenuProvider, MenuRow, MenuSection,
+        MenuSession, MenuView, WorkingList, with_update,
     };
     use desktop_model::style::Tone;
+    use desktop_native::popover::{Area, Offscreen};
+
+    const NOW: Millis = Millis(1_797_163_200_000);
 
     const TEAM: &str = "Acme";
     const AGENTS: [(&str, &str); 4] = [
@@ -49,9 +52,11 @@ mod pictures {
         section: MenuSection,
         title: &'a str,
         project: &'a str,
-        age: &'a str,
+        /// Minutes since its last event.
+        age: i64,
         agent: usize,
         reason: Option<&'a str>,
+        /// The teammate whose session it is.
         person: Option<&'a str>,
         plan: Option<&'a str>,
         tag: Option<&'a str>,
@@ -64,7 +69,7 @@ mod pictures {
                 section: MenuSection::Active,
                 title: TITLES[0],
                 project: "storefront",
-                age: "now",
+                age: 0,
                 agent: 0,
                 reason: None,
                 person: None,
@@ -88,9 +93,9 @@ mod pictures {
                     .reason
                     .map_or(place.clone(), |r| format!("{r} · {place}")),
                 context: Some(MenuSession {
+                    project_id: self.project.into(),
                     project: self.project.into(),
-                    person: self.person.map(Into::into),
-                    age: self.age.into(),
+                    last_event_at: Millis(NOW.0 - self.age * 60_000),
                     reason: self.reason.map(Into::into),
                 }),
                 tone: Some(match (self.section, self.can_continue) {
@@ -101,7 +106,10 @@ mod pictures {
                 }),
                 agent: Some(word.into()),
                 plan_badge: self.plan.map(Into::into),
-                provenance: self.tag.map(Into::into),
+                provenance: match self.person {
+                    Some(person) => Some(format!("@{person}")),
+                    None => self.tag.map(Into::into),
+                },
                 continue_action: self
                     .can_continue
                     .then(|| MenuAction::ContinueWork(format!("s{i}"))),
@@ -132,9 +140,17 @@ mod pictures {
             providers,
             ..MenuParts::default()
         };
-        let mut menu = menu::menu(&parts, Default::default());
+        let mut menu = menu::menu(&parts);
         if !sessions.is_empty() {
             menu.rows.retain(|r| r.text != "No agent is working");
+        }
+        for s in sessions.iter().filter(|s| s.section == MenuSection::Active) {
+            if menu.projects.iter().all(|p| p.id != s.project) {
+                menu.projects.push(MenuProject {
+                    id: s.project.into(),
+                    name: s.project.into(),
+                });
+            }
         }
         let at = usize::from(needs > 0);
         let rows = sessions.iter().enumerate().map(|(i, s)| s.row(i));
@@ -142,8 +158,18 @@ mod pictures {
         menu
     }
 
+    /// `menu` with the popover left like this.
+    fn left(mut menu: Menu, list: WorkingList, turn_closed: bool, closed: &[&str]) -> Menu {
+        menu.view = MenuView {
+            list,
+            turn_closed,
+            closed: closed.iter().map(|p| (*p).to_owned()).collect(),
+        };
+        menu
+    }
+
     fn working<'a>(count: usize, projects: &[&'a str]) -> Vec<Session<'a>> {
-        const AGES: [&str; 8] = ["now", "1m", "4m", "12m", "38m", "1h 5m", "3h 40m", "1d 2h"];
+        const AGES: [i64; 8] = [0, 1, 4, 12, 38, 65, 220, 1560];
         (0..count)
             .map(|i| Session {
                 title: TITLES[i % TITLES.len()],
@@ -162,7 +188,7 @@ mod pictures {
             Session {
                 section: MenuSection::Attention,
                 title: "Split the checkout form",
-                age: "6m",
+                age: 6,
                 reason: Some("Stopped: rate limit"),
                 can_continue: true,
                 ..Session::default()
@@ -171,18 +197,11 @@ mod pictures {
                 section: MenuSection::Waiting,
                 title: "Name the export columns",
                 project: "billing",
-                age: "2m",
+                age: 2,
                 agent: 1,
                 ..Session::default()
             },
         ]
-    }
-
-    const RECENT: &str = "RondunMenuRecent";
-    const FOLDED: &str = "RondunMenuFolded";
-
-    fn project(name: &str) -> String {
-        format!("RondunMenuProject.{:?}.{name}", Some(TEAM))
     }
 
     pub fn draw_all() -> io::Result<()> {
@@ -217,7 +236,7 @@ mod pictures {
                 section: MenuSection::Attention,
                 title: long_title,
                 project: long_project,
-                age: "23h 59m",
+                age: 1439,
                 reason: Some("Stopped: rate limit"),
                 plan: Some("12/24"),
                 tag: Some("Cloud"),
@@ -234,7 +253,7 @@ mod pictures {
             Session {
                 title: long_title,
                 project: long_project,
-                age: "23h 59m",
+                age: 1439,
                 plan: Some("12/24"),
                 tag: Some("Cloud"),
                 ..Session::default()
@@ -242,16 +261,15 @@ mod pictures {
             Session {
                 title: long_title,
                 project: long_project,
-                age: "12m",
+                age: 12,
                 agent: 1,
                 person: Some("Maximiliana Oyarzún"),
-                tag: Some("@Maximiliana Oyarzún"),
                 ..Session::default()
             },
             Session {
                 title: long_title,
                 project: "docs-site",
-                age: "10d 11h",
+                age: 15_060,
                 agent: 2,
                 ..Session::default()
             },
@@ -262,8 +280,7 @@ mod pictures {
         all.push(Session {
             title: "Read the new contract",
             person: Some("Ana"),
-            tag: Some("@Ana"),
-            age: "3m",
+            age: 3,
             ..Session::default()
         });
         for (section, title) in [
@@ -273,9 +290,8 @@ mod pictures {
             all.push(Session {
                 section,
                 title,
-                age: "2h",
+                age: 120,
                 person: (section == MenuSection::TheirTurn).then_some("Ana"),
-                tag: (section == MenuSection::TheirTurn).then_some("@Ana"),
                 ..Session::default()
             });
         }
@@ -306,52 +322,98 @@ mod pictures {
         files.rows.insert(
             0,
             MenuRow {
-                text: "Project files need you".into(),
-                detail: "Open Projects to resolve conflicts or folder issues".into(),
+                detail: "Open Projects to decide".into(),
                 tone: Some(Tone::Warn),
                 section: MenuSection::Attention,
-                ..ready("", MenuAction::OpenFiles)
+                ..ready("Project files need you", MenuAction::OpenFiles)
             },
         );
 
-        // Each scene: its name, its menu, and the view settings that are on or off.
-        let on = |keys: &[&str]| keys.iter().map(|k| ((*k).to_owned(), true)).collect();
-        let every_project = three.iter().map(|p| (project(p), true)).collect();
-        let no_project = three.iter().map(|p| (project(p), false)).collect();
-        let scenes: Vec<(&str, Menu, BTreeMap<String, bool>)> = vec![
-            ("01-nothing", menu(&[]), on(&[])),
-            ("02-one-working", menu(&working(1, &three)), on(&[])),
-            ("03-busy-projects", menu(&busy), on(&[])),
-            ("04-busy-projects-all-open", menu(&busy), every_project),
-            ("05-busy-projects-all-closed", menu(&busy), no_project),
-            ("06-busy-recent", menu(&busy), on(&[RECENT])),
-            ("07-busy-turn-folded", menu(&busy), on(&[FOLDED])),
+        // A plan to approve is one of the sessions the icon's number counts.
+        let mut plan = vec![Session {
+            section: MenuSection::Attention,
+            title: "Plan the new export",
+            project: "billing",
+            age: 1,
+            reason: Some("Plan to approve"),
+            ..Session::default()
+        }];
+        plan.extend(working(3, &three));
+
+        // Two teams' projects with the same name, told apart by the team.
+        let mut equal = menu(&working(4, &["web-a", "web-b"]));
+        for (project, name) in equal
+            .projects
+            .iter_mut()
+            .zip(["web · Acme", "web · Globex"])
+        {
+            project.name = name.into();
+        }
+        for c in equal.rows.iter_mut().filter_map(|r| r.context.as_mut()) {
+            let project = equal.projects.iter().find(|p| p.id == c.project_id);
+            c.project = project.map(|p| p.name.clone()).unwrap_or_default();
+        }
+
+        use WorkingList::{Projects, Recent};
+        let scenes: Vec<(&str, Menu)> = vec![
+            ("01-nothing", menu(&[])),
+            ("02-one-working", menu(&working(1, &three))),
+            ("03-busy-projects", menu(&busy)),
+            (
+                "04-busy-one-project-closed",
+                left(menu(&busy), Projects, false, &["billing"]),
+            ),
+            (
+                "05-busy-projects-all-closed",
+                left(menu(&busy), Projects, false, &three),
+            ),
+            ("06-busy-recent", left(menu(&busy), Recent, false, &[])),
+            (
+                "07-busy-turn-folded",
+                left(menu(&busy), Projects, true, &[]),
+            ),
             (
                 "08-busy-turn-folded-recent",
-                menu(&busy),
-                on(&[FOLDED, RECENT]),
+                left(menu(&busy), Recent, true, &[]),
             ),
-            ("09-forty-projects", menu(&forty), on(&[])),
-            ("10-forty-recent", menu(&forty), on(&[RECENT])),
-            ("11-long-projects", menu(&long), on(&[])),
-            ("12-long-recent", menu(&long), on(&[RECENT])),
+            ("09-forty-projects", menu(&forty)),
+            ("10-forty-recent", left(menu(&forty), Recent, false, &[])),
+            ("11-long-projects", menu(&long)),
+            ("12-long-recent", left(menu(&long), Recent, false, &[])),
             (
                 "13-every-section-and-update",
-                with_update(menu(&all), update),
-                on(&[]),
+                with_update(menu(&all), update.clone()),
             ),
-            ("14-eight-wait", menu(&waiting), on(&[])),
-            ("15-only-two-wait", menu(&two_that_wait()), on(&[])),
-            ("16-files-need-you", files, on(&[])),
+            ("14-eight-wait", menu(&waiting)),
+            ("15-only-two-wait", menu(&two_that_wait())),
+            ("16-files-need-you", files),
+            ("17-plan-to-approve", menu(&plan)),
+            ("18-equal-names", equal.clone()),
+            ("19-equal-names-recent", left(equal, Recent, false, &[])),
         ];
-        for (name, menu, settings) in &scenes {
+        let draw = |name: &str, menu: &Menu, scrolled: bool| -> io::Result<()> {
             for (theme, dark) in [("light", false), ("dark", true)] {
-                let png = desktop_native::draw_menu(menu, |k| settings.get(k).copied(), dark)?;
+                let popover = Offscreen::new(dark)?;
+                popover.give(menu, NOW);
+                popover.open();
+                if scrolled {
+                    popover.scroll(Area::Cards, f64::MAX);
+                    popover.scroll(Area::List, f64::MAX);
+                }
                 let path = folder.join(format!("{name}-{theme}.png"));
-                std::fs::write(&path, png)?;
+                std::fs::write(&path, popover.png()?)?;
                 println!("{}", path.display());
             }
+            Ok(())
+        };
+        for (name, menu) in &scenes {
+            draw(name, menu, false)?;
         }
+        draw(
+            "20-every-section-scrolled-down",
+            &with_update(menu(&all), update),
+            true,
+        )?;
         Ok(())
     }
 }

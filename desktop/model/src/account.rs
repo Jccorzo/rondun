@@ -108,6 +108,21 @@ impl Account {
         }
     }
 
+    /// The repositories of the sign-in's teams, none when signed out; `None` while the last read
+    /// can't say.
+    pub fn repositories(&self) -> Option<Vec<&api::RepositoryId>> {
+        match &self.last {
+            Last::Read(AccountAnswer::SignedIn { me, .. }) => Some(
+                me.teams
+                    .iter()
+                    .flat_map(|t| t.repositories.iter().map(|r| &r.id))
+                    .collect(),
+            ),
+            Last::Read(AccountAnswer::SignedOut) => Some(Vec::new()),
+            _ => None,
+        }
+    }
+
     /// Whether the last read of the sign-in found the team server not answering.
     pub fn no_answer(&self) -> bool {
         matches!(self.last, Last::Read(AccountAnswer::NoAnswer { .. }))
