@@ -33,7 +33,7 @@ const STALE_TEMPORARY: Millis = Millis::HOUR;
 
 /// The most files the folder holds. More only come together when nobody can read them back for
 /// days; the events after that are lost, as without a spool.
-const MOST: usize = 5_000;
+const MOST: usize = if cfg!(test) { 600 } else { 5_000 };
 
 const PLACED: &str = ".json";
 const UNPLACED: &str = ".event";
