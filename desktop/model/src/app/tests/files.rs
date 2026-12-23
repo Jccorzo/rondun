@@ -703,6 +703,49 @@ fn the_share_offer_names_the_team_and_shares_there_once_the_core_says_so() {
     assert!(files_props(&m).needs.is_empty());
 }
 
+/// The team has the repository of files that are only here in another project: the offer says
+/// which files, and where a share brings them.
+#[test]
+fn files_left_out_of_the_teams_project_are_offered_with_their_folder() {
+    let mut p = project("p1", "shop", &[], "ok");
+    p["home"] = "machine".into();
+    p["team"] = Value::Null;
+    p["share_to"] = json!({"id": "t1", "name": "Acme"});
+    p["repository_now_in"] = json!({"id": "p2", "name": "Shop web"});
+    let folder = p["folder"].as_str().unwrap().to_owned();
+    let m = with_projects(&[], &[p]);
+    let props = files_props(&m);
+    let offer = &props.needs[0];
+    assert_eq!(
+        offer.text,
+        format!(
+            "The files in {folder} are only on this computer. Their repository is in project Shop \
+             web of team Acme now. Sharing moves them there."
+        )
+    );
+    assert_eq!(offer.share, Some(("t1".into(), "Share with Acme".into())));
+}
+
+#[test]
+fn a_project_that_is_looked_up_says_so() {
+    let mut p = project("p1", "shop", &["r1"], "ok");
+    p["home"] = "machine".into();
+    p["team"] = Value::Null;
+    let link = |p: &mut Value, link: &str| {
+        p["repository_details"] = json!([{
+            "id": "r1", "name": "shop", "home": "machine", "is_git": true, "link": link
+        }]);
+    };
+    let sentence = |p: &Value| {
+        let m = with_projects(&[], std::slice::from_ref(p));
+        files_props(&m).projects[0].sentence.clone()
+    };
+    link(&mut p, "looked_up");
+    assert_eq!(sentence(&p), "Looking for its project");
+    link(&mut p, "here");
+    assert_eq!(sentence(&p), "Only on this machine");
+}
+
 #[test]
 fn a_share_held_on_projects_is_undone_with_the_button_or_the_key() {
     let mut p = project("p1", "shop", &["r1"], "ok");

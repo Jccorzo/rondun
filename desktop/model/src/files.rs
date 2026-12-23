@@ -23,7 +23,7 @@ use hot_ui::HotValue;
 use rules::ClosedList;
 use rules::Millis;
 use rules::actions::Action as Do;
-use rules::project::{FolderChoice, FolderState, Follow};
+use rules::project::{FolderChoice, FolderState, Follow, ProjectLink};
 use rules::project_file::{CopyAnswer, FileWord, Visibility, copy_moved_line};
 use rules::repository::Home;
 
@@ -483,6 +483,9 @@ pub fn project_sentence(v: &LocalProjectView) -> (String, Tone) {
     {
         return (state.label().to_owned(), Tone::Stop);
     }
+    if v.is_looked_up() {
+        return (ProjectLink::LookedUp.label().to_owned(), Tone::Off);
+    }
     if v.home.known() == Some(Home::Machine) {
         return (FileWord::OnlyHere.label().to_owned(), Tone::Off);
     }
@@ -718,16 +721,21 @@ impl Files {
             }
             // The core says when there is an offer, and to which team.
             if let Some(team) = &v.share_to {
-                let text = match v
-                    .repositories
-                    .iter()
-                    .find(|r| r.home.known() == Some(Home::Team))
-                {
-                    Some(r) => format!(
+                let text = match (
+                    v.repositories
+                        .iter()
+                        .find(|r| r.home.known() == Some(Home::Team)),
+                    &v.repository_now_in,
+                ) {
+                    (_, Some(now_in)) => format!(
+                        "The files in {} are only on this computer. Their repository is in project {} of team {} now. Sharing moves them there.",
+                        v.folder, now_in.name, team.name
+                    ),
+                    (Some(r), None) => format!(
                         "The files of project {name} are only on this computer, and its repository {} is in team {} now.",
                         r.name, team.name
                     ),
-                    None => format!(
+                    (None, None) => format!(
                         "The files of project {name} are only on this computer. Team {} could have them too.",
                         team.name
                     ),
