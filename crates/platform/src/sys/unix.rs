@@ -28,6 +28,11 @@ pub(crate) fn device_of(meta: &Metadata) -> Option<u64> {
     Some(meta.dev())
 }
 
+pub(crate) fn file_number(meta: &Metadata) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Some(meta.ino())
+}
+
 pub(crate) fn is_executable(meta: &Metadata) -> Option<bool> {
     use std::os::unix::fs::PermissionsExt;
     Some(meta.permissions().mode() & 0o111 != 0)

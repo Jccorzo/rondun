@@ -505,6 +505,12 @@ pub fn device_of(meta: &fs::Metadata) -> Option<u64> {
     crate::sys::device_of(meta)
 }
 
+/// The number the filesystem gave a file (its inode): another file put in its place has another
+/// one. `None` on Windows, which gives it only with unstable APIs.
+pub fn file_number(meta: &fs::Metadata) -> Option<u64> {
+    crate::sys::file_number(meta)
+}
+
 /// Whether a file may be run as a program. `None` on Windows, which has no such bit: there the
 /// caller keeps the bit it knew (plan 07, 5.7).
 pub fn is_executable(meta: &fs::Metadata) -> Option<bool> {

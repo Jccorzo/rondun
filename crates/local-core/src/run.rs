@@ -11,6 +11,7 @@
 //! only that project waits.
 
 use crate::backoff::Backoff;
+use crate::config::NotRead;
 use crate::connections::Connections;
 use crate::local::{Local, LocalApi};
 use crate::net::Server;
@@ -54,30 +55,59 @@ pub struct Health {
 
 /// Where the core finds its server: the address and the machine token, read again whenever the
 /// core has none, every [`SIGN_IN_READ_EVERY`], and after a 401, so a sign-in, a sign-out or a
-/// sign-in as another person while it runs takes effect within a minute.
-pub type FindServer = Box<dyn Fn() -> Option<Server> + Send + std::marker::Sync>;
+/// sign-in as another person while it runs takes effect within a minute. `Ok(None)`: no sign-in is
+/// stored.
+pub type FindServer = Box<dyn Fn() -> Result<Option<Server>, NotRead> + Send + std::marker::Sync>;
 
 /// How often the core reads the stored sign-in again while it has a server.
 pub const SIGN_IN_READ_EVERY: Millis = Millis::MINUTE;
 
-/// What the core last read of the stored sign-in.
+/// After the person refused rondun its sign-in, how long until it asks again: each time shows
+/// them the system's question.
+pub const SIGN_IN_ASK_AGAIN: Millis = Millis::minutes(5);
+
+/// What is known of the stored sign-in, from the last read that had an answer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum StoredSignIn {
+    /// No read had an answer yet: signed in or not, nobody knows.
+    #[default]
+    Unknown,
+    /// No sign-in is stored.
+    Out,
+    In {
+        token: Option<String>,
+    },
+}
+
+/// The core's reads of the stored sign-in.
 #[derive(Debug, Default)]
 struct SignInRead {
-    /// When it was read (the core's clock); `None`: read it at the next ask.
+    known: StoredSignIn,
+    /// When the read that gave `known` started (the core's clock): the answer is that old.
+    /// `None`: read it at the next ask.
     at: Option<Millis>,
-    /// The token found, `None` when no sign-in was stored. `None` before the first read.
-    token: Option<Option<String>>,
-    /// A read that hasn't ended: the system may be asking the person whether rondun may have
-    /// the sign-in. Its answer comes here.
-    reading: Option<mpsc::Receiver<Option<Server>>>,
+    /// The last read had no answer. The next one is at this time, whoever asks before.
+    failed_until: Option<Millis>,
+    /// The read that hasn't ended: the system may be asking the person whether rondun may have the
+    /// sign-in. There is one at a time, so the person never sees two questions.
+    reading: Option<Reading>,
+}
+
+#[derive(Debug)]
+struct Reading {
+    started: Millis,
+    /// Someone asked for a new read after this one started: its answer may be the old sign-in, so
+    /// it is thrown away and another read follows.
+    outdated: bool,
+    answer: mpsc::Receiver<Result<Option<Server>, NotRead>>,
 }
 
 /// How long the core waits for a read of the sign-in before it goes on with what it knew.
 const SIGN_IN_WAIT: Duration = Duration::from_secs(2);
 
-/// Why a round stops while the first read of the sign-in hasn't ended.
-const SIGN_IN_WAITS: &str = "The sign-in can't be read yet. If your system asks whether rondun \
-                             may use it, answer it.";
+/// Why a round stops while no read of the sign-in had an answer.
+const SIGN_IN_WAITS: &str = "The sign-in can't be read. If your system asks whether rondun may \
+                             use it, allow it.";
 
 /// A running core.
 pub struct Core<L: Local + LocalApi + 'static> {
@@ -245,51 +275,54 @@ impl<L: Local + LocalApi + 'static> Core<L> {
     /// A sign-out (no sign-in stored) or a sign-in with another token empties what this machine
     /// keeps of the person: the list of their teams (`Local::forget_person`).
     ///
-    /// The read is on a thread of its own: while it hasn't ended, the server stays what it was
-    /// ([`Core::sign_in_waits`] tells "none yet" from "signed out").
+    /// The read is on a thread of its own. While it hasn't ended, and when it had no answer (the
+    /// person refused it, it failed), the server stays what it was: only a read that found no
+    /// sign-in is a sign-out ([`Core::sign_in_waits`] tells "nobody knows" from "signed out").
     pub fn server(&self) -> Option<Server> {
         let now = (self.now)();
         let mut server = self.server.lock().expect("server lock");
         let mut read = self.sign_in.lock().expect("sign-in lock");
-        let due = server.is_none()
-            || read
-                .at
-                .is_none_or(|at| now < at || now - at >= SIGN_IN_READ_EVERY);
+        let due = match read.failed_until {
+            Some(until) => now >= until,
+            None => {
+                server.is_none()
+                    || read
+                        .at
+                        .is_none_or(|at| now < at || now - at >= SIGN_IN_READ_EVERY)
+            }
+        };
         if !due {
             return server.clone();
         }
-        let ended = match read.reading.take() {
-            Some(reading) => match reading.try_recv() {
-                Err(mpsc::TryRecvError::Empty) => Err(reading),
-                ended => Ok(ended.ok().flatten()),
-            },
-            None => {
-                let (tell, reading) = mpsc::channel();
-                let find = self.find_server.clone();
-                std::thread::spawn(move || {
-                    let _ = tell.send(find());
-                });
-                match reading.recv_timeout(SIGN_IN_WAIT) {
-                    Err(mpsc::RecvTimeoutError::Timeout) => Err(reading),
-                    ended => Ok(ended.ok().flatten()),
-                }
-            }
+        let Some((started, answer)) = self.sign_in_answer(&mut read, now) else {
+            return server.clone();
         };
-        let found = match ended {
+        let found = match answer {
             Ok(found) => found,
-            Err(reading) => {
-                read.reading = Some(reading);
+            Err(why) => {
+                read.failed_until = Some(
+                    now + match why {
+                        NotRead::Refused(_) => SIGN_IN_ASK_AGAIN,
+                        NotRead::Failed(_) => SIGN_IN_READ_EVERY,
+                    },
+                );
                 return server.clone();
             }
         };
-        read.at = Some(now);
-        let token = found.as_ref().and_then(|s| s.token().map(str::to_owned));
-        let changed = match &read.token {
-            // The first read: only a sign-out is news (the person's teams may still be kept).
-            None => found.is_none(),
-            Some(before) => *before != token,
+        read.failed_until = None;
+        read.at = Some(started);
+        let stored = match &found {
+            Some(s) => StoredSignIn::In {
+                token: s.token().map(str::to_owned),
+            },
+            None => StoredSignIn::Out,
         };
-        read.token = Some(token);
+        let changed = match &read.known {
+            // The first answer: only a sign-out is news (the person's teams may still be kept).
+            StoredSignIn::Unknown => stored == StoredSignIn::Out,
+            before => *before != stored,
+        };
+        read.known = stored;
         if changed {
             // Nothing kept is fine: the list is read again from the server when shown.
             let _ = self.local.forget_person();
@@ -307,17 +340,68 @@ impl<L: Local + LocalApi + 'static> Core<L> {
         server.clone()
     }
 
-    /// The server answered 401 somewhere (the socket, a pass over files): the stored sign-in is
-    /// read again at the next ask.
-    pub fn told_signed_out(&self) {
-        self.sign_in.lock().expect("sign-in lock").at = None;
+    /// The answer of the read under way, or of a new one, and when that read started. `None`: it
+    /// hasn't ended. A new read is waited for a moment; one that hasn't ended by then is looked at
+    /// again at the next ask.
+    fn sign_in_answer(
+        &self,
+        read: &mut SignInRead,
+        now: Millis,
+    ) -> Option<(Millis, Result<Option<Server>, NotRead>)> {
+        loop {
+            let (reading, wait) = match read.reading.take() {
+                Some(reading) => (reading, Duration::ZERO),
+                None => {
+                    let (tell, answer) = mpsc::channel();
+                    let find = self.find_server.clone();
+                    std::thread::spawn(move || {
+                        let _ = tell.send(find());
+                    });
+                    let reading = Reading {
+                        started: now,
+                        outdated: false,
+                        answer,
+                    };
+                    (reading, SIGN_IN_WAIT)
+                }
+            };
+            let answer = match reading.answer.recv_timeout(wait) {
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    read.reading = Some(reading);
+                    return None;
+                }
+                // The thread is gone without an answer.
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err(NotRead::Failed(
+                    "the read of the sign-in ended early".into(),
+                )),
+                Ok(answer) => answer,
+            };
+            if !reading.outdated {
+                return Some((reading.started, answer));
+            }
+        }
     }
 
-    /// Whether the stored sign-in was never read to the end: nobody knows yet if this machine is
-    /// signed in.
+    /// The server answered 401 somewhere (the socket, a pass over files): the stored sign-in is
+    /// read again at the next ask, by a read that starts after now. With no server in use nothing
+    /// was refused, and a read under way is as good as a new one.
+    pub fn told_signed_out(&self) {
+        let server = self.server.lock().expect("server lock");
+        let mut read = self.sign_in.lock().expect("sign-in lock");
+        read.at = None;
+        if server.is_some()
+            && let Some(reading) = &mut read.reading
+        {
+            reading.outdated = true;
+        }
+    }
+
+    /// Whether no read of the stored sign-in had an answer yet, though one was tried: nobody knows
+    /// if this machine is signed in.
     pub fn sign_in_waits(&self) -> bool {
         let read = self.sign_in.lock().expect("sign-in lock");
-        read.token.is_none() && read.reading.is_some()
+        read.known == StoredSignIn::Unknown
+            && (read.reading.is_some() || read.failed_until.is_some())
     }
 
     /// One round, with its effect on the wait and the health.

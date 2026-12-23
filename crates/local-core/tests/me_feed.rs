@@ -31,8 +31,8 @@ fn machine(fake: &FakeServer, token: Option<String>) -> Machine {
     let token = Arc::new(Mutex::new(token));
     let read = token.clone();
     let find = Box::new(move || {
-        let t = read.lock().unwrap().clone()?;
-        Some(Server::new(http.clone(), &url, Some(t)))
+        let t = read.lock().unwrap().clone();
+        Ok(t.map(|t| Server::new(http.clone(), &url, Some(t))))
     });
     let local = Arc::new(MemoryLocal::new(MachineId::new(new_id())));
     let core = Core::new(local, find, || testkit::NOW.into());

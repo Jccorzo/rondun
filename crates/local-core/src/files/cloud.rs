@@ -40,8 +40,6 @@ pub fn files_dir(top: &Path) -> PathBuf {
 /// The line `info/exclude` gets. The handover writes the same line
 /// (`checkpoint::handover::write`), so either finds the other's.
 pub const EXCLUDE_LINE: &str = "/.rondun/";
-/// How long [`hide_from_git`] waits for the lock on `info/exclude`.
-const EXCLUDE_WAIT: Duration = Duration::from_secs(2);
 
 /// Where a sandbox keeps its project files: one folder per project below [`FilesPlace::root`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -276,6 +274,11 @@ pub trait Sandbox {
     ) -> Reply<One<RepositoryProject>>;
     /// [`hide_from_git`] for this checkout.
     fn hide(&mut self) -> FilesPlace;
+    /// Whether files may be written in the sandbox's place now. Git may see the folder beside the
+    /// checkout since it was chosen.
+    fn may_write(&mut self, _state: &CloudState) -> bool {
+        true
+    }
     /// The state file, if this sandbox has one.
     fn load(&mut self) -> Option<CloudState>;
     /// Writes the state file whole.
@@ -398,11 +401,13 @@ pub async fn within<S: Sandbox>(
         say_now(bare(&state));
         return;
     }
-    if step.saves_plan() {
+    // What the agent wrote is still sent when nothing may be written any more.
+    let writes = s.may_write(&state);
+    if step.saves_plan() && writes {
         s.save_plan(&project);
     }
     let push = step.sends_now(state.sent_at.map(Millis::from), now);
-    let pull = step.pull();
+    let pull = step.pull() && writes;
     let mut passed = None;
     if fetch_first && pull {
         let by = (started + LINE_BY).min(deadline);
@@ -625,71 +630,25 @@ pub fn read_only_below(folder: &Path) {
     }
 }
 
-/// Makes sure git never sees the project files beside the checkout `top`, and says where they
-/// go (plan 07, 6.3):
-///
-/// 1. `info/exclude` gets [`EXCLUDE_LINE`], unless a line already says so. It is written whole,
-///    under `lock`. `info/exclude` is never committed or pushed, and `.gitignore` isn't touched,
-///    so the repository's history doesn't change. Tracked files under `.rondun/cloud/` stay
-///    tracked: `info/exclude` only hides what git doesn't track.
-/// 2. Git is asked: `git check-ignore -q .rondun/files/x` must succeed, and git must track
-///    nothing under `.rondun/files/`.
-/// 3. If either fails (no git, an unusual setup, a file someone committed there), the files go
-///    to `outside` instead.
+/// Where a sandbox's project files go (plan 07, 6.3): beside the checkout `top` when git ignores
+/// them there ([`super::hidden::of`], which gives `info/exclude` its line first). Otherwise (no
+/// git, an unusual setup, a file someone committed there) outside it, in `folders.projects()`.
+/// `info/exclude` is never committed or pushed, and `.gitignore` isn't touched, so the
+/// repository's history doesn't change. Tracked files under `.rondun/cloud/` stay tracked:
+/// `info/exclude` only hides what git doesn't track.
 ///
 /// Safe to repeat. It never fails: the answer is always a place, and the safe one when in doubt.
-pub fn hide_from_git(top: &Path, lock: &Path, outside: &Path) -> FilesPlace {
-    let out = || FilesPlace::Outside {
-        root: outside.to_path_buf(),
-    };
-    let Ok(repo) = checkpoint::git::Repo::discover(top) else {
-        return out();
-    };
-    let exclude = repo.common_dir.join("info").join("exclude");
-    if add_exclude_line(&exclude, lock).is_err() {
-        return out();
-    }
-    let env = checkpoint::git::Env::default();
-    let probe = format!("{FILES_DIR}/x");
-    let ignored = repo
-        .git(&env, &["check-ignore", "-q", "--", &probe])
-        .is_ok();
-    let tracked = repo
-        .git(&env, &["ls-files", "-z", "--", FILES_DIR])
-        .map(|o| !o.is_empty());
-    if ignored && matches!(tracked, Ok(false)) {
+pub fn hide_from_git(folders: &platform::Folders, top: &Path) -> FilesPlace {
+    match super::hidden::of(folders, top) {
         // The caller's own spelling of the folder, which the agent sees (not git's, which
         // resolves links).
-        FilesPlace::Beside {
+        super::hidden::Hidden::Yes => FilesPlace::Beside {
             top: top.to_path_buf(),
-        }
-    } else {
-        out()
+        },
+        _ => FilesPlace::Outside {
+            root: folders.projects().to_path_buf(),
+        },
     }
-}
-
-/// Adds [`EXCLUDE_LINE`] to the exclude file once, written whole under `lock`.
-fn add_exclude_line(exclude: &Path, lock: &Path) -> std::io::Result<()> {
-    if let Some(dir) = exclude.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    if let Some(dir) = lock.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    platform::edit_file(exclude, lock, EXCLUDE_WAIT, |old| {
-        let text = String::from_utf8_lossy(old.unwrap_or_default()).into_owned();
-        if text.lines().any(|l| l.trim() == EXCLUDE_LINE) {
-            return Ok::<_, std::io::Error>((None, ()));
-        }
-        let mut new = text;
-        if !new.is_empty() && !new.ends_with('\n') {
-            new.push('\n');
-        }
-        new.push_str("# rondun's project files and handover, never committed\n");
-        new.push_str(EXCLUDE_LINE);
-        new.push('\n');
-        Ok((Some(new.into_bytes()), ()))
-    })
 }
 
 // ---- The real sandbox ----
@@ -771,11 +730,16 @@ impl Sandbox for RealSandbox<'_> {
     }
 
     fn hide(&mut self) -> FilesPlace {
-        hide_from_git(
-            &self.top,
-            &self.folders.locks().join("files-exclude.lock"),
-            self.folders.projects(),
-        )
+        hide_from_git(self.folders, &self.top)
+    }
+
+    fn may_write(&mut self, state: &CloudState) -> bool {
+        match &state.place {
+            FilesPlace::Beside { top } => {
+                super::hidden::of(self.folders, top) == super::hidden::Hidden::Yes
+            }
+            FilesPlace::Outside { .. } => true,
+        }
     }
 
     fn load(&mut self) -> Option<CloudState> {
@@ -889,6 +853,16 @@ mod tests {
     use super::*;
 
     /// A fresh git checkout with one commit, in a folder of its own.
+    fn folders_in(dir: &Path) -> platform::Folders {
+        let vars = platform::Vars {
+            home: Some(dir.join("home")),
+            rondun_home: Some(dir.join("rondun-home")),
+            user_id: Some("test".into()),
+            ..Default::default()
+        };
+        platform::Folders::resolve(platform::Os::current(), &vars).unwrap()
+    }
+
     struct Checkout {
         dir: PathBuf,
     }
@@ -916,11 +890,11 @@ mod tests {
         fn top(&self) -> PathBuf {
             self.dir.join("top")
         }
-        fn lock(&self) -> PathBuf {
-            self.dir.join("locks/exclude.lock")
+        fn folders(&self) -> platform::Folders {
+            folders_in(&self.dir)
         }
         fn outside(&self) -> PathBuf {
-            self.dir.join("home/rondun/projects")
+            self.folders().projects().to_path_buf()
         }
         fn git(&self, args: &[&str]) -> String {
             let out = checkpoint::git::bare_command()
@@ -1339,7 +1313,7 @@ mod tests {
     fn the_list_names_every_file_and_the_shortcuts_files_are_read_only() {
         let c = Checkout::new("readme");
         let mut state = Fake::started(Millis(0), None);
-        state.place = hide_from_git(&c.top(), &c.lock(), &c.outside());
+        state.place = hide_from_git(&c.folders(), &c.top());
         assert_eq!(state.place, FilesPlace::Beside { top: c.top() });
         let shop = state.place.folder("shop");
         let brand = state.place.folder("brand");
@@ -1379,7 +1353,7 @@ mod tests {
     #[test]
     fn files_beside_the_checkout_never_show_in_git_status() {
         let c = Checkout::new("beside");
-        let place = hide_from_git(&c.top(), &c.lock(), &c.outside());
+        let place = hide_from_git(&c.folders(), &c.top());
         assert_eq!(place, FilesPlace::Beside { top: c.top() });
         let folder = place.folder("shop");
         std::fs::create_dir_all(folder.join("personal/plans")).unwrap();
@@ -1396,7 +1370,7 @@ mod tests {
         // Again: the line is there once.
         let before = c.exclude();
         assert_eq!(
-            hide_from_git(&c.top(), &c.lock(), &c.outside()),
+            hide_from_git(&c.folders(), &c.top()),
             FilesPlace::Beside { top: c.top() }
         );
         assert_eq!(c.exclude(), before);
@@ -1412,7 +1386,7 @@ mod tests {
         let file = c.top().join(".git/info/exclude");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "*.log\n# rondun's handover\n/.rondun/\n").unwrap();
-        hide_from_git(&c.top(), &c.lock(), &c.outside());
+        hide_from_git(&c.folders(), &c.top());
         assert_eq!(c.exclude(), "*.log\n# rondun's handover\n/.rondun/\n");
     }
 
@@ -1423,7 +1397,7 @@ mod tests {
         std::fs::write(c.top().join(".gitignore"), "!/.rondun/\n!/.rondun/**\n").unwrap();
         c.git(&["add", ".gitignore"]);
         c.git(&["commit", "-q", "-m", "unignore"]);
-        let place = hide_from_git(&c.top(), &c.lock(), &c.outside());
+        let place = hide_from_git(&c.folders(), &c.top());
         assert_eq!(place, FilesPlace::Outside { root: c.outside() });
         assert!(
             place
@@ -1443,18 +1417,18 @@ mod tests {
         c.git(&["add", "-A"]);
         c.git(&["commit", "-q", "-m", "oops"]);
         assert_eq!(
-            hide_from_git(&c.top(), &c.lock(), &c.outside()),
+            hide_from_git(&c.folders(), &c.top()),
             FilesPlace::Outside { root: c.outside() }
         );
 
         // No repository at all.
         let dir = std::env::temp_dir().join(format!("as-cloud-nogit-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let place = hide_from_git(&dir, &dir.join("l.lock"), &dir.join("out"));
+        let folders = folders_in(&dir);
         assert_eq!(
-            place,
+            hide_from_git(&folders, &dir),
             FilesPlace::Outside {
-                root: dir.join("out")
+                root: folders.projects().to_path_buf()
             }
         );
         let _ = std::fs::remove_dir_all(&dir);

@@ -23,7 +23,7 @@ pub fn find(start: &Path) -> Option<Repo> {
         .ancestors()
         .find(|dir| dir.join(".git").exists())?
         .to_path_buf();
-    let common = git_common_dir(&root.join(".git"));
+    let common = checkpoint::git::git_dirs(&root.join(".git")).map(|(_, common)| common);
     let remote = common
         .as_ref()
         .and_then(|dir| std::fs::read_to_string(dir.join("config")).ok())
@@ -104,23 +104,6 @@ pub fn find_in_parent_workspace(parent: &Path, folders: &platform::Folders) -> O
         }
     }
     found
-}
-
-/// The repository's common directory, found from the checkout or the worktree's
-/// `.git` file leads to.
-fn git_common_dir(dot_git: &Path) -> Option<PathBuf> {
-    let dir = if dot_git.is_dir() {
-        dot_git.to_path_buf()
-    } else {
-        let text = std::fs::read_to_string(dot_git).ok()?;
-        let gitdir = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
-        let gitdir = dot_git.parent()?.join(gitdir);
-        match std::fs::read_to_string(gitdir.join("commondir")) {
-            Ok(common) => platform::canonical_path(&gitdir.join(common.trim())).ok()?,
-            Err(_) => gitdir,
-        }
-    };
-    Some(dir)
 }
 
 /// The `url` of `[remote "origin"]` in a git config.

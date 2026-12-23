@@ -427,6 +427,7 @@ fn handle(
         if let Some(save) = then {
             let _ = std::panic::catch_unwind(|| save.start());
         }
+        printed
     };
     files::at_event(&ev, &repo, &ids, carries, started, deadline, say);
     // After the tool has its answer and the files step: the queue goes to the team server.

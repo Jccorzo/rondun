@@ -9,7 +9,7 @@ use crate::net::{NetConfig, Server, http_client};
 use crate::run::FindServer;
 use crate::signin::TOKEN_SECRET;
 use platform::Folders;
-use platform::secrets::Secrets;
+use platform::secrets::{SecretError, Secrets};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -95,19 +95,40 @@ pub fn token(secrets: &dyn Secrets) -> Result<Option<String>, String> {
     secrets.get(TOKEN_SECRET).map_err(|e| e.to_string())
 }
 
-/// The server with this machine's token, if both are set.
+/// Why the stored sign-in isn't known. This is never a sign-out: nobody took the sign-in away.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotRead {
+    /// The person didn't let rondun have it. Asking again shows them the question again.
+    Refused(String),
+    /// The secret store or the server's file can't be read.
+    Failed(String),
+}
+
+/// The server with this machine's token. `Ok(None)`: no sign-in is stored.
+pub fn read_sign_in(
+    folders: &Folders,
+    secrets: &dyn Secrets,
+    http: &reqwest::Client,
+) -> Result<Option<Server>, NotRead> {
+    let Some(url) = server_url(folders).map_err(NotRead::Failed)? else {
+        return Ok(None);
+    };
+    match secrets.get(TOKEN_SECRET) {
+        Ok(token) => Ok(token.map(|t| Server::new(http.clone(), &url, Some(t)))),
+        Err(e @ SecretError::Refused(_)) => Err(NotRead::Refused(e.to_string())),
+        Err(e) => Err(NotRead::Failed(e.to_string())),
+    }
+}
+
+/// [`read_sign_in`] for a command, which says the reason.
 pub fn signed_in_server(
     folders: &Folders,
     secrets: &dyn Secrets,
     http: &reqwest::Client,
 ) -> Result<Option<Server>, String> {
-    let Some(url) = server_url(folders)? else {
-        return Ok(None);
-    };
-    let Some(token) = token(secrets)? else {
-        return Ok(None);
-    };
-    Ok(Some(Server::new(http.clone(), &url, Some(token))))
+    read_sign_in(folders, secrets, http).map_err(|e| match e {
+        NotRead::Refused(why) | NotRead::Failed(why) => why,
+    })
 }
 
 /// The core's way to find its server, read again each time it has none.
@@ -118,9 +139,7 @@ pub fn find_server(
 ) -> Result<FindServer, String> {
     let http = http_client(net).map_err(|e| e.to_string())?;
     Ok(Box::new(move || {
-        signed_in_server(&folders, secrets.as_ref(), &http)
-            .ok()
-            .flatten()
+        read_sign_in(&folders, secrets.as_ref(), &http)
     }))
 }
 

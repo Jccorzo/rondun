@@ -51,7 +51,7 @@ impl Machine {
             Some(token),
         );
         let found = signed_in.then(|| server.clone());
-        let core = Core::new(local.clone(), Box::new(move || found.clone()), now);
+        let core = Core::new(local.clone(), Box::new(move || Ok(found.clone())), now);
         Machine {
             local,
             server,

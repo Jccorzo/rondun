@@ -23,6 +23,8 @@ pub mod blobs;
 pub mod bucket;
 pub mod cloud;
 pub mod find;
+pub mod hidden;
+mod joined;
 pub mod local;
 pub mod marker;
 pub mod mirror;
@@ -182,6 +184,7 @@ pub(crate) fn make_folder(p: &ProjectRow, folder: &Path) -> Result<(), FilesErro
     let marker = Marker {
         project: p.id.clone(),
         name: p.name.clone(),
+        into: None,
     };
     if let Some(old) = Marker::read(folder)
         && old.project != p.id

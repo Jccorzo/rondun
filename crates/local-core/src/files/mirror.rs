@@ -10,7 +10,8 @@
 //! and team sync.
 
 use super::blobs::sha256_hex;
-use super::cloud::{self, FilesPlace};
+use super::cloud;
+use super::hidden::{self, Hidden};
 use super::scan;
 use super::sync::write_whole;
 use super::{FilesError, folder_of, lock_project, project_of_repository, ready_folder};
@@ -18,17 +19,12 @@ use platform::Folders;
 use rules::Millis;
 use rules::project::{FolderState, Follow};
 use rules::project_file as pf;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use store::{ProjectRow, Store};
 
 /// Subdirectory inside `<repo>/.rondun/files/` where per-project mirror sync state lives.
-const STATE_DIR: &str = ".mirror-state";
-
-/// Cache of checkouts already verified hidden by `cloud::hide_from_git` in this process, so
-/// periodic mirror ticks avoid spawning `git check-ignore` every few seconds.
-static VERIFIED_EXCLUDES: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+pub(crate) const STATE_DIR: &str = ".mirror-state";
 
 /// Summary of what one mirror pass copied or removed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -72,44 +68,16 @@ fn state_file_path(checkout: &Path, project_folder: &str) -> PathBuf {
         .join(format!("{project_folder}.json"))
 }
 
-fn exclude_lock_path(folders: &Folders) -> PathBuf {
-    folders.locks().join("git-exclude.lock")
-}
-
-/// Ensures `<checkout>/.rondun/` is ignored via `.git/info/exclude` (never touching `.gitignore`)
-/// and untracked by git. Returns `false` for non-git folders or checkouts inside `folders.projects()`.
-pub fn ensure_git_hidden(folders: &Folders, checkout: &Path) -> bool {
+/// Whether project files may be written beside `checkout` now: git ignores them there
+/// ([`hidden::of`]), and the checkout isn't inside `folders.projects()`. Asked right before each
+/// write.
+fn may_write(folders: &Folders, checkout: &Path) -> bool {
     if !checkout.is_dir() {
         return false;
     }
-    let canon_checkout =
-        platform::canonical_path(checkout).unwrap_or_else(|_| checkout.to_path_buf());
-    let projects_root = platform::canonical_path(folders.projects())
-        .unwrap_or_else(|_| folders.projects().to_path_buf());
-    if canon_checkout.starts_with(&projects_root) {
-        return false;
-    }
-    // Check process-local cache first (re-verify if `.git` disappeared).
-    if checkout.join(".git").exists()
-        && let Ok(guard) = VERIFIED_EXCLUDES.lock()
-        && guard
-            .as_ref()
-            .is_some_and(|set| set.contains(&canon_checkout))
-    {
-        return true;
-    }
-    let lock = exclude_lock_path(folders);
-    let place = cloud::hide_from_git(checkout, &lock, folders.projects());
-    if matches!(place, FilesPlace::Beside { .. }) {
-        if let Ok(mut guard) = VERIFIED_EXCLUDES.lock() {
-            guard
-                .get_or_insert_with(HashSet::new)
-                .insert(canon_checkout);
-        }
-        true
-    } else {
-        false
-    }
+    let real = |p: &Path| platform::canonical_path(p).unwrap_or_else(|_| p.to_path_buf());
+    !real(checkout).starts_with(real(folders.projects()))
+        && hidden::of(folders, checkout) == Hidden::Yes
 }
 
 fn load_state(path: &Path) -> MirrorState {
@@ -534,15 +502,15 @@ pub fn sync_checkout_for_repository(
     if !is_local_named_project(&project) || project.read_only {
         return None;
     }
-    if !ensure_git_hidden(folders, checkout) {
-        return None;
-    }
     let canonical = folder_of(folders, &project);
     let mirror_dir = workspace_project_dir(checkout, &project.folder);
     let state_file = state_file_path(checkout, &project.folder);
     let report = {
         let _lock = lock_project(folders, &project.id).ok()?;
         ready_folder(store, &project, &canonical).ok()?;
+        if !may_write(folders, checkout) {
+            return None;
+        }
         sync_two_way(&canonical, &mirror_dir, &state_file).ok()?
     };
 
@@ -553,7 +521,7 @@ pub fn sync_checkout_for_repository(
                 continue;
             };
             let src_canonical = folder_of(folders, &src);
-            if is_local_named_project(&src) {
+            if is_local_named_project(&src) && may_write(folders, checkout) {
                 let dst_root = workspace_project_dir(checkout, &src.folder);
                 if sync_read_only_shortcut(&src_canonical, &prefix, &dst_root).is_ok() {
                     let trimmed = prefix.trim_matches('/');
@@ -628,7 +596,7 @@ pub fn sync_project_mirrors(
 
     let mut total = MirrorReport::default();
     for checkout in checkouts {
-        if !ensure_git_hidden(folders, &checkout) {
+        if !may_write(folders, &checkout) {
             continue;
         }
         let mirror_dir = workspace_project_dir(&checkout, &p.folder);

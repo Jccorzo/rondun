@@ -15,6 +15,9 @@ pub use rules::project_file::MARKER;
 pub struct Marker {
     pub project: String,
     pub name: String,
+    /// The team's project this one's files go into, while a join moves them (`super::joined`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub into: Option<String>,
 }
 
 impl Marker {
@@ -64,6 +67,7 @@ mod tests {
         let shop = Marker {
             project: "p1".into(),
             name: "shop".into(),
+            into: None,
         };
         shop.place(&folder).unwrap();
         shop.place(&folder).unwrap();
@@ -72,6 +76,7 @@ mod tests {
         let other = Marker {
             project: "p2".into(),
             name: "brand".into(),
+            into: None,
         };
         assert_eq!(
             other.place(&folder).unwrap_err().kind(),

@@ -256,11 +256,10 @@ struct Pass<'a> {
     at: Option<String>,
     /// The team's projects, as `GET …/projects` listed them in this pass.
     team_projects: std::borrow::Cow<'a, [api::project::ProjectView]>,
-    /// The project's id: joining may change it to the team's.
     project: String,
 }
 
-fn now() -> Millis {
+pub(crate) fn now() -> Millis {
     crate::daemon::system_now()
 }
 
@@ -391,22 +390,28 @@ impl Pass<'_> {
         let folder = folder_of(self.folders, &p);
         // 1. Repair.
         self.remove_stray_temps(&folder);
+        if !self.options.sandbox {
+            super::joined::finish(self.store, self.folders, &p)?;
+        }
         let p = self.join(p).await?;
+        if p.id != project {
+            // The files are the team project's now, under its id and maybe in its folder. This
+            // pass was started for the old id: the team project's own pass goes on with them.
+            self.report.changed += 1;
+            return Ok(());
+        }
         let p = self.leave_if_gone(p).await?;
         let p = self.refresh_repositories(p).await?;
         if p.home == Home::Leaving {
             self.clear_leaving(&p, &folder)?;
         }
-        // Joining may have given the project the team's id.
-        let project = p.id.clone();
-        self.project = project.clone();
-        let p = self.store.project(&project)?;
+        let p = self.store.project(project)?;
         // 2. The folder.
         self.at = None;
         if !self.check_folder(&p, &folder)? {
             return Ok(());
         }
-        let p = self.store.project(&project)?;
+        let p = self.store.project(project)?;
         let team = matches!(p.home, Home::Team) && self.server.is_some();
         if team {
             self.place_conflicts(&p, &folder).await?;
@@ -533,7 +538,7 @@ impl Pass<'_> {
                 .await;
             match reply {
                 Reply::Done { answer, .. } => {
-                    return Ok(self.store.project_joined(&p.id, &answer.view)?);
+                    return super::joined::join(self.store, self.folders, &p, &answer.view);
                 }
                 reply => match share_refusal(reply) {
                     Some(why) => return self.share_refused(&p.id, why),
@@ -557,7 +562,7 @@ impl Pass<'_> {
                     shortcuts: Vec::new(),
                     attached_now: true,
                 };
-                Ok(self.store.project_joined(&p.id, &joined)?)
+                super::joined::join(self.store, self.folders, &p, &joined)
             }
             reply => match share_refusal(reply) {
                 Some(why) => self.share_refused(&p.id, why),

@@ -198,7 +198,7 @@ fn what_is_sent_goes_on_while_a_file_never_opens() {
     let server = Server::new(http, &fake.url, Some(token));
     let core = Core::new(
         local.clone(),
-        Box::new(move || Some(server.clone())),
+        Box::new(move || Ok(Some(server.clone()))),
         system_now,
     );
     let files = FilesCtx::new(open_store(&place.folders), place.folders.clone());
@@ -233,7 +233,7 @@ fn the_other_projects_files_go_on_while_one_waits_and_it_goes_on_when_it_can() {
     let mut place = Place::new();
     let runtime = runtime();
     let local = Arc::new(MemoryLocal::new(MachineId::new(new_id())));
-    let core = Core::new(local, Box::new(|| None), system_now);
+    let core = Core::new(local, Box::new(|| Ok(None)), system_now);
     let _ = core.files.set(
         FilesCtx::new(open_store(&place.folders), place.folders.clone())
             .waiting_at_most(Duration::from_millis(300)),
