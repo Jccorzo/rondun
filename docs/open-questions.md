@@ -1526,7 +1526,13 @@ SE6. **Counts: decided and built.** The number beside Sessions in the left panel
     it counts: "2 sessions need you", or "2 sessions and 1 project file need you". The core's
     own `needs_you` count is no longer shown. The menu's sections are the screen's: what the
     number counts (a session to continue, a plan to approve, project files) is in its first
-    section, and a card put aside leaves the menu too.
+    section, and a card put aside leaves the menu too. On macOS the two sections that wait for
+    the person, Needs you and Your turn, are one list of cards under "Your turn"; the count
+    beside that heading is the cards', and the menu's first line stands next to it to say which
+    of them the number beside the icon counts. The menu's working sessions are listed by project
+    or newest first. How the person left it (the list, what is folded) is one value,
+    `desktop_model::menu::MenuView`, kept in `menu-view.json` in the app's data folder; projects
+    are in it by id, and every project is open until the person closes it.
 
 SE7. **Number keys: built.** On Sessions, with no text field focused and no dialog open, 1 to 9
     press the selected card's buttons (the quiet aside button is numbered after the answers),
