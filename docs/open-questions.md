@@ -2024,3 +2024,34 @@ without administrator rights, Git for Windows with its installer's defaults, so
    tray icon, the tray menu works, the core starts and the board fills, the file picker opens
    (BD1), Continue opens a terminal that starts the tool (WD3), start at login works after a
    sign-out (D7), and the time shown is local (D9).
+
+## Known and left for after 0.2.20 (review of the core and the hooks, 2026-12-22)
+
+Each was confirmed by reading the code, and none is new in 0.2.20.
+
+1. **One conversation file that doesn't open stops the loop watch of every session.**
+   `local-core`'s `loops::pass` goes over all sessions one after another, and `daemon` starts the
+   next pass when the last one has ended. A pause that is under way isn't finished either, though
+   it needs no file. The checkpoint it starts has no limit. To do: each session's scan as work of
+   its own with a limit, as the projects' passes have.
+2. **In a cloud sandbox, an event kept in the spool never reaches the board.** The sandbox queues
+   for the team what the hook's own event gave (`hook.rs`, `p.queue`). An event that went to the
+   spool (a busy store, a hook at its limit) is read back by a later hook into the sandbox's own
+   store, and nobody queues it. The end of a turn or of a session can be missing. To do: the drain
+   hands back what it applied, and the caller queues it.
+3. **A new token paired with the old server's address.** The address is read before the token
+   (`config`), so a person who signs in to another server between the two reads gives the core the
+   old address with the new token. When that server answers 401, the core remembers the token as
+   refused and takes the right pair for signed out, until another token or a restart. Very rare. To
+   do: remember the refused address with the token.
+4. **Stopping while the network is dead.** Since 0.2.20 the core's lock is let go 5 seconds after
+   it is asked to stop, whatever is still under way. The old process may live some seconds longer,
+   and what it was sending is sent again by the next core.
+5. **A write that comes hours late.** The app is told after 30 seconds that a write waits, and the
+   write goes on when its file opens, however late that is. The checks in the write itself hold then
+   too (`seen`, the state it moves from), and none was found that is done twice. But a person who
+   gave up on "Delete project" would see it happen. To do: a time after which work that hasn't
+   written yet gives up.
+6. **The app doesn't say when an old core doesn't stop.** `restart_core` in the desktop app takes
+   "still running after 10 seconds" for a success. The old version then goes on, and nothing in the
+   window says that the update isn't in use yet.
