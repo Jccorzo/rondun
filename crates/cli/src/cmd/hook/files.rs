@@ -8,7 +8,7 @@
 //!
 //! Nothing here may stop the tool: every failure ends the step quietly, and the hook exits 0.
 
-use super::Deadline;
+use super::limits::Deadline;
 use super::repo::Repo;
 use adapters::{Event, Reply, ToolPath};
 use local_core::files::cloud::{self, CloudStep, RealSandbox};
@@ -451,6 +451,7 @@ pub fn with_line(mut reply: Reply, line: Option<String>) -> Reply {
 
 #[cfg(test)]
 mod tests {
+    use super::super::limits::Limits;
     use super::*;
 
     /// A store in a temporary home, with the repository `shop`.
@@ -514,9 +515,13 @@ mod tests {
             "{line}"
         );
         // Never more than the hook has left.
-        let deadline = Deadline::new(Instant::now() + Duration::from_millis(500));
+        let limits = |ms| Limits {
+            answer: Duration::from_millis(ms),
+            latest: None,
+        };
+        let deadline = Deadline::new(Instant::now(), limits(500));
         assert!(find_wait(&deadline) <= Duration::from_millis(100));
-        let gone = Deadline::new(Instant::now());
+        let gone = Deadline::new(Instant::now(), limits(0));
         assert_eq!(find_wait(&gone), Duration::ZERO);
         drop(store);
         let _ = std::fs::remove_dir_all(root);

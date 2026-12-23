@@ -28,6 +28,7 @@ pub(crate) mod fence;
 pub(crate) mod files;
 mod git;
 mod input;
+mod limits;
 mod messages;
 mod nudge;
 pub(crate) mod record;
@@ -35,6 +36,7 @@ pub(crate) mod repo;
 
 use super::Exit;
 use adapters::{Agent, Dialect, Env, Output, Parsed, ToolPath};
+use limits::{Deadline, Limits, READ_WAIT};
 use local_core::cloud_pair;
 use rules::ClosedList;
 use rules::session::HookEvent;
@@ -59,14 +61,6 @@ pub enum Command {
     },
 }
 
-/// The time a hook may take, all told, before it answers "nothing to say" and exits. Session
-/// end hooks have the least: Claude Code gives all of them 1.5 seconds together, Codex 1 second.
-pub const BUDGET: Duration = Duration::from_millis(2000);
-/// The budget of an end event.
-pub const END_BUDGET: Duration = Duration::from_millis(700);
-/// How long the hook waits for its input.
-const READ_WAIT: Duration = Duration::from_millis(500);
-
 pub fn run(cmd: Command) -> Exit {
     let Command::Hook { event, agent, args } = cmd;
     if agent == "git" {
@@ -89,9 +83,8 @@ pub fn run(cmd: Command) -> Exit {
     } else {
         adapters::quiet(dialect, &event)
     };
-    let budget = if is_end(&event) { END_BUDGET } else { BUDGET };
     let answer = Answer::new();
-    let deadline = Deadline::new(started + budget);
+    let deadline = Deadline::new(started, Limits::named(&event));
 
     let unsaved = Unsaved::default();
 
@@ -112,9 +105,8 @@ pub fn run(cmd: Command) -> Exit {
 
     // Nothing the hook does may reach the tool as an error.
     std::panic::set_hook(Box::new(|_| {}));
-    let _ = std::panic::catch_unwind(|| {
-        handle(flag, &event, started, budget, &answer, &deadline, &unsaved)
-    });
+    let _ =
+        std::panic::catch_unwind(|| handle(flag, &event, started, &answer, &deadline, &unsaved));
     // Whatever happened, the tool has its answer.
     answer.give(&quiet);
     Exit::Done
@@ -154,47 +146,6 @@ impl Unsaved {
     }
 }
 
-/// When the watchdog answers for the hook and ends it. It starts at the hook's budget and moves
-/// later only for a sandbox's files step, which has a deadline of its own.
-#[derive(Clone)]
-pub(crate) struct Deadline(Arc<Mutex<Instant>>);
-
-impl Deadline {
-    pub(crate) fn new(at: Instant) -> Deadline {
-        Deadline(Arc::new(Mutex::new(at)))
-    }
-
-    pub(crate) fn get(&self) -> Instant {
-        match self.0.lock() {
-            Ok(g) => *g,
-            Err(poisoned) => *poisoned.into_inner(),
-        }
-    }
-
-    /// Moves the deadline to `at`, never earlier than it is.
-    pub(crate) fn extend_to(&self, at: Instant) {
-        let mut g = match self.0.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if at > *g {
-            *g = at;
-        }
-    }
-
-    /// Returns once the deadline, as it is then, has passed.
-    fn wait(&self) {
-        loop {
-            let now = Instant::now();
-            let at = self.get();
-            if now >= at {
-                return;
-            }
-            std::thread::sleep(at - now);
-        }
-    }
-}
-
 /// The answer, printed once: by the hook, or by the watchdog when the hook is late.
 #[derive(Clone)]
 struct Answer(Arc<Mutex<bool>>);
@@ -219,10 +170,6 @@ impl Answer {
     }
 }
 
-fn is_end(event: &str) -> bool {
-    matches!(event, "SessionEnd" | "sessionEnd" | "end")
-}
-
 /// Reads, records and answers one event, then does what comes after the answer: a checkpoint
 /// saved by a process of its own, and in a sandbox the project files. Returns early, without
 /// answering, when there is nothing to say; the caller then gives the quiet answer.
@@ -230,12 +177,12 @@ fn handle(
     flag: Agent,
     event: &str,
     started: Instant,
-    budget: Duration,
     answer: &Answer,
     deadline: &Deadline,
     unsaved: &Unsaved,
 ) -> Option<()> {
-    let bytes = input::read(READ_WAIT.min(budget.saturating_sub(started.elapsed())))?;
+    let bytes =
+        input::read(READ_WAIT.min(deadline.get().saturating_duration_since(Instant::now())))?;
     let vars: Vec<(String, String)> = std::env::vars_os()
         .filter_map(|(n, v)| Some((n.into_string().ok()?, v.into_string().ok()?)))
         .collect();
@@ -247,6 +194,7 @@ fn handle(
         }
     };
     drop(bytes);
+    deadline.is_for(ev.event);
     if let Some(socket) = fence::socket() {
         let done = fence::record(&socket, &ev).unwrap_or_else(|| fence::Recorded {
             reply: if ev.event == HookEvent::BeforeEdit {
@@ -424,7 +372,8 @@ fn handle(
         && cloud_pair::sends(ev.event)
         && let Some(rt) = runtime()
     {
-        deadline.extend_to(sent_by(ev.event, started, Instant::now()));
+        // What isn't sent by then goes with the next event.
+        deadline.extend_to(Instant::now() + cloud_pair::REQUEST_WAIT + PAIR_MARGIN);
         let moment = cloud_pair::Moment::AfterAnswer;
         match &messages {
             Some(m) if cloud_pair::asks(ev.event, ev.thread) || m.reports_due() => {
@@ -441,21 +390,6 @@ fn handle(
 
 /// How long past a pairing request's own time the watchdog waits.
 const PAIR_MARGIN: Duration = Duration::from_millis(500);
-
-/// When a hook after a tool has ended at the latest, from its start. Claude Code stops it after 5
-/// seconds (`settings_writer`) and discards what it printed: a message in it would be lost, and
-/// counted as given.
-const AFTER_TOOLS_END: Duration = Duration::from_millis(4500);
-
-/// When the watchdog ends a hook that sends its queue after the answer. What isn't sent by then
-/// goes with the next event.
-fn sent_by(event: HookEvent, started: Instant, now: Instant) -> Instant {
-    let by = now + cloud_pair::REQUEST_WAIT + PAIR_MARGIN;
-    match event {
-        HookEvent::AfterTools => by.min(started + AFTER_TOOLS_END),
-        _ => by,
-    }
-}
 
 /// Resolves which repository an event belongs to:
 /// 1. Any edited/touched file path (`ev.paths`) — so editing a file inside a child repo of a
@@ -494,45 +428,4 @@ fn resolve_repo(ev: &adapters::Event, folders: Option<&platform::Folders>) -> Op
         return repo::find_in_parent_workspace(std::path::Path::new(&ws.text), folders);
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_deadline_only_moves_later() {
-        let now = Instant::now();
-        let d = Deadline::new(now + Duration::from_millis(20));
-        d.extend_to(now);
-        assert_eq!(d.get(), now + Duration::from_millis(20));
-        d.extend_to(now + Duration::from_millis(40));
-        d.wait();
-        assert!(Instant::now() >= now + Duration::from_millis(40));
-    }
-
-    #[test]
-    fn a_hook_after_a_tool_ends_before_the_tool_stops_it() {
-        let started = Instant::now();
-        let late = started + Duration::from_secs(3);
-        let after = sent_by(HookEvent::AfterTools, started, late);
-        assert_eq!(after, started + AFTER_TOOLS_END);
-        assert!(after < started + Duration::from_secs(5));
-        let whole = cloud_pair::REQUEST_WAIT + PAIR_MARGIN;
-        assert_eq!(
-            sent_by(HookEvent::AfterTools, started, started),
-            started + whole
-        );
-        assert_eq!(sent_by(HookEvent::Prompt, started, late), late + whole);
-    }
-
-    #[test]
-    fn end_events_get_the_short_budget() {
-        for e in ["SessionEnd", "sessionEnd", "end"] {
-            assert!(is_end(e));
-        }
-        assert!(!is_end("Stop"));
-        assert!(END_BUDGET < Duration::from_secs(1));
-        assert_eq!(HookEvent::End.as_str(), "end");
-    }
 }
