@@ -61,7 +61,7 @@ impl Group {
         let Some(word) = word else {
             return Group::Other;
         };
-        match session_group(word, has_work, mine, may_take_over) {
+        match session_group(word, has_work, mine, may_take_over, false) {
             Some(SessionGroup::NeedsYou) => Group::NeedsYou,
             Some(SessionGroup::YourTurn) => Group::YourTurn,
             Some(SessionGroup::Working) => Group::Working,

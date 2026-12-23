@@ -46,6 +46,7 @@ pub mod project_upload;
 pub mod refusal;
 pub mod repository;
 pub mod session;
+pub mod session_link;
 pub mod settings;
 pub mod setup;
 pub mod sql;
@@ -202,6 +203,8 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<session::PauseReason>(),
         info::<session::SessionStatus>(),
         info::<session::SessionWord>(),
+        info::<session_link::LinkState>(),
+        info::<session_link::LinkReason>(),
         info::<attention::SessionGroup>(),
         info::<attention::Card>(),
         info::<attention::Dot>(),

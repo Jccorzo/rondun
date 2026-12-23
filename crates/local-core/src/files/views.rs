@@ -1416,6 +1416,7 @@ pub fn plans(
                 summary: plan_summary_of(&parsed),
                 session,
                 agents,
+                turns: Vec::new(),
                 changed_at: Time(f.changed_at.0),
                 path: f.path,
             });
@@ -1500,6 +1501,7 @@ pub fn sessions_summary(
         server_time: Time(now.0),
         sessions,
         asides: card_asides(store, now)?,
+        links: None,
     })
 }
 

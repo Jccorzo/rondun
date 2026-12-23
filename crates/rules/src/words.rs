@@ -41,6 +41,7 @@ pub fn screen_words() -> Vec<ListInfo> {
         info::<crate::fence::FenceRefusal>(),
         info::<crate::stop::StopKind>(),
         info::<crate::stop::StopState>(),
+        info::<crate::session_link::LinkReason>(),
         info::<crate::settings::ContinueWith>(),
         info::<crate::settings::TeamFeatures>(),
         info::<crate::settings::ShareCounts>(),
@@ -354,7 +355,7 @@ mod tests {
                 "held"
             ]
         );
-        assert_eq!(screen_words().len(), 44);
+        assert_eq!(screen_words().len(), 45);
     }
 
     #[test]

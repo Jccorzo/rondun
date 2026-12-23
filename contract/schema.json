@@ -6090,6 +6090,128 @@
       ],
       "type": "object"
     },
+    "LinkChoice": {
+      "properties": {
+        "folder": {
+          "description": "The checkout folder it works in, when a hook named it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "other": {
+          "$ref": "#/$defs/LinkEnd"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkReasonOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why rondun would ask about it; these come first."
+        },
+        "stopped_at": {
+          "$ref": "#/$defs/Time",
+          "description": "What a [`LinkDecision`] sends: the last work of the link's source, which is this session\nin `went_on` and the other one in `came_from`."
+        },
+        "word": {
+          "$ref": "#/$defs/SessionWordOrUnknown"
+        },
+        "worked_at": {
+          "$ref": "#/$defs/Time",
+          "description": "The last work of the other session."
+        }
+      },
+      "required": [
+        "other",
+        "stopped_at",
+        "word",
+        "worked_at"
+      ],
+      "type": "object"
+    },
+    "LinkChoicesAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "came_from": {
+          "description": "Sessions that did no work after this one's: its work may have come from there.",
+          "items": {
+            "$ref": "#/$defs/LinkChoice"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "went_on": {
+          "description": "Sessions that worked after this one's last work: it may have gone on there.",
+          "items": {
+            "$ref": "#/$defs/LinkChoice"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "server_time",
+        "session",
+        "went_on",
+        "came_from"
+      ],
+      "type": "object"
+    },
+    "LinkDecision": {
+      "additionalProperties": false,
+      "description": "`POST /v0/local/links`: what the person says about a pair of sessions. `linked`: the work of\n`from` went on in `to`. `dismissed`: it didn't; this puts a suggestion away and takes a link\nback. It is history only: no process, claim or takeover changes. Said again, it answers the\nsame. `409 stale` when `from` worked after `stopped_at`.",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/LinkState"
+        },
+        "from": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "stopped_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "to": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "stopped_at",
+        "decision"
+      ],
+      "type": "object"
+    },
+    "LinkEnd": {
+      "description": "One end of a link. It carries what a line needs, for a session that is on no board any more.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentOrUnknown"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "agent"
+      ],
+      "type": "object"
+    },
     "LinkHeader": {
       "description": "A header a link must be sent with, exactly as given (it is part of the link's signature).",
       "properties": {
@@ -6103,6 +6225,70 @@
       "required": [
         "name",
         "value"
+      ],
+      "type": "object"
+    },
+    "LinkReason": {
+      "enum": [
+        "returned",
+        "same_plan",
+        "same_item"
+      ],
+      "type": "string",
+      "x-labels": {
+        "returned": "Worked again",
+        "same_item": "Took the same work item",
+        "same_plan": "Worked on the same plan"
+      }
+    },
+    "LinkReasonOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LinkReason"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "LinkState": {
+      "enum": [
+        "linked",
+        "dismissed"
+      ],
+      "type": "string",
+      "x-labels": {
+        "dismissed": "Dismissed",
+        "linked": "Linked"
+      }
+    },
+    "LinkSuggestion": {
+      "description": "Work rondun saw in another session after `from` stopped. It asks; only the person links.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Time",
+          "description": "When `to` did what the reason says."
+        },
+        "from": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "reason": {
+          "$ref": "#/$defs/LinkReasonOrUnknown"
+        },
+        "stopped_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "to": {
+          "$ref": "#/$defs/LinkEnd"
+        }
+      },
+      "required": [
+        "from",
+        "stopped_at",
+        "to",
+        "reason",
+        "at"
       ],
       "type": "object"
     },
@@ -6930,6 +7116,13 @@
           "description": "What the list shows: `rules::project_file::plan_title`.",
           "type": "string"
         },
+        "turns": {
+          "description": "Who had the work, in order, once it moved between sessions by a link or a takeover\n(`rules::session_link::plan_turns`); a tool may come back. The last one is `session`.\nEmpty when the work never moved.",
+          "items": {
+            "$ref": "#/$defs/PlanTurn"
+          },
+          "type": "array"
+        },
         "visibility": {
           "$ref": "#/$defs/ProjectFileVisibilityOrUnknown"
         }
@@ -7720,6 +7913,17 @@
             "$ref": "#/$defs/CardAside"
           },
           "type": "array"
+        },
+        "links": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionLinks"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The sessions the person linked, and the ones rondun asks about. `None` from a core that\ndoesn't know links yet: offer none."
         },
         "server_time": {
           "$ref": "#/$defs/Time"
@@ -10123,6 +10327,26 @@
         "in_progress",
         "pending",
         "dropped"
+      ],
+      "type": "object"
+    },
+    "PlanTurn": {
+      "description": "One turn of a plan: the session that had the work, and since when.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentOrUnknown"
+        },
+        "at": {
+          "$ref": "#/$defs/Time"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "session",
+        "agent",
+        "at"
       ],
       "type": "object"
     },
@@ -13152,6 +13376,114 @@
     "SessionId": {
       "description": "A session's id (a UUID, made by the machine).",
       "type": "string"
+    },
+    "SessionLink": {
+      "properties": {
+        "current": {
+          "description": "The work is still there (`rules::session_link::is_current`): `from` asks for nothing.\n`false`: `from` worked again since, or rondun continued it. The link is history.",
+          "type": "boolean"
+        },
+        "from": {
+          "$ref": "#/$defs/LinkEnd"
+        },
+        "limit_resets_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pause_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PauseReasonOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why `from` stopped, while the link is current."
+        },
+        "stopped_at": {
+          "$ref": "#/$defs/Time",
+          "description": "The last work of `from` when the person linked it: with the two sessions, the link's key."
+        },
+        "to": {
+          "$ref": "#/$defs/LinkEnd"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "stopped_at",
+        "current"
+      ],
+      "type": "object"
+    },
+    "SessionLinks": {
+      "description": "The links between sessions of this machine (`rules::session_link`): work that stopped in one\nconversation and went on in another one that rondun didn't start.",
+      "properties": {
+        "links": {
+          "description": "Newest stop first, those of the past too.",
+          "items": {
+            "$ref": "#/$defs/SessionLink"
+          },
+          "type": "array"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineId",
+          "description": "This machine. Only its own sessions can be linked, not those a person has on another one."
+        },
+        "suggestions": {
+          "description": "What to ask about sessions that stopped. Two or more for one session: the person chooses.",
+          "items": {
+            "$ref": "#/$defs/LinkSuggestion"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "machine",
+        "links",
+        "suggestions"
+      ],
+      "type": "object"
+    },
+    "SessionLinksAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "links": {
+          "description": "Newest stop first, those of the past too.",
+          "items": {
+            "$ref": "#/$defs/SessionLink"
+          },
+          "type": "array"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineId",
+          "description": "This machine. Only its own sessions can be linked, not those a person has on another one."
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "suggestions": {
+          "description": "What to ask about sessions that stopped. Two or more for one session: the person chooses.",
+          "items": {
+            "$ref": "#/$defs/LinkSuggestion"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "server_time",
+        "machine",
+        "links",
+        "suggestions"
+      ],
+      "type": "object"
     },
     "SessionMessages": {
       "description": "What one session hasn't been shown, oldest first.",
@@ -16447,6 +16779,38 @@
       ]
     },
     {
+      "list": "link_state",
+      "type": "LinkState",
+      "words": [
+        {
+          "label": "Linked",
+          "word": "linked"
+        },
+        {
+          "label": "Dismissed",
+          "word": "dismissed"
+        }
+      ]
+    },
+    {
+      "list": "link_reason",
+      "type": "LinkReason",
+      "words": [
+        {
+          "label": "Worked again",
+          "word": "returned"
+        },
+        {
+          "label": "Worked on the same plan",
+          "word": "same_plan"
+        },
+        {
+          "label": "Took the same work item",
+          "word": "same_item"
+        }
+      ]
+    },
+    {
       "list": "session_group",
       "type": "SessionGroup",
       "words": [
@@ -19471,6 +19835,22 @@
       "request": "LocalCardBack"
     },
     {
+      "answer": "LinkChoicesAnswer",
+      "caller": "local",
+      "method": "GET",
+      "name": "local_session_links",
+      "path": "/v0/local/sessions/{session}/links",
+      "request": null
+    },
+    {
+      "answer": "SessionLinksAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_link_decide",
+      "path": "/v0/local/links",
+      "request": "LinkDecision"
+    },
+    {
       "answer": "LocalPlans",
       "caller": "local",
       "method": "GET",
@@ -19981,6 +20361,7 @@
     "fence_refusal",
     "stop_kind",
     "stop_state",
+    "link_reason",
     "continue_with",
     "team_features",
     "share_counts",

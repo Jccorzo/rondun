@@ -739,6 +739,7 @@ fn move_examples(out: &mut Vec<Example>) {
             results,
         },
     );
+    session_links(out);
     let mut asked = local_repositories();
     asked.repositories[0].team_copy = Some(team_copy());
     let mut moving = asked.repositories[0].clone();
@@ -758,6 +759,94 @@ fn move_examples(out: &mut Vec<Example>) {
             share_counts: rules::settings::ShareCounts::Off.into(),
             pilot_phase: rules::settings::PilotPhase::None.into(),
             new_repositories: Some(rules::settings::NewRepositories::Cloud.into()),
+        },
+    );
+}
+
+/// Links between sessions: one that is current, one of the past, and what rondun asks about a
+/// third session.
+fn session_links(out: &mut Vec<Example>) {
+    use crate::local::*;
+    use rules::session_link::{LinkReason, LinkState};
+    const THIRD: &str = "5e55a1c0-0000-4000-8000-000000000003";
+    const EARLIER: &str = "5e55a1c0-0000-4000-8000-000000000004";
+    let end = |session: &str, agent: Agent, title: &str| LinkEnd {
+        session: SessionId::new(session),
+        agent: agent.into(),
+        title: Some(title.into()),
+    };
+    let claude = || end(SESSION, Agent::ClaudeCode, "Build the login page");
+    let codex = || end(OTHER_SESSION, Agent::Codex, "Go on with the login page");
+    let old = || end(EARLIER, Agent::OpenCode, "Try a login page");
+    push(
+        out,
+        "local.session_links".into(),
+        &One {
+            server_time: NOW,
+            view: SessionLinks {
+                machine: MachineId::new("3ac00000-0000-4000-8000-000000000001"),
+                links: vec![
+                    SessionLink {
+                        from: claude(),
+                        to: codex(),
+                        stopped_at: at(-40),
+                        current: true,
+                        pause_reason: Some(PauseReason::RateLimit.into()),
+                        limit_resets_at: Some(at(90)),
+                    },
+                    SessionLink {
+                        from: codex(),
+                        to: claude(),
+                        stopped_at: at(-300),
+                        current: false,
+                        pause_reason: None,
+                        limit_resets_at: None,
+                    },
+                ],
+                suggestions: vec![LinkSuggestion {
+                    from: SessionId::new(THIRD),
+                    stopped_at: at(-30),
+                    to: codex(),
+                    reason: LinkReason::SamePlan.into(),
+                    at: at(-12),
+                }],
+            },
+        },
+    );
+    push(
+        out,
+        "local.link_choices".into(),
+        &One {
+            server_time: NOW,
+            view: LinkChoices {
+                session: SessionId::new(THIRD),
+                went_on: vec![LinkChoice {
+                    other: codex(),
+                    stopped_at: at(-30),
+                    word: SessionWord::Working.into(),
+                    worked_at: at(-2),
+                    folder: Some("/Users/ana/code/app".into()),
+                    reason: Some(LinkReason::SamePlan.into()),
+                }],
+                came_from: vec![LinkChoice {
+                    other: old(),
+                    stopped_at: at(-600),
+                    word: SessionWord::Ended.into(),
+                    worked_at: at(-600),
+                    folder: None,
+                    reason: None,
+                }],
+            },
+        },
+    );
+    push(
+        out,
+        "local.link_decision".into(),
+        &LinkDecision {
+            from: SessionId::new(THIRD),
+            to: SessionId::new(OTHER_SESSION),
+            stopped_at: at(-30),
+            decision: crate::Word(LinkState::Linked),
         },
     );
 }
