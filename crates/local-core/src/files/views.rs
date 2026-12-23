@@ -842,6 +842,7 @@ pub fn move_file(
     if let Some(sid) = row.plan_of_session.as_deref() {
         let _ = store.set_session_plan_file(sid, &moved.id);
     }
+    store.move_linked_plan(&row.id, &moved.id)?;
     // Remove from source project (disk + store delete record so team sync propagates cleanly).
     {
         let _src_lock = lock_project(folders, project)?;

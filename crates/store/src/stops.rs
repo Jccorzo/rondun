@@ -32,12 +32,21 @@ pub(crate) fn observe(tx: &Transaction<'_>, s: &SessionRow, now: Millis) -> Resu
         } else {
             s.last_event_at
         };
+        // The person said its work went on in another session: nothing to notify.
+        let notified = crate::links::is_continued(tx, &s.id)?.then_some(now.0);
         tx.execute(
-            "INSERT INTO stops(id,session_id,source_seq,kind,state,stopped_at)
-            VALUES (?1,?2,?3,?4,'open',?5)
+            "INSERT INTO stops(id,session_id,source_seq,kind,state,stopped_at,notified_at)
+            VALUES (?1,?2,?3,?4,'open',?5,?6)
             ON CONFLICT(session_id) WHERE state='open' DO NOTHING
             ON CONFLICT(session_id,source_seq) DO NOTHING",
-            params![new_id(), s.id, s.last_event_seq, kind.as_str(), at.0],
+            params![
+                new_id(),
+                s.id,
+                s.last_event_seq,
+                kind.as_str(),
+                at.0,
+                notified
+            ],
         )?;
     } else {
         let action = if s.state.is_open() {
@@ -118,14 +127,18 @@ impl Store {
         })
     }
 
+    /// The stops that ask for the person: not those whose work went on in another session by
+    /// their word.
     pub fn open_stops(&mut self, now: Millis) -> Result<Vec<api::views::StopView>> {
         self.read(now,|tx|{
             let mut q=tx.prepare("SELECT s.id,s.session_id,a.repository_id,a.agent,s.kind,s.state,s.stopped_at,s.notified_at
                 FROM stops s JOIN sessions a ON a.id=s.session_id WHERE s.state='open'
                 ORDER BY s.stopped_at DESC,s.id")?;
+            let continued=crate::links::continued(tx)?;
             let mut rows=q.query([])?;
             let mut out=Vec::new();
             while let Some(r)=rows.next()? {
+                if continued.contains(&r.get::<_,String>(1)?) { continue; }
                 out.push(api::views::StopView {
                     id:api::StopId(r.get(0)?),session:api::SessionId(r.get(1)?),repository:api::RepositoryId(r.get(2)?),
                     agent:r.get::<_,String>(3)?.parse::<rules::session::Agent>()?.into(),

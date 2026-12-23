@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 27;
+pub const VERSION: i64 = 28;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -54,7 +54,45 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (25, version_removed_projects),
     (26, version_opencode),
     (27, version_message_deliveries),
+    (28, version_session_links),
 ];
+
+/// Links between sessions (`rules::session_link`):
+/// - a session's mark, its last event that shows work. Empty in a row from before: its last
+///   event stands in, until its next one;
+/// - `session_links`: what the person said about a pair, for one mark of the session that
+///   stopped.
+fn version_session_links() -> String {
+    use rules::session_link::LinkState;
+    format!(
+        r#"
+ALTER TABLE sessions ADD COLUMN worked_seq INTEGER;
+ALTER TABLE sessions ADD COLUMN worked_at INTEGER;
+
+CREATE TABLE session_links (
+  from_session TEXT NOT NULL REFERENCES sessions ON DELETE CASCADE,
+  -- The mark of from_session it belongs to, and its time.
+  from_mark INTEGER NOT NULL,
+  from_at INTEGER NOT NULL,
+  to_session TEXT NOT NULL REFERENCES sessions ON DELETE CASCADE,
+  -- The mark of to_session when the person said it.
+  to_mark INTEGER NOT NULL,
+  state TEXT NOT NULL {state},
+  plan_file TEXT REFERENCES project_files ON DELETE SET NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (from_session, from_mark, to_session),
+  CHECK (from_session <> to_session),
+  CHECK (state <> '{linked}' OR to_mark > from_mark)
+) STRICT;
+CREATE UNIQUE INDEX session_links_one ON session_links (from_session, from_mark)
+  WHERE state = '{linked}';
+CREATE INDEX session_links_to ON session_links (to_session);
+CREATE INDEX session_links_plan ON session_links (plan_file) WHERE plan_file IS NOT NULL;
+"#,
+        state = check_in::<LinkState>("state"),
+        linked = LinkState::Linked.as_str(),
+    )
+}
 
 /// Messages on their way to this machine's agents (`rules::message::DeliveryState`), and the
 /// feed number they were last read at. A store from before reads them at its next round.
@@ -2089,6 +2127,12 @@ INSERT INTO message_deliveries (session_id, message_id, state, view, giving_unti
 INSERT INTO message_deliveries (session_id, message_id, state, sent_at, given_at)
   VALUES ('sess-working', 'message-3', 'given', 2002, 2600);
 UPDATE team_copies SET messages_seq = last_seq, messages_as_of = as_of;"#,
+        ),
+        (
+            28,
+            r#"UPDATE sessions SET worked_seq = 6, worked_at = 1900 WHERE id = 'sess-working';
+INSERT INTO session_links VALUES
+  ('sess-paused', 3, 1500, 'sess-working', 6, 'linked', 'file-away', 2100);"#,
         ),
     ];
 

@@ -187,9 +187,10 @@ impl Store {
                 };
                 item_views.push(item_view(i, holder.as_ref(), &actor));
             }
+            let continued = crate::links::continued(tx)?;
             let mut session_views = Vec::new();
             for s in &session_rows {
-                if s.word == SessionWord::Stopped {
+                if s.word == SessionWord::Stopped && !continued.contains(&s.id) {
                     counts.needs_you += 1;
                 }
                 let item = crate::claims::held_item(tx, &s.id)?;
