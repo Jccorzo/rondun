@@ -431,6 +431,7 @@ mod tests {
             repeat_key: None,
             ran_shell: false,
             carries_context: true,
+            takes_waiting: true,
             transcript_path: None,
             prompt: None,
             folder: None,
@@ -497,6 +498,23 @@ mod tests {
         }
         let taken = given("after_tools", Some(true));
         assert_eq!(taken, serde_json::json!(["m-1"]));
+        // An edit may be a subagent's, which the hook doesn't say. It leaves what waits for the
+        // session's own agent.
+        let waits = |s: &mut store::Store, t| {
+            s.settle_save_nudge(&session, None, Some("Save the plan."), t)
+        };
+        endpoint.local.with(waits).unwrap();
+        let said = |event: &str| {
+            let mut tool = request("/v0/local/fence/hook");
+            tool.body = Some(
+                serde_json::json!({"agent":"codex","external_id":"next","event":event,
+                "paths":["a.rs"],"ran_shell":false,"carries_context":true}),
+            );
+            endpoint.respond(tool).body["context"].clone()
+        };
+        let reason = said("before_edit").to_string();
+        assert!(!reason.contains("Save the plan."), "{reason}");
+        assert_eq!(said("after_tools"), "Save the plan.");
         let result = endpoint.respond(request("/v0/local/fence/checkpoint"));
         assert_eq!(result.status, 200, "{:?}", result.body);
         assert!(endpoint.shelf.newest(&session, system_now()).is_some());

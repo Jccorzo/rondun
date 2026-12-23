@@ -379,6 +379,7 @@ mod tests {
             repeat_key: None,
             ran_shell: true,
             carries_context: true,
+            takes_waiting: true,
             transcript_path: transcript.map(|t| t.to_string_lossy().into_owned()),
             prompt: None,
             folder: Some(root.to_string_lossy().into_owned()),

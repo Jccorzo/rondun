@@ -16,7 +16,7 @@ mod parse;
 pub mod path;
 pub mod redact;
 
-pub use answer::{CONTEXT_MAX, Output, Reply, answer, carries_context, carries_lines, quiet};
+pub use answer::{CONTEXT_MAX, Output, Reply, answer, carries_context, quiet};
 pub use detect::{Dialect, real_agent};
 pub use parse::{Parsed, claude_shutdown, parse};
 pub use path::{PathStyle, ToolPath};
@@ -119,6 +119,36 @@ impl Event {
     pub fn gives_messages(&self) -> bool {
         carries_context(self.agent, self.dialect, &self.tool_event)
             && rules::message::given_at(self.event, self.thread)
+    }
+
+    /// Whether the agent that the hook runs in reads the text of this event's answer.
+    pub fn is_heard(&self) -> bool {
+        carries_context(self.agent, self.dialect, &self.tool_event)
+    }
+
+    /// Whether rondun's own lines (a warning that waited, where the project files are) go with
+    /// this event's answer. Each is said once, for the session's own agent, so none goes to a
+    /// subagent. Claude Code's `PostToolBatch` comes after every step of every agent of the
+    /// session: there only proof of the main thread gives them.
+    pub fn gives_lines(&self) -> bool {
+        self.is_heard()
+            && match self.thread {
+                Thread::Main => true,
+                Thread::Subagent => false,
+                Thread::SubagentSession | Thread::Unknown => self.tool_event != "PostToolBatch",
+            }
+    }
+
+    /// Whether this event tells the agent that wrote or is about to write a file where that file
+    /// belongs: before the edit where the tool shows an answer then, else after it. Once for each
+    /// edit, and also to a subagent.
+    pub fn tells_of_paths(&self) -> bool {
+        self.is_heard()
+            && match self.event {
+                HookEvent::BeforeEdit => true,
+                HookEvent::AfterTools => !answer::says_before_an_edit(self.agent, self.dialect),
+                _ => false,
+            }
     }
 
     /// The files as repository paths with `/`, for the repository whose top folder is `root`.

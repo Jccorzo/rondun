@@ -83,25 +83,41 @@ pub fn unplaced(ev: &Event, clock: (Millis, i64)) -> Option<store::spool::Unplac
         root_key: String::new(),
         name: String::new(),
     };
-    let event = store_event(ev, &nowhere, &[], false, clock);
+    let event = store_event(ev, &nowhere, &[], clock);
     Some(store::spool::Unplaced::new(event))
 }
 
-/// Records `ev` for `repo`, with its files as repository paths. `carries`: rondun's own lines go
-/// with this event's answer (`adapters::carries_lines`). `clock`: the event's time and number.
-/// Until the store or the spool has the event it is in `unsaved`. `None`: nothing to say, nothing
-/// to do (no store folder, an event refused for good, or one that is still in `unsaved`).
+/// Whose event `ev` is, for one that the store doesn't keep. Nothing to say.
+pub fn known(ev: &Event, repo: &Repo) -> Option<Recorded> {
+    let folders = Folders::from_env().ok()?;
+    let now = local_core::daemon::system_now();
+    let (session, item) = open(&folders)?
+        .session_of_conversation(&repo.root_key, ev.agent, &ev.session, now)
+        .ok()??;
+    let ids = super::files::Ids {
+        session: Some(session.id),
+        repository: Some(session.repository_id),
+        item,
+    };
+    Some(Recorded {
+        ids,
+        ..Recorded::default()
+    })
+}
+
+/// Records `ev` for `repo`, with its files as repository paths. `clock`: the event's time and
+/// number. Until the store or the spool has the event it is in `unsaved`. `None`: nothing to say,
+/// nothing to do (no store folder, an event refused for good, or one that is still in `unsaved`).
 pub fn record(
     ev: &Event,
     repo: &Repo,
     paths: &[String],
-    carries: bool,
     clock: (Millis, i64),
     unsaved: &super::Unsaved,
 ) -> Option<Recorded> {
     let folders = Folders::from_env().ok()?;
     let (now, seq) = clock;
-    let event = store_event(ev, repo, paths, carries, clock);
+    let event = store_event(ev, repo, paths, clock);
     unsaved.keep(folders.spool(), vec![event.clone()]);
     let missed = missed_failure(ev);
     if let Some((uuid, reason)) = &missed {
@@ -233,7 +249,6 @@ pub fn store_event(
     ev: &Event,
     repo: &Repo,
     paths: &[String],
-    carries: bool,
     (now, seq): (Millis, i64),
 ) -> store::Event {
     store::Event {
@@ -260,7 +275,8 @@ pub fn store_event(
         title: ev.title.clone(),
         repeat_key: ev.repeat_key(),
         ran_shell: ev.ran_shell,
-        carries_context: carries,
+        carries_context: ev.is_heard(),
+        takes_waiting: ev.gives_lines(),
         transcript_path: ev.transcript.as_ref().map(|t| t.text.clone()),
         prompt: ev.prompt.clone(),
         folder: Some(repo.root.to_string_lossy().into_owned()),
@@ -680,11 +696,10 @@ mod tests {
         };
         let repo = shop();
         let paths = ev.repo_paths(&adapters::ToolPath::new(&repo.root.to_string_lossy()));
-        let carries = adapters::carries_lines(ev.agent, ev.dialect, &ev.tool_event);
         *seq += 1_000_000;
         let now = Millis(*seq / 1_000_000);
         store
-            .apply_event(&store_event(&ev, &repo, &paths, carries, (now, *seq)), now)
+            .apply_event(&store_event(&ev, &repo, &paths, (now, *seq)), now)
             .unwrap()
     }
 

@@ -265,6 +265,7 @@ async fn connect_as_previewed_then_an_event_makes_it_connected_and_disconnect_re
         repeat_key: None,
         ran_shell: false,
         carries_context: true,
+        takes_waiting: true,
         transcript_path: None,
         prompt: None,
         folder: Some("/work/shop".into()),

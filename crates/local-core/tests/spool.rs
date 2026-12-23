@@ -25,6 +25,7 @@ fn event(kind: HookEvent, seq: i64) -> store::Event {
         repeat_key: None,
         ran_shell: false,
         carries_context: false,
+        takes_waiting: false,
         transcript_path: None,
         prompt: None,
         folder: None,

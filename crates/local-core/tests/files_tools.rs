@@ -72,6 +72,7 @@ impl Setup {
             repeat_key: None,
             ran_shell: false,
             carries_context: true,
+            takes_waiting: true,
             transcript_path: None,
             prompt: None,
             folder: Some(format!("/work/{repository}")),

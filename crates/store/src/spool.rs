@@ -219,6 +219,7 @@ fn put(dir: &Path, event: &Event, ending: &str) -> io::Result<PathBuf> {
     // be warned about or refused any more, and says only that the session works.
     let mut event = event.clone();
     event.carries_context = false;
+    event.takes_waiting = false;
     if event.event.0 == HookEvent::BeforeEdit {
         event.paths.clear();
     }

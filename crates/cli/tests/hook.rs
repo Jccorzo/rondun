@@ -593,7 +593,7 @@ async fn a_core_from_before_the_update_still_gets_every_fenced_event() {
     assert_eq!((out.as_str(), asked), ("", vec![hook(400), hook(200)]));
     let (out, asked) = send("claude-code/session-start-subagent-compact");
     assert!(!out.contains("The tests moved"), "{out}");
-    assert_eq!(asked, [hook(400), hook(200)], "nothing was printed");
+    assert_eq!(asked, [hook(200)], "nothing was printed");
     let (out, asked) = send("claude-code/session-start");
     assert!(out.contains("The tests moved"), "{out}");
     assert_eq!(asked, [hook(200), printed(200)]);
@@ -1404,19 +1404,27 @@ fn a_printed_message_that_was_never_noted_is_given_again() {
     assert!(again.text.contains("> The tests moved."));
 }
 
-/// rondun's own lines still wait for an event that is the session's: a tool batch, which every
-/// subagent sends too, doesn't use them up.
+/// A warning that waits is said once, so it waits for the session's own agent: no event of a
+/// subagent uses it up. The agent's next tool is soon enough.
 #[test]
-fn a_warning_that_waits_is_not_given_after_a_batch() {
+fn a_warning_that_waits_is_for_the_sessions_own_agent() {
     let (w, me) = with_a_message("messages-warning", "claude-code");
     let (mut store, _, now) = w.store();
     store
         .settle_save_nudge(&me, None, Some("Save the plan."), now)
         .unwrap();
     drop(store);
-    let out = w.tool("claude-code/post-tool-batch-subagent", |_| {});
-    assert_eq!(out, "");
+    for event in [
+        "claude-code/post-tool-batch-subagent",
+        "claude-code/pre-tool-use-edit",
+        "claude-code/session-start-subagent-compact",
+    ] {
+        let out = w.tool(event, |v| v["agent_id"] = "a0b1c2d3e4f5a6b7c".into());
+        assert!(!out.contains("Save the plan"), "{event}: {out}");
+        assert!(!out.contains("The tests moved"), "{event}: {out}");
+    }
     let out = w.tool(BATCH, |_| {});
-    assert!(out.contains("The tests moved") && !out.contains("Save the plan"));
-    assert!(w.prompt("claude-code", "s-1").contains("Save the plan."));
+    assert!(out.contains("The tests moved"), "{out}");
+    assert!(out.contains("Save the plan."), "{out}");
+    assert_eq!(w.tool(BATCH, |_| {}), "", "said once");
 }

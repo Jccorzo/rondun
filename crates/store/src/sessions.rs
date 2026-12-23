@@ -69,6 +69,10 @@ pub struct Event {
     /// `before_edit`: a warning then waits for the session's next event that can.
     #[serde(default = "yes")]
     pub carries_context: bool,
+    /// Whether what waits for the session's agent, and is said once, goes with that answer. Not
+    /// with a subagent's: its own edit gets its reason, and the rest goes on waiting.
+    #[serde(default = "yes")]
+    pub takes_waiting: bool,
     /// On `start`: the tool's own transcript file (Claude Code's `transcript_path`), kept for
     /// checkpoints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -510,8 +514,8 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
             }
         }
     }
-    if e.carries_context && context.is_none() {
-        // A warning that waited for an event whose answer the tool shows.
+    if e.takes_waiting && context.is_none() {
+        // A warning that waited for an event whose answer the session's agent reads.
         let waiting: Option<String> = tx.query_row(
             "SELECT pending_warning FROM sessions WHERE id = ?1",
             [&id],
@@ -743,6 +747,37 @@ impl Store {
         self.read(now, |tx| find(tx, id_or_handle))
     }
 
+    /// The open session of the tool's conversation `external_id` in the repository `root_key`, and
+    /// the item it holds: whose event it is, for one that isn't recorded.
+    pub fn session_of_conversation(
+        &mut self,
+        root_key: &str,
+        agent: Agent,
+        external_id: &str,
+        now: Millis,
+    ) -> Result<Option<(SessionRow, Option<String>)>> {
+        self.read(now, |tx| {
+            let id: Option<String> = tx
+                .query_row(
+                    &format!(
+                        "SELECT s.id FROM sessions s JOIN repositories r ON r.id = s.repository_id
+                          WHERE r.root_key = ?1 AND s.agent = ?2 AND s.external_id = ?3
+                            AND s.machine_id = (SELECT id FROM machine WHERE one = 1)
+                            AND s.state IN ({})",
+                        open_states()
+                    ),
+                    params![root_key, agent.as_str(), external_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(id) = id else {
+                return Ok(None);
+            };
+            let item = claims::held_item(tx, &id)?;
+            Ok(Some((get(tx, &id)?, item)))
+        })
+    }
+
     /// Ensures an open (working, idle, or paused) session holds a work item so a handover can
     /// offer a takeover even if the session never triggered an edit-path hook.
     pub fn ensure_session_item(&mut self, session_id: &str, now: Millis) -> Result<String> {
@@ -801,6 +836,7 @@ pub(crate) mod tests {
             repeat_key: None,
             ran_shell: false,
             carries_context: true,
+            takes_waiting: true,
             transcript_path: None,
             prompt: None,
             folder: None,
@@ -1090,6 +1126,7 @@ pub(crate) mod tests {
         b.external_id = "agy-1".into();
         b.paths = vec!["src/lib.rs".into()];
         b.carries_context = false;
+        b.takes_waiting = false;
         let answer = s.apply_event(&b, T0).unwrap();
         assert_eq!(answer.verdict, Some(EditVerdict::Warn));
         assert_eq!(answer.context, None);
@@ -1101,6 +1138,32 @@ pub(crate) mod tests {
         // Said once.
         next.seq = 4;
         assert_eq!(s.apply_event(&next, T0).unwrap().context, None);
+    }
+
+    /// A subagent's own edit gets its reason, and takes nothing that waits for the session's agent.
+    #[test]
+    fn a_subagents_edit_leaves_what_waits() {
+        let mut s = store();
+        let mut other = event(HookEvent::AfterTools, 1);
+        other.external_id = "other".into();
+        other.paths = vec!["src/lib.rs".into()];
+        s.apply_event(&other, T0).unwrap();
+        let me = session(s.apply_event(&event(HookEvent::Prompt, 2), T0).unwrap());
+        s.settle_save_nudge(&me.id, None, Some("Save the plan."), T0)
+            .unwrap();
+        let mut edit = event(HookEvent::BeforeEdit, 3);
+        edit.takes_waiting = false;
+        edit.paths = vec!["src/lib.rs".into()];
+        let answer = s.apply_event(&edit, T0).unwrap();
+        assert_eq!(answer.verdict, Some(EditVerdict::Warn));
+        assert!(answer.context.unwrap().contains("src/lib.rs"));
+        edit.seq = 4;
+        edit.paths = vec!["src/main.rs".into()];
+        assert_eq!(s.apply_event(&edit, T0).unwrap().context, None);
+        edit.seq = 5;
+        edit.takes_waiting = true;
+        let own = s.apply_event(&edit, T0).unwrap().context;
+        assert_eq!(own.as_deref(), Some("Save the plan."));
     }
 
     /// In a team repository, an edit is shared: the files it touched, and the work item it

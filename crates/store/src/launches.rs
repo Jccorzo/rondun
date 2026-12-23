@@ -239,7 +239,8 @@ impl Store {
                 root_key:key,repository_name:name,agent:hook.agent,external_id:hook.external_id.clone(),
                 parent_id:None,event:hook.event,reason:hook.reason,attended:hook.attended,at:now.0,seq,
                 paths:hook.paths.clone(),tool_digests:Vec::new(),title:hook.title.clone(),repeat_key:hook.repeat_key.as_ref().map(|k|format!("{id}:{k}")),
-                ran_shell:hook.ran_shell,carries_context:hook.carries_context,transcript_path:None,
+                ran_shell:hook.ran_shell,carries_context:hook.carries_context,takes_waiting:hook.carries_context&&hook.event.0!=HookEvent::BeforeEdit,
+                transcript_path:None,
                 prompt:hook.prompt.clone(),folder:Some(launch.folder),
                 limit_resets_at: None,
             };

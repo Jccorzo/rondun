@@ -68,11 +68,13 @@ pub fn carries_context(agent: Agent, dialect: Dialect, tool_event: &str) -> bool
     }
 }
 
-/// Whether rondun's own lines (a warning that waited, where the project files are) go with this
-/// event's answer. Each is said once, and Claude Code's `PostToolBatch` comes after every step of
-/// every agent of the session: there only messages are given ([`crate::Event::gives_messages`]).
-pub fn carries_lines(agent: Agent, dialect: Dialect, tool_event: &str) -> bool {
-    tool_event != "PostToolBatch" && carries_context(agent, dialect, tool_event)
+/// Whether the agent hears before an edit what there is to say about it.
+pub(crate) fn says_before_an_edit(agent: Agent, dialect: Dialect) -> bool {
+    let before = match dialect {
+        Dialect::Claude | Dialect::Codex | Dialect::Antigravity => "PreToolUse",
+        Dialect::Cursor => "preToolUse",
+    };
+    carries_context(agent, dialect, before)
 }
 
 /// The answer to give when there is nothing to say, or when anything failed: the tool goes on as

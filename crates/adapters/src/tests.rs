@@ -667,9 +667,6 @@ fn context_goes_only_where_it_reaches_the_model() {
         json!({"hookSpecificOutput": {
             "hookEventName": "PostToolBatch", "additionalContext": "Briefing"}})
     );
-    // Messages are given there; rondun's own lines wait for another event, as they always did.
-    let lines = |event| carries_lines(Agent::ClaudeCode, Dialect::Claude, event);
-    assert!(!lines("PostToolBatch") && lines("PreToolUse") && !lines("Stop"));
     // Grok Build's terminal ignores a session start's output.
     assert!(!carries_context(
         Agent::Cursor,
@@ -1024,4 +1021,41 @@ fn opencode_uses_the_conversation_directory_and_call_id() {
         event("SessionEnd", "", json!({})),
         Parsed::Ignored(_)
     ));
+}
+
+/// rondun's own lines are said once, for the session's own agent. Which file belongs where is told
+/// to whoever writes it, once for each edit.
+#[test]
+fn a_line_that_is_said_once_never_goes_to_a_subagent() {
+    let as_it_is = |_: &mut Value| {};
+    let in_a_subagent = |v: &mut Value| v["agent_id"] = json!("a0b1c2d3e4f5a6b7c");
+    for (name, own, subagents, of_paths) in [
+        ("claude-code/session-start", true, false, false),
+        ("claude-code/user-prompt-submit", true, false, false),
+        ("claude-code/pre-tool-use-write", true, false, true),
+        ("claude-code/post-tool-batch-write", true, false, false),
+        ("claude-code/stop", false, false, false),
+        ("codex/pre-tool-use-apply-patch", true, false, true),
+        ("codex/post-tool-use-apply-patch", true, false, false),
+    ] {
+        let ev = changed(name, as_it_is);
+        assert_eq!(ev.gives_lines(), own, "{name}");
+        assert_eq!(ev.tells_of_paths(), of_paths, "{name}");
+        let ev = changed(name, in_a_subagent);
+        assert_eq!(ev.gives_lines(), subagents, "{name}, a subagent's");
+        assert_eq!(ev.tells_of_paths(), of_paths, "{name}, a subagent's");
+    }
+    // These tools show the agent nothing before an edit.
+    for (name, of_paths) in [
+        ("cursor/pre-tool-use-write", false),
+        ("cursor/post-tool-use-write", true),
+        ("antigravity/pre-tool-use-write-file", false),
+    ] {
+        assert_eq!(changed(name, as_it_is).tells_of_paths(), of_paths, "{name}");
+    }
+    // A batch that doesn't prove whose it is.
+    let ev = changed("claude-code/post-tool-batch-write", |v| {
+        v["agent_id"] = json!(null)
+    });
+    assert!(ev.is_heard() && !ev.gives_lines());
 }

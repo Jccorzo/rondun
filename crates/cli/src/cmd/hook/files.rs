@@ -2,7 +2,10 @@
 //!
 //! - The line an agent is told about the files (`rules::project::briefing_line`): at a session's
 //!   start and after a compaction, for a tool whose start event carries nothing, once, at the
-//!   first event that carries text, and again once the session takes another work item.
+//!   first event that carries text, and again once the session takes another work item or its
+//!   repository gets another project.
+//! - An agent that writes in a folder that isn't its project's any more is told so
+//!   (`rules::project::moved_line`), at each such edit, whichever agent of the session it is.
 //! - In a cloud sandbox, the files step of `local_core::files::cloud`, after the tool has its
 //!   answer, within the step's own deadline.
 //!
@@ -57,18 +60,14 @@ fn open(folders: &Folders) -> Option<Store> {
 /// compaction) when the event carries text; for a tool whose start carries nothing, at the
 /// first event of the session that does; and at the first such event after the session takes
 /// another work item, so it hears of that item's plan (`Store::take_files_line`).
-fn line_due(
-    store: &mut Store,
-    event: HookEvent,
-    carries: bool,
-    session: Option<&str>,
-    item: Option<&str>,
-) -> bool {
-    if !carries {
-        return false;
-    }
-    let took = session.is_some_and(|s| store.take_files_line(s, item, now()).unwrap_or(false));
-    took || event == HookEvent::Start
+///
+/// That is for the session's own agent. A subagent that starts again after a compaction hears it
+/// too, and its session's agent is still to be told.
+fn line_due(store: &mut Store, ev: &Event, ids: &Ids) -> bool {
+    let (session, item) = (ids.session.as_deref(), ids.item.as_deref());
+    let took = ev.gives_lines()
+        && session.is_some_and(|s| store.take_files_line(s, item, now()).unwrap_or(false));
+    took || (ev.event == HookEvent::Start && ev.is_heard())
 }
 
 /// Whether the repository's project is still looked up, so its folder can't be named: nothing is
@@ -287,7 +286,6 @@ pub fn at_event(
     ev: &Event,
     repo: &Repo,
     ids: &Ids,
-    carries: bool,
     started: Instant,
     deadline: &Deadline,
     say: impl FnOnce(Option<String>) -> bool,
@@ -296,10 +294,11 @@ pub fn at_event(
         say(None);
         return;
     };
-    // Files git began to see are told once, with the first answer that carries text and is
+    // Files git began to see are told once, with the first answer that gives such lines and is
     // printed. `rondun files status` goes on saying it.
     let say = |line: Option<String>| {
-        let untold = carries
+        let untold = ev
+            .gives_lines()
             .then(|| hidden::untold(&folders, &repo.root))
             .flatten();
         let text = untold.as_ref().map(|u| u.text.clone());
@@ -331,16 +330,14 @@ pub fn at_event(
     let sandbox = in_sandbox(&folders, env);
     // A new repository's folder may not be the one that stays: the session's start says so, and
     // the first event after it is known names it. The hook itself asks nobody.
-    if !sandbox && carries && is_looked_up(&mut store, &folders, &repository) {
+    if !sandbox && ev.is_heard() && is_looked_up(&mut store, &folders, &repository) {
         return say((ev.event == HookEvent::Start).then(rules::project::looked_up_line));
     }
-    let due = line_due(
-        &mut store,
-        ev.event,
-        carries,
-        ids.session.as_deref(),
-        ids.item.as_deref(),
-    );
+    if sandbox && ev.event == HookEvent::BeforeEdit {
+        // No step, so no line: it waits for the next event that has one.
+        return say(None);
+    }
+    let due = line_due(&mut store, ev, ids);
     if !sandbox {
         // After what is searched for the line, so a slow checkout doesn't cost the plan its place.
         let mut to_sync = false;
@@ -370,12 +367,10 @@ pub fn at_event(
                 )
             })
             .flatten();
-        let touched = match ev.event {
-            HookEvent::AfterTools => touched_beside(ev, repo),
-            _ => Vec::new(),
-        };
+        let touched = touched_beside(ev, repo);
         // A session that was told the folder of another project than its repository's now.
-        let moved = touched.first().filter(|_| carries).and_then(|(folder, _)| {
+        let written = touched.iter().filter(|_| ev.tells_of_paths());
+        let moved = written.map(|(folder, _)| folder).find_map(|folder| {
             mirror::moved_from(&mut store, &folders, &repository, &repo.root, folder)
         });
         let lines: Vec<String> = line.into_iter().chain(moved).collect();

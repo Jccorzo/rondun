@@ -304,13 +304,14 @@ fn handle(
         .filter(|p| !p.starts_with(".rondun/files/"))
         .cloned()
         .collect();
-    // An edit outside the repository (or only inside `.rondun/files/`) is not a code claim.
-    if ev.event == HookEvent::BeforeEdit && code_paths.is_empty() {
-        note_tool();
-        return None;
+    // An edit outside the repository (or only inside `.rondun/files/`) is not a code claim, so the
+    // store doesn't hear of it. Its agent still hears where the project files are.
+    let done = if ev.event == HookEvent::BeforeEdit && code_paths.is_empty() {
+        record::known(&ev, &repo)
+    } else {
+        record::record(&ev, &repo, &code_paths, clock, unsaved)
     }
-    let carries = adapters::carries_lines(ev.agent, ev.dialect, &ev.tool_event);
-    let done = record::record(&ev, &repo, &code_paths, carries, clock, unsaved).unwrap_or_default();
+    .unwrap_or_default();
     note_tool();
     let record::Recorded {
         mut reply,
@@ -433,7 +434,7 @@ fn handle(
         }
         printed
     };
-    files::at_event(&ev, &repo, &ids, carries, started, deadline, say);
+    files::at_event(&ev, &repo, &ids, started, deadline, say);
     // After the tool has its answer and the files step: the queue goes to the team server.
     if let Some((p, url, key)) = &pairing
         && cloud_pair::sends(ev.event)

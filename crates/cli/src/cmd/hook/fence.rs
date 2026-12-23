@@ -105,7 +105,9 @@ fn fence_hook(ev: &Event, paths: Vec<String>) -> FenceHook {
         title: ev.title.clone(),
         repeat_key: ev.repeat_key(),
         ran_shell: ev.ran_shell,
-        carries_context: adapters::carries_lines(ev.agent, ev.dialect, &ev.tool_event),
+        // The reason of an edit goes to the agent that makes it, a subagent too. What waits for
+        // the session's own agent the core gives with none.
+        carries_context: ev.gives_lines() || (ev.event == HookEvent::BeforeEdit && ev.is_heard()),
         gives_messages: None,
         prompt: ev.prompt.clone(),
     };
@@ -176,34 +178,34 @@ mod tests {
     }
 
     /// The core is told about messages only where it wouldn't know: after a tool on the main
-    /// thread, and at a subagent's start or prompt. Everywhere else an older core takes the event
-    /// at once.
+    /// thread. Everywhere else an older core takes the event at once.
     #[test]
     fn the_core_hears_of_messages_only_where_the_event_does_not_say_it() {
-        for (name, gives, carries) in [
-            ("claude-code/post-tool-batch-write", true, false),
-            ("antigravity/pre-invocation-later", true, true),
-            ("claude-code/session-start-subagent-compact", false, true),
-            ("codex/user-prompt-submit-review", false, true),
+        for name in [
+            "claude-code/post-tool-batch-write",
+            "antigravity/pre-invocation-later",
         ] {
             let hook = sent(name);
-            assert_eq!(hook["gives_messages"], gives, "{name}: {hook}");
-            assert_eq!(hook["carries_context"], carries, "{name}: {hook}");
+            assert_eq!(hook["gives_messages"], true, "{name}: {hook}");
+            assert_eq!(hook["carries_context"], true, "{name}: {hook}");
         }
-        for name in [
-            "claude-code/post-tool-batch-subagent",
-            "claude-code/post-tool-use-edit",
-            "claude-code/pre-tool-use-edit",
-            "claude-code/session-start",
-            "claude-code/session-start-compact",
-            "claude-code/user-prompt-submit",
-            "codex/post-tool-use-bash",
-            "codex/user-prompt-submit",
-            "codex/user-prompt-submit-ephemeral",
-            "antigravity/pre-invocation-later-subagent",
+        for (name, carries) in [
+            ("claude-code/post-tool-batch-subagent", false),
+            ("claude-code/session-start-subagent-compact", false),
+            ("codex/user-prompt-submit-review", false),
+            ("claude-code/post-tool-use-edit", true),
+            ("claude-code/pre-tool-use-edit", true),
+            ("claude-code/session-start", true),
+            ("claude-code/session-start-compact", true),
+            ("claude-code/user-prompt-submit", true),
+            ("codex/post-tool-use-bash", true),
+            ("codex/user-prompt-submit", true),
+            ("codex/user-prompt-submit-ephemeral", true),
+            ("antigravity/pre-invocation-later-subagent", true),
         ] {
             let other = sent(name);
             assert!(other.get("gives_messages").is_none(), "{name}: {other}");
+            assert_eq!(other["carries_context"], carries, "{name}: {other}");
         }
     }
 }

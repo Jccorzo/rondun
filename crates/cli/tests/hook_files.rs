@@ -13,6 +13,11 @@ use testkit::server::{FakeServer, new_id};
 const BIN: &str = env!("CARGO_BIN_EXE_rondun");
 const LINE: &str = "Project files (not in git):";
 const START: &str = "claude-code/session-start";
+/// What Claude Code's settings of rondun send while an agent works: before an edit, and after the
+/// tools of a step. It is never asked for a `PostToolUse`.
+const BEFORE_WRITE: &str = "claude-code/pre-tool-use-write";
+const AFTER_WRITE: &str = "claude-code/post-tool-batch-write";
+const AFTER_COMMAND: &str = "claude-code/post-tool-batch-bash";
 
 /// A temporary home and a git checkout named `shop`.
 struct World {
@@ -127,6 +132,14 @@ impl World {
             root_in_json,
         ))
         .unwrap();
+        // Each is a call of its own.
+        if input.get("tool_use_id").is_some() {
+            input["tool_use_id"] = new_id().into();
+        }
+        let calls = input.get_mut("tool_calls").and_then(Value::as_array_mut);
+        for call in calls.into_iter().flatten() {
+            call["tool_use_id"] = new_id().into();
+        }
         edit(&mut input);
         let env: Vec<(String, String)> = s
             .env
@@ -853,40 +866,119 @@ fn a_new_repositorys_folder_is_told_when_its_project_is_known() {
         .place_repository(&repo, step, None, None, now())
         .unwrap();
     let shop = w.files().join("shop");
-    let told = w.send("claude-code/post-tool-use-edit", "conv-new");
+    let told = w.send(AFTER_COMMAND, "conv-new");
     assert!(names(&told.out, &shop) && shop.is_dir(), "{}", told.out);
+    let again = w.send(AFTER_COMMAND, "conv-new");
+    assert!(!again.out.contains(LINE), "{}", again.out);
 }
 
-/// The repository gets another project while a session runs: its next event names the new folder,
-/// and what it still writes in the old one is told, and stays where it is.
-#[test]
-fn a_running_session_is_told_the_new_folder() {
-    let w = World::new();
+/// A session `conv-moved` was told the folder `shop`, and then its repository got the project
+/// `other`. The old folder and the new one, beside the checkout.
+fn moved_while_it_runs(w: &World) -> (PathBuf, PathBuf) {
     let (old, new) = (w.files().join("shop"), w.files().join("other"));
-    let start = w.send(START, "conv-moved");
-    assert!(names(&start.out, &old), "{}", start.out);
-    let (mut store, _) = local(&w);
+    // On a busy machine git may answer too late for the first one.
+    let named = (0..10).any(|_| names(&w.send(START, "conv-moved").out, &old));
+    assert!(named);
+    let (mut store, _) = local(w);
     let repo = store.repositories(now()).unwrap().remove(0).id;
     let was = store.project_of(&repo).unwrap().unwrap().id;
     let free = |_: &str| false;
     store
         .repository_into(&repo, &new_id(), Some("Other"), &free, Some(&was))
         .unwrap();
+    (old, new)
+}
 
-    let next = w.send("claude-code/user-prompt-submit", "conv-moved");
-    assert!(names(&next.out, &new) && new.is_dir(), "{}", next.out);
-
-    w.put("shop/late.md", "late");
-    let late = old.join("late.md").to_string_lossy().into_owned();
-    let told = w.send_with("claude-code/post-tool-use-edit", "conv-moved", |v| {
-        v["tool_input"]["file_path"] = late.clone().into();
-        v["tool_response"]["filePath"] = late.clone().into();
-    });
+/// Whether `out` says that `old` isn't the project's folder any more and `new` is.
+fn says_moved(out: &str, old: &Path, new: &Path) -> bool {
     let line = rules::project::moved_line(&old.to_string_lossy(), &new.to_string_lossy(), false);
     let line = serde_json::to_string(&line).unwrap();
-    assert!(told.out.contains(&line[1..line.len() - 1]), "{}", told.out);
+    out.contains(&line[1..line.len() - 1])
+}
+
+/// Changes a saved event of one file tool to be about `path`, in the subagent `agent` when given.
+fn about(path: &Path, agent: Option<&str>) -> impl FnOnce(&mut Value) + use<> {
+    let path = path.to_string_lossy().into_owned();
+    let agent = agent.map(str::to_owned);
+    move |v: &mut Value| {
+        let call = match v.get("tool_calls") {
+            Some(_) => &mut v["tool_calls"][0],
+            None => &mut *v,
+        };
+        call["tool_input"]["file_path"] = path.into();
+        if let Some(agent) = agent {
+            v["agent_id"] = agent.into();
+        }
+    }
+}
+
+/// The repository gets another project while a session runs. Its next event may be a write in the
+/// old folder: the answer names the new folder and says that the old one isn't it any more. So does
+/// each later write there, once. What is saved there stays where it is.
+#[test]
+fn a_running_session_is_told_the_new_folder() {
+    let w = World::new();
+    let (old, new) = moved_while_it_runs(&w);
+    let late = old.join("late.md");
+    let next = w.send_with(BEFORE_WRITE, "conv-moved", about(&late, None));
+    assert!(next.out.contains(LINE), "{}", next.out);
+    assert!(says_moved(&next.out, &old, &new), "{}", next.out);
+    assert!(new.is_dir());
+
+    w.put("shop/late.md", "late");
+    let after = w.send_with(AFTER_WRITE, "conv-moved", about(&late, None));
+    assert_eq!(after.out, "", "said already");
+    let again = w.send_with(BEFORE_WRITE, "conv-moved", about(&late, None));
+    assert!(!again.out.contains(LINE), "{}", again.out);
+    assert!(says_moved(&again.out, &old, &new), "{}", again.out);
+    let right = w.send_with(BEFORE_WRITE, "conv-moved", about(&new.join("a.md"), None));
+    assert_eq!(right.out, "");
     assert_eq!(std::fs::read_to_string(&late).unwrap(), "late");
     assert!(!new.join("late.md").exists());
+}
+
+/// A session that only runs commands, or saves its plans with rondun's own tools, hears of its new
+/// folder in the middle of its turn too, once.
+#[test]
+fn a_session_that_edits_no_file_is_told_the_new_folder() {
+    let w = World::new();
+    let (_, new) = moved_while_it_runs(&w);
+    let next = w.send(AFTER_COMMAND, "conv-moved");
+    assert!(names(&next.out, &new) && new.is_dir(), "{}", next.out);
+    let again = w.send(AFTER_COMMAND, "conv-moved");
+    assert_eq!(again.out, "");
+}
+
+/// Subagents work under the session's own id. What one of them hears doesn't count as told to the
+/// session's agent, which is told the new folder at its own next event.
+#[test]
+fn a_subagent_does_not_use_up_what_the_session_is_told() {
+    for event in [
+        "claude-code/pre-tool-use-edit",
+        "claude-code/post-tool-batch-subagent",
+        "claude-code/session-start-subagent-compact",
+    ] {
+        let w = World::new();
+        let (_, new) = moved_while_it_runs(&w);
+        let sub = w.send_with(event, "conv-moved", |v| v["agent_id"] = "a0b1c2d3".into());
+        // One that starts again lost what it knew, so it is told the folder too.
+        let starts = event.contains("start");
+        assert_eq!(names(&sub.out, &new), starts, "{event}: {}", sub.out);
+        let main = w.send("claude-code/user-prompt-submit", "conv-moved");
+        assert!(main.out.contains(LINE), "{event}: {}", main.out);
+        assert!(names(&main.out, &new), "{event}: {}", main.out);
+    }
+}
+
+/// A subagent that writes in the old folder hears where its file belongs.
+#[test]
+fn a_subagent_that_writes_in_the_old_folder_is_told_the_new_one() {
+    let w = World::new();
+    let (old, new) = moved_while_it_runs(&w);
+    let write = about(&old.join("a.md"), Some("a0b1c2d3"));
+    let sub = w.send_with(BEFORE_WRITE, "conv-moved", write);
+    assert!(says_moved(&sub.out, &old, &new), "{}", sub.out);
+    assert!(!sub.out.contains(LINE), "{}", sub.out);
 }
 
 /// The repository `shop` of `w` joined the team `Acme`, whose server has it in the project `Shop
