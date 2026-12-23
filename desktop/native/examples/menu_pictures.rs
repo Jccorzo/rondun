@@ -354,6 +354,9 @@ mod pictures {
             c.project = project.map(|p| p.name.clone()).unwrap_or_default();
         }
 
+        let mut alone = menu(&working(1, &three));
+        alone.providers.iter_mut().for_each(|p| p.connected = false);
+
         use WorkingList::{Projects, Recent};
         let scenes: Vec<(&str, Menu)> = vec![
             ("01-nothing", menu(&[])),
@@ -390,6 +393,7 @@ mod pictures {
             ("17-plan-to-approve", menu(&plan)),
             ("18-equal-names", equal.clone()),
             ("19-equal-names-recent", left(equal, Recent, false, &[])),
+            ("20-no-provider-connected", alone),
         ];
         let draw = |name: &str, menu: &Menu, scrolled: bool| -> io::Result<()> {
             for (theme, dark) in [("light", false), ("dark", true)] {
@@ -410,7 +414,7 @@ mod pictures {
             draw(name, menu, false)?;
         }
         draw(
-            "20-every-section-scrolled-down",
+            "21-every-section-scrolled-down",
             &with_update(menu(&all), update),
             true,
         )?;

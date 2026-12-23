@@ -347,7 +347,7 @@ mod macos {
         m.view.closed.insert("id-beta".into());
         m.providers = vec![
             provider("claude-code", "Claude Code", true),
-            provider("codex", "Codex", true),
+            provider("codex", "Codex", false),
         ];
         let p = opened(&m);
         let controls = p.controls();
@@ -387,6 +387,26 @@ mod macos {
         }
         // The popover says what the number beside the icon counts.
         assert!(p.texts().contains(&("1 session needs you".into(), false)));
+    }
+
+    fn providers_are_always_one_click_away() {
+        let mut m = menu(vec![working("a", "alpha")]);
+        let tips = |m: &Menu| -> Vec<String> {
+            let controls = opened(m).controls().into_iter();
+            let tools = controls.filter(|c| c.action == MenuAction::OpenTools);
+            tools.map(|c| c.tip).collect()
+        };
+        m.providers = vec![
+            provider("claude-code", "Claude Code", true),
+            provider("codex", "Codex", false),
+        ];
+        let missing = "Connect a provider · Codex not connected";
+        assert_eq!(tips(&m), ["Claude Code · Connected", missing]);
+        m.providers[0].connected = false;
+        let none = "Connect a provider · Claude Code, Codex not connected";
+        assert_eq!(tips(&m), [none]);
+        m.providers.iter_mut().for_each(|p| p.connected = true);
+        assert_eq!(tips(&m), ["Claude Code · Connected", "Codex · Connected"]);
     }
 
     fn long_texts_leave_room_for_what_matters() {
@@ -458,6 +478,10 @@ mod macos {
         (
             "every_control_says_what_it_is_and_no_two_say_the_same",
             every_control_says_what_it_is_and_no_two_say_the_same,
+        ),
+        (
+            "providers_are_always_one_click_away",
+            providers_are_always_one_click_away,
         ),
         (
             "long_texts_leave_room_for_what_matters",

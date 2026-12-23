@@ -1220,14 +1220,21 @@ fn build_popover_view(
         Some(team) if !team.is_empty() => team.clone(),
         _ => desktop_model::PRODUCT.to_owned(),
     };
-    // The connected providers by icon.
+    // The connected providers by icon, then one button while any is missing: it is how the
+    // person gets to Providers, and it says which one is gone.
     let connected: Vec<_> = menu
         .providers
         .iter()
         .filter(|p| p.connected)
         .filter_map(|p| Some((p.name.as_str(), provider_image(&p.word, 15.)?)))
         .collect();
-    let providers_width = connected.len() as f64 * 26.;
+    let missing: Vec<&str> = menu
+        .providers
+        .iter()
+        .filter(|p| !p.connected)
+        .map(|p| p.name.as_str())
+        .collect();
+    let providers_width = (connected.len() + usize::from(!missing.is_empty())) as f64 * 26.;
     let title_lbl = make_label(
         Rect::new(
             x,
@@ -1261,6 +1268,18 @@ fn build_popover_view(
         let icon = make_image_view(Rect::new(0., 0., 15., 15.), &img, 1.);
         pill(page, &format!("{name} · Connected"), &icon, 4.5);
     }
+    if !missing.is_empty() {
+        let tip = format!("Connect a provider · {} not connected", missing.join(", "));
+        let plus = make_label(
+            Rect::new(0., 0., 0., 0.),
+            "+",
+            &font_system(14., 0.2),
+            &color_secondary(),
+            Some(ALIGN_CENTER),
+        );
+        pill(page, &tip, &plus, 3.);
+    }
+
     let header_div_y = header_y - 1.0;
     add_subview(&root, &make_divider(header_div_y));
 
