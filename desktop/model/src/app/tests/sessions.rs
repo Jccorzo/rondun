@@ -265,9 +265,8 @@ fn a_person_filter_shows_their_sessions_and_show_everyone_clears_it() {
     assert!(m.now_props(T0).person.is_none());
 }
 
-#[test]
-fn a_plan_not_approved_is_a_card_that_opens_the_plan() {
-    let mut m = connected(&[("working", "w")]);
+/// Gives `session` a plan nobody approved yet.
+fn plan_to_approve(m: &mut AppModel, session: &str) {
     let list = json!({"server_time": T0.0, "plans": [{
         "project": {"id": "p1", "name": "shop"},
         "file": "f1",
@@ -276,7 +275,7 @@ fn a_plan_not_approved_is_a_card_that_opens_the_plan() {
         "visibility": "personal",
         "approved": false,
         "summary": {"done": 1, "in_progress": 1, "pending": 2, "dropped": 0, "current_step": null},
-        "session": "w",
+        "session": session,
         "agents": ["claude-code"],
         "changed_at": T0.0,
     }]});
@@ -284,6 +283,12 @@ fn a_plan_not_approved_is_a_card_that_opens_the_plan() {
         Load::Idle
             .request(1, T0)
             .answer(1, Ok(serde_json::from_value(list).expect("plans")), T0);
+}
+
+#[test]
+fn a_plan_not_approved_is_a_card_that_opens_the_plan() {
+    let mut m = connected(&[("working", "w")]);
+    plan_to_approve(&mut m, "w");
     let c = card(&m, "w");
     assert_eq!(c.status, "Plan to approve");
     assert_eq!(m.now_props(T0).groups[0].title, "Needs you");
@@ -292,6 +297,63 @@ fn a_plan_not_approved_is_a_card_that_opens_the_plan() {
     assert!(matches!(c.answers[0].action, Action::OpenPlanFile(..)));
     // Opening needs no core that writes.
     assert!(c.answers[0].enabled);
+}
+
+/// What the menu bar's popover pins at its top: the rows of both sections that wait for the
+/// person, by session, with the reason each gives.
+fn pinned(m: &AppModel) -> Vec<(String, Option<String>)> {
+    use crate::menu::{MenuAction, MenuSection};
+    m.menu(T0)
+        .rows
+        .into_iter()
+        .filter(|r| matches!(r.section, MenuSection::Attention | MenuSection::Waiting))
+        .map(|r| {
+            let id = match r.action {
+                MenuAction::OpenWork(id) => id,
+                other => format!("{other:?}"),
+            };
+            (id, r.context.and_then(|c| c.reason))
+        })
+        .collect()
+}
+
+#[test]
+fn the_menu_pins_every_session_its_number_counts() {
+    // A plan to approve on a session that works: it is counted, so it is pinned and says why.
+    let mut m = connected(&[("working", "w"), ("working", "other")]);
+    plan_to_approve(&mut m, "w");
+    let menu = m.menu(T0);
+    assert_eq!(menu.badge, 1);
+    assert_eq!(menu.rows[0].text, "1 session needs you");
+    let row = &menu.rows[1];
+    assert_eq!(row.tone, Some(crate::style::Tone::Warn));
+    assert!(row.detail.starts_with("Plan to approve · "), "{row:?}");
+    assert_eq!(row.continue_action, None);
+    assert_eq!(
+        pinned(&m),
+        [("w".to_owned(), Some("Plan to approve".to_owned()))]
+    );
+
+    // Every kind of session: what Sessions' Needs you holds is pinned, whatever the number.
+    let mut m = team(&[
+        S("stopped", "mine", "Ana", None),
+        S("quiet", "ben-held", "Ben", Some(true)),
+        S("stopped", "ben-not", "Ben", Some(false)),
+        S("waiting", "turn", "Ana", None),
+        S("waiting", "plan", "Ana", None),
+        S("working", "busy", "Ana", None),
+    ]);
+    plan_to_approve(&mut m, "plan");
+    let entries = m.session_entries(&m.rows());
+    let counted: Vec<&str> = entries
+        .iter()
+        .filter(|e| e.group == crate::now::Group::NeedsYou)
+        .filter_map(|e| Some(e.row.as_ref()?.session.0.as_str()))
+        .collect();
+    assert_eq!(m.menu(T0).badge as usize, counted.len());
+    let pinned: Vec<String> = pinned(&m).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(counted, ["mine", "ben-held", "plan"]);
+    assert_eq!(pinned, ["mine", "ben-held", "plan", "turn"]);
 }
 
 #[test]
@@ -434,17 +496,7 @@ fn a_teammates_waiting_session_is_their_turn_and_never_reads_your_turn() {
         .unwrap();
     assert_eq!(line.meta, "Ben · Claude Code · Waiting for its person");
     assert_eq!(line.tone, crate::style::Tone::Wait);
-    let menu = crate::menu::menu_rich(
-        &m.rows(),
-        m.needs_you_parts(),
-        T0,
-        Offset(0),
-        false,
-        None,
-        Vec::new(),
-        &Default::default(),
-        &Default::default(),
-    );
+    let menu = m.menu(T0);
     let row = menu
         .rows
         .iter()

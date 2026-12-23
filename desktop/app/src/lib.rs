@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use desktop_link::{Link, LinkEvent};
 use desktop_model::app::{Section, ThemeChoice};
 use desktop_model::clock::Offset;
-use desktop_model::menu::{MenuAction, menu_rich, with_update};
+use desktop_model::menu::MenuAction;
 use desktop_model::notifications;
 use desktop_model::{AppModel, Msg, Out};
 use desktop_native::StatusItem;
@@ -606,30 +606,11 @@ fn refresh(cx: &mut App) {
     let t = now();
     let (shell, screen, window, m) = {
         let desk = cx.global::<Desk>();
-        let m = with_update(
-            menu_rich(
-                &desk.model.rows(),
-                desk.model.needs_you_parts(),
-                t,
-                desk.model.offset,
-                desk.model.files_need().is_some(),
-                desk.model.active_team_name(),
-                desk.model.menu_providers(),
-                &desk.model.plan_badges(),
-                &desk.model.session_provenances(),
-            ),
-            desk.model.update.props().menu_rows(),
-        );
-        let m = if desk.model.offers_continue() {
-            m
-        } else {
-            desktop_model::menu::without_continue(m)
-        };
         (
             desk.model.shell_props(),
             desk.model.screen_props(t),
             desk.window.clone(),
-            m,
+            desk.model.menu(t),
         )
     };
     if let Some(status) = cx.global_mut::<Desk>().status.as_mut() {

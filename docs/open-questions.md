@@ -1524,9 +1524,9 @@ SE6. **Counts: decided and built.** The number beside Sessions in the left panel
     menu bar icon is the screen's Needs you count with no pill or person filter: sessions to
     continue or take over, plans to approve and project files. The menu's first line says what
     it counts: "2 sessions need you", or "2 sessions and 1 project file need you". The core's
-    own `needs_you` count is no longer shown. The menu's Needs you section lists the stopped
-    sessions; a session with a plan to approve is counted in the first line but listed under
-    Working.
+    own `needs_you` count is no longer shown. The menu's sections are the screen's: what the
+    number counts (a session to continue, a plan to approve, project files) is in its first
+    section, and a card put aside leaves the menu too.
 
 SE7. **Number keys: built.** On Sessions, with no text field focused and no dialog open, 1 to 9
     press the selected card's buttons (the quiet aside button is numbered after the answers),

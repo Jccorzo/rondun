@@ -813,13 +813,7 @@ fn a_shortcuts_read_only_file_needs_nobody() {
 #[test]
 fn the_menu_says_when_project_files_need_you() {
     let m = with_projects(&[], &[project("p2", "zulu", &[], "missing")]);
-    let menu = crate::menu::menu_with_files(
-        &m.rows(),
-        m.needs_you(),
-        T0,
-        m.offset,
-        m.files_need().is_some(),
-    );
+    let menu = m.menu(T0);
     assert_eq!(menu.rows[0].text, "Project files need you");
     assert_eq!(menu.rows[0].action, crate::menu::MenuAction::OpenFiles);
     assert_eq!(menu.rows[1].text, "No agent is working");

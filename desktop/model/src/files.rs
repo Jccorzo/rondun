@@ -568,13 +568,17 @@ impl Files {
 
     /// The project of each repository, by name.
     pub fn names(&self) -> ProjectNames {
+        self.by_repository()
+            .into_iter()
+            .map(|(r, v)| (r.clone(), v.project.name.clone()))
+            .collect()
+    }
+
+    /// The project of each repository that is in one.
+    pub(crate) fn by_repository(&self) -> BTreeMap<&api::RepositoryId, &LocalProjectView> {
         self.views()
             .iter()
-            .flat_map(|v| {
-                v.repositories
-                    .iter()
-                    .map(|r| (r.id.clone(), v.project.name.clone()))
-            })
+            .flat_map(|v| v.repositories.iter().map(move |r| (&r.id, v)))
             .collect()
     }
 

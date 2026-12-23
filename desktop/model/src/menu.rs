@@ -1,16 +1,20 @@
-//! The menu of the menu bar item or tray icon, built from the same rows as Now
+//! The menu of the menu bar item or tray icon, built from the entries of the Sessions screen
 //! (desktop/experience.md, sections 6 and 10, "Menu bar menu"). `desktop-native` draws these rows
 //! as they are and decides nothing.
 
-use hot_ui::HotValue;
-use rules::Millis;
+use std::collections::BTreeMap;
 
+use api::SessionId;
+use hot_ui::HotValue;
+use rules::ClosedList;
+use rules::Millis;
+use rules::attention::Card;
+
+use crate::app::AppModel;
 use crate::clock::{Offset, day};
 use crate::now::{Group, Row};
+use crate::sessions::{Entry, dot_tone};
 use crate::style::Tone;
-
-/// At most this many working rows; the rest are one "N more working…" line.
-pub const MAX_WORKING: usize = 3;
 
 /// What a menu row does when chosen.
 #[derive(Clone, Debug, PartialEq, Eq, HotValue)]
@@ -40,11 +44,13 @@ pub enum MenuAction {
 /// Which visual section of the menu bar popover a row belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, HotValue)]
 pub enum MenuSection {
-    /// "2 sessions need you", the first line. The macOS popover says it with its Needs you
-    /// heading and does not draw this line.
+    /// "2 sessions need you", the first line: what the number beside the icon counts.
     Headline,
+    /// The Sessions screen's Needs you: a session to continue or take over, a plan to approve,
+    /// project files. Everything the number counts is here.
     Attention,
-    /// Your turn: the session waits for the person's next message.
+    /// The Sessions screen's Your turn: the session waits for the person's next message. Not in
+    /// the number.
     Waiting,
     Active,
     /// Their turn: a teammate's session that waits for its own person, or stopped and not
@@ -112,13 +118,7 @@ pub struct Menu {
     pub providers: Vec<MenuProvider>,
 }
 
-fn work_row(
-    r: &Row,
-    now: Millis,
-    section: MenuSection,
-    plan_badge: Option<String>,
-    provenance: Option<String>,
-) -> MenuRow {
+fn work_row(e: &Entry, r: &Row, section: MenuSection, parts: &MenuParts, now: Millis) -> MenuRow {
     let place = if r.project == r.repo_name {
         format!("{} · {}", r.tool, r.project)
     } else {
@@ -129,29 +129,41 @@ fn work_row(
         Some(name) => format!("{name} · {place}"),
         None => place,
     };
-    let continue_action = (section == MenuSection::Attention && r.can_continue())
-        .then(|| MenuAction::ContinueWork(r.session.0.clone()));
+    let plan = e.card == Some(Card::PlanToApprove);
+    let reason = (section == MenuSection::Attention).then(|| {
+        if plan {
+            Card::PlanToApprove.label().to_owned()
+        } else {
+            r.style.word.clone()
+        }
+    });
+    let continue_action =
+        (section == MenuSection::Attention && !plan && parts.offers_continue && r.can_continue())
+            .then(|| MenuAction::ContinueWork(r.session.0.clone()));
     MenuRow {
         text: r.title.clone(),
         context: Some(MenuSession {
             project: r.project.clone(),
-            reason: (section == MenuSection::Attention).then(|| r.style.word.clone()),
             person: r.person.clone(),
             age: if now - r.last_event_at < Millis(60_000) {
                 "now".into()
             } else {
                 r.short_since(now)
             },
+            reason: reason.clone(),
         }),
-        detail: if section == MenuSection::Attention {
-            format!("{} · {detail}", r.style.word)
-        } else {
-            detail
+        detail: match reason {
+            Some(reason) => format!("{reason} · {detail}"),
+            None => detail,
         },
-        tone: Some(r.style.tone),
+        tone: Some(if plan {
+            dot_tone(e.dot())
+        } else {
+            r.style.tone
+        }),
         agent: Some(r.session_view.agent.as_str().to_owned()),
-        plan_badge,
-        provenance,
+        plan_badge: parts.plan_badges.get(&r.session).cloned(),
+        provenance: parts.provenances.get(&r.session).cloned(),
         continue_action,
         section,
         action: MenuAction::OpenWork(r.session.0.clone()),
@@ -175,43 +187,51 @@ fn line(text: String, section: MenuSection, action: MenuAction, separated: bool)
     }
 }
 
-/// The busy-day rule: everything that needs you; at most three that work, then "N more
-/// working…"; one line for those that wait for the next message; "N ended today"; History.
-/// `rows` are every row (Now and History); `badge` is the core's count.
-/// The menu without its Continue buttons (a pilot's baseline week).
-pub fn without_continue(mut m: Menu) -> Menu {
-    for r in &mut m.rows {
-        r.continue_action = None;
+/// What the menu says, before it is put in rows.
+#[derive(Clone, Debug, Default)]
+pub struct MenuParts {
+    /// The entries of the Sessions screen for every team's sessions, in its order
+    /// ([`AppModel::session_entries`]).
+    pub entries: Vec<Entry>,
+    /// What the number beside the icon counts ([`AppModel::needs_you_parts`]): sessions, plans to
+    /// approve among them, and project files.
+    pub needs: (u32, u32),
+    /// Project files need a decision that is made on the Projects screen.
+    pub files_need_you: bool,
+    pub ended_today: usize,
+    /// The one-click Continue is offered ([`AppModel::offers_continue`]).
+    pub offers_continue: bool,
+    pub active_team: Option<String>,
+    pub providers: Vec<MenuProvider>,
+    pub plan_badges: BTreeMap<SessionId, String>,
+    pub provenances: BTreeMap<SessionId, String>,
+}
+
+impl AppModel {
+    /// The menu of the menu bar item or tray icon, as things are at `now`.
+    pub fn menu(&self, now: Millis) -> Menu {
+        let rows = self.rows();
+        let parts = MenuParts {
+            entries: self.session_entries(&rows),
+            needs: self.needs_you_parts(),
+            files_need_you: self.files_need().is_some(),
+            ended_today: ended_today(&rows, now, self.offset),
+            offers_continue: self.offers_continue(),
+            active_team: self.active_team_name(),
+            providers: self.menu_providers(),
+            plan_badges: self.plan_badges(),
+            provenances: self.session_provenances(),
+        };
+        with_update(menu(&parts, now), self.update.props().menu_rows())
     }
-    m
 }
 
-pub fn menu(rows: &[Row], badge: u32, now: Millis, offset: Offset) -> Menu {
-    menu_with_files(rows, badge, now, offset, false)
-}
-
-/// The menu, with one line on top when project files need a decision.
-pub fn menu_with_files(
-    rows: &[Row],
-    badge: u32,
-    now: Millis,
-    offset: Offset,
-    files_need_you: bool,
-) -> Menu {
-    let sessions = rows.iter().filter(|r| r.group == Group::NeedsYou).count() as u32;
-    let mut m = menu_rich(
-        rows,
-        (sessions, 0),
-        now,
-        offset,
-        files_need_you,
-        None,
-        Vec::new(),
-        &std::collections::BTreeMap::new(),
-        &std::collections::BTreeMap::new(),
-    );
-    m.badge = badge;
-    m
+/// How many sessions ended on the local day of `now`.
+fn ended_today(rows: &[Row], now: Millis, offset: Offset) -> usize {
+    rows.iter()
+        .filter(|r| r.group == Group::Ended)
+        .filter(|r| day(r.ended_at.unwrap_or(r.last_event_at), offset) == day(now, offset))
+        .count()
 }
 
 /// "2 sessions need you", "2 sessions and 1 project file need you": the first line, which
@@ -233,24 +253,13 @@ fn headline(sessions: u32, files: u32) -> Option<String> {
     }
 }
 
-/// The full menu with workspace header, provider strip, provenance tags, and per-session plan
-/// badges for the macOS popover (while remaining a clean flat list on Linux and Windows).
-/// `needs`: what Sessions' Needs you group holds, sessions (plans to approve among them) and
-/// project files; their sum is the number beside the icon.
-#[allow(clippy::too_many_arguments)]
-pub fn menu_rich(
-    rows: &[Row],
-    needs: (u32, u32),
-    now: Millis,
-    offset: Offset,
-    files_need_you: bool,
-    active_team: Option<String>,
-    providers: Vec<MenuProvider>,
-    plan_badges: &std::collections::BTreeMap<api::SessionId, String>,
-    provenances: &std::collections::BTreeMap<api::SessionId, String>,
-) -> Menu {
+/// The menu: what the number counts, the sections of the Sessions screen in its order, "N ended
+/// today" and History, then the app's own lines. macOS draws it as a popover, Linux and Windows
+/// as a flat list.
+pub fn menu(parts: &MenuParts, now: Millis) -> Menu {
     let mut out = Vec::new();
-    if let Some(text) = headline(needs.0, needs.1) {
+    let (sessions, files) = parts.needs;
+    if let Some(text) = headline(sessions, files) {
         out.push(line(
             text,
             MenuSection::Headline,
@@ -258,56 +267,44 @@ pub fn menu_rich(
             false,
         ));
     }
-    if files_need_you {
+    // One row for all project files. An offer to share, and a repository a team already has, are
+    // answered on Sessions; the rest on Projects.
+    if parts.files_need_you || files > 0 {
+        let (detail, action) = if parts.files_need_you {
+            (
+                "Open Projects to resolve conflicts or folder issues",
+                MenuAction::OpenFiles,
+            )
+        } else {
+            ("Open Sessions to answer", MenuAction::OpenNow)
+        };
         out.push(MenuRow {
-            text: "Project files need you".into(),
-            detail: "Open Projects to resolve conflicts or folder issues".into(),
+            detail: detail.into(),
             tone: Some(Tone::Warn),
-            agent: None,
-            plan_badge: None,
-            context: None,
-            provenance: None,
-            continue_action: None,
-            section: MenuSection::Attention,
-            action: MenuAction::OpenFiles,
-            separated: false,
+            ..line(
+                "Project files need you".into(),
+                MenuSection::Attention,
+                action,
+                false,
+            )
         });
     }
-    let mut by_time: Vec<&Row> = rows.iter().collect();
-    by_time.sort_by_key(|r| std::cmp::Reverse(r.last_event_at));
-    for r in by_time
-        .iter()
-        .filter(|r| r.group == Group::NeedsYou || r.group == Group::Other)
-    {
-        out.push(work_row(
-            r,
-            now,
-            MenuSection::Attention,
-            plan_badges.get(&r.session).cloned(),
-            provenances.get(&r.session).cloned(),
-        ));
-    }
-    // The order of the Sessions screen: Your turn, Working, Their turn, Quiet.
+    // A word this version doesn't know may need the person: it is listed with what does.
     for (group, section) in [
+        (Group::NeedsYou, MenuSection::Attention),
+        (Group::Other, MenuSection::Attention),
         (Group::YourTurn, MenuSection::Waiting),
         (Group::Working, MenuSection::Active),
         (Group::TheirTurn, MenuSection::TheirTurn),
         (Group::Quiet, MenuSection::Quiet),
     ] {
-        for r in by_time.iter().filter(|r| r.group == group) {
-            out.push(work_row(
-                r,
-                now,
-                section,
-                plan_badges.get(&r.session).cloned(),
-                provenances.get(&r.session).cloned(),
-            ));
+        for e in parts.entries.iter().filter(|e| e.group == group) {
+            if let Some(r) = &e.row {
+                out.push(work_row(e, r, section, parts, now));
+            }
         }
     }
-    if out
-        .iter()
-        .all(|r| r.action == MenuAction::OpenFiles || r.section == MenuSection::Headline)
-    {
+    if out.iter().all(|r| r.context.is_none()) {
         out.push(line(
             "No agent is working".into(),
             MenuSection::Info,
@@ -315,12 +312,7 @@ pub fn menu_rich(
             false,
         ));
     }
-    let today = day(now, offset);
-    let ended = rows
-        .iter()
-        .filter(|r| r.group == Group::Ended)
-        .filter(|r| day(r.ended_at.unwrap_or(r.last_event_at), offset) == today)
-        .count();
+    let ended = parts.ended_today;
     if ended > 0 {
         out.push(line(
             format!("{ended} ended today"),
@@ -367,9 +359,9 @@ pub fn menu_rich(
     ));
     Menu {
         rows: out,
-        badge: needs.0 + needs.1,
-        active_team,
-        providers,
+        badge: sessions + files,
+        active_team: parts.active_team.clone(),
+        providers: parts.providers.clone(),
     }
 }
 
@@ -403,6 +395,28 @@ mod tests {
         s
     }
 
+    /// The parts of a menu of these rows, none with a plan.
+    fn parts(rows: &[Row], now: i64) -> MenuParts {
+        let mut by_time = rows.to_vec();
+        by_time.sort_by_key(|r| std::cmp::Reverse(r.last_event_at));
+        let entries: Vec<Entry> = by_time
+            .into_iter()
+            .filter(|r| r.group != Group::Ended)
+            .map(|r| Entry::of_session(r, None))
+            .collect();
+        let needs = entries
+            .iter()
+            .filter(|e| e.group == Group::NeedsYou)
+            .count() as u32;
+        MenuParts {
+            entries,
+            needs: (needs, 0),
+            ended_today: ended_today(rows, Millis(now), Offset(0)),
+            offers_continue: true,
+            ..MenuParts::default()
+        }
+    }
+
     #[test]
     fn a_busy_day_menu_keeps_what_needs_you_and_folds_the_rest() {
         let now = 1_797_163_200_000;
@@ -423,7 +437,7 @@ mod tests {
             q_unclaimed,
         ];
         let all = rows([&b], Offset(0), &Default::default());
-        let m = menu(&all, 2, Millis(now), Offset(0));
+        let m = menu(&parts(&all, now), Millis(now));
         let attn: Vec<_> = m
             .rows
             .iter()
@@ -457,7 +471,7 @@ mod tests {
         assert_eq!(latest.age, "now");
         assert_eq!(active[0].action, MenuAction::OpenWork("w1".into()));
         assert!(latest.reason.is_none());
-        let later = menu(&all, 2, Millis(now + 120_000), Offset(0));
+        let later = menu(&parts(&all, now), Millis(now + 120_000));
         let aged = later
             .rows
             .iter()
@@ -502,7 +516,7 @@ mod tests {
             MenuAction::OpenSettings,
             true,
         )];
-        let m = with_update(menu(&[], 0, Millis(0), Offset(0)), rows);
+        let m = with_update(menu(&MenuParts::default(), Millis(0)), rows);
         let n = m.rows.len();
         assert_eq!(m.rows[n - 2].text, "rondun 0.1.3 is ready");
         assert_eq!(m.rows[n - 1].action, MenuAction::Quit);
@@ -518,16 +532,13 @@ mod tests {
             headline(2, 1).unwrap(),
             "2 sessions and 1 project file need you"
         );
-        let m = menu_rich(
-            &[],
-            (2, 1),
+        let m = menu(
+            &MenuParts {
+                needs: (2, 1),
+                files_need_you: true,
+                ..MenuParts::default()
+            },
             Millis(0),
-            Offset(0),
-            true,
-            None,
-            Vec::new(),
-            &Default::default(),
-            &Default::default(),
         );
         assert_eq!(m.badge, 3);
         assert_eq!(m.rows[0].text, "2 sessions and 1 project file need you");
@@ -535,7 +546,7 @@ mod tests {
 
     #[test]
     fn an_empty_day_says_so() {
-        let m = menu(&[], 0, Millis(0), Offset(0));
+        let m = menu(&MenuParts::default(), Millis(0));
         assert_eq!(m.rows[0].text, "No agent is working");
         assert_eq!(m.badge, 0);
     }

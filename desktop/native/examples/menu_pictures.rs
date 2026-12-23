@@ -20,9 +20,9 @@ mod pictures {
     use std::io;
     use std::path::PathBuf;
 
-    use desktop_model::clock::Offset;
     use desktop_model::menu::{
-        Menu, MenuAction, MenuProvider, MenuRow, MenuSection, MenuSession, menu_rich, with_update,
+        self, Menu, MenuAction, MenuParts, MenuProvider, MenuRow, MenuSection, MenuSession,
+        with_update,
     };
     use desktop_model::style::Tone;
 
@@ -126,17 +126,13 @@ mod pictures {
                 connected: *word != "cursor",
             })
             .collect();
-        let mut menu = menu_rich(
-            &[],
-            (needs, 0),
-            Default::default(),
-            Offset(0),
-            false,
-            Some(TEAM.into()),
+        let parts = MenuParts {
+            needs: (needs, 0),
+            active_team: Some(TEAM.into()),
             providers,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-        );
+            ..MenuParts::default()
+        };
+        let mut menu = menu::menu(&parts, Default::default());
         if !sessions.is_empty() {
             menu.rows.retain(|r| r.text != "No agent is working");
         }

@@ -59,6 +59,32 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// A session's entry: its group and its card, from its row and its plan.
+    pub fn of_session(row: Row, plan: Option<api::local::LocalPlanView>) -> Entry {
+        let not_approved = plan.as_ref().and_then(|p| plan_approval(p.approved))
+            == Some(PlanApproval::NotApproved);
+        let mine = row.person.is_none();
+        let card = match row.group {
+            Group::NeedsYou if mine => Some(Card::Stopped),
+            Group::NeedsYou => Some(Card::TakeOver),
+            _ if mine && not_approved => Some(Card::PlanToApprove),
+            Group::YourTurn if mine => Some(Card::YourTurn),
+            _ => None,
+        };
+        let group = match card {
+            Some(Card::PlanToApprove) => Group::NeedsYou,
+            _ => row.group,
+        };
+        Entry {
+            group,
+            card,
+            row: Some(row),
+            need: None,
+            plan,
+            repo: None,
+        }
+    }
+
     pub fn whose(&self) -> Whose {
         self.row.as_ref().map_or(Whose::Mine, Row::whose)
     }
@@ -418,28 +444,7 @@ impl AppModel {
         let mut out: Vec<Entry> = Vec::new();
         for r in rows.iter().filter(|r| r.group != Group::Ended) {
             let plan = self.plan_view(&r.session).cloned();
-            let not_approved = plan.as_ref().and_then(|p| plan_approval(p.approved))
-                == Some(PlanApproval::NotApproved);
-            let mine = r.person.is_none();
-            let card = match r.group {
-                Group::NeedsYou if mine => Some(Card::Stopped),
-                Group::NeedsYou => Some(Card::TakeOver),
-                _ if mine && not_approved => Some(Card::PlanToApprove),
-                Group::YourTurn if mine => Some(Card::YourTurn),
-                _ => None,
-            };
-            let group = match card {
-                Some(Card::PlanToApprove) => Group::NeedsYou,
-                _ => r.group,
-            };
-            out.push(Entry {
-                group,
-                card,
-                row: Some(r.clone()),
-                need: None,
-                plan,
-                repo: None,
-            });
+            out.push(Entry::of_session(r.clone(), plan));
         }
         out.sort_by(|a, b| {
             let key = |e: &Entry| {

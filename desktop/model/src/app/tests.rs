@@ -1991,8 +1991,7 @@ fn baseline_phase_hides_the_continue_action_but_counts_stops() {
         settings_with_phase("baseline"),
     );
     assert!(!row_of(&m, "a").can_continue);
-    let menu = crate::menu::without_continue(crate::menu::menu(&m.rows(), 1, T0, Offset(0)));
-    assert!(menu.rows.iter().all(|r| r.continue_action.is_none()));
+    assert!(m.menu(T0).rows.iter().all(|r| r.continue_action.is_none()));
     let out = m.update(Msg::SetContinueWith {
         choice: ContinueWith::Codex,
         now: T0,
@@ -2003,6 +2002,7 @@ fn baseline_phase_hides_the_continue_action_but_counts_stops() {
         settings_with_phase("continue"),
     );
     assert!(row_of(&m, "a").can_continue);
+    assert!(m.menu(T0).rows.iter().any(|r| r.continue_action.is_some()));
 }
 
 #[test]

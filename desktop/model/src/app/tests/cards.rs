@@ -80,6 +80,33 @@ fn with_offer(words: &[(&str, &str)]) -> AppModel {
 }
 
 #[test]
+fn the_menu_pins_the_project_files_its_number_counts() {
+    // The offer is answered on Sessions; the menu's number counts it.
+    let m = with_offer(&[("working", "w")]);
+    let menu = m.menu(m.now);
+    assert_eq!(menu.badge, 1);
+    assert_eq!(menu.rows[0].text, "1 project file needs you");
+    assert_eq!(menu.rows[1].section, crate::menu::MenuSection::Attention);
+    assert_eq!(menu.rows[1].action, crate::menu::MenuAction::OpenNow);
+}
+
+#[test]
+fn a_card_put_aside_leaves_the_menu_too() {
+    let mut m = connected(&[("waiting", "y")]);
+    let sessions = |m: &AppModel| {
+        m.menu(m.now)
+            .rows
+            .iter()
+            .filter(|r| r.context.is_some())
+            .count()
+    };
+    assert_eq!(sessions(&m), 1);
+    let clear = card(&m, "y").unwrap().aside.expect("Clear");
+    press(&mut m, clear.action);
+    assert_eq!(sessions(&m), 0);
+}
+
+#[test]
 fn a_card_put_aside_leaves_the_list_and_every_count_and_comes_back() {
     let mut m = connected(&[("waiting", "y"), ("working", "w")]);
     assert_eq!(pill(&m, "Your turn"), 1);
