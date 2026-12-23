@@ -389,8 +389,9 @@ closed_list! {
     pub enum FolderGone("folder_gone") {
         /// What is still written there goes to that project.
         Joined = "joined", "Its project became part of another",
-        /// The project had nothing in it. What is still written there stays, and is told: nobody
-        /// said that it can go to the project its repository is in now.
+        /// The project had nothing in it. What is still written there makes it a project of this
+        /// machine again, which a person can share: nobody said that it can go to the project its
+        /// repository is in now.
         Cleared = "cleared", "Its project had nothing in it and is gone",
     }
 }
