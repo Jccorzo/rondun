@@ -2069,9 +2069,8 @@ async fn a_join_waits_while_a_file_or_a_link_is_in_its_way() {
         let outside = Temp::new();
         let in_the_way = m.folder().join("docs");
         match link {
-            #[cfg(unix)]
-            true => std::os::unix::fs::symlink(&outside.0, &in_the_way).unwrap(),
-            _ => m.put("docs", b"a file"),
+            true => platform::make_link(&outside.0, &in_the_way).unwrap(),
+            false => m.put("docs", b"a file"),
         }
         the_join_waits(&mut m, &own, "docs").await;
         assert_eq!(std::fs::read_dir(&outside.0).unwrap().count(), 0);
@@ -2084,13 +2083,11 @@ async fn a_join_waits_while_a_file_or_a_link_is_in_its_way() {
 }
 
 /// A folder nobody may write in: said before anything moves.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_join_waits_while_a_folder_cannot_be_written() {
-    use std::os::unix::fs::PermissionsExt;
-    let may = |at: &Path, mode: u32| {
-        std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
-    };
+    if platform::Os::current() == platform::Os::Windows {
+        return; // A read-only folder takes files there.
+    }
     for of_the_team in [true, false] {
         let fake = FakeServer::start().await;
         let (mut m, _, own) = about_to_join(&fake).await;
@@ -2099,12 +2096,15 @@ async fn a_join_waits_while_a_folder_cannot_be_written() {
             true => m.folder().join("notes"),
             false => folder_of(&m.folders, &own).join("notes"),
         };
-        may(&closed, 0o555);
+        let open = std::fs::metadata(&closed).unwrap().permissions();
+        let mut shut = open.clone();
+        shut.set_readonly(true);
+        std::fs::set_permissions(&closed, shut).unwrap();
         if std::fs::write(closed.join("root"), b"").is_ok() {
             return; // Root writes everywhere.
         }
         the_join_waits(&mut m, &own, "notes").await;
-        may(&closed, 0o755);
+        std::fs::set_permissions(&closed, open).unwrap();
         m.pass_of(&own.id).await;
         all_is_there(&fake, &mut m, &own).await;
         assert_eq!(m.read("notes/c.md").as_deref(), Some(&b"c"[..]));
@@ -2182,9 +2182,11 @@ async fn a_join_with_a_folder_gone_asks_what_to_do() {
 
 /// The rows have moved, and then one of the files can't follow. Its project goes on with all the
 /// others and says which one it is; the file is never taken for deleted, and follows when it can.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_file_that_cannot_follow_does_not_stop_the_teams_project() {
+    if platform::Os::current() == platform::Os::Windows {
+        return; // Making a link needs a right there.
+    }
     let fake = FakeServer::start().await;
     let (mut m, _, own) = about_to_join(&fake).await;
     put_in(&m, &own, "docs/x.md", b"x");
@@ -2200,7 +2202,7 @@ async fn a_file_that_cannot_follow_does_not_stop_the_teams_project() {
     rows_move(&mut m, &own).await;
     let outside = Temp::new();
     let in_the_way = m.folder().join("docs");
-    std::os::unix::fs::symlink(&outside.0, &in_the_way).unwrap();
+    platform::make_link(&outside.0, &in_the_way).unwrap();
     let shop = ProjectId::new(&m.project);
     for _ in 0..2 {
         let r = m.pass().await;
