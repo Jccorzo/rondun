@@ -840,6 +840,9 @@ fn status(c: &mut Ctx) -> Result<(), Stop> {
         let line: Vec<String> = words.iter().map(|(w, n)| format!("{n} {w}")).collect();
         println!("  {}", line.join(", "));
     }
+    for what in files::hidden::seen(&c.folders) {
+        println!("Take care: {what}");
+    }
     Ok(())
 }
 

@@ -637,3 +637,93 @@ fn a_turn_that_wrote_a_plan_in_the_repository_is_told_once_to_save_it() {
     let said = prompt();
     assert!(said.out.contains(NUDGE), "{}", said.out);
 }
+
+/// Without git nobody can say whether the files would be seen: none is written in the checkout,
+/// and the agent is told the folder outside it.
+#[test]
+fn without_git_no_project_file_is_written_in_the_checkout() {
+    let mut w = World::new();
+    let empty = w.dir.join("no-programs");
+    std::fs::create_dir_all(&empty).unwrap();
+    w.env
+        .push(("PATH".into(), empty.to_string_lossy().into_owned()));
+    let start = w.send("claude-code/session-start", "conv-no-git");
+    assert_eq!(start.code, 0, "{}", start.err);
+    assert!(start.out.contains(LINE), "{}", start.out);
+    assert!(!start.out.contains(".rondun/files"), "{}", start.out);
+    w.send("claude-code/stop", "conv-no-git");
+    assert!(!w.files().exists());
+}
+
+/// Starting git takes longer than all else a hook does. What git said holds while nothing it
+/// rests on has changed.
+#[test]
+fn a_hook_starts_git_only_after_a_change() {
+    if platform::Os::current() == platform::Os::Windows {
+        // The counting `git` below is a shell script.
+        return;
+    }
+    let mut w = World::new();
+    let programs = w.dir.join("programs");
+    std::fs::create_dir_all(&programs).unwrap();
+    let (script, log) = (programs.join("git"), w.dir.join("git.log"));
+    let path = std::env::var("PATH").unwrap();
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nPATH='{path}' exec git \"$@\"\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    platform::make_runnable(&script).unwrap();
+    w.env
+        .push(("PATH".into(), format!("{}:{path}", programs.display())));
+    // The two questions of this check; a checkpoint at a turn's end asks git other things.
+    let starts = || {
+        let log = std::fs::read_to_string(&log).unwrap_or_default();
+        log.lines()
+            .filter(|l| l.contains("check-ignore") || l.contains("ls-files -z -- .rondun/files"))
+            .count()
+    };
+    let start = w.send("claude-code/session-start", "conv-git");
+    assert!(start.out.contains(".rondun/files"), "{}", start.out);
+    assert_eq!(starts(), 2, "ignored, and nothing tracked");
+    for event in ["user-prompt-submit", "post-tool-use-edit", "stop"] {
+        w.send(&format!("claude-code/{event}"), "conv-git");
+    }
+    assert_eq!(starts(), 2, "nothing changed");
+    std::fs::write(w.repo().join("new.rs"), "\n").unwrap();
+    git(&w.repo(), &["add", "new.rs"]);
+    w.send("claude-code/stop", "conv-git");
+    assert_eq!(starts(), 4, "the index changed");
+}
+
+/// The files are in the checkout and git begins to see them: the next answer that carries text
+/// tells it, once.
+#[test]
+fn the_agent_is_told_once_that_git_sees_the_files() {
+    let w = World::new();
+    let warning = "git no longer ignores";
+    let start = w.send("claude-code/session-start", "conv-seen");
+    assert!(!start.out.contains(warning), "{}", start.out);
+    let vars = platform::Vars {
+        home: Some(w.dir.join("home")),
+        rondun_home: Some(w.dir.join("home/.rondun")),
+        ..Default::default()
+    };
+    let folders = platform::Folders::resolve(platform::Os::current(), &vars).unwrap();
+    let project = folders.projects().join("shop");
+    assert!(project.is_dir(), "{}", project.display());
+    std::fs::write(project.join("notes.md"), "private\n").unwrap();
+    std::fs::write(w.repo().join(".gitignore"), "!/.rondun/\n").unwrap();
+    let again = w.send("claude-code/session-start", "conv-seen");
+    assert!(again.out.contains(LINE), "{}", again.out);
+    assert!(again.out.contains(warning), "{}", again.out);
+    assert!(again.out.contains("Tell your person"), "{}", again.out);
+    let after = w.send("claude-code/session-start", "conv-seen");
+    assert!(!after.out.contains(warning), "{}", after.out);
+    assert!(!w.files().join("shop/notes.md").exists());
+    let status = w.run(&["files", "status"], b"", &[]);
+    assert!(status.out.contains(warning), "{}{}", status.out, status.err);
+}

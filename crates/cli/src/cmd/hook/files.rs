@@ -12,7 +12,7 @@ use super::limits::Deadline;
 use super::repo::Repo;
 use adapters::{Event, Reply, ToolPath};
 use local_core::files::cloud::{self, CloudStep, RealSandbox};
-use local_core::files::mirror;
+use local_core::files::{hidden, mirror};
 use platform::Folders;
 use rules::Millis;
 use rules::project::Found;
@@ -188,7 +188,8 @@ fn record_workspace_file_touches(store: &mut Store, ev: &Event, repo: &Repo, ses
 }
 
 /// The files' part of one event. Calls `say` exactly once, as early as it can, with the line
-/// for the agent when this event gets one. In a sandbox, then runs the event's files step.
+/// for the agent when this event gets one; `say` tells whether it was printed. In a sandbox, then
+/// runs the event's files step.
 pub fn at_event(
     ev: &Event,
     repo: &Repo,
@@ -196,10 +197,23 @@ pub fn at_event(
     carries: bool,
     started: Instant,
     deadline: &Deadline,
-    say: impl FnOnce(Option<String>),
+    say: impl FnOnce(Option<String>) -> bool,
 ) {
     let Some(folders) = Folders::from_env().ok() else {
-        return say(None);
+        say(None);
+        return;
+    };
+    // Files git began to see are told once, with the first answer that carries text and is
+    // printed. `rondun files status` goes on saying it.
+    let say = |line: Option<String>| {
+        let untold = carries
+            .then(|| hidden::untold(&folders, &repo.root))
+            .flatten();
+        let warns = untold.is_some();
+        let lines: Vec<String> = line.into_iter().chain(untold).collect();
+        if say((!lines.is_empty()).then(|| lines.join("\n"))) && warns {
+            hidden::told(&folders, &repo.root);
+        }
     };
     let Some(mut store) = open(&folders) else {
         return say(None);
