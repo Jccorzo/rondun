@@ -2027,7 +2027,8 @@ without administrator rights, Git for Windows with its installer's defaults, so
 
 ## Known and left for after 0.2.20 (review of the core and the hooks, 2026-12-22)
 
-Each was confirmed by reading the code, and none is new in 0.2.20.
+Each was confirmed by reading the code. Only 10 is in part new in 0.2.20, for Antigravity: before,
+its edit gave the warning at the next step.
 
 1. **One conversation file that doesn't open stops the loop watch of every session.**
    `local-core`'s `loops::pass` goes over all sessions one after another, and `daemon` starts the
@@ -2055,3 +2056,35 @@ Each was confirmed by reading the code, and none is new in 0.2.20.
 6. **The app doesn't say when an old core doesn't stop.** `restart_core` in the desktop app takes
    "still running after 10 seconds" for a success. The old version then goes on, and nothing in the
    window says that the update isn't in use yet.
+7. **A cloud sandbox with a personal machine's hook settings.** The hook files `connect --cloud`
+   writes give a start and a prompt 30 seconds, and a sandbox's hook uses up to 17 of them for the
+   project files and the team server. A personal machine's settings give 10 and 5. When a sandbox
+   has those (someone ran `connect` in it), the tool can stop the hook after it printed a message:
+   the message is lost and counts as given. Nothing in rondun tells people to do that. To do: the
+   cloud's script says that it calls the hook, and without that the hook keeps to the short times.
+8. **A join leaves the copy in the checkout behind.** The copy's folder is named after the
+   project's (`mirror::workspace_project_dir`). When a project joins one with another folder, the
+   hooks and the core go on with the new name, and a session that was told the old path goes on
+   writing there: those files stay on the disk and reach no project. The new path is said at the
+   next start. To do: at the join, bring in the old copy once more, take it away, and have the next
+   hook say the new path.
+9. **On Linux, a Secret Service that doesn't answer reads as "signed out".** `platform::secrets`
+   chooses the place of the sign-in once, when the core starts. When the service isn't there yet
+   (over ssh, before the desktop's keyring is up), it takes the file store, which has no sign-in,
+   until the core starts again. To do: tell "no such service here" from "it didn't answer now",
+   and choose again at the next read.
+10. **An edit that went to the spool gives no warning.** `spool::put` takes the files out of an
+    edit's event, so what another session holds is never compared with it. The claim isn't lost,
+    the warning is. To do: keep the files, and put the warning in `pending_warning` when the event
+    is read back soon enough.
+11. **Claude Code before 2.1.323: a subagent that compacts takes the session's message.** Its start
+    after the compaction has no `agent_id` there, so it can't be told from the session's own. Later
+    versions send it. To do: a start with the source `compact` and no `agent_id` gives nothing, and
+    the message waits for the next prompt.
+12. **A one-time warning can be used up unseen.** A start or a prompt that the store has applied has
+    cleared the warning. When the hook then comes to its limit and gives the quiet answer, nobody
+    sees it. To do: clear it when the answer is printed, as the messages are.
+13. **A message can be given twice.** It is marked as given after it was printed, because the other
+    order could lose it. When the store stays busy until the hook's limit, or the hook is ended in
+    between, the next hook gives it again. To do: the message's id in the text, so an agent sees
+    that it is the same one.
