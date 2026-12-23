@@ -81,6 +81,7 @@ impl World {
 
     /// Runs the binary with `args`, `input` on stdin, in the checkout.
     fn run(&self, args: &[&str], input: &[u8], more: &[(String, String)]) -> Ran {
+        let started = Instant::now();
         let mut child = Command::new(BIN)
             .args(args)
             .current_dir(self.repo())
@@ -104,6 +105,8 @@ impl World {
             .unwrap();
         child.stdin.take().unwrap().write_all(input).unwrap();
         let out = child.wait_with_output().unwrap();
+        let took = started.elapsed();
+        eprintln!("HOOK {args:?} {took:?}, {} bytes", out.stdout.len());
         Ran {
             out: String::from_utf8(out.stdout).unwrap(),
             err: String::from_utf8(out.stderr).unwrap(),

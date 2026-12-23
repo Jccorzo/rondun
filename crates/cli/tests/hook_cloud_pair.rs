@@ -296,7 +296,10 @@ impl World {
 
     /// `send`, to the team server at `url`.
     fn send_to(&self, url: &str, name: &str) -> String {
+        let started = Instant::now();
         let out = self.spawn(url, name).wait_with_output().unwrap();
+        let took = started.elapsed();
+        eprintln!("HOOK {name} {took:?}, {} bytes", out.stdout.len());
         assert!(out.status.success(), "{name}: {:?}", out);
         String::from_utf8(out.stdout).unwrap()
     }

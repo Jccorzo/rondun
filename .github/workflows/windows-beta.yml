@@ -58,6 +58,46 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo clippy -p desktop-model -p desktop-link -p desktop-views -p desktop-native -p desktop --all-targets --locked -- -D warnings
 
+  # The tests of the command on two more machines, while a small program writes down how long the
+  # disk takes to force a file out, and with the time of each hook a test starts.
+  disk:
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [1, 2]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: windows
+          save-if: false
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+        with:
+          tool: cargo-nextest
+      - name: Disks and Defender
+        run: |
+          Get-PhysicalDisk | Format-Table FriendlyName, MediaType, BusType, Size
+          Get-Volume | Format-Table DriveLetter, FileSystem, SizeRemaining, Size
+          "TEMP is $env:TEMP, the work folder is $PWD"
+          Get-MpComputerStatus | Format-List RealTimeProtectionEnabled, AntivirusEnabled
+      - name: local-test-windows
+        run: |
+          New-Item -ItemType Directory -Force target | Out-Null
+          $log = "$PWD\target\disk.txt"
+          Start-Process pwsh -ArgumentList '-NoProfile', '-File', '.github/evidence/disk.ps1', '-Out', $log -NoNewWindow
+          cargo nextest run -p store -p local-core -p cli -p update -p release --locked --no-fail-fast --success-output final
+          $code = $LASTEXITCODE
+          New-Item "$log.stop" | Out-Null
+          exit $code
+      - name: The disk's times
+        if: ${{ !cancelled() }}
+        run: Get-Content target\disk.txt
+
   linux:
     runs-on: ubuntu-latest
     timeout-minutes: 90

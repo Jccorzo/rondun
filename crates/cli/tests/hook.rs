@@ -70,10 +70,12 @@ impl World {
             .write_all(input.to_string().as_bytes())
             .unwrap();
         let out = child.wait_with_output().unwrap();
+        let took = started.elapsed();
+        eprintln!("HOOK {agent} {event} {took:?}, {} bytes", out.stdout.len());
         (
             String::from_utf8(out.stdout).unwrap(),
             out.status.code().unwrap_or(-1),
-            started.elapsed(),
+            took,
         )
     }
 
