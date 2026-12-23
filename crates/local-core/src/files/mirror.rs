@@ -14,13 +14,17 @@ use super::cloud;
 use super::hidden::{self, Hidden};
 use super::scan;
 use super::sync::write_whole;
-use super::{FilesError, folder_of, lock_project, project_of_repository, ready_folder};
+use super::{
+    FilesError, LOCK_WAIT, folder_of, lock_project, lock_project_within, project_of_repository,
+    ready_folder,
+};
 use platform::Folders;
 use rules::Millis;
 use rules::project::{FolderState, Follow};
 use rules::project_file as pf;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use store::{ProjectRow, Store};
 
 /// Subdirectory inside `<repo>/.rondun/files/` where per-project mirror sync state lives.
@@ -488,10 +492,18 @@ fn is_local_named_project(p: &ProjectRow) -> bool {
     !p.folder.is_empty() && !Path::new(&p.folder).is_absolute()
 }
 
-/// Mirrors a repository's project (and active read-only shortcuts) into `<checkout>/.rondun/files/`.
-/// Returns `None` if the checkout is not a git repo, cannot safely hide `/.rondun/` in
-/// `.git/info/exclude`, or the project uses an absolute sandbox path.
-pub fn sync_checkout_for_repository(
+/// `root`, or the folder a shortcut names in it.
+fn below(root: PathBuf, prefix: &str) -> PathBuf {
+    match prefix.trim_matches('/') {
+        "" => root,
+        prefix => root.join(prefix),
+    }
+}
+
+/// Where the project files are beside `checkout` when a pass has put them there before: what
+/// [`sync_checkout_for_repository`] says, without a copy and without the project's lock. `None`:
+/// none are there yet, or they may not be there now ([`may_write`], which can start git).
+pub fn found_in_checkout(
     store: &mut Store,
     folders: &Folders,
     repository_id: &str,
@@ -502,11 +514,65 @@ pub fn sync_checkout_for_repository(
     if !is_local_named_project(&project) || project.read_only {
         return None;
     }
+    let project_dir = workspace_project_dir(checkout, &project.folder);
+    // A pass writes its state last.
+    if !project_dir.is_dir()
+        || !state_file_path(checkout, &project.folder).is_file()
+        || !may_write(folders, checkout)
+    {
+        return None;
+    }
+    let mut read_only = Vec::new();
+    for (source, prefix) in store.scope_of(repository_id).ok()?.shortcuts {
+        let Ok(source) = store.project(&source) else {
+            continue;
+        };
+        let copy = below(workspace_project_dir(checkout, &source.folder), &prefix);
+        read_only.push(if is_local_named_project(&source) && copy.exists() {
+            copy
+        } else {
+            below(folder_of(folders, &source), &prefix)
+        });
+    }
+    Some(WorkspaceMirror {
+        project_dir,
+        read_only,
+        report: MirrorReport::default(),
+    })
+}
+
+/// Mirrors a repository's project (and active read-only shortcuts) into `<checkout>/.rondun/files/`.
+/// Returns `None` if the checkout is not a git repo, cannot safely hide `/.rondun/` in
+/// `.git/info/exclude`, or the project uses an absolute sandbox path.
+pub fn sync_checkout_for_repository(
+    store: &mut Store,
+    folders: &Folders,
+    repository_id: &str,
+    checkout: &Path,
+    now: Millis,
+) -> Option<WorkspaceMirror> {
+    sync_checkout_within(store, folders, repository_id, checkout, now, LOCK_WAIT)
+}
+
+/// [`sync_checkout_for_repository`] for a caller that can't wait: `None` too when another program
+/// holds the project for longer than `wait`.
+pub fn sync_checkout_within(
+    store: &mut Store,
+    folders: &Folders,
+    repository_id: &str,
+    checkout: &Path,
+    now: Millis,
+    wait: Duration,
+) -> Option<WorkspaceMirror> {
+    let project = project_of_repository(store, folders, repository_id, now).ok()?;
+    if !is_local_named_project(&project) || project.read_only {
+        return None;
+    }
     let canonical = folder_of(folders, &project);
     let mirror_dir = workspace_project_dir(checkout, &project.folder);
     let state_file = state_file_path(checkout, &project.folder);
     let report = {
-        let _lock = lock_project(folders, &project.id).ok()?;
+        let _lock = lock_project_within(folders, &project.id, wait).ok()?;
         ready_folder(store, &project, &canonical).ok()?;
         if !may_write(folders, checkout) {
             return None;
@@ -524,22 +590,11 @@ pub fn sync_checkout_for_repository(
             if is_local_named_project(&src) && may_write(folders, checkout) {
                 let dst_root = workspace_project_dir(checkout, &src.folder);
                 if sync_read_only_shortcut(&src_canonical, &prefix, &dst_root).is_ok() {
-                    let trimmed = prefix.trim_matches('/');
-                    let path = if trimmed.is_empty() {
-                        dst_root
-                    } else {
-                        dst_root.join(trimmed)
-                    };
-                    read_only.push(path);
+                    read_only.push(below(dst_root, &prefix));
                     continue;
                 }
             }
-            let trimmed = prefix.trim_matches('/');
-            read_only.push(if trimmed.is_empty() {
-                src_canonical
-            } else {
-                src_canonical.join(trimmed)
-            });
+            read_only.push(below(src_canonical, &prefix));
         }
     }
 

@@ -87,6 +87,32 @@ pub struct Store {
     conn: Connection,
 }
 
+/// The store's file held open by a program that opens the store several times, as a hook does.
+///
+/// Whenever a store's last connection closes, SQLite writes its log back into the file, forces both
+/// to the disk and deletes the log, and the next one to open it starts a new log. While this is
+/// held, that happens once: at its own end, or never when another program has the store open.
+pub struct HeldOpen {
+    _conn: Connection,
+}
+
+impl HeldOpen {
+    /// Holds the store at `path`. `None` when there is none yet, or it can't be read now: this only
+    /// saves time, so it never waits for a lock.
+    pub fn of(path: &Path) -> Option<HeldOpen> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .ok()?;
+        conn.busy_timeout(Duration::ZERO).ok()?;
+        // A connection counts from its first read.
+        conn.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
+            .ok()?;
+        Some(HeldOpen { _conn: conn })
+    }
+}
+
 /// A new id for a record made on this machine: a UUID (plan 01, "Every record gets its final id
 /// on the machine, when it is made").
 pub fn new_id() -> String {
@@ -290,6 +316,42 @@ mod tests {
             .unwrap();
         assert_eq!(v, schema::VERSION);
         drop(s);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// While the file is held, closing the store leaves its log; the end of the hold tidies up.
+    /// Holding never makes a store and never waits.
+    #[test]
+    fn a_held_store_is_tidied_up_once() {
+        let dir = std::env::temp_dir().join(format!("as-store-held-{}", new_id()));
+        let path = dir.join(FILE_NAME);
+        assert!(HeldOpen::of(&path).is_none());
+        assert!(!dir.exists());
+        let log = dir.join(format!("{FILE_NAME}-wal"));
+        let write = || {
+            let mut s = Store::open(&path).unwrap();
+            s.machine_id(Millis(1)).unwrap();
+        };
+        write();
+        assert!(!log.exists(), "tidied up at each close");
+        let held = HeldOpen::of(&path).unwrap();
+        write();
+        write();
+        assert!(log.exists());
+        // Someone writes: holding goes on without waiting.
+        let mut busy = Store::open(&path).unwrap();
+        let writing = busy
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let started = std::time::Instant::now();
+        assert!(HeldOpen::of(&path).is_some());
+        assert!(started.elapsed() < LOCK_WAIT);
+        drop(writing);
+        drop(busy);
+        assert!(log.exists());
+        drop(held);
+        assert!(!log.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -36,7 +36,7 @@ pub(crate) mod repo;
 
 use super::Exit;
 use adapters::{Agent, Dialect, Env, Output, Parsed, ToolPath};
-use limits::{Deadline, Limits, READ_WAIT};
+use limits::{Deadline, Limits, NOTE_WAIT, READ_WAIT};
 use local_core::cloud_pair;
 use rules::ClosedList;
 use rules::session::HookEvent;
@@ -96,8 +96,7 @@ pub fn run(cmd: Command) -> Exit {
         let deadline = deadline.clone();
         let unsaved = unsaved.clone();
         std::thread::spawn(move || {
-            deadline.wait();
-            answer.give(&quiet);
+            out_of_time(&deadline, &answer, &quiet);
             unsaved.spool();
             std::process::exit(0);
         });
@@ -107,20 +106,46 @@ pub fn run(cmd: Command) -> Exit {
     std::panic::set_hook(Box::new(|_| {}));
     let _ =
         std::panic::catch_unwind(|| handle(flag, &event, started, &answer, &deadline, &unsaved));
-    // Whatever happened, the tool has its answer.
+    // Whatever happened, the tool has its answer, and the event is kept.
     answer.give(&quiet);
+    unsaved.spool();
     Exit::Done
 }
 
+/// Waits until the hook's time is over; the tool has its answer then. An answer printed at the last
+/// moment can move the deadline, so it is looked at again after that.
+fn out_of_time(deadline: &Deadline, answer: &Answer, quiet: &Output) {
+    loop {
+        deadline.wait();
+        answer.give(quiet);
+        if deadline.is_over() {
+            return;
+        }
+    }
+}
+
 /// The hook's events the store hasn't taken yet, and the spool they go to then. An event is
-/// here from the moment it is known until the store or the spool has it. One written to the
-/// spool that the store took after all changes nothing when it is read back (`store::spool`).
+/// here from the moment it is read until the store or the spool has it, or nothing is left to
+/// record. One written to the spool that the store took after all changes nothing when it is read
+/// back (`store::spool`): both have the same number.
+///
+/// ```text
+/// (nothing) ─ the input is read ─▶ Unplaced ─ the repository is found ─▶ Placed
+///     ▲                               │ no repository here                 │ the store has them,
+///     └───────────────────────────────┴────────────────────────────────────┘ or never will
+/// ```
 #[derive(Clone, Default)]
 pub(crate) struct Unsaved(Arc<Mutex<Option<ForSpool>>>);
 
 struct ForSpool {
     spool: PathBuf,
-    events: Vec<store::Event>,
+    kept: Kept,
+}
+
+enum Kept {
+    /// The repository isn't known yet; it is found when the event is read back.
+    Unplaced(Box<store::spool::Unplaced>),
+    Placed(Vec<store::Event>),
 }
 
 impl Unsaved {
@@ -128,20 +153,37 @@ impl Unsaved {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(crate) fn keep(&self, spool: PathBuf, events: Vec<store::Event>) {
-        *self.lock() = Some(ForSpool { spool, events });
+    fn keep_unplaced(&self, spool: PathBuf, event: store::spool::Unplaced) {
+        let kept = Kept::Unplaced(Box::new(event));
+        *self.lock() = Some(ForSpool { spool, kept });
     }
 
-    /// The store has them, or never will.
+    pub(crate) fn keep(&self, spool: PathBuf, events: Vec<store::Event>) {
+        let kept = Kept::Placed(events);
+        *self.lock() = Some(ForSpool { spool, kept });
+    }
+
+    /// The store or the spool has them, or there is nothing to record.
     pub(crate) fn done(&self) {
         *self.lock() = None;
     }
 
+    /// Writes what is left to the spool. The lock is held until it is written, so the hook doesn't
+    /// end while the watchdog writes, nor the other way round.
     fn spool(&self) {
-        if let Some(waiting) = self.lock().take() {
-            for event in &waiting.events {
-                let _ = store::spool::write(&waiting.spool, event);
-            }
+        let mut waiting = self.lock();
+        match waiting.take() {
+            None => {}
+            Some(ForSpool { spool, kept }) => match kept {
+                Kept::Unplaced(event) => {
+                    let _ = store::spool::write_unplaced(&spool, &event);
+                }
+                Kept::Placed(events) => {
+                    for event in &events {
+                        let _ = store::spool::write(&spool, event);
+                    }
+                }
+            },
         }
     }
 }
@@ -157,6 +199,11 @@ impl Answer {
 
     /// Prints the answer, unless one was printed before. Whether this call printed it.
     fn give(&self, out: &Output) -> bool {
+        self.give_then(out, || ())
+    }
+
+    /// [`Answer::give`], with `then` right after the print, before anyone else hears of it.
+    fn give_then(&self, out: &Output, then: impl FnOnce()) -> bool {
         let mut given = match self.0.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
@@ -166,7 +213,11 @@ impl Answer {
         }
         *given = true;
         let mut stdout = std::io::stdout().lock();
-        stdout.write_all(out.stdout.as_bytes()).is_ok() && stdout.flush().is_ok()
+        let printed = stdout.write_all(out.stdout.as_bytes()).is_ok() && stdout.flush().is_ok();
+        if printed {
+            then();
+        }
+        printed
     }
 }
 
@@ -206,14 +257,14 @@ fn handle(
         });
         let text = done.messages.as_ref().map(|m| m.text.clone());
         let reply = files::with_line(done.reply, text);
-        let printed = answer.give(&adapters::answer(
-            ev.agent,
-            ev.dialect,
-            &ev.tool_event,
-            &reply,
-        ));
+        let output = adapters::answer(ev.agent, ev.dialect, &ev.tool_event, &reply);
+        let printed = answer.give_then(&output, || {
+            if done.messages.is_some() {
+                deadline.extend_to(Instant::now() + NOTE_WAIT);
+            }
+        });
         if printed && let Some(messages) = done.messages {
-            fence::printed(&socket, messages);
+            fence::printed(&socket, messages, deadline);
         }
         if done.save {
             fence::save(&socket);
@@ -221,6 +272,17 @@ fn handle(
         return Some(());
     }
     let folders = platform::Folders::from_env().ok();
+    // The search for the repository may take all the time the hook has.
+    let clock = record::clock();
+    if let Some(folders) = &folders
+        && let Some(event) = record::unplaced(&ev, clock)
+    {
+        unsaved.keep_unplaced(folders.spool(), event);
+    }
+    // Each step below opens the store for itself.
+    let _held = folders
+        .as_ref()
+        .and_then(|f| store::HeldOpen::of(&f.data().join(store::FILE_NAME)));
     // That the tool runs its hooks at all, whatever the event. After the event: it may be lost.
     let note_tool = || {
         if let Some(folders) = &folders
@@ -230,6 +292,7 @@ fn handle(
         }
     };
     let Some(repo) = resolve_repo(&ev, folders.as_ref()) else {
+        unsaved.done();
         note_tool();
         return None;
     };
@@ -247,8 +310,7 @@ fn handle(
         return None;
     }
     let carries = adapters::carries_lines(ev.agent, ev.dialect, &ev.tool_event);
-    let done = record::record(&ev, &repo, &code_paths, carries, unsaved).unwrap_or_default();
-    unsaved.done();
+    let done = record::record(&ev, &repo, &code_paths, carries, clock, unsaved).unwrap_or_default();
     note_tool();
     let record::Recorded {
         mut reply,
@@ -356,9 +418,13 @@ fn handle(
             info["session"] = rules::session::handle(&row.id).into();
             output.stdout = response.to_string();
         }
-        let printed = answer.give(&output);
+        let printed = answer.give_then(&output, || {
+            if taken.is_some() {
+                deadline.extend_to(Instant::now() + NOTE_WAIT);
+            }
+        });
         if printed && let (Some(m), Some(taken)) = (&messages, &taken) {
-            m.printed(taken);
+            m.printed(taken, deadline);
         }
         // After the answer: the tool goes on while a checkpoint is saved by a process of its
         // own.
@@ -429,4 +495,38 @@ fn resolve_repo(ev: &adapters::Event, folders: Option<&platform::Folders>) -> Op
         return repo::find_in_parent_workspace(std::path::Path::new(&ws.text), folders);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The hook prints an answer with messages just as its time is over: it still gets the time
+    /// to note them.
+    #[test]
+    fn an_answer_at_the_last_moment_moves_the_end() {
+        let ms = Duration::from_millis;
+        let limits = Limits {
+            answer: ms(30),
+            latest: None,
+        };
+        let started = Instant::now();
+        let deadline = Deadline::new(started, limits);
+        let answer = Answer::new();
+        // The hook is printing when the watchdog wakes up.
+        let mut printing = answer.0.lock().unwrap();
+        let watchdog = std::thread::spawn({
+            let (deadline, answer) = (deadline.clone(), answer.clone());
+            let quiet = adapters::quiet(Dialect::Claude, "Stop");
+            move || {
+                out_of_time(&deadline, &answer, &quiet);
+                Instant::now()
+            }
+        });
+        std::thread::sleep(ms(60));
+        *printing = true;
+        deadline.extend_to(started + ms(200));
+        drop(printing);
+        assert!(watchdog.join().unwrap() >= started + ms(200));
+    }
 }

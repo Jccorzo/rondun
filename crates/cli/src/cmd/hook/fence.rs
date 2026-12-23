@@ -1,4 +1,5 @@
 //! The fenced hook has no fallback to the main socket or the spool.
+use super::limits::Deadline;
 use adapters::{Event, Reply, ToolPath};
 use api::local::{FenceConfirm, FenceHook, FenceMessages, FenceMessagesPrinted, FenceReply};
 use api::socket::{SocketAnswer, SocketRequest};
@@ -142,16 +143,16 @@ pub fn record(socket: &Path, ev: &Event) -> Option<Recorded> {
     })
 }
 
-/// The answer with `messages` was printed.
-pub fn printed(socket: &Path, messages: FenceMessages) {
-    let body = FenceMessagesPrinted {
+/// The answer with `messages` was printed. The core notes it, asked again until the hook's
+/// deadline while it doesn't answer or its store is busy (`super::messages::Messages::printed`).
+pub fn printed(socket: &Path, messages: FenceMessages, deadline: &Deadline) {
+    let body = serde_json::json!(FenceMessagesPrinted {
         messages: messages.messages,
-    };
-    let _ = request(
-        socket,
-        "fence_messages_printed",
-        Some(serde_json::json!(body)),
-    );
+    });
+    let busy = Code::Unavailable.http_status();
+    deadline.retry(|| {
+        ask(socket, "fence_messages_printed", Some(body.clone())).is_some_and(|a| a.status != busy)
+    });
 }
 
 pub fn save(socket: &Path) {

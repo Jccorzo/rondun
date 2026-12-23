@@ -198,9 +198,16 @@ fn thread(agent: Agent, dialect: Dialect, v: &Value) -> Thread {
                 _ => Thread::Unknown,
             }
         }
-        // Codex runs a subagent's hooks under the parent's session id, and its reference names
-        // no field of a tool event that tells the two apart. The inputs of OpenCode (through
-        // rondun's plugin) and Grok Build say nothing about it.
+        // Codex runs the hooks of an agent that another one started under the id of the root
+        // thread's session, and names that agent in `agent_id`: at a prompt, around a tool and
+        // around a compaction (its public source at rust-v0.177.4, `hook_runtime.rs`). For the
+        // root thread it leaves the field out. It also does so for its other helpers (a review, a
+        // compaction), so a missing `agent_id` proves nothing.
+        (Agent::Codex, Dialect::Codex) => match v.get("agent_id") {
+            Some(Value::String(id)) if !id.is_empty() => Thread::Subagent,
+            _ => Thread::Unknown,
+        },
+        // The inputs of OpenCode (through rondun's plugin) and Grok Build say nothing about it.
         _ => Thread::Unknown,
     }
 }

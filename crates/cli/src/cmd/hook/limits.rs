@@ -8,6 +8,14 @@ use std::time::{Duration, Instant};
 /// How long the hook waits for its input.
 pub(crate) const READ_WAIT: Duration = Duration::from_millis(500);
 
+/// How long the hook has at least, once it printed an answer with messages, to note in the store
+/// that they were given. Enough for a second try after one that waited the store's whole
+/// [`store::LOCK_WAIT`].
+pub(crate) const NOTE_WAIT: Duration = Duration::from_millis(1200);
+
+/// Between two tries of a step that is repeated.
+const RETRY_PAUSE: Duration = Duration::from_millis(25);
+
 /// One event's limits, from the hook's start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Limits {
@@ -90,6 +98,22 @@ impl Deadline {
         s.at = s.at.max(at);
     }
 
+    /// Whether the deadline, as it is now, has passed.
+    pub(crate) fn is_over(&self) -> bool {
+        Instant::now() >= self.get()
+    }
+
+    /// Repeats `step` until it is done, or the deadline has come.
+    pub(crate) fn retry(&self, mut step: impl FnMut() -> bool) {
+        while !step() {
+            let left = self.get().saturating_duration_since(Instant::now());
+            if left <= RETRY_PAUSE {
+                return;
+            }
+            std::thread::sleep(RETRY_PAUSE);
+        }
+    }
+
     /// Returns once the deadline, as it is then, has passed.
     pub(crate) fn wait(&self) {
         loop {
@@ -107,6 +131,7 @@ impl Deadline {
 mod tests {
     use super::*;
     use rules::ClosedList;
+    use rules::session::Thread;
     use std::path::PathBuf;
 
     fn ms(n: u64) -> Duration {
@@ -145,6 +170,23 @@ mod tests {
     }
 
     #[test]
+    fn a_step_is_repeated_until_it_is_done_or_the_deadline_comes() {
+        let limits = Limits {
+            answer: ms(200),
+            latest: None,
+        };
+        let d = Deadline::new(Instant::now(), limits);
+        let mut tries = 0;
+        d.retry(|| {
+            tries += 1;
+            tries == 3
+        });
+        assert!(tries == 3 && !d.is_over());
+        d.retry(|| false);
+        assert!(d.get().saturating_duration_since(Instant::now()) <= RETRY_PAUSE);
+    }
+
+    #[test]
     fn an_end_event_is_known_by_its_name() {
         for name in ["SessionEnd", "sessionEnd", "end"] {
             assert_eq!(Limits::named(name), Limits::of(HookEvent::End));
@@ -170,7 +212,10 @@ mod tests {
                 for hook in target.hooks {
                     let gives = Duration::from_secs(hook.timeout.unsigned_abs());
                     let limits = Limits::of(hook.does);
-                    let most = limits.latest.unwrap_or(limits.answer);
+                    // An answer with messages can come at the last moment.
+                    let gives_messages = rules::message::given_at(hook.does, Thread::Main);
+                    let note = if gives_messages { NOTE_WAIT } else { ms(0) };
+                    let most = limits.latest.unwrap_or(limits.answer + note);
                     assert!(most < gives, "{} {}", target.label, hook.event);
                     seen += 1;
                 }

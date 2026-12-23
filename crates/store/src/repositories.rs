@@ -76,6 +76,14 @@ pub(crate) fn get(tx: &Transaction<'_>, id: &str) -> Result<RepositoryRow> {
     }
 }
 
+/// Whether `folder` is `top` or inside it, both as text.
+pub(crate) fn holds(top: &str, folder: &str) -> bool {
+    let plain = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_owned();
+    plain(folder)
+        .strip_prefix(&plain(top))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 pub(crate) fn find_by_key(tx: &Transaction<'_>, root_key: &str) -> Result<Option<RepositoryRow>> {
     let mut stmt = tx.prepare_cached(&format!(
         "SELECT {COLUMNS} FROM repositories WHERE root_key = ?1"
@@ -168,8 +176,6 @@ impl Store {
         folder: &str,
         now: Millis,
     ) -> Result<Option<(RepositoryRow, String)>> {
-        let normalized = folder.replace('\\', "/");
-        let trimmed = normalized.trim_end_matches('/');
         self.read(now, |tx| {
             let mut stmt = tx.prepare_cached(
                 "SELECT c.repository_id, c.folder FROM checkouts c ORDER BY length(c.folder) DESC",
@@ -178,13 +184,7 @@ impl Store {
             while let Some(r) = rows.next()? {
                 let repo_id: String = r.get(0)?;
                 let tracked: String = r.get(1)?;
-                let tracked_norm = tracked.replace('\\', "/");
-                let tracked_trim = tracked_norm.trim_end_matches('/');
-                if trimmed == tracked_trim
-                    || trimmed
-                        .strip_prefix(tracked_trim)
-                        .is_some_and(|rest| rest.starts_with('/'))
-                {
+                if holds(&tracked, folder) {
                     let repo = get(tx, &repo_id)?;
                     return Ok(Some((repo, tracked)));
                 }
