@@ -3,10 +3,11 @@
 //! - Both machines know #42; both are stopped half way through their join and started again:
 //!   the team has one #42, and each machine's #42 maps to it.
 //! - One machine works 2 hours offline: its late events undo nothing.
+//! - Agents that never pause don't keep a machine from reading the team's feed.
 
-use api::requests::{ChangeBody, ClaimRequest};
-use api::{ClaimId, ItemId, MachineId, SessionId, TeamId, Word};
-use local_core::local::Settled;
+use api::requests::{Board, ChangeBody, ClaimRequest, JoinAnswer};
+use api::{ClaimId, ItemId, MachineId, RepositoryId, SessionId, TeamId, Word};
+use local_core::local::{Local, LocalResult, Pending, Repo, Settled};
 use local_core::memory::MemoryLocal;
 use local_core::net::{NetConfig, Server, http_client};
 use local_core::sync::{Stop, Sync};
@@ -354,4 +355,99 @@ async fn a_removed_machine_is_signed_out_and_keeps_its_rows() {
     assert!(t.ana.local.is_signed_out());
     assert_eq!(t.ana.local.pending_count(), 1);
     assert_eq!(t.ana.local.home(&repo), Home::Joining);
+}
+
+/// A machine whose agents never pause: each time the server took one change, there is another.
+struct Busy {
+    local: Arc<MemoryLocal>,
+    session: SessionId,
+    /// How many more there will be.
+    more: std::sync::atomic::AtomicI64,
+    at: Millis,
+}
+
+impl Local for Busy {
+    fn settle(&self, seq: i64, outcome: Settled) -> LocalResult<()> {
+        use std::sync::atomic::Ordering;
+        self.local.settle(seq, outcome)?;
+        if self.more.fetch_sub(1, Ordering::SeqCst) > 0 {
+            let repo = &self.local.team_repositories()?[0].id;
+            let prompt = session_event(&self.session, HookEvent::Prompt);
+            self.local.record(repo, prompt, self.at);
+        }
+        Ok(())
+    }
+
+    fn machine(&self) -> LocalResult<MachineId> {
+        self.local.machine()
+    }
+
+    fn team_repositories(&self) -> LocalResult<Vec<Repo>> {
+        self.local.team_repositories()
+    }
+
+    fn pending(&self, repo: &RepositoryId, limit: usize) -> LocalResult<Vec<Pending>> {
+        self.local.pending(repo, limit)
+    }
+
+    fn join_answered(&self, seq: i64, answer: &JoinAnswer) -> LocalResult<()> {
+        self.local.join_answered(seq, answer)
+    }
+
+    fn not_a_member(&self, repo: &RepositoryId) -> LocalResult<()> {
+        self.local.not_a_member(repo)
+    }
+
+    fn feed_position(&self, repo: &RepositoryId) -> LocalResult<i64> {
+        self.local.feed_position(repo)
+    }
+
+    fn save_copy(
+        &self,
+        repo: &RepositoryId,
+        board: &Board,
+        last_seq: i64,
+        as_of: Millis,
+    ) -> LocalResult<()> {
+        self.local.save_copy(repo, board, last_seq, as_of)
+    }
+
+    fn outcome(&self, seq: i64) -> LocalResult<Option<Settled>> {
+        self.local.outcome(seq)
+    }
+
+    fn session_repository(&self, session: &SessionId) -> LocalResult<Option<RepositoryId>> {
+        self.local.session_repository(session)
+    }
+
+    fn shared_item(&self, repo: &RepositoryId, item: &ItemId) -> LocalResult<ItemId> {
+        self.local.shared_item(repo, item)
+    }
+}
+
+/// Agents write while the server answers. A round sends what waited when it asked and then reads
+/// the feed. Else no message would reach anybody here before the agents pause. What came meanwhile
+/// goes with the next round.
+#[tokio::test]
+async fn a_round_reads_the_feed_while_agents_go_on_writing() {
+    let t = team().await;
+    let repo = t.ana.local.add_repository("github:1001", "shop");
+    t.ana.local.start_join(&repo, &t.team, &[]).unwrap();
+    t.ana.core().round().await.unwrap();
+    let session = SessionId::new(new_id());
+    let at = t.fake.clock.now();
+    let start = session_event(&session, HookEvent::Start);
+    t.ana.local.record(&repo, start, at);
+    let busy = Busy {
+        local: t.ana.local.clone(),
+        session,
+        more: 300.into(),
+        at,
+    };
+    let core = Sync::new(Arc::new(busy), t.ana.server.clone());
+    let round = core.round().await.unwrap();
+    assert_eq!((round.accepted, round.refused, round.copies), (1, 0, 1));
+    assert_eq!(t.ana.local.pending_count(), 1);
+    t.ana.core().round().await.unwrap();
+    assert_eq!(t.ana.local.pending_count(), 0);
 }

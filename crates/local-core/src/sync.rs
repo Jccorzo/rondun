@@ -176,6 +176,14 @@ impl<L: Local> Sync<L> {
                 }
             }
             budget = budget.saturating_sub(used);
+            // That was all that waited. What agents wrote meanwhile goes with the next round: with a
+            // slow server there would always be more, and the feed would never be read.
+            if matches!(first.send, Outgoing::Change(_))
+                && used == rows.len()
+                && rows.len() < BATCH_MAX
+            {
+                return Ok(Sent::All);
+            }
             if matches!(first.send, Outgoing::Join(_)) {
                 // Later rows need the server's repository id and the home the join gave.
                 match self
