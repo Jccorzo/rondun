@@ -821,7 +821,7 @@ pub(super) fn is_real_dir(path: &Path) -> bool {
 pub(super) fn forget_checkout(checkout: &Path, project_folder: &str) -> bool {
     let place = workspace_project_dir(checkout, project_folder);
     if is_real_dir(&place) {
-        let _ = std::fs::remove_dir(platform::long_path(&place));
+        super::left::remove_empty(&place);
     }
     let _ = std::fs::remove_file(platform::long_path(&state_file_path(
         checkout,

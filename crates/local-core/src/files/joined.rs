@@ -313,7 +313,7 @@ fn bring(
         }
         std::fs::remove_file(platform::long_path(&old.join(MARKER)))?;
         // Not empty: what was left in it stays the person's.
-        let _ = std::fs::remove_dir(old);
+        super::left::remove_empty(old);
     }
     Ok(left)
 }
@@ -339,7 +339,7 @@ pub(crate) fn bring_late(
         let p = store.project(&p.id)?;
         if is_ours {
             came |= bring_known(store, folders, &p, &old)?;
-            let _ = std::fs::remove_dir(platform::long_path(&old));
+            super::left::remove_empty(&old);
         }
         came |= bring_beside(store, folders, &p, &name)?;
     }

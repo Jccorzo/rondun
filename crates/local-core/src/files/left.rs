@@ -106,7 +106,6 @@ pub(crate) fn clear(
     // folders are removed, so what an agent writes in the same moment stays, and so does the
     // project then.
     for checkout in &beside {
-        remove_litter(&mirror::workspace_project_dir(checkout, &p.folder));
         if !mirror::forget_checkout(checkout, &p.folder) {
             return Ok(false);
         }
@@ -139,6 +138,14 @@ fn remove_litter(folder: &Path) {
         if is_litter(&entry.file_name()) && entry.file_type().is_ok_and(|t| t.is_file()) {
             let _ = std::fs::remove_file(entry.path());
         }
+    }
+}
+
+/// Removes `folder` when nothing but the system's litter is in it.
+pub(super) fn remove_empty(folder: &Path) {
+    if holds_only(folder, &[]).unwrap_or(false) {
+        remove_litter(folder);
+        let _ = std::fs::remove_dir(platform::long_path(folder));
     }
 }
 

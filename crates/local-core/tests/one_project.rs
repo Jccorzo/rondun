@@ -461,6 +461,10 @@ async fn what_was_saved_offline_joins_and_so_does_what_comes_later() {
     let told = told.expect("a folder is named after a while");
     save(&told.join("plans/offline.md"), "offline");
     mini.hook(&checkout);
+    // What the system leaves in a folder it shows.
+    let shown = mini.folder(&repo);
+    std::fs::write(shown.join(".DS_Store"), "x").unwrap();
+    std::fs::write(told.join(".DS_Store"), "x").unwrap();
     mini.rounds().await;
     assert_eq!(mini.project(&repo).1, Home::Machine);
 
