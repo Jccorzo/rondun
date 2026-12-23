@@ -97,6 +97,21 @@ as the secret of step 3. The steps below make a new one instead:
 5. Release: bump `version` in the root `Cargo.toml`, commit, tag `v<version>`, push the tag,
    approve the `release` environment.
 
+That is the way through GitHub alone (`release.yml`). Until the signing keys of step 4 are in that
+environment, a release is built on the owner's Mac, in this order. Each step waits for the one
+before it:
+
+1. The commit with the new version is on main, and every job of `ci.yml` is green for exactly that
+   commit, the Windows jobs too. `hushrun ready` on a Mac doesn't run those.
+2. Push the same commit as the branch `windows-beta-<version>`. `windows-beta.yml` builds and tests
+   the command and the app for both Windows targets. When it is green, download its two artifacts
+   (`windows-x64`, `windows-arm64`) into one folder; GitHub keeps them 3 days.
+3. `RONDUN_WINDOWS_DIR=<that folder> scripts/release-local.sh <out folder>`. Without that variable
+   the release has no Windows programs, and Windows machines aren't offered the update.
+4. Publish the folder it wrote (the private repository's docs say how), and look at
+   `<DOWNLOAD_BASE>/download/latest`.
+5. Deploy the site that names the new version, last: before that its links lead to nothing.
+
 ## Domain for downloads
 
 The product's domain is rondun.com. Once `https://rondun.com/download/…`, `/install.sh` and

@@ -692,6 +692,14 @@ R7. **Updating the command on Windows.** `install.ps1` does the rename steps wit
     installer, a package) is covered, and an update that changes no schema takes no copy.
     Putting a copy back is by hand for now (stop the core, move the copy to `local.db`); an
     older program refuses a newer store and spools, as plan 01 says.
+    *Corrected 2026-12-23:* that is true from 0.2.20 on: its hooks put every event in the spool,
+    and a version that knows the schema reads them back. 0.2.19 doesn't. On a store that 0.2.20
+    opened (schema 28) its hooks answer the tool, record nothing and put nothing in the spool, and
+    `rondun board` ends with "the local store was written by a newer rondun (schema 28); update
+    rondun". Both were tried on a Mac with programs in a folder of their own. So nobody goes back
+    from 0.2.20 to 0.2.19 by installing it: when 0.2.20 has a bad fault, the way is a 0.2.21. For
+    one machine by hand: stop the core, put `backups/local-<n>-v27.db` back as `local.db`, then
+    install 0.2.19. What was recorded since the update is lost then.
 R8. **The server's lowest version, in a sandbox.** The cloud install script asks
     `<server>/v0/version` without a key, so that route must answer without one (it is `Both`
     in `api::ROUTES`). `connect --cloud --server <url>` names the server until the team
@@ -1963,6 +1971,9 @@ W7. **Open: no Windows build in `scripts/release-local.sh`.** The beta's Mac rel
     --targets`. Not added: cargo-xwin downloads Microsoft's SDK, which this container's network
     refuses, so it was never tried. release.yml already builds and publishes both names, and
     release-programs.sh was run here on a sample zip.
+    *Settled since:* `.github/workflows/windows-beta.yml` builds and tests both Windows targets on
+    a branch `windows-beta-<version>`, and `scripts/release-local.sh` takes its files from
+    `RONDUN_WINDOWS_DIR`. The order of a release is in docs/owner-steps.md, "Releases".
 W8. **Not code, Wine only.** These fail under Wine and are expected to pass on Windows; each was
     looked at: file access lists (Wine makes them from Unix mode bits and doesn't keep what
     `SetNamedSecurityInfoW` sets), so `is_private` says false for the secrets file;
@@ -2073,9 +2084,15 @@ its edit gave the warning at the next step.
    project's (`mirror::workspace_project_dir`). When a project joins one with another folder, the
    hooks and the core go on with the new name, and a session that was told the old path goes on
    writing there.
-   *Settled 2026-12-23:* a running session is told the new folder at its next event, and once more
-   when it writes in the old one. What it writes there after a join is brought along
-   (`files::joined::bring_late`), and the old copy goes away once it is empty.
+   *Settled 2026-12-23:* a running session is told the new folder at its next event that shows
+   text: in Claude Code the next prompt, the next edit, or the end of the next step with tools,
+   whichever comes first. A session that only runs commands hears it at the end of a step
+   (`Event::gives_lines`). What a subagent hears doesn't count as told to the session's agent. An
+   agent that writes in the old folder is told so before each such edit (`Event::tells_of_paths`),
+   a subagent too. What it writes there after a join is brought along
+   (`files::joined::bring_late`), and the old copy goes away once it is empty. An old folder that
+   had nothing in it is gone, and becomes a project of this machine again when something is written
+   there (`files::left::come_again`).
 9. **On Linux, a Secret Service that doesn't answer reads as "signed out".** `platform::secrets`
    chooses the place of the sign-in once, when the core starts. When the service isn't there yet
    (over ssh, before the desktop's keyring is up), it takes the file store, which has no sign-in,
@@ -2096,6 +2113,27 @@ its edit gave the warning at the next step.
     order could lose it. When the store stays busy until the hook's limit, or the hook is ended in
     between, the next hook gives it again. To do: the message's id in the text, so an agent sees
     that it is the same one.
+14. **A session doesn't hear in one repository what was sent to it in another.** A session belongs
+    to the repository it was seen in, so one conversation that works in two has two sessions. A
+    message to its session in the first waits there while the agent works in the second. To do:
+    give a conversation the messages of all its sessions.
+15. **A Codex session hears its messages only at a prompt.** After a tool a message is given only
+    where the hook can prove that it runs in the session's own agent
+    (`rules::message::given_at`), and for Codex it never says so. A `transcript_path` that names
+    the session's own thread would be that proof. To do: record a tool's event inside a review,
+    which leaves `agent_id` out, and then take that path for it. A session with no file
+    (`--ephemeral`) stays as it is.
+16. **A prompt no person typed is kept with the person's.** The prompt of a Codex review, or of an
+    agent that another one started, and Claude Code's `<task-notification>` arrive in the event for
+    prompts. They are kept among the session's prompts and can become its title. To do: tell them
+    apart by what the tools send (`checkpoint::transcript` has a list for Claude Code), and keep
+    them out of both.
+17. **An extra conflict copy after a stop in the middle of a pass.** The pass between a project's
+    folder and its copy in a checkout writes down what both sides have once, at its end
+    (`mirror::sync_two_way`). When the program is ended after it copied a file and before that, and
+    the file is edited on one side before the next pass, the next pass sees two different files and
+    keeps both. Nothing is lost. Writing the list after each file would write it as often as there
+    are files. To do: a small journal of what this pass copied.
 
 ## One repository, one project (2026-12-23)
 
@@ -2128,3 +2166,17 @@ Left open, each with what the code does:
 4. **A plain folder that becomes a git repository.** It counts as a new repository.
 5. **The team's project was deleted before the share.** Files that were left out of it are shared
    to that project, so the share is refused and says why. To do: offer a new project.
+6. **A repository the team has that isn't joined on this machine.** Nothing of it goes to the team
+   before the person says so (`rondun join`, or yes to the app's question). Until then it has a
+   project of this machine, and when the team's project is here with the same name, that folder's
+   name ends in `-2`. After the join the two are one. To do in the next release: `rondun
+   status`, the board and the agent's line say that the team has the repository, and that `rondun
+   join` brings the two together.
+7. **A repository without an address that is made anew in the same folder.** While it never had an
+   address, its key is the folder, so the new one is taken for the old one, with its history and
+   its project on this machine. Nothing is sent to anybody by that. As in 0.2.19. When the first
+   one had an address, the second is told apart by its git data (`files::identity`), and gets a
+   project of its own. Its old sessions and items stay in the list of that folder then.
+8. **What was in `.rondun/files/` of a checkout that is made anew.** Deleting the checkout deletes
+   the copies in it, and the project's own folder keeps the files. A copy that a person carries
+   into the new checkout by hand isn't in any project: `rondun files status` names it.
