@@ -724,9 +724,10 @@ impl Pass<'_> {
     /// project`, plan 07, 3.3, 3.4 and 3.9): its shortcuts, kept as the server's copy, each new
     /// one's source followed and each one that stopped its source no longer followed (when no
     /// repository here reaches it any more); and its project, which an admin may have changed:
-    /// the repository then belongs to the new one, followed, and this one leaves (3.2), so no
-    /// old file is ever sent to the new project. Only on a machine of a person: a sandbox keeps
-    /// what its key's scope says.
+    /// the repository then belongs to the new one, followed. No old file is ever sent to that one:
+    /// this one stays the team's here, with its files, its folder and its name, as long as the
+    /// team lists it ([`super::left`]). Only on a machine of a person: a sandbox keeps what its
+    /// key's scope says.
     async fn refresh_repositories(&mut self, p: ProjectRow) -> Result<ProjectRow, FilesError> {
         let (Home::Team, Some(team), Some(server), true) = (
             p.home,
@@ -802,18 +803,7 @@ impl Pass<'_> {
                 }
             }
         }
-        let p = self.store.project(&p.id)?;
-        if p.home == Home::Team && self.store.project_repositories(&p.id)?.is_empty() {
-            // No repository of this machine is in it any more: it leaves, as when the team
-            // stops listing it. Files never sent and personal files stay, as this machine's.
-            let reached = self.reached_sources()?;
-            if !reached.contains(&p.id) {
-                return Ok(self
-                    .store
-                    .project_home(&p.id, ProjectHomeMove::Leave, None)?);
-            }
-        }
-        Ok(p)
+        Ok(self.store.project(&p.id)?)
     }
 
     /// The projects the repositories of this machine reach through an active shortcut.

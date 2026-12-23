@@ -1289,10 +1289,10 @@ async fn a_shortcut_made_after_joining_arrives_and_a_removed_one_goes() {
 }
 
 /// Plan 07, 3.3: an admin moves the repository to another project. This machine follows the
-/// new project, and the old one leaves as when the team stops listing it: its clean copies go,
-/// an edit never sent stays, and nothing of the old project is sent to the new one.
+/// new project. The team still lists the old one, so it stays the team's here with its files: an
+/// edit made in it is sent to it, and nothing of it to the new one.
 #[tokio::test]
-async fn a_repository_moved_to_another_project_follows_it_and_leaves_the_old() {
+async fn a_repository_moved_to_another_project_follows_it_and_keeps_the_old() {
     let fake = FakeServer::start().await;
     let (ana, team, shop) = team(&fake).await;
     let server_repo = fake.add_repository(&team, "shop-web");
@@ -1306,7 +1306,7 @@ async fn a_repository_moved_to_another_project_follows_it_and_leaves_the_old() {
     assert_eq!(m.read("notes/a.md").as_deref(), Some(&b"a"[..]));
     let old_folder = m.folder();
     // Made here while the core was down: never sent.
-    std::fs::write(old_folder.join("mine.md"), b"mine").unwrap();
+    m.put("mine.md", b"mine");
 
     fake.set_repository_project(&server_repo, &web);
     m.pass().await;
@@ -1314,8 +1314,8 @@ async fn a_repository_moved_to_another_project_follows_it_and_leaves_the_old() {
     assert_eq!(now_in.id, web.as_str());
     assert_eq!(now_in.follow, rules::project::Follow::On);
     let old = m.store.project(shop.as_str()).unwrap();
-    assert_eq!(old.home, Home::Machine, "{old:?}");
-    assert!(!old_folder.join("notes/a.md").exists());
+    assert_eq!(old.home, Home::Team, "{old:?}");
+    assert_eq!(std::fs::read(old_folder.join("notes/a.md")).unwrap(), b"a");
     assert_eq!(std::fs::read(old_folder.join("mine.md")).unwrap(), b"mine");
     // The new project's own pass fetches its files and sends nothing of the old one.
     pass(
@@ -1334,7 +1334,7 @@ async fn a_repository_moved_to_another_project_follows_it_and_leaves_the_old() {
         .map(|f| f.path)
         .collect();
     assert_eq!(paths, ["web.md"]);
-    assert!(on_server(&fake, &shop, "mine.md").is_none());
+    assert!(on_server(&fake, &shop, "mine.md").is_some());
 }
 
 /// Plan 07, 3.2: a person leaves the team while their core is down, after editing a team file

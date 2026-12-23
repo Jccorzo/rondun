@@ -684,8 +684,7 @@ async fn what_is_written_in_a_folder_that_went_can_be_shared() {
 
 /// Somebody gives the repository another project of the team, on the web, while an agent works that
 /// was told the first one's folder. What it still saves there goes where it was told it would: to
-/// the first project, while that has a repository here, and else it stays on this machine and says
-/// where the repository is.
+/// the first project, which the team still has, whether it has another repository here or not.
 #[tokio::test]
 async fn what_is_written_in_the_folder_a_repository_left_is_not_lost() {
     for has_another in [true, false] {
@@ -718,18 +717,76 @@ async fn what_is_written_in_the_folder_a_repository_left_is_not_lost() {
         assert!(!there(&fake, &second).contains_key("plans/late.md"));
         let kept = mini.folders.projects().join("app/plans/late.md");
         assert_eq!(std::fs::read_to_string(kept).unwrap(), "late");
-        if has_another {
-            assert_eq!(there(&fake, &first)["plans/late.md"], "late");
-            assert!(!told.exists(), "its copies here are nobody's");
-            continue;
-        }
-        assert!(!there(&fake, &first).contains_key("plans/late.md"));
-        let all = mini.store.projects().unwrap();
-        let old = all.iter().find(|p| p.folder == "app").unwrap();
-        assert_eq!(old.home, Home::Machine);
-        let view = mini.view(&old.id);
-        assert_eq!(view["repository_now_in"]["id"], second.as_str());
+        assert_eq!(there(&fake, &first)["plans/late.md"], "late");
+        assert!(!told.exists(), "its copies here are nobody's");
+        assert_eq!(mini.store.project(first.as_str()).unwrap().home, Home::Team);
+    }
+}
+
+/// Files are in the folder that only this machine has, and the person is told where the repository
+/// is. Somebody then moves the repository on the web, more than once and back again: what the
+/// person is told goes with it, and their yes brings the files to where it is then.
+#[tokio::test]
+async fn files_left_here_are_told_wherever_their_repository_goes() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let first = on_another_machine(&fake, &ana, &workspace).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    mini.rounds().await;
+    let checkout = mini.repository("app", Some(APP));
+    let (repo, _) = mini.hook(&checkout);
+    mini.rounds().await;
+    let old = mini.left_by_the_old_version(&repo, "app-2");
+    save(&mini.folders.projects().join("app-2/plans/mine.md"), "mine");
+    mini.rounds().await;
+
+    let second = fake.add_project(&workspace, "second");
+    let third = fake.add_project(&workspace, "third");
+    let there_id = repository_there(&fake, APP_KEY);
+    for now_in in [&first, &second, &third, &first, &second] {
+        fake.set_repository_project(&there_id, now_in);
+        mini.rounds().await;
+        assert_eq!(mini.project(&repo), (now_in.to_string(), Home::Team));
+        let view = mini.view(&old);
+        assert_eq!(view["repository_now_in"]["id"], now_in.as_str());
         assert_eq!(view["share_to"]["id"], workspace.as_str());
+        assert!(!fake.any_body_holds(b"mine"), "nobody said yes yet");
+    }
+
+    mini.share(&old, &workspace);
+    for _ in 0..3 {
+        mini.rounds().await;
+    }
+    assert_eq!(there(&fake, &second)["plans/mine.md"], "mine");
+    assert!(!there(&fake, &first).contains_key("plans/mine.md"));
+    assert_eq!(mini.project_folders(), ["app", "second", "third"]);
+}
+
+/// The web moves the only repository of this machine out of a team's project and back again. The
+/// team has both projects all the time, so each keeps its folder and its name.
+#[tokio::test]
+async fn a_project_the_team_still_has_keeps_its_folder() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let first = on_another_machine(&fake, &ana, &workspace).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    mini.rounds().await;
+    let checkout = mini.repository("app", Some(APP));
+    let (repo, _) = mini.hook(&checkout);
+    mini.rounds().await;
+    let second = fake.add_project(&workspace, "second");
+    let there_id = repository_there(&fake, APP_KEY);
+    for (n, now_in) in [&second, &first].into_iter().cycle().take(14).enumerate() {
+        fake.set_repository_project(&there_id, now_in);
+        mini.rounds().await;
+        assert_eq!(mini.project(&repo), (now_in.to_string(), Home::Team));
+        assert_eq!(mini.project_folders(), ["app", "second"], "move {n}");
+        let projects = mini.store.projects().unwrap();
+        let all: Vec<_> = projects.iter().map(|p| (p.id.as_str(), p.home)).collect();
+        let kept = [(first.as_str(), Home::Team), (second.as_str(), Home::Team)];
+        assert_eq!(all, kept, "move {n}");
+        let folder = mini.folders.projects().join("app");
+        assert_eq!(files_in(&folder), texts(&[("plans/first.md", "first")]));
     }
 }
 
