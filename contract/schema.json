@@ -10474,12 +10474,14 @@
         "bad_name",
         "read_only",
         "over_top",
-        "ask_to_send"
+        "ask_to_send",
+        "not_shared"
       ],
       "type": "string",
       "x-labels": {
         "ask_to_send": "A big file in a cloud sandbox: rondun files put sends it",
         "bad_name": "Its name can't be used on every system",
+        "not_shared": "It was saved while the project was only on this machine",
         "over_top": "It is over 5 GiB",
         "read_only": "From another project: read only",
         "secret": "It holds a secret",
@@ -18342,6 +18344,10 @@
         {
           "label": "A big file in a cloud sandbox: rondun files put sends it",
           "word": "ask_to_send"
+        },
+        {
+          "label": "It was saved while the project was only on this machine",
+          "word": "not_shared"
         }
       ]
     },

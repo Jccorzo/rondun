@@ -239,6 +239,10 @@ pub enum ProjectHomeMove {
     Leave,
     /// Clean copies of the team's files are removed from this machine. `leaving → machine`.
     LeftCleared,
+    /// The team has a project that is only this machine's here: this machine left the team, or an
+    /// older program left the project, and what wasn't sent stayed. `machine → team`. What is in
+    /// it waits for a person's yes (`crate::project_file::HeldBack::NotShared`).
+    BackInTeam,
     /// The project moved to another team with its repositories (`crate::moves`), once the
     /// server accepted the move. `team → team`, with another team; the store's write carries
     /// the old team in its `WHERE`, as `repository::HomeMove::Rehome`'s does.
@@ -246,7 +250,8 @@ pub enum ProjectHomeMove {
 }
 
 /// The one function that moves a project's home on a machine. The store puts `from` in its
-/// `WHERE`. A repeated answer (`Joined` on `team`, `Leave` on `leaving`) changes nothing.
+/// `WHERE`. A repeated answer (`Joined` or `BackInTeam` on `team`, `Leave` on `leaving`) changes
+/// nothing. One that is `leaving` is put away first: its files on disk are half way.
 pub fn project_home_step(from: Home, mv: ProjectHomeMove) -> Result<Home, Refusal> {
     use ProjectHomeMove as M;
     match (from, mv) {
@@ -255,6 +260,7 @@ pub fn project_home_step(from: Home, mv: ProjectHomeMove) -> Result<Home, Refusa
         (Home::Joining, M::JoinRefused) => Ok(Home::Machine),
         (Home::Team | Home::Leaving, M::Leave) => Ok(Home::Leaving),
         (Home::Leaving, M::LeftCleared) => Ok(Home::Machine),
+        (Home::Machine | Home::Team, M::BackInTeam) => Ok(Home::Team),
         (Home::Team, M::Rehome) => Ok(Home::Team),
         _ => refuse(Code::WrongState),
     }
@@ -1484,6 +1490,14 @@ mod tests {
         assert!(project_home_step(Home::Machine, M::Joined).is_err());
         assert!(project_home_step(Home::Team, M::Share).is_err());
         assert!(project_home_step(Home::Machine, M::Leave).is_err());
+        assert_eq!(
+            project_home_step(Home::Machine, M::BackInTeam),
+            Ok(Home::Team)
+        );
+        assert_eq!(project_home_step(Home::Team, M::BackInTeam), Ok(Home::Team));
+        // A person's share is on its way, or the files on disk are half way out.
+        assert!(project_home_step(Home::Joining, M::BackInTeam).is_err());
+        assert!(project_home_step(Home::Leaving, M::BackInTeam).is_err());
         assert_eq!(project_home_step(Home::Team, M::Rehome), Ok(Home::Team));
         assert!(project_home_step(Home::Joining, M::Rehome).is_err());
     }

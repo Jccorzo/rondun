@@ -112,6 +112,19 @@ closed_list! {
         /// A big file changed in a cloud sandbox: a hook's pass neither reads nor sends it
         /// (`rules::project_presence::sends_by_itself`); `rondun files put` does, when asked.
         AskToSend = "ask_to_send", "A big file in a cloud sandbox: rondun files put sends it",
+        /// The project was only on this machine when the file was saved, and the team has the
+        /// project again (`rules::project::ProjectHomeMove::BackInTeam`). Nobody said that the
+        /// team may have the file: it waits for a person's share ([`SyncMove::Shared`]), also
+        /// when it is changed again ([`HeldBack::outlives_a_change`]).
+        NotShared = "not_shared", "It was saved while the project was only on this machine",
+    }
+}
+
+impl HeldBack {
+    /// Whether new content is held back for the same reason. The others are about the content or
+    /// the name, and are decided again when it changes.
+    pub fn outlives_a_change(self) -> bool {
+        self == HeldBack::NotShared
     }
 }
 
@@ -1352,6 +1365,9 @@ pub enum SyncMove {
     /// back; the store checks the refusal's code in its `WHERE`. A `quota_full` refusal is
     /// therefore never final, and no other refusal is ever sent again by it.
     QuotaEnded,
+    /// A person shares what waited for their yes: `held_back` (with `not_shared`, which the store
+    /// checks in its `WHERE`) to `pending`.
+    Shared,
 }
 
 /// Every [`SyncMove`] with one sample reason, for tests that go over every pair.
@@ -1380,6 +1396,7 @@ pub const SYNC_MOVES: &[SyncMove] = &[
         disk_is_what_was_sent: false,
     },
     SyncMove::QuotaEnded,
+    SyncMove::Shared,
 ];
 
 /// The one function that moves a file's sync on a machine (plan 07, 3.6). The store puts `from`
@@ -1431,6 +1448,7 @@ pub fn file_sync_step(from: FileSync, mv: SyncMove) -> Result<FileSync, Refusal>
             },
         ) => Ok(S::Pending),
         (S::Refused, SyncMove::QuotaEnded) => Ok(S::Pending),
+        (S::HeldBack, SyncMove::Shared) => Ok(S::Pending),
         _ => refuse(Code::WrongState),
     }
 }
@@ -2060,9 +2078,13 @@ mod tests {
         assert_eq!(HeldBack::OverTop.label(), "It is over 5 GiB");
         // New words come last, after the ones older readers know.
         assert_eq!(
-            HeldBack::ALL[HeldBack::ALL.len() - 2..],
-            [HeldBack::OverTop, HeldBack::AskToSend]
+            HeldBack::ALL[HeldBack::ALL.len() - 3..],
+            [HeldBack::OverTop, HeldBack::AskToSend, HeldBack::NotShared]
         );
+        // Only the one that is about a person's yes stays when the content changes.
+        for why in HeldBack::ALL {
+            assert_eq!(why.outlives_a_change(), *why == HeldBack::NotShared);
+        }
     }
 
     #[test]
@@ -2132,6 +2154,7 @@ mod tests {
                     },
                 ) => S::Pending,
                 (S::Refused, SyncMove::QuotaEnded) => S::Pending,
+                (S::HeldBack, SyncMove::Shared) => S::Pending,
                 _ => return None,
             })
         };
@@ -2146,7 +2169,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(pairs, 60);
+        assert_eq!(pairs, 65);
         // A held file and a refused one get a new try with new content.
         assert_eq!(
             file_sync_step(S::HeldBack, SyncMove::Changed),
