@@ -1,7 +1,7 @@
 # How long the disk takes to force one small file out, over and over, on both of the runner's
 # disks, and which programs use the processor meanwhile. Only for the evidence branch.
 param([string]$Out)
-$paths = @{ temp = (Join-Path $env:TEMP 'disk-probe.bin'); work = (Join-Path $PWD 'target\disk-probe.bin') }
+$paths = @{ temp = (Join-Path $env:USERPROFILE 'AppData\Local\Temp\disk-probe.bin'); work = (Join-Path $PWD 'target\disk-probe.bin') }
 $bytes = [byte[]]::new(4096)
 $last = @{}
 $next = Get-Date
