@@ -727,6 +727,18 @@ fn the_agent_is_told_once_that_git_sees_the_files() {
     assert!(!w.files().join("shop/notes.md").exists());
     let status = w.run(&["files", "status"], b"", &[]);
     assert!(status.out.contains(warning), "{}{}", status.out, status.err);
+
+    // Then they are added to git, which needs another remedy: that is told too, once.
+    let remedy = "git rm -r --cached .rondun/files";
+    std::fs::write(w.files().join("shop/plan.md"), "private\n").unwrap();
+    git(&w.repo(), &["add", "-A"]);
+    let tracked = w.send("claude-code/session-start", "conv-seen");
+    assert!(tracked.out.contains(remedy), "{}", tracked.out);
+    assert!(!tracked.out.contains(warning), "{}", tracked.out);
+    let after = w.send("claude-code/session-start", "conv-seen");
+    assert!(!after.out.contains(remedy), "{}", after.out);
+    let status = w.run(&["files", "status"], b"", &[]);
+    assert!(status.out.contains(remedy), "{}{}", status.out, status.err);
 }
 
 /// Whether `out`, the JSON a tool reads, names `folder`.

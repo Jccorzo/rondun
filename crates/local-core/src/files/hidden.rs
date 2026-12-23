@@ -8,9 +8,14 @@
 //!
 //! ```text
 //! (nothing kept) ── git hides them ──▶ Hidden ── git shows them ──▶ Seen { told: false }
-//!                                        ▲                               │ the person is told
+//!                                        ▲                          the person │  ▲ git shows them
+//!                                        │                            is told  ▼  │ for another reason
 //!                                        └───── git hides them ───── Seen { told: true }
 //! ```
+//!
+//! Each reason has a remedy of its own, so the person is told once of each. Git can track files
+//! that a `.gitignore` brought back too: "tracked" is said first, as those are already on their way
+//! to be pushed.
 //!
 //! What "hidden" rests on: `info/exclude` in the folder all worktrees share (a line goes missing),
 //! every `.gitignore` from the repository's top down to the checkout (`!/.rondun/` wins over
@@ -130,7 +135,10 @@ pub fn of(folders: &Folders, checkout: &Path) -> Hidden {
             // One of the files can't be looked at: git is asked every time.
             None => return answer,
         },
-        (Hidden::No(because), Some(State::Seen { told, .. })) => State::Seen { because, told },
+        (Hidden::No(because), Some(State::Seen { because: was, told })) => State::Seen {
+            because,
+            told: told && because == was,
+        },
         (Hidden::No(because), Some(State::Hidden { .. })) => State::Seen {
             because,
             told: false,
@@ -148,23 +156,34 @@ pub fn of(folders: &Folders, checkout: &Path) -> Hidden {
     answer
 }
 
+/// What the person hasn't heard yet about files git began to see ([`untold`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Untold {
+    pub text: String,
+    because: Because,
+}
+
 /// What to tell the person about files git began to see in `checkout`, until [`told`] says they
 /// were told. `None`: nothing to tell, or no file is left there.
-pub fn untold(folders: &Folders, checkout: &Path) -> Option<String> {
+pub fn untold(folders: &Folders, checkout: &Path) -> Option<Untold> {
     match Files::of(folders, checkout).load()?.state {
         State::Seen {
             because,
             told: false,
-        } if has_files(checkout) => Some(format!(
-            "Tell your person this once: {}",
-            warning(folders, checkout, because)
-        )),
+        } if has_files(checkout) => Some(Untold {
+            text: format!(
+                "Tell your person this once: {}",
+                warning(folders, checkout, because)
+            ),
+            because,
+        }),
         _ => None,
     }
 }
 
-/// The person was told ([`untold`]).
-pub fn told(folders: &Folders, checkout: &Path) {
+/// The person was told `what`. When git began to see the files for another reason in the meantime,
+/// that one is still to be told.
+pub fn told(folders: &Folders, checkout: &Path, what: &Untold) {
     let files = Files::of(folders, checkout);
     let Ok(_lock) = FileLock::acquire(&files.lock, LOCK_WAIT) else {
         return;
@@ -173,6 +192,7 @@ pub fn told(folders: &Folders, checkout: &Path) {
         state: State::Seen { because, .. },
         ..
     }) = files.load()
+        && because == what.because
     {
         files.save(
             checkout,
@@ -309,23 +329,23 @@ fn rests_on(repo: &Repo, prefix: &str) -> Option<Vec<Stamp>> {
         .collect()
 }
 
-/// Asks git: it must ignore a file in the folder, and track none there.
+/// Asks git: it must track no file in the folder, and ignore one there.
 fn ask(repo: &Repo, prefix: &str) -> Hidden {
     let env = Env::default();
-    let probe = format!("{prefix}{FILES_DIR}/x");
-    match repo.git(&env, &["check-ignore", "-q", "--", &probe]) {
-        Ok(_) => {}
-        // `check-ignore` ends with 1 when the path isn't ignored, and with 128 when it fails.
-        Err(e) if e.status == Some(1) => return Hidden::No(Because::NotIgnored),
-        Err(_) => return Hidden::Unknown,
-    }
     let below = format!("{prefix}{FILES_DIR}");
     match repo.git(
         &env,
         &["--literal-pathspecs", "ls-files", "-z", "--", &below],
     ) {
-        Ok(tracked) if tracked.is_empty() => Hidden::Yes,
-        Ok(_) => Hidden::No(Because::Tracked),
+        Ok(tracked) if tracked.is_empty() => {}
+        Ok(_) => return Hidden::No(Because::Tracked),
+        Err(_) => return Hidden::Unknown,
+    }
+    let probe = format!("{below}/x");
+    match repo.git(&env, &["check-ignore", "-q", "--", &probe]) {
+        Ok(_) => Hidden::Yes,
+        // `check-ignore` ends with 1 when the path isn't ignored, and with 128 when it fails.
+        Err(e) if e.status == Some(1) => Hidden::No(Because::NotIgnored),
         Err(_) => Hidden::Unknown,
     }
 }

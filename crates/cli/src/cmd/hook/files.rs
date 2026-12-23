@@ -291,10 +291,12 @@ pub fn at_event(
         let untold = carries
             .then(|| hidden::untold(&folders, &repo.root))
             .flatten();
-        let warns = untold.is_some();
-        let lines: Vec<String> = line.into_iter().chain(untold).collect();
-        if say((!lines.is_empty()).then(|| lines.join("\n"))) && warns {
-            hidden::told(&folders, &repo.root);
+        let text = untold.as_ref().map(|u| u.text.clone());
+        let lines: Vec<String> = line.into_iter().chain(text).collect();
+        if say((!lines.is_empty()).then(|| lines.join("\n")))
+            && let Some(untold) = &untold
+        {
+            hidden::told(&folders, &repo.root, untold);
         }
     };
     let Some(mut store) = open(&folders) else {
