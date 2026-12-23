@@ -2159,6 +2159,14 @@ What it does:
 - A project a person chose stays, and the person is told.
 - The name of a folder that went away is given to no other project, because an agent that was told
   it may still write there.
+- A project of the team stays here as long as the team lists it, in the folder it has, with a
+  repository on this machine or without. Before, it left with its last repository and came back
+  under another name.
+- Where a repository is now is read from its link, whenever something is told about a project it
+  left. So what was told stays right however often it moves.
+- A project the team has again, after this machine kept it as its own, is the team's again
+  (`ProjectHomeMove::BackInTeam`). What was saved in between waits for the person's yes
+  (`HeldBack::NotShared`): `rondun files status` and the app say so.
 - A repository that gets a remote has a second key in the store. It is taken for the same one when
   its `.git` folder says so (`files::identity`), never by its name.
 
@@ -2191,3 +2199,10 @@ Left open, each with what the code does:
    `.rondun/files/` there, beside the second one's. The two projects stay apart, no agent of the
    second is told the first's folder, and git ignores both. To do: before a pass copies into a
    checkout, look whose repository is in it, and take the folder off the list when it is another.
+10. **A project that a repository here had left, and that the team takes off its list and lists
+    again.** With nothing in it, it goes from this machine in between, and comes back under another
+    folder name, because an agent may still write in the old one. A project that still has a
+    repository here, or files, keeps its folder and its name.
+11. **Files that differ only in the case of their names** (`Plan.md`, `plan.md`) are held back for
+    that reason (`bad_name`), also in a project that is the team's again. The person renames one
+    and it is sent like any new file, without the question.
