@@ -1526,6 +1526,87 @@ fn new_project_modal_creates_project_links_multiple_repos_and_shares() {
     assert_eq!(m.files.open.as_ref().map(|p| p.as_str()), Some("p-billing"));
 }
 
+/// The core answers late, and the person presses "Create" again: that is the same project, or there
+/// would be two. The next dialog makes another one.
+#[test]
+fn a_project_asked_for_again_after_an_error_is_the_same_one() {
+    let mut m = connected(&[]);
+    let submit = |m: &mut AppModel, id: &str| {
+        let out = m.update(Msg::SubmitNewProject {
+            project_id: ProjectId::new(id),
+            now: T0,
+        });
+        let ask = ask_for(&out, "/local/repositories/r1/project");
+        let project = ask.body.as_ref().unwrap()["project"].clone();
+        (ask, project.as_str().unwrap().to_owned())
+    };
+    let open = |m: &mut AppModel| {
+        m.update(Msg::OpenNewProject);
+        m.update(Msg::SetNewProjectName("Shop".into()));
+        m.update(Msg::ToggleNewProjectRepo(RepositoryId::new("r1")));
+    };
+    let late = |m: &mut AppModel, ask: &Ask| {
+        m.update(Msg::Answer {
+            id: ask.id,
+            status: 503,
+            body: serde_json::json!({"error": {"code": "unavailable", "message": "This takes long."}}),
+            now: T0,
+        });
+    };
+    open(&mut m);
+    let (ask, first) = submit(&mut m, "p-1");
+    late(&mut m, &ask);
+    assert_eq!(m.new_project.error.as_deref(), Some("This takes long."));
+    let (again, second) = submit(&mut m, "p-2");
+    assert_eq!((first.as_str(), second.as_str()), ("p-1", "p-1"));
+
+    // Closed and opened again while that is on its way: its answer isn't about this dialog.
+    m.update(Msg::CloseNewProject);
+    open(&mut m);
+    late(&mut m, &again);
+    assert_eq!(m.new_project.error, None);
+    let (_, next) = submit(&mut m, "p-3");
+    assert_eq!(next, "p-3");
+}
+
+/// The system asks the person about a folder while the app looks for repositories. The dialog is
+/// closed and opened again: the same search goes on, and its answer is shown. Before, a second one
+/// was sent, the core refused it, and the answer to the first was dropped as old.
+#[test]
+fn one_search_for_repositories_goes_on_while_the_dialog_is_closed() {
+    let mut m = connected(&[]);
+    let out = m.update(Msg::OpenAddRepo { now: T0 });
+    let scan = ask_for(&out, "/repositories/scan");
+    m.update(Msg::CloseAddRepo);
+    let out = m.update(Msg::OpenAddRepo { now: T0 });
+    assert_eq!(asks_ending(&out, "/repositories/scan"), 0);
+    let folder = serde_json::json!({
+        "folder": "/Users/ana/Code/shop", "name": "shop", "root_key": "k1", "is_git": true, "already_tracked": false,
+    });
+    answer(
+        &mut m,
+        &scan,
+        serde_json::json!({"server_time": T0.0, "folders": [folder]}),
+    );
+    let shown = m.shell_props().add_repo.unwrap();
+    assert_eq!((shown.scanning, shown.scanned.len()), (false, 1));
+
+    // A search that fails says why, and the person can look again.
+    let out = m.update(Msg::OpenAddRepo { now: T0 });
+    m.update(Msg::Answer {
+        id: ask_for(&out, "/repositories/scan").id,
+        status: 503,
+        body: serde_json::json!({"error": {"code": "unavailable", "message": "This takes long."}}),
+        now: T0,
+    });
+    let failed = m.shell_props().add_repo.unwrap();
+    assert_eq!(failed.scan_failed.as_deref(), Some("This takes long."));
+    let out = m.update(Msg::ScanRepositories { now: T0 });
+    ask_for(&out, "/repositories/scan");
+    let again = m.shell_props().add_repo.unwrap();
+    assert!(again.scanning && again.scan_failed.is_none());
+}
+
 #[test]
 fn new_project_modal_filters_suggests_name_and_warns_on_moves() {
     use crate::app::NewProjectRepoFilter;

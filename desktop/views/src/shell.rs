@@ -97,6 +97,20 @@ pub fn add_repo_body(
         .when(m.scanning, |el| {
             el.child(parts::quiet("Scanning common code folders…", pal))
         })
+        .when_some(m.scan_failed.clone(), |el, why| {
+            el.child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().child(parts::quiet(why, pal)))
+                    .child(parts::plain(
+                        "scan-again",
+                        "Scan again",
+                        Action::ScanRepositories,
+                        on_action,
+                    )),
+            )
+        })
         .when(!m.scanned.is_empty(), |el| {
             el.child(
                 v_flex()

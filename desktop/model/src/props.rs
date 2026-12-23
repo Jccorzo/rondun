@@ -303,6 +303,7 @@ pub enum Action {
     OpenAddRepo,
     OpenAddRepoForProject(String),
     UnlockAddRepoProject,
+    ScanRepositories,
     CloseAddRepo,
     PickFolder,
     /// Get, Free or Cancel of a big file: project id, file id, and the action's word.
@@ -698,6 +699,7 @@ impl Action {
                 now,
             },
             Action::UnlockAddRepoProject => Msg::UnlockAddRepoProject,
+            Action::ScanRepositories => Msg::ScanRepositories { now },
             Action::CloseAddRepo => Msg::CloseAddRepo,
             Action::PickFolder => Msg::PickFolder,
             Action::PresenceAct(project, file, action) => Msg::PresenceAct {
@@ -833,6 +835,8 @@ pub struct ProjectChoiceProps {
 pub struct AddRepoModalProps {
     pub scanned: Vec<ScannedFolderProps>,
     pub scanning: bool,
+    /// Why the search for folders found nothing.
+    pub scan_failed: Option<String>,
     pub folder: String,
     pub is_plain_folder: bool,
     pub teams: Vec<TeamItemProps>,
@@ -1820,6 +1824,7 @@ impl AppModel {
         AddRepoModalProps {
             scanned,
             scanning: self.add_repo.scanned.is_waiting(),
+            scan_failed: self.add_repo.scanned.failure().map(|f| f.message.clone()),
             can_submit: !folder.trim().is_empty()
                 && !self.add_repo.busy
                 && self.connection.may_write(),

@@ -910,6 +910,10 @@ pub enum Msg {
         now: Millis,
     },
     UnlockAddRepoProject,
+    /// Looks for repositories again after a search that failed.
+    ScanRepositories {
+        now: Millis,
+    },
     CloseAddRepo,
     PickFolder,
     FolderPicked(Option<String>),
@@ -958,6 +962,9 @@ pub enum Msg {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct NewProjectState {
     pub open: bool,
+    /// The id of the project this dialog makes, from the first time it is sent. Sent again after an
+    /// error it is the same project: the core may have made it and only answered late.
+    pub id: Option<ProjectId>,
     pub name: String,
     pub query: String,
     pub filter: NewProjectRepoFilter,
@@ -2115,7 +2122,12 @@ impl AppModel {
         }
     }
 
+    /// Looks for repositories in the usual folders. The system may be asking the person about one
+    /// of them: a search under way goes on, also when the dialog was closed in between.
     fn scan_repositories(&mut self, out: &mut Vec<Out>, now: Millis) {
+        if self.add_repo.scanned.is_waiting() {
+            return;
+        }
         let g = self.ask(
             out,
             Target::RepositoriesScan,
@@ -3493,7 +3505,7 @@ impl AppModel {
                 if step == OnboardingStep::Providers && !self.tools.is_waiting() {
                     self.read_tools(&mut out, now);
                 }
-                if step == OnboardingStep::LinkRepo && !self.add_repo.scanned.is_waiting() {
+                if step == OnboardingStep::LinkRepo {
                     self.scan_repositories(&mut out, now);
                 }
             }
@@ -4105,6 +4117,7 @@ impl AppModel {
                 self.team_menu_open = false;
                 self.new_project = NewProjectState {
                     open: true,
+                    id: None,
                     name: String::new(),
                     query: String::new(),
                     filter: NewProjectRepoFilter::All,
@@ -4141,7 +4154,7 @@ impl AppModel {
                 self.new_project.open = false;
                 self.add_repo = AddRepoState {
                     open: true,
-                    scanned: Load::Idle,
+                    scanned: std::mem::take(&mut self.add_repo.scanned),
                     folder: String::new(),
                     team,
                     team_picked: true,
@@ -4175,6 +4188,7 @@ impl AppModel {
                     let share_team = self.new_project.team.clone();
                     self.new_project.busy = true;
                     self.new_project.error = None;
+                    let project_id = self.new_project.id.get_or_insert(project_id).clone();
                     let body = RepositoryProjectSet {
                         project: project_id.clone(),
                         name: Some(name),
@@ -4227,6 +4241,7 @@ impl AppModel {
             Msg::UnlockAddRepoProject => {
                 self.add_repo.locked_project = false;
             }
+            Msg::ScanRepositories { now } => self.scan_repositories(&mut out, now),
             Msg::CloseAddRepo => {
                 self.add_repo.open = false;
                 self.add_repo.locked_project = false;
@@ -5135,7 +5150,11 @@ impl AppModel {
                 remaining_repos,
                 share_team,
             } => {
-                self.new_project.busy = false;
+                // Another dialog may be open by now: it isn't about this project.
+                let is_open = self.new_project.id.as_ref() == Some(&project);
+                if is_open {
+                    self.new_project.busy = false;
+                }
                 match parse::<serde_json::Value>(result) {
                     Ok(made) => {
                         for (repo, seen) in remaining_repos {
@@ -5159,12 +5178,9 @@ impl AppModel {
                                 .map_or_else(|| self.new_project.name.clone(), str::to_owned);
                             self.hold_share_named(out, project.clone(), &name, team, now);
                         }
-                        self.new_project.open = false;
-                        self.new_project.name.clear();
-                        self.new_project.query.clear();
-                        self.new_project.filter = NewProjectRepoFilter::All;
-                        self.new_project.selected_repos.clear();
-                        self.new_project.error = None;
+                        if is_open {
+                            self.new_project = NewProjectState::default();
+                        }
                         self.screen = Screen::Section(Section::Files);
                         self.files.select_project(Some(project.clone()));
                         self.files.tab = crate::files::ProjectTab::Docs;
@@ -5173,7 +5189,9 @@ impl AppModel {
                         self.read_files(out, project, now);
                     }
                     Err((f, _)) => {
-                        self.new_project.error = Some(f.message);
+                        if is_open {
+                            self.new_project.error = Some(f.message);
+                        }
                     }
                 }
             }
