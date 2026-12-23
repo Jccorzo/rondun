@@ -1237,6 +1237,7 @@ dependencies = [
  "platform",
  "release",
  "rules",
+ "rusqlite",
  "serde_json",
  "settings-writer",
  "store",
