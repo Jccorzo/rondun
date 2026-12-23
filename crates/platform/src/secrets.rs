@@ -22,7 +22,10 @@ pub enum Place {
 pub enum SecretError {
     /// Names are 1 to 64 of `a-z 0-9 . _ -`.
     BadName(String),
-    /// The store refused or failed; the text says which and why.
+    /// The person, or the system for them, didn't let rondun have it: asking again shows them the
+    /// question again.
+    Refused(String),
+    /// The store failed; the text says which and why.
     Store(String),
     Io(std::io::Error),
 }
@@ -31,7 +34,7 @@ impl fmt::Display for SecretError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SecretError::BadName(n) => write!(f, "`{n}` is not a secret's name"),
-            SecretError::Store(s) => f.write_str(s),
+            SecretError::Refused(s) | SecretError::Store(s) => f.write_str(s),
             SecretError::Io(e) => write!(f, "secret file: {e}"),
         }
     }

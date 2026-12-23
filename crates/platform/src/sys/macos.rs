@@ -18,9 +18,16 @@ pub(crate) struct SystemSecrets;
 
 /// `errSecItemNotFound`.
 const NOT_FOUND: i32 = -25300;
+/// `errSecUserCanceled` and `errSecAuthFailed`: the person chose Deny, or closed the question.
+const REFUSED: [i32; 2] = [-128, -25293];
 
 fn failed(e: security_framework::base::Error) -> SecretError {
-    SecretError::Store(format!("Keychain: {e}"))
+    let text = format!("Keychain: {e}");
+    if REFUSED.contains(&e.code()) {
+        SecretError::Refused(text)
+    } else {
+        SecretError::Store(text)
+    }
 }
 
 impl Secrets for SystemSecrets {

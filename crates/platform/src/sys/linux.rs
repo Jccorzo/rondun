@@ -27,7 +27,12 @@ pub(crate) fn hardware_id() -> io::Result<String> {
 pub(crate) struct SystemSecrets;
 
 fn failed(e: secret_service::Error) -> SecretError {
-    SecretError::Store(format!("Secret Service: {e}"))
+    let text = format!("Secret Service: {e}");
+    match e {
+        // The person closed the question.
+        secret_service::Error::Prompt => SecretError::Refused(text),
+        _ => SecretError::Store(text),
+    }
 }
 
 fn attributes(name: &str) -> HashMap<&str, &str> {
