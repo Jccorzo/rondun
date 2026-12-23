@@ -686,6 +686,9 @@ fn a_hook_starts_git_only_after_a_change() {
         .unwrap();
     w.env
         .push(("PATH".into(), format!("{}:{path}", programs.display())));
+    // The store is made at the first command, and that is no part of what the hook waits for.
+    let ran = w.run(&["files", "status"], b"", &[]);
+    assert_eq!(ran.code, 0, "{}", ran.err);
     // The two questions of this check; a checkpoint at a turn's end asks git other things.
     let starts = || {
         let log = std::fs::read_to_string(&log).unwrap_or_default();
