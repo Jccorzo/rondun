@@ -4,7 +4,7 @@
 //! change in one transaction. The core sends it later.
 
 use super::blobs::{Blobs, sha256_hex};
-use super::{FilesError, folder_of, lock_project, ready_folder};
+use super::{FilesError, folder_of, locked, ready_folder};
 use rules::project_file::{self as pf, HeldBack, VersionSource};
 use rules::{Code, Millis, Refusal};
 use std::path::PathBuf;
@@ -84,16 +84,15 @@ pub(crate) fn write_bytes(
             "The text is over 1 MiB: project files are at most 1 MiB.",
         ));
     }
-    let p = store.project(project)?;
-    if p.read_only {
-        return Err(FilesError::Refused(Refusal::with_message(
-            Code::NotAllowed,
-            "A shortcut is read only. Write in this repository's project.",
-        )));
-    }
-    let folder = folder_of(folders, &p);
     let row = {
-        let _lock = lock_project(folders, project)?;
+        let (_lock, p) = locked(store, folders, project)?;
+        if p.read_only {
+            return Err(FilesError::Refused(Refusal::with_message(
+                Code::NotAllowed,
+                "A shortcut is read only. Write in this repository's project.",
+            )));
+        }
+        let folder = folder_of(folders, &p);
         ready_folder(store, &p, &folder)?;
         let row = store.file_at(project, path)?;
         // On a disk that ignores case, the file keeps the name it has.
@@ -387,17 +386,16 @@ pub fn delete_files(
 ) -> Result<Vec<DeleteOutcome>, FilesError> {
     let ids: Vec<&str> = files.iter().map(|(id, _)| id.as_str()).collect();
     pf::check_delete_many(&ids)?;
-    let p = store.project(project)?;
-    if p.read_only {
-        return Err(FilesError::Refused(Refusal::with_message(
-            Code::NotAllowed,
-            "A shortcut is read only. Delete in this repository's project.",
-        )));
-    }
-    let folder = folder_of(folders, &p);
     let mut out = Vec::with_capacity(files.len());
     {
-        let _lock = lock_project(folders, project)?;
+        let (_lock, p) = locked(store, folders, project)?;
+        if p.read_only {
+            return Err(FilesError::Refused(Refusal::with_message(
+                Code::NotAllowed,
+                "A shortcut is read only. Delete in this repository's project.",
+            )));
+        }
+        let folder = folder_of(folders, &p);
         ready_folder(store, &p, &folder)?;
         for (id, seen) in files {
             let one = delete_one(store, &folder, project, id, seen.as_deref(), now);

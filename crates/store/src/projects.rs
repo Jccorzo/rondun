@@ -148,10 +148,10 @@ fn person() -> Actor {
 fn insert_seen(
     tx: &Transaction<'_>,
     view: &api::project::ProjectView,
-    folder: &dyn Fn(&str) -> String,
+    in_use: InUse<'_>,
 ) -> Result<()> {
     let id = view.id.as_str();
-    let folder = free_folder(tx, &name_from(&view.name), folder)?;
+    let folder = free_folder(tx, &name_from(&view.name), in_use)?;
     tx.execute(
         "INSERT INTO projects (id, name, home, team_id, follow, folder)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -167,24 +167,24 @@ fn insert_seen(
     Ok(())
 }
 
+/// Whether a folder of that name holds files that belong to no project of the store under it: the
+/// caller knows the disk.
+pub type InUse<'a> = &'a dyn Fn(&str) -> bool;
+
 /// The first free folder for a project named `name`: the name, else `name-2`, `name-3`…
-fn free_folder(
-    tx: &Transaction<'_>,
-    name: &str,
-    folder: &dyn Fn(&str) -> String,
-) -> Result<String> {
+fn free_folder(tx: &Transaction<'_>, name: &str, in_use: InUse<'_>) -> Result<String> {
     for n in 1u32.. {
         let candidate = if n == 1 {
-            folder(name)
+            name.to_owned()
         } else {
-            folder(&next_name(name, n))
+            next_name(name, n)
         };
         let taken: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM projects WHERE folder = ?1)",
             [&candidate],
             |r| r.get(0),
         )?;
-        if !taken {
+        if !taken && !in_use(&candidate) {
             return Ok(candidate);
         }
     }
@@ -231,13 +231,15 @@ fn move_shortcuts(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
 
 /// Moves the files and repositories of `from` into the existing project `to`, then deletes
 /// `from`. The moved files keep their ids and history, and are new to `to`'s home: they are sent
-/// as new files. A path `to` already has is refused, before anything changes.
+/// as new files. A path `to` already has is refused, before anything changes, unless it is the
+/// same file: then `to`'s stays, and `from`'s keeps its history as a file that is gone.
 fn merge_into(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
     let clash: Option<String> = tx
         .query_row(
             "SELECT a.path FROM project_files a JOIN project_files b ON b.path_key = a.path_key
              WHERE a.project_id = ?1 AND b.project_id = ?2
                AND a.disk = 'present' AND b.disk = 'present'
+               AND NOT (a.path = b.path AND coalesce(a.disk_sha256 = b.disk_sha256, 0))
              LIMIT 1",
             params![from, to],
             |r| r.get(0),
@@ -251,6 +253,7 @@ fn merge_into(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
         .into());
     }
     crate::project_files::forget_server(tx, from)?;
+    crate::project_files::yield_twins(tx, from, to)?;
     tx.execute(
         "UPDATE project_files SET project_id = ?2 WHERE project_id = ?1",
         params![from, to],
@@ -286,6 +289,38 @@ fn adopt(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
     } else {
         rename_project(tx, from, to)
     }
+}
+
+/// The project `id`, kept here from before, is the one the team's server just named for a project
+/// that joined: it is the team's and followed, whatever it was. Not followed, or this machine's
+/// own again after it left the team, nothing in it would ever be sent. One that is being left
+/// waits until it is: its files on disk are half way.
+fn kept_is_the_teams(tx: &Transaction<'_>, id: &str, team: &str) -> Result<()> {
+    let p = get(tx, id)?;
+    let home = match p.home {
+        Home::Machine => project_home_step(p.home, ProjectHomeMove::Share)?,
+        Home::Leaving => {
+            return Err(Refusal::with_message(
+                Code::WrongState,
+                "The team's project is still being put away on this computer. This goes on when it is.",
+            )
+            .into());
+        }
+        home => home,
+    };
+    let home = project_home_step(home, ProjectHomeMove::Joined)?;
+    tx.execute(
+        "UPDATE projects SET home = ?3, team_id = ?4, follow = ?5, share_refused = NULL
+         WHERE id = ?1 AND home = ?2",
+        params![
+            id,
+            p.home.as_str(),
+            home.as_str(),
+            team,
+            Follow::On.as_str()
+        ],
+    )?;
+    Ok(())
 }
 
 /// Runs a home move with the step of `rules`, `WHERE home = <from>`.
@@ -333,6 +368,45 @@ fn home_move(
     get(tx, id)
 }
 
+/// Puts a repository in the project `to`, as [`Store::set_repository_project`] says.
+fn attach(
+    tx: &Transaction<'_>,
+    repository: &str,
+    to: &str,
+    seen: Option<&str>,
+) -> Result<ProjectRow> {
+    let current = of_repository(tx, repository)?;
+    let wanted = get(tx, to)?;
+    let facts = RepositoryProjectFacts {
+        actor: person(),
+        current: current.as_ref().map(|p| p.id.clone()),
+        wanted_exists: true,
+        wanted_same_team: true,
+        seen: seen.map(str::to_owned),
+    };
+    match set_repository_project(&facts, to)? {
+        SetOutcome::Same => Ok(current.unwrap_or(wanted)),
+        SetOutcome::Attached => {
+            tx.execute(
+                "INSERT INTO project_repositories (repository_id, project_id) VALUES (?1, ?2)",
+                params![repository, to],
+            )?;
+            Ok(wanted)
+        }
+        SetOutcome::Moved => {
+            let changed = tx.execute(
+                "UPDATE project_repositories SET project_id = ?2
+                 WHERE repository_id = ?1 AND project_id = ?3",
+                params![repository, to, seen],
+            )?;
+            if changed == 0 {
+                return Err(Refusal::new(Code::Stale).into());
+            }
+            Ok(wanted)
+        }
+    }
+}
+
 impl Store {
     /// Every project this machine keeps, by name.
     pub fn projects(&mut self) -> Result<Vec<ProjectRow>> {
@@ -361,12 +435,12 @@ impl Store {
     /// The repository's project, made now if it has none (plan 07, 3.3 on this machine): named
     /// after the repository, home `machine` for a repository of this machine, `joining` (with
     /// the team) for a team's, whose server then answers with the project it keeps
-    /// ([`Store::project_joined`]). `folder` gives the folder of a name; a folder another project
-    /// has gets the next name. Two calls at once make one project.
+    /// ([`Store::project_joined`]). Its folder is named after it; a folder another project has,
+    /// or `in_use`, gets the next name. Two calls at once make one project.
     pub fn ensure_project(
         &mut self,
         repository: &str,
-        folder: &dyn Fn(&str) -> String,
+        in_use: InUse<'_>,
         new_id: &str,
         now: Millis,
     ) -> Result<ProjectRow> {
@@ -380,7 +454,7 @@ impl Store {
                 _ => (Home::Machine, None),
             };
             let name = name_from(&repo.name);
-            let folder = free_folder(tx, &name, folder)?;
+            let folder = free_folder(tx, &name, in_use)?;
             tx.execute(
                 "INSERT INTO projects (id, name, home, team_id, folder) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![new_id, name, home.as_str(), team, folder],
@@ -414,7 +488,7 @@ impl Store {
     pub fn seen_project(
         &mut self,
         view: &api::project::ProjectView,
-        folder: &dyn Fn(&str) -> String,
+        in_use: InUse<'_>,
     ) -> Result<ProjectRow> {
         rules::project::check_name(&view.name)?;
         let id = view.id.as_str();
@@ -422,13 +496,17 @@ impl Store {
             if let Some(p) = find(tx, id)? {
                 return Ok(p);
             }
-            insert_seen(tx, view, folder)?;
+            insert_seen(tx, view, in_use)?;
             get(tx, id)
         })
     }
 
     /// Add a newly listed project once. A local removal survives later team listings.
-    pub fn discover_project(&mut self, view: &api::project::ProjectView) -> Result<bool> {
+    pub fn discover_project(
+        &mut self,
+        view: &api::project::ProjectView,
+        in_use: InUse<'_>,
+    ) -> Result<bool> {
         rules::project::check_name(&view.name)?;
         let id = view.id.as_str();
         self.write(Millis::ZERO, |tx| {
@@ -441,7 +519,7 @@ impl Store {
             if known {
                 return Ok(false);
             }
-            insert_seen(tx, view, &str::to_owned)?;
+            insert_seen(tx, view, in_use)?;
             Ok(true)
         })
     }
@@ -499,7 +577,11 @@ impl Store {
                     answer.project.name
                 ],
             )?;
+            let kept = p.id != id && find(tx, id)?.is_some();
             adopt(tx, &p.id, id)?;
+            if kept {
+                kept_is_the_teams(tx, id, team)?;
+            }
             let repositories: Vec<String> = {
                 let mut stmt = tx.prepare_cached(
                     "SELECT repository_id FROM project_repositories WHERE project_id = ?1",
@@ -581,38 +663,36 @@ impl Store {
         to: &str,
         seen: Option<&str>,
     ) -> Result<ProjectRow> {
+        self.write(Millis::ZERO, |tx| attach(tx, repository, to, seen))
+    }
+
+    /// [`Store::set_repository_project`] for a project that may be new: it is made with `name` in
+    /// the same write, so a repository that can't move leaves no empty project behind. The same
+    /// id again: the project as it is.
+    pub fn repository_into(
+        &mut self,
+        repository: &str,
+        to: &str,
+        name: Option<&str>,
+        in_use: InUse<'_>,
+        seen: Option<&str>,
+    ) -> Result<ProjectRow> {
         self.write(Millis::ZERO, |tx| {
-            let current = of_repository(tx, repository)?;
-            let wanted = get(tx, to)?;
-            let facts = RepositoryProjectFacts {
-                actor: person(),
-                current: current.as_ref().map(|p| p.id.clone()),
-                wanted_exists: true,
-                wanted_same_team: true,
-                seen: seen.map(str::to_owned),
-            };
-            match set_repository_project(&facts, to)? {
-                SetOutcome::Same => Ok(current.unwrap_or(wanted)),
-                SetOutcome::Attached => {
-                    tx.execute(
-                        "INSERT INTO project_repositories (repository_id, project_id)
-                         VALUES (?1, ?2)",
-                        params![repository, to],
-                    )?;
-                    Ok(wanted)
-                }
-                SetOutcome::Moved => {
-                    let changed = tx.execute(
-                        "UPDATE project_repositories SET project_id = ?2
-                         WHERE repository_id = ?1 AND project_id = ?3",
-                        params![repository, to, seen],
-                    )?;
-                    if changed == 0 {
-                        return Err(Refusal::new(Code::Stale).into());
-                    }
-                    Ok(wanted)
-                }
+            if find(tx, to)?.is_none() {
+                let name = name.ok_or_else(|| {
+                    Refusal::with_message(
+                        Code::NotFound,
+                        "No such project. Give a name to make it.",
+                    )
+                })?;
+                rules::project::check_name(name)?;
+                let folder = free_folder(tx, &name_from(name), in_use)?;
+                tx.execute(
+                    "INSERT INTO projects (id, name, folder) VALUES (?1, ?2, ?3)",
+                    params![to, name, folder],
+                )?;
             }
+            attach(tx, repository, to, seen)
         })
     }
 
@@ -951,8 +1031,8 @@ mod tests {
     use rules::project::Follow;
     use rules::repository::Home;
 
-    fn folder(name: &str) -> String {
-        name.to_owned()
+    fn free(_: &str) -> bool {
+        false
     }
 
     fn view(id: &str, name: &str) -> api::project::ProjectView {
@@ -977,14 +1057,14 @@ mod tests {
         let mut s = store();
         let r = repo(&mut s);
         // This machine's own project already has the folder "app".
-        s.ensure_project(&r.id, &folder, "p-mine", T0).unwrap();
-        let first = s.seen_project(&view("p-team", "App"), &folder).unwrap();
+        s.ensure_project(&r.id, &free, "p-mine", T0).unwrap();
+        let first = s.seen_project(&view("p-team", "App"), &free).unwrap();
         assert_eq!(first.name, "App");
         assert_eq!(first.home, Home::Team);
         assert_eq!(first.follow, Follow::On);
         assert_eq!(first.folder, "app-2");
         assert!(first.team_id.is_some());
-        let again = s.seen_project(&view("p-team", "renamed"), &folder).unwrap();
+        let again = s.seen_project(&view("p-team", "renamed"), &free).unwrap();
         assert_eq!(again, first);
         assert_eq!(
             s.project_repositories("p-team").unwrap(),
@@ -997,14 +1077,95 @@ mod tests {
     fn discovery_respects_projects_that_stopped_syncing_or_were_removed() {
         let mut s = store();
         let project = view("p-team", "app");
-        assert!(s.discover_project(&project).unwrap());
+        assert!(s.discover_project(&project, &free).unwrap());
         s.set_follow("p-team", Follow::Off, &super::person())
             .unwrap();
-        assert!(!s.discover_project(&project).unwrap());
+        assert!(!s.discover_project(&project, &free).unwrap());
         assert_eq!(s.project("p-team").unwrap().follow, Follow::Off);
         s.delete_project("p-team").unwrap();
-        assert!(!s.discover_project(&project).unwrap());
-        assert!(s.discover_project(&view("p-new", "app")).unwrap());
+        assert!(!s.discover_project(&project, &free).unwrap());
+        assert!(s.discover_project(&view("p-new", "app"), &free).unwrap());
+    }
+
+    /// A folder that still holds files of a project that has moved out goes to nobody.
+    #[test]
+    fn a_folder_in_use_on_disk_is_passed_over() {
+        let mut s = store();
+        let r = repo(&mut s);
+        let left = |name: &str| name == "app" || name == "app-2";
+        let own = s.ensure_project(&r.id, &left, "p-own", T0).unwrap();
+        assert_eq!(own.folder, "app-3");
+        let seen = s.seen_project(&view("p-seen", "app"), &left).unwrap();
+        assert_eq!(seen.folder, "app-4");
+        assert!(s.discover_project(&view("p-found", "app"), &left).unwrap());
+        assert_eq!(s.project("p-found").unwrap().folder, "app-5");
+        let web = other_repo(&mut s, "web");
+        let made = s.repository_into(&web.id, "p-made", Some("app"), &left, None);
+        assert_eq!(made.unwrap().folder, "app-6");
+    }
+
+    /// A project a person makes for a repository: asked again with its id it is the same one, and
+    /// a move that is refused leaves none behind.
+    #[test]
+    fn a_new_project_and_its_repository_are_one_write() {
+        let mut s = store();
+        let r = repo(&mut s);
+        let old = s.ensure_project(&r.id, &free, "p-old", T0).unwrap();
+        let made = |s: &mut crate::Store, seen: &str| {
+            s.repository_into(&r.id, "p-new", Some("Shop"), &free, Some(seen))
+        };
+        assert!(made(&mut s, "p-another").is_err(), "the repository moved");
+        assert!(s.project("p-new").is_err());
+        let first = made(&mut s, &old.id).unwrap();
+        assert_eq!(
+            (first.name.as_str(), first.folder.as_str()),
+            ("Shop", "shop")
+        );
+        // The app didn't hear the answer: it still thinks the repository is in the old one.
+        assert_eq!(made(&mut s, &old.id).unwrap(), first);
+        assert_eq!(made(&mut s, "p-new").unwrap(), first);
+        assert_eq!(s.projects().unwrap().len(), 2);
+        assert_eq!(s.project_of(&r.id).unwrap().unwrap().id, "p-new");
+    }
+
+    /// The server names, for a project that joins, one that this machine keeps: not followed, or
+    /// its own again after it left the team. From then on it is the team's and followed.
+    #[test]
+    fn a_kept_project_another_joins_is_the_teams_and_followed() {
+        use rules::project::ProjectHomeMove;
+        let answer = api::project::RepositoryProject {
+            project: view("p-team", "app"),
+            shortcuts: Vec::new(),
+            attached_now: false,
+        };
+        let team = answer.project.team.as_str();
+        for left in [false, true] {
+            let mut s = store();
+            s.seen_project(&answer.project, &free).unwrap();
+            s.set_follow("p-team", Follow::Off, &super::person())
+                .unwrap();
+            if left {
+                s.project_home("p-team", ProjectHomeMove::Leave, None)
+                    .unwrap();
+            }
+            let r = repo(&mut s);
+            s.ensure_project(&r.id, &free, "p-own", T0).unwrap();
+            s.project_home("p-own", ProjectHomeMove::Share, Some(team))
+                .unwrap();
+            if left {
+                // Half way out, its files are being taken away: the join waits.
+                assert!(s.project_joined("p-own", &answer).is_err());
+                assert_eq!(s.project("p-own").unwrap().home, Home::Joining);
+                s.project_home("p-team", ProjectHomeMove::LeftCleared, None)
+                    .unwrap();
+                assert_eq!(s.project("p-team").unwrap().home, Home::Machine);
+            }
+            let p = s.project_joined("p-own", &answer).unwrap();
+            assert_eq!((p.id.as_str(), p.home), ("p-team", Home::Team), "{left}");
+            assert_eq!(p.team_id.as_deref(), Some(team), "{left}");
+            assert_eq!(p.follow, Follow::On, "{left}");
+            assert_eq!(s.project_of(&r.id).unwrap().unwrap().id, "p-team");
+        }
     }
 
     fn other_repo(s: &mut crate::Store, name: &str) -> crate::RepositoryRow {
@@ -1027,7 +1188,7 @@ mod tests {
         use rules::session::HookEvent;
         let mut s = store();
         let r = repo(&mut s);
-        let mine = s.ensure_project(&r.id, &folder, "p-mine", T0).unwrap();
+        let mine = s.ensure_project(&r.id, &free, "p-mine", T0).unwrap();
         let session = s
             .apply_event(&event(HookEvent::Start, 1), T0)
             .unwrap()
@@ -1121,7 +1282,7 @@ mod tests {
     fn detach_unlinks_local_repo_without_deleting_project() {
         let mut s = store();
         let r = repo(&mut s);
-        let p = s.ensure_project(&r.id, &folder, "p-local", T0).unwrap();
+        let p = s.ensure_project(&r.id, &free, "p-local", T0).unwrap();
         assert_eq!(s.project_repositories(&p.id).unwrap(), vec![r.id.clone()]);
         let after = s.detach_repository_project(&r.id).unwrap();
         assert_eq!(after.id, p.id);
@@ -1133,7 +1294,7 @@ mod tests {
     fn delete_project_removes_project_and_unlinks_repos_safely() {
         let mut s = store();
         let r = repo(&mut s);
-        let p = s.ensure_project(&r.id, &folder, "p-del", T0).unwrap();
+        let p = s.ensure_project(&r.id, &free, "p-del", T0).unwrap();
         let removed = s.delete_project(&p.id).unwrap();
         assert_eq!(removed.id, p.id);
         assert!(s.project(&p.id).is_err());

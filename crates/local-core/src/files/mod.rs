@@ -145,16 +145,54 @@ pub(crate) fn lock_project_within(
     )?)
 }
 
+/// The project's lock, and the project as it is now that this has it. While it waited, a join may
+/// have moved the files to another project's folder ([`joined`]): what was read before the lock
+/// would make the old folder again.
+pub(crate) fn locked(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+) -> Result<(platform::FileLock, ProjectRow), FilesError> {
+    locked_within(store, folders, project, LOCK_WAIT)
+}
+
+/// [`locked`], waiting at most `wait` for another program that holds it.
+pub(crate) fn locked_within(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    wait: std::time::Duration,
+) -> Result<(platform::FileLock, ProjectRow), FilesError> {
+    // No lock file for an id nobody has.
+    store.project(project)?;
+    let lock = lock_project_within(folders, project, wait)?;
+    match store.project(project) {
+        Ok(p) => Ok((lock, p)),
+        Err(StoreError::Refused(r)) if r.code == Code::NotFound => Err(Refusal::with_message(
+            Code::NotFound,
+            "This project has just joined another one or was removed. Look for its files again.",
+        )
+        .into()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Whether the folder `name` still holds files of a project that has moved out of it
+/// ([`joined`]): no other project gets it before they are in their place.
+pub(crate) fn still_holds(folders: &platform::Folders, name: &str) -> bool {
+    Marker::read(&folders.projects().join(name)).is_some_and(|m| m.into.is_some())
+}
+
 /// The repository's project, made now if it has none (plan 07, 3.3).
 pub fn project_of_repository(
     store: &mut Store,
-    _folders: &platform::Folders,
+    folders: &platform::Folders,
     repository: &str,
     now: Millis,
 ) -> Result<ProjectRow, FilesError> {
     Ok(store.ensure_project(
         repository,
-        &|name: &str| name.to_owned(),
+        &|name: &str| still_holds(folders, name),
         &uuid::Uuid::new_v4().to_string(),
         now,
     )?)
@@ -169,16 +207,26 @@ pub(crate) enum Look {
     Absent,
     /// No folder or no marker, and files were: the disk may be unplugged, or the folder gone.
     Lost,
-    /// Another project's marker: never synced into.
+    /// Another project's marker, or files on their way to another project: never synced into.
     Taken,
+}
+
+/// Whether the store keeps no project `id`. A store that can't say it is an error, not a "no".
+pub(crate) fn is_gone(store: &mut Store, id: &str) -> Result<bool, FilesError> {
+    match store.project(id) {
+        Ok(_) => Ok(false),
+        Err(StoreError::Refused(r)) if r.code == Code::NotFound => Ok(true),
+        Err(e) => Err(e.into()),
+    }
 }
 
 pub(crate) fn look(store: &mut Store, p: &ProjectRow, folder: &Path) -> Result<Look, FilesError> {
     match Marker::read(folder) {
         Some(m) if m.project == p.id => Ok(Look::Ours),
+        Some(m) if m.into.as_ref().is_some_and(|into| *into != p.id) => Ok(Look::Taken),
         // A marker of a project this machine no longer keeps under that id (it was adopted
         // into the team's project): the folder is still this project's.
-        Some(m) if store.project(&m.project).is_err() && p.folder_state == FolderState::Ok => {
+        Some(m) if p.folder_state == FolderState::Ok && is_gone(store, &m.project)? => {
             Ok(Look::Absent)
         }
         Some(_) => Ok(Look::Taken),
@@ -187,8 +235,23 @@ pub(crate) fn look(store: &mut Store, p: &ProjectRow, folder: &Path) -> Result<L
     }
 }
 
-/// Makes the folder and puts this project's marker in it.
+/// Makes the folder and puts this project's marker in it. Never one with files that are on their
+/// way to another project.
 pub(crate) fn make_folder(p: &ProjectRow, folder: &Path) -> Result<(), FilesError> {
+    if let Some(m) = Marker::read(folder)
+        && m.project != p.id
+        && m.into.is_some_and(|into| into != p.id)
+    {
+        return Err(Refusal::with_message(
+            Code::WrongState,
+            format!(
+                "{} still holds files of {}, which has joined another project. They are moved there first.",
+                folder.display(),
+                m.name
+            ),
+        )
+        .into());
+    }
     std::fs::create_dir_all(platform::long_path(folder))?;
     let marker = Marker {
         project: p.id.clone(),

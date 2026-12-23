@@ -125,9 +125,8 @@ pub fn files_list(
     if scope.own.as_deref() == Some(t.project.id.as_str()) {
         // The folder the agent is told of exists from its first look. One that went away
         // waits for its person; the list still answers.
-        let folder = folder_of(folders, &t.project);
-        let _lock = super::lock_project(folders, &t.project.id)?;
-        let _ = super::ready_folder(store, &t.project, &folder);
+        let (_lock, p) = super::locked(store, folders, &t.project.id)?;
+        let _ = super::ready_folder(store, &p, &folder_of(folders, &p));
     }
     let mut files = Vec::new();
     let mut more = false;

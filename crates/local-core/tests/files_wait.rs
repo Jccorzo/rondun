@@ -523,3 +523,43 @@ fn many_boards_at_once_are_all_answered() {
         assert_eq!(refused, expected, "stuck: {stuck}");
     }
 }
+
+/// A person makes a project for a repository, and a file in its checkout never opens. The answer
+/// doesn't wait for the copies there: without one, the person would make the project again. Asked
+/// again it is the same project.
+#[test]
+fn a_new_project_is_answered_before_its_copies_are_made() {
+    if platform::Os::current() == platform::Os::Windows {
+        return;
+    }
+    let place = Place::new();
+    let mut store = open_store(&place.folders);
+    let repository = store.project_repositories(&place.stuck).unwrap().remove(0);
+    let state = place._home.0.join("shop");
+    let state = local_core::files::mirror::workspace_project_dir(&state, ".mirror-state");
+    let never = NeverOpens::at(state.join("fresh.json"));
+    let set = api::project::RepositoryProjectSet {
+        project: api::ProjectId::new(new_id()),
+        name: Some("fresh".into()),
+        seen: Some(api::ProjectId::new(&place.stuck)),
+    };
+    let ask = || {
+        let (folders, repository, set) = (place.folders.clone(), repository.clone(), set.clone());
+        let asked = std::thread::spawn(move || {
+            local_core::files::views::repository_project(
+                &mut open_store(&folders),
+                &folders,
+                &repository,
+                &set,
+                rules::actions::Surface::App,
+            )
+        });
+        soon(|| asked.is_finished()).then(|| asked.join().unwrap().unwrap())
+    };
+    let (first, again) = (ask(), ask());
+    drop(never);
+    let (first, again) = (first.expect("an answer"), again.expect("an answer"));
+    assert_eq!(first.project.name, "fresh");
+    assert_eq!(first.project.id, again.project.id);
+    assert_eq!(store.projects().unwrap().len(), 3);
+}

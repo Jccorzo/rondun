@@ -84,7 +84,7 @@ impl Machine {
             .into_iter()
             .find(|p| p.id == *project)
             .expect("the project is listed");
-        let p = store.seen_project(&view, &|n: &str| n.to_owned()).unwrap();
+        let p = store.seen_project(&view, &|_: &str| false).unwrap();
         Machine {
             _home: home,
             folders,
@@ -2004,18 +2004,29 @@ async fn a_join_cut_short_before_the_files_moved_is_finished_by_the_next_pass() 
     let fake = FakeServer::start().await;
     let (mut m, _, own) = about_to_join(&fake).await;
     let old = folder_of(&m.folders, &own);
-    let shop = m.store.project(&m.project).unwrap();
-    std::fs::write(
-        old.join(".rondun-project"),
-        format!(
-            r#"{{"project":"{}","name":"web","into":"{}"}}"#,
-            own.id, shop.id
-        ),
-    )
-    .unwrap();
+    into_the_teams(&m, &own);
     // Until the rows have moved the folder is still the joining project's: nothing goes.
     m.pass().await;
     assert!(old.join("mine.md").is_file());
+    rows_move(&mut m, &own).await;
+    all_is_there(&fake, &mut m, &own).await;
+}
+
+/// The first step of a join of `own` into the team's project: its folder says where its files go.
+fn into_the_teams(m: &Machine, own: &store::ProjectRow) {
+    std::fs::write(
+        folder_of(&m.folders, own).join(".rondun-project"),
+        format!(
+            r#"{{"project":"{}","name":"web","into":"{}"}}"#,
+            own.id, m.project
+        ),
+    )
+    .unwrap();
+}
+
+/// The next step: the rows of `own` are the team project's. Its files are still where they were.
+async fn rows_move(m: &mut Machine, own: &store::ProjectRow) {
+    let shop = m.store.project(&m.project).unwrap();
     let team = shop.team_id.clone().unwrap();
     let answer = api::project::RepositoryProject {
         project: view_of(&m.server, &team, &shop.id).await,
@@ -2023,7 +2034,327 @@ async fn a_join_cut_short_before_the_files_moved_is_finished_by_the_next_pass() 
         attached_now: false,
     };
     m.store.project_joined(&own.id, &answer).unwrap();
+}
+
+/// Writes a file of `own` in its folder, as [`Machine::put`] does in the team project's.
+fn put_in(m: &Machine, own: &store::ProjectRow, path: &str, bytes: &[u8]) {
+    let at = folder_of(&m.folders, own).join(path);
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(&at, bytes).unwrap();
+    settle(&at);
+}
+
+/// One pass of the project that joins: the join waits, with `why`, and nothing has moved.
+async fn the_join_waits(m: &mut Machine, own: &store::ProjectRow, why: &str) {
+    let r = m.pass_of(&own.id).await;
+    let said = r.stopped.expect("the join waits").message;
+    assert!(said.contains(why), "{said}");
+    assert_eq!(m.store.project(&own.id).unwrap().home, Home::Joining);
+    let old = folder_of(&m.folders, own);
+    assert_eq!(std::fs::read(old.join("mine.md")).unwrap(), b"mine");
+}
+
+/// A file or a link is where a folder of the joining project has to be. Before, the rows moved,
+/// the file couldn't follow and the team's project stopped for good; through a link the file left
+/// the project, and could end in a repository.
+#[tokio::test]
+async fn a_join_waits_while_a_file_or_a_link_is_in_its_way() {
+    for link in [false, true] {
+        if link && platform::Os::current() == platform::Os::Windows {
+            continue;
+        }
+        let fake = FakeServer::start().await;
+        let (mut m, _, own) = about_to_join(&fake).await;
+        put_in(&m, &own, "docs/x.md", b"x");
+        let outside = Temp::new();
+        let in_the_way = m.folder().join("docs");
+        match link {
+            #[cfg(unix)]
+            true => std::os::unix::fs::symlink(&outside.0, &in_the_way).unwrap(),
+            _ => m.put("docs", b"a file"),
+        }
+        the_join_waits(&mut m, &own, "docs").await;
+        assert_eq!(std::fs::read_dir(&outside.0).unwrap().count(), 0);
+        // The person takes it away.
+        std::fs::remove_file(&in_the_way).unwrap();
+        m.pass_of(&own.id).await;
+        all_is_there(&fake, &mut m, &own).await;
+        assert_eq!(m.read("docs/x.md").as_deref(), Some(&b"x"[..]), "{link}");
+    }
+}
+
+/// A folder nobody may write in: said before anything moves.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_join_waits_while_a_folder_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let may = |at: &Path, mode: u32| {
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for of_the_team in [true, false] {
+        let fake = FakeServer::start().await;
+        let (mut m, _, own) = about_to_join(&fake).await;
+        put_in(&m, &own, "notes/c.md", b"c");
+        let closed = match of_the_team {
+            true => m.folder().join("notes"),
+            false => folder_of(&m.folders, &own).join("notes"),
+        };
+        may(&closed, 0o555);
+        if std::fs::write(closed.join("root"), b"").is_ok() {
+            return; // Root writes everywhere.
+        }
+        the_join_waits(&mut m, &own, "notes").await;
+        may(&closed, 0o755);
+        m.pass_of(&own.id).await;
+        all_is_there(&fake, &mut m, &own).await;
+        assert_eq!(m.read("notes/c.md").as_deref(), Some(&b"c"[..]));
+    }
+}
+
+/// Both projects have a file at one path, and the store knows both. Before, the person could move
+/// the one of the joining project as they were told, and heard the same again at every pass. The
+/// same content twice is no clash at all.
+#[tokio::test]
+async fn two_files_at_one_path_can_be_solved_in_the_joining_folder() {
+    let fake = FakeServer::start().await;
+    let (mut m, _, own) = about_to_join(&fake).await;
+    m.put("clash.md", b"the team's");
+    m.put("same.md", b"same");
+    m.pass().await;
+    put_in(&m, &own, "clash.md", b"my own");
+    put_in(&m, &own, "same.md", b"same");
+    the_join_waits(&mut m, &own, "clash.md").await;
+    let r = m.pass().await;
+    assert_eq!(r.stopped, None, "the team's project goes on: {r:?}");
+    let old = folder_of(&m.folders, &own);
+    std::fs::rename(old.join("clash.md"), old.join("my-clash.md")).unwrap();
+    m.pass_of(&own.id).await;
+    assert!(m.store.project(&own.id).is_err(), "it is one project now");
     all_is_there(&fake, &mut m, &own).await;
+    for (path, bytes) in [
+        ("clash.md", "the team's"),
+        ("my-clash.md", "my own"),
+        ("same.md", "same"),
+    ] {
+        assert_eq!(m.read(path).as_deref(), Some(bytes.as_bytes()), "{path}");
+        let there = on_server(&fake, &ProjectId::new(&m.project), path);
+        let there = there.and_then(|f| f.content);
+        assert_eq!(there.as_deref(), Some(bytes.as_bytes()), "{path}");
+    }
+}
+
+/// The folder of one of the two projects is gone. Before, the join said that a person has to
+/// decide, and nothing to decide was shown anywhere.
+#[tokio::test]
+async fn a_join_with_a_folder_gone_asks_what_to_do() {
+    use api::project::FolderDecision;
+    use rules::project::FolderChoice;
+    for the_teams in [false, true] {
+        let fake = FakeServer::start().await;
+        let (mut m, _, own) = about_to_join(&fake).await;
+        let id = match the_teams {
+            true => m.project.clone(),
+            false => own.id.clone(),
+        };
+        let gone = m.store.project(&id).unwrap();
+        std::fs::remove_dir_all(folder_of(&m.folders, &gone)).unwrap();
+        let r = m.pass_of(&own.id).await;
+        assert!(r.stopped.is_some());
+        assert_eq!(m.store.project(&own.id).unwrap().home, Home::Joining);
+        let seen = m.store.project(&id).unwrap().folder_state;
+        assert_eq!(seen, FolderState::Missing, "{the_teams}");
+        local_core::files::views::folder_decision(
+            &mut m.store,
+            &m.folders,
+            &id,
+            &FolderDecision {
+                decision: api::Word(FolderChoice::PutBack),
+                seen: api::Word(seen),
+            },
+            rules::actions::Surface::App,
+            local_core::daemon::system_now(),
+        )
+        .unwrap();
+        m.pass_of(&own.id).await;
+        all_is_there(&fake, &mut m, &own).await;
+    }
+}
+
+/// The rows have moved, and then one of the files can't follow. Its project goes on with all the
+/// others and says which one it is; the file is never taken for deleted, and follows when it can.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_that_cannot_follow_does_not_stop_the_teams_project() {
+    let fake = FakeServer::start().await;
+    let (mut m, _, own) = about_to_join(&fake).await;
+    put_in(&m, &own, "docs/x.md", b"x");
+    let old = folder_of(&m.folders, &own);
+    // The store knows it, as after the scan before a join.
+    let offline = PassOptions {
+        push: false,
+        ..options()
+    };
+    let r = pass(&mut m.store, &m.folders, &own.id, None, &offline).await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    into_the_teams(&m, &own);
+    rows_move(&mut m, &own).await;
+    let outside = Temp::new();
+    let in_the_way = m.folder().join("docs");
+    std::os::unix::fs::symlink(&outside.0, &in_the_way).unwrap();
+    let shop = ProjectId::new(&m.project);
+    for _ in 0..2 {
+        let r = m.pass().await;
+        let failed = r.failed.expect("the person hears of it");
+        assert_eq!(failed.path.as_deref(), Some("docs/x.md"), "{failed:?}");
+        assert!(old.join("docs/x.md").is_file());
+        assert!(m.row("docs/x.md").on_disk);
+    }
+    assert_eq!(m.read("mine.md").as_deref(), Some(&b"mine"[..]));
+    let there = on_server(&fake, &shop, "mine.md").and_then(|f| f.content);
+    assert_eq!(there.as_deref(), Some(&b"mine"[..]));
+    std::fs::remove_file(&in_the_way).unwrap();
+    all_is_there(&fake, &mut m, &own).await;
+    assert_eq!(m.read("docs/x.md").as_deref(), Some(&b"x"[..]));
+}
+
+/// A join was cut short, and a new project has the name of the one that joined. Before, it got the
+/// old folder with the files still in it, and sent them to its own team.
+#[tokio::test]
+async fn files_on_their_way_to_the_teams_project_go_to_no_other() {
+    let fake = FakeServer::start().await;
+    let (mut m, _, own) = about_to_join(&fake).await;
+    into_the_teams(&m, &own);
+    rows_move(&mut m, &own).await;
+    let old = folder_of(&m.folders, &own);
+    let other = m
+        .store
+        .ensure_repository(
+            &store::RepositorySpec {
+                root_key: "path:/work/web".into(),
+                name: "web".into(),
+            },
+            rules::Millis(1),
+        )
+        .unwrap();
+    let web = local_core::files::project_of_repository(
+        &mut m.store,
+        &m.folders,
+        &other.id,
+        rules::Millis(1),
+    )
+    .unwrap();
+    m.pass_of(&web.id).await;
+    assert_ne!(folder_of(&m.folders, &web), old);
+    // One that has the folder all the same doesn't take what is in it, and deleting it neither.
+    let taker = m.store.create_project(&new_id(), "taker", "web").unwrap();
+    let r = m.pass_of(&taker.id).await;
+    assert!(r.stopped.is_some());
+    assert!(m.store.files(&taker.id).unwrap().is_empty());
+    local_core::files::views::delete_project(
+        &mut m.store,
+        &m.folders,
+        &taker.id,
+        rules::actions::Surface::App,
+    )
+    .unwrap();
+    assert!(old.join("mine.md").is_file());
+    all_is_there(&fake, &mut m, &own).await;
+}
+
+/// The team's project isn't followed on this machine. Once another project has joined it, it is:
+/// before, the files that joined were never sent. What the person took out of its folder while it
+/// wasn't followed is no delete for the team.
+#[tokio::test]
+async fn a_join_into_a_project_not_followed_follows_it_and_deletes_nothing() {
+    let fake = FakeServer::start().await;
+    let (mut m, _, own) = about_to_join(&fake).await;
+    local_core::files::views::follow(
+        &mut m.store,
+        &m.folders,
+        &m.project,
+        &api::project::FollowSet {
+            follow: api::Word(rules::project::Follow::Off),
+        },
+        rules::actions::Surface::App,
+    )
+    .unwrap();
+    m.remove("notes/a.md");
+    m.pass_of(&own.id).await;
+    let shop = m.store.project(&m.project).unwrap();
+    assert_eq!(shop.follow, rules::project::Follow::On);
+    all_is_there(&fake, &mut m, &own).await;
+}
+
+/// A write, a delete, a put or a copy for a project that joins another one just then: it waits for
+/// the project's lock, and must not go on with the folder the project had before. It made that
+/// folder again, for a project that is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_waited_for_a_join_does_not_make_the_old_folder_again() {
+    use local_core::files::{local, mirror, put};
+    type Late = Box<dyn FnOnce(&mut Store, &platform::Folders, &str) -> bool + Send>;
+    let now = rules::Millis(1);
+    for what in ["write", "delete", "put", "hook", "core"] {
+        let fake = FakeServer::start().await;
+        let (mut m, repo, own) = about_to_join(&fake).await;
+        let clone = Temp::new();
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&clone.0)
+            .status();
+        assert!(git.unwrap().success());
+        let checkout = clone.0.clone();
+        if what == "core" {
+            // It copies for the checkouts it knows of.
+            let at = checkout.to_string_lossy();
+            m.store.record_checkout(&repo, &at, now).unwrap();
+        }
+        let from = checkout.join("from.md");
+        std::fs::write(&from, b"new").unwrap();
+        let mine = m.store.file_at(&own.id, "mine.md").unwrap().unwrap();
+        let act: Late = match what {
+            "write" => Box::new(move |s, f, p| {
+                let by = rules::project_file::VersionSource::Tool;
+                local::write_text(s, f, p, "new.md", "new", None, by, None, now).is_err()
+            }),
+            "delete" => Box::new(move |s, f, p| {
+                local::delete_files(s, f, p, &[(mine.id, mine.disk_sha256)], now).is_err()
+            }),
+            "put" => Box::new(move |s, f, p| {
+                let body = api::project_media::LocalFilePut {
+                    from: from.to_string_lossy().into_owned(),
+                    path: "new.md".into(),
+                    seen: None,
+                };
+                let by = rules::project_file::VersionSource::Folder;
+                put::put(s, f, p, &body, by, now).is_err()
+            }),
+            // The repository is in the team's project by then: its files come.
+            "hook" => Box::new(move |s, f, _| {
+                mirror::sync_checkout_for_repository(s, f, &repo, &checkout, now)
+                    .is_some_and(|copy| copy.project_dir.join("mine.md").is_file())
+            }),
+            _ => Box::new(move |s, f, p| mirror::sync_project_mirrors(s, f, p).is_err()),
+        };
+        let locks = m.folders.locks();
+        std::fs::create_dir_all(&locks).unwrap();
+        let of_own = locks.join(format!("files-{}.lock", own.id));
+        let joins = platform::FileLock::acquire(&of_own, Duration::from_secs(5)).unwrap();
+        let (folders, id) = (m.folders.clone(), own.id.clone());
+        let late = std::thread::spawn(move || act(&mut open_store(&folders), &folders, &id));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!late.is_finished(), "{what} waits for the join");
+        let old = folder_of(&m.folders, &own);
+        rows_move(&mut m, &own).await;
+        std::fs::rename(old.join("mine.md"), m.folder().join("mine.md")).unwrap();
+        std::fs::remove_dir_all(&old).unwrap();
+        drop(joins);
+        assert!(
+            late.join().unwrap(),
+            "{what} hears that the project is gone"
+        );
+        assert!(!old.exists(), "{what} made the old folder again");
+        all_is_there(&fake, &mut m, &own).await;
+    }
 }
 
 /// Two different files with one path: the join waits, says which, and moves nothing.

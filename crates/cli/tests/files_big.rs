@@ -129,10 +129,7 @@ async fn files_lists_gets_frees_and_puts_big_files_and_changes_the_setting() {
         .into_iter()
         .find(|p| p.id == project)
         .unwrap();
-    let p = home
-        .store()
-        .seen_project(&view, &|n: &str| n.to_owned())
-        .unwrap();
+    let p = home.store().seen_project(&view, &|_: &str| false).unwrap();
     let folder = local_core::files::folder_of(&home.folders, &p);
 
     // The setting: fetch by itself only up to 1 MiB.

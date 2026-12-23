@@ -88,7 +88,7 @@ impl Machine {
             .into_iter()
             .find(|p| p.id == *project)
             .expect("the project is listed");
-        let p = store.seen_project(&view, &|n: &str| n.to_owned()).unwrap();
+        let p = store.seen_project(&view, &|_: &str| false).unwrap();
         Machine {
             _home: home,
             folders,
@@ -690,11 +690,7 @@ async fn a_long_fetch_goes_on_over_passes_and_never_holds_up_another_project() {
         .into_iter()
         .find(|p| p.id == mill)
         .unwrap();
-    let mill_id = m
-        .store
-        .seen_project(&view, &|n: &str| n.to_owned())
-        .unwrap()
-        .id;
+    let mill_id = m.store.seen_project(&view, &|_: &str| false).unwrap().id;
     let o = PassOptions {
         transfer_time: Duration::from_millis(150),
         ..options()

@@ -15,7 +15,7 @@ use super::hidden::{self, Hidden};
 use super::scan;
 use super::sync::write_whole;
 use super::{
-    FilesError, LOCK_WAIT, folder_of, lock_project, lock_project_within, project_of_repository,
+    FilesError, LOCK_WAIT, folder_of, is_gone, locked, locked_within, project_of_repository,
     ready_folder,
 };
 use platform::Folders;
@@ -564,15 +564,25 @@ pub fn sync_checkout_within(
     now: Millis,
     wait: Duration,
 ) -> Option<WorkspaceMirror> {
-    let project = project_of_repository(store, folders, repository_id, now).ok()?;
-    if !is_local_named_project(&project) || project.read_only {
-        return None;
-    }
+    let of_repository = |store: &mut Store| {
+        let project = project_of_repository(store, folders, repository_id, now).ok()?;
+        (is_local_named_project(&project) && !project.read_only).then_some(project)
+    };
+    let project = of_repository(store)?;
+    let (lock, project) = match locked_within(store, folders, &project.id, wait) {
+        Ok(locked) => locked,
+        // It joined another project while this waited: the repository's files are there now.
+        Err(_) if is_gone(store, &project.id).ok()? => {
+            let joined = of_repository(store)?;
+            locked_within(store, folders, &joined.id, wait).ok()?
+        }
+        Err(_) => return None,
+    };
     let canonical = folder_of(folders, &project);
     let mirror_dir = workspace_project_dir(checkout, &project.folder);
     let state_file = state_file_path(checkout, &project.folder);
     let report = {
-        let _lock = lock_project_within(folders, &project.id, wait).ok()?;
+        let _lock = lock;
         ready_folder(store, &project, &canonical).ok()?;
         if !may_write(folders, checkout) {
             return None;
@@ -643,8 +653,8 @@ pub fn sync_project_mirrors(
         return Ok(MirrorReport::default());
     }
 
+    let (_lock, p) = locked(store, folders, &p.id)?;
     let canonical = folder_of(folders, &p);
-    let _lock = lock_project(folders, &p.id)?;
     if ready_folder(store, &p, &canonical).is_err() {
         return Ok(MirrorReport::default());
     }

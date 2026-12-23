@@ -3,7 +3,7 @@
 //! folder; the socket pokes the core after every write, so a pass follows at once.
 
 use super::blobs::Blobs;
-use super::{FilesError, folder_of, lock_project, make_folder, put_back};
+use super::{FilesError, folder_of, lock_project, locked, make_folder, put_back};
 use api::local::{
     LocalFileCreate, LocalFileMove, LocalPlanView, LocalPlans, LocalSessionPlan,
     LocalSessionWorkspace, LocalSessionsSummary, PlanStepView, PlanSummary, SessionActivitySummary,
@@ -632,7 +632,9 @@ pub fn share(
 }
 
 /// `local_repository_project`: a repository of this machine moves to another project, or to a
-/// new one (`name`).
+/// new one (`name`). Asked again, it changes nothing. The copies in its checkouts are made after
+/// the answer, by the core's next pass: a checkout can keep its reader waiting, and a person who
+/// got no answer would make the project again.
 pub fn repository_project(
     store: &mut Store,
     folders: &platform::Folders,
@@ -646,27 +648,13 @@ pub fn repository_project(
             "Only a person moves a repository to another project. Ask your person to run this.",
         ));
     }
-    let to = body.project.as_str();
-    if store.project(to).is_err() {
-        let Some(name) = &body.name else {
-            return Err(refused(
-                Code::NotFound,
-                "No such project. Give a name to make it.",
-            ));
-        };
-        rules::project::check_name(name)?;
-        let taken: Vec<String> = store.projects()?.into_iter().map(|p| p.folder).collect();
-        let base = rules::project::name_from(name);
-        let mut folder = base.clone();
-        let mut n = 2;
-        while taken.contains(&folder) {
-            folder = rules::project::next_name(&base, n);
-            n += 1;
-        }
-        store.create_project(to, name, &folder)?;
-    }
-    let p = store.set_repository_project(repository, to, body.seen.as_ref().map(|s| s.as_str()))?;
-    let _ = super::mirror::sync_project_mirrors(store, folders, &p.id);
+    let p = store.repository_into(
+        repository,
+        body.project.as_str(),
+        body.name.as_deref(),
+        &|name: &str| super::still_holds(folders, name),
+        body.seen.as_ref().map(|s| s.as_str()),
+    )?;
     project_view(store, folders, &p, surface)
 }
 
@@ -878,7 +866,8 @@ pub fn move_file(
     }
     // Remove from source project (disk + store delete record so team sync propagates cleanly).
     {
-        let _src_lock = lock_project(folders, project)?;
+        let (_src_lock, src) = locked(store, folders, project)?;
+        let src_long = platform::long_path(&folder_of(folders, &src).join(&row.path));
         match std::fs::remove_file(&src_long) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -920,7 +909,9 @@ pub fn delete_project(
     let folder = folder_of(folders, &existing);
     store.delete_project(project)?;
     let root = folders.projects();
-    if folder.starts_with(root) && folder != root {
+    // Another project's files stay, whatever this one's row says of the folder.
+    let is_its_own = super::marker::Marker::read(&folder).is_none_or(|m| m.project == project);
+    if is_its_own && folder.starts_with(root) && folder != root {
         let _ = std::fs::remove_dir_all(platform::long_path(&folder));
     }
     Ok(view)

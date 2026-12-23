@@ -80,7 +80,7 @@ impl Machine {
             .into_iter()
             .find(|p| p.id == *project)
             .unwrap();
-        let p = store.seen_project(&view, &|n: &str| n.to_owned()).unwrap();
+        let p = store.seen_project(&view, &|_: &str| false).unwrap();
         Machine {
             _home: Temp(root),
             folders,

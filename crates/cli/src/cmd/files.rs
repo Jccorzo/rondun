@@ -565,6 +565,8 @@ fn go(what: What) -> Result<(), Stop> {
                 Surface::Command,
             )
             .map_err(said)?;
+            // No core may be running to make the copies in the repository's checkouts.
+            let _ = files::mirror::sync_project_mirrors(&mut c.store, &c.folders, &to);
             println!(
                 "{} is in project {} now: {}",
                 repo.name, v.project.name, v.folder

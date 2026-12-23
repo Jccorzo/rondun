@@ -555,7 +555,9 @@ impl<L: Local + LocalApi + 'static> Core<L> {
                 {
                     continue;
                 }
-                match store.discover_project(view) {
+                match store.discover_project(view, &|name: &str| {
+                    crate::files::still_holds(&ctx.folders, name)
+                }) {
                     Ok(true) => {
                         let _ = self.files_changed.send(view.id.clone());
                     }

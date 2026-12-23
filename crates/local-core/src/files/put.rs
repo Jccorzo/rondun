@@ -11,7 +11,7 @@
 
 use super::blobs::{Blobs, sha256_hex};
 use super::local::{STALE_WRITE, hold_secret, write_bytes};
-use super::{FilesError, bucket, folder_of, lock_project, ready_folder};
+use super::{FilesError, bucket, folder_of, locked, ready_folder};
 use api::project_media::LocalFilePut;
 use rules::project_file::{self as pf, VersionSource};
 use rules::{Code, Millis, Refusal};
@@ -135,19 +135,18 @@ pub fn plan(
             return Ok(Put::Done(Box::new(row)));
         }
     };
-    let p = store.project(project)?;
-    if p.read_only {
-        return Err(FilesError::Refused(Refusal::with_message(
-            Code::NotAllowed,
-            "A shortcut is read only. Write in this repository's project.",
-        )));
-    }
-    let folder = folder_of(folders, &p);
-    {
-        let _lock = lock_project(folders, project)?;
+    let target = {
+        let (_lock, p) = locked(store, folders, project)?;
+        if p.read_only {
+            return Err(FilesError::Refused(Refusal::with_message(
+                Code::NotAllowed,
+                "A shortcut is read only. Write in this repository's project.",
+            )));
+        }
+        let folder = folder_of(folders, &p);
         ready_folder(store, &p, &folder)?;
-    }
-    let target = folder.join(&body.path);
+        folder.join(&body.path)
+    };
     Ok(Put::Copy(Planned {
         project: project.to_owned(),
         path: body.path.clone(),
@@ -232,9 +231,8 @@ fn finish_in_place(
     now: Millis,
 ) -> Result<FileRow, FilesError> {
     let project = planned.project.as_str();
-    let p = store.project(project)?;
+    let (_lock, p) = locked(store, folders, project)?;
     let folder = folder_of(folders, &p);
-    let _lock = lock_project(folders, project)?;
     ready_folder(store, &p, &folder)?;
     let row = store.file_at(project, &planned.path)?;
     // On a disk that ignores case, the file keeps the name it has.
@@ -370,7 +368,11 @@ pub fn read_in_place(
     let Some(sha) = bucket::hash_file(&at, m.len(), mtime)? else {
         return Err(stale());
     };
-    let _lock = lock_project(folders, project)?;
+    // Read above without the lock: a file as big as this one takes its time.
+    let (_lock, p) = locked(store, folders, project)?;
+    if folder_of(folders, &p) != folder {
+        return Err(stale());
+    }
     let row = store.file_at(project, path)?;
     if let Some(r) = row.as_ref().filter(|r| r.on_disk)
         && r.disk_sha256.as_deref() == Some(sha.as_str())

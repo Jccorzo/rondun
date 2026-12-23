@@ -217,8 +217,16 @@ pub(crate) async fn pass_with_list(
         at: None,
         team_projects: std::borrow::Cow::Borrowed(list.map_or(&[], |l| l.projects.as_slice())),
         project: project.to_owned(),
+        elsewhere: Vec::new(),
     };
-    let result = p.run(project).await;
+    let mut result = p.run(project).await;
+    if result.is_ok()
+        && let Some(left) = p.elsewhere.first()
+    {
+        // The rest went on; the person has to do something about this one.
+        p.at = Some(left.path.clone());
+        result = Err(left.why.clone().into());
+    }
     let (at, project) = (p.at.take(), p.project.clone());
     match result {
         Ok(()) => {
@@ -257,6 +265,8 @@ struct Pass<'a> {
     /// The team's projects, as `GET …/projects` listed them in this pass.
     team_projects: std::borrow::Cow<'a, [api::project::ProjectView]>,
     project: String,
+    /// Files of this project that a join couldn't move into its folder yet.
+    elsewhere: Vec<super::joined::Left>,
 }
 
 pub(crate) fn now() -> Millis {
@@ -391,7 +401,21 @@ impl Pass<'_> {
         // 1. Repair.
         self.remove_stray_temps(&folder);
         if !self.options.sandbox {
-            super::joined::finish(self.store, self.folders, &p)?;
+            for old in super::joined::unfinished(self.store, self.folders, &p)? {
+                // Its own folder first: when that is gone, a person decides, and nothing moves.
+                if !self.check_folder(&p, &folder)? {
+                    return Ok(());
+                }
+                let p = self.store.project(project)?;
+                let left = super::joined::finish(self.store, self.folders, &p, &old)?;
+                self.elsewhere.extend(left);
+            }
+        }
+        // The join goes by what the store says is in the folder, so it is looked at first: a file
+        // the person moved out of the way is no longer in it.
+        let looks_first = p.home == Home::Joining && self.server.is_some();
+        if looks_first && !(self.check_folder(&p, &folder)? && self.scan(&p, &folder).await?) {
+            return Ok(());
         }
         let p = self.join(p).await?;
         if p.id != project {
@@ -418,7 +442,7 @@ impl Pass<'_> {
         }
         // 3. Scan.
         self.at = None;
-        if !self.scan(&p, &folder).await? {
+        if !looks_first && !self.scan(&p, &folder).await? {
             return Ok(());
         }
         // 4. Send.
@@ -537,9 +561,7 @@ impl Pass<'_> {
                 )
                 .await;
             match reply {
-                Reply::Done { answer, .. } => {
-                    return super::joined::join(self.store, self.folders, &p, &answer.view);
-                }
+                Reply::Done { answer, .. } => return self.joined(p, &answer.view),
                 reply => match share_refusal(reply) {
                     Some(why) => return self.share_refused(&p.id, why),
                     None => return Ok(p),
@@ -562,13 +584,37 @@ impl Pass<'_> {
                     shortcuts: Vec::new(),
                     attached_now: true,
                 };
-                super::joined::join(self.store, self.folders, &p, &joined)
+                self.joined(p, &joined)
             }
             reply => match share_refusal(reply) {
                 Some(why) => self.share_refused(&p.id, why),
                 None => Ok(p),
             },
         }
+    }
+
+    /// The server answered the joining project `p` with the team's. When this machine keeps that
+    /// one already and its folder is gone, a person decides about that folder first.
+    fn joined(
+        &mut self,
+        p: ProjectRow,
+        answer: &api::project::RepositoryProject,
+    ) -> Result<ProjectRow, FilesError> {
+        let team_id = answer.project.id.as_str();
+        let kept = self.store.projects()?.into_iter().find(|k| k.id == team_id);
+        if let Some(team) = kept.filter(|k| k.id != p.id)
+            && !self.check_folder(&team, &folder_of(self.folders, &team))?
+        {
+            return Err(Refusal::with_message(
+                Code::WrongState,
+                format!(
+                    "This project is {} on the team. The folder of {} on this computer needs a person's decision first: rondun files status.",
+                    team.name, team.name
+                ),
+            )
+            .into());
+        }
+        super::joined::join(self.store, self.folders, &p, answer)
     }
 
     /// The team refused the share: the project is this machine's again, and keeps why
@@ -733,9 +779,10 @@ impl Pass<'_> {
     /// A team project this machine keeps from now on: made with `on` the first time (3.9), and
     /// followed again if it was dropped because nothing here reached it.
     fn follow(&mut self, view: &api::project::ProjectView) -> Result<(), FilesError> {
+        let folders = self.folders;
         let row = self
             .store
-            .seen_project(view, &|name: &str| name.to_owned())?;
+            .seen_project(view, &|name: &str| super::still_holds(folders, name))?;
         if row.follow == Follow::Off {
             self.store
                 .set_follow(&row.id, Follow::On, &this_machine())?;
@@ -881,7 +928,7 @@ impl Pass<'_> {
     /// Whether the pass goes on. A folder never made is made now; a folder that went away
     /// stops the pass until a person decides, except in a sandbox, where it is put back.
     fn check_folder(&mut self, p: &ProjectRow, folder: &Path) -> Result<bool, FilesError> {
-        let _lock = lock_project(self.folders, &p.id)?;
+        let (_lock, p) = &super::locked(self.store, self.folders, &p.id)?;
         let look = super::look(self.store, p, folder)?;
         match (p.folder_state, look) {
             (FolderState::Ok, super::Look::Ours) => Ok(true),
@@ -941,9 +988,10 @@ impl Pass<'_> {
             }
         }
         let rows = self.store.files(&p.id)?;
+        let elsewhere = |path: &str| self.elsewhere.iter().any(|left| left.path == path);
         let known: Vec<Known> = rows
             .iter()
-            .filter(|f| f.on_disk)
+            .filter(|f| f.on_disk && !elsewhere(&f.path))
             .map(|f| Known {
                 id: f.id.clone(),
                 path: f.path.clone(),

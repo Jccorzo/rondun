@@ -576,7 +576,7 @@ mod tests {
     fn team_project(s: &mut Store) -> String {
         let r = repo(s);
         let p = s
-            .ensure_project(&r.id, &|n: &str| n.to_owned(), "proj-1", T0)
+            .ensure_project(&r.id, &|_: &str| false, "proj-1", T0)
             .unwrap();
         s.conn()
             .execute(

@@ -1367,6 +1367,37 @@ pub(crate) fn forget_server(tx: &Transaction<'_>, project: &str) -> Result<()> {
     Ok(())
 }
 
+/// Files of `from` that `to` has too, with the same name and content, are gone from `from`: `to`'s
+/// is the one that stays when the two become one project. Their history stays, and a session's
+/// saved plan is `to`'s file from now on.
+pub(crate) fn yield_twins(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
+    let twins: Vec<(String, String, Option<String>)> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT a.id, b.id, a.plan_of_session
+             FROM project_files a JOIN project_files b ON b.path = a.path
+             WHERE a.project_id = ?1 AND b.project_id = ?2
+               AND a.disk = 'present' AND b.disk = 'present' AND a.disk_sha256 = b.disk_sha256",
+        )?;
+        stmt.query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for (twin, stays, plan_of) in twins {
+        tx.execute(
+            "UPDATE project_files SET disk = 'gone', disk_sha256 = NULL, disk_size = NULL,
+               disk_mtime_ns = NULL, held = NULL, answer = NULL, presence = NULL, sync = 'synced',
+               plan_of_session = NULL
+             WHERE id = ?1",
+            [&twin],
+        )?;
+        tx.execute(
+            "UPDATE project_files SET plan_of_session = coalesce(plan_of_session, ?2)
+             WHERE id = ?1",
+            params![stays, plan_of],
+        )?;
+    }
+    Ok(())
+}
+
 /// The end of leaving a team (plan 07, 3.2): refused while a clean copy of a team file is still
 /// on disk; then the rows of the team's files that are gone from disk are deleted, and the rest
 /// (personal files, edits never sent) become files of this machine.
@@ -1842,14 +1873,14 @@ mod tests {
     use crate::test_support::{T0, repo, store};
     use rules::project_file::{FileSync, HeldBack};
 
-    fn folder(name: &str) -> String {
-        name.to_owned()
+    fn free(_: &str) -> bool {
+        false
     }
 
     /// A project of a team, with no files.
     fn team_project(s: &mut Store) -> String {
         let r = repo(s);
-        let p = s.ensure_project(&r.id, &folder, "proj-1", T0).unwrap();
+        let p = s.ensure_project(&r.id, &free, "proj-1", T0).unwrap();
         s.project_home(
             &p.id,
             rules::project::ProjectHomeMove::Share,
@@ -2136,7 +2167,7 @@ mod tests {
     fn adopting_a_project_moves_its_files_and_keeps_their_history() {
         let mut s = store();
         let r = repo(&mut s);
-        let mine = s.ensure_project(&r.id, &folder, "p-mine", T0).unwrap();
+        let mine = s.ensure_project(&r.id, &free, "p-mine", T0).unwrap();
         s.record_change(&change(&mine.id, "a.md", None, Some("aa")), T0)
             .unwrap();
         s.record_change(&change(&mine.id, "a.md", Some("aa"), Some("bb")), T0)
@@ -2157,7 +2188,20 @@ mod tests {
 
         s.record_change(&change(&mine.id, "c.md", Some("ee"), None), T0)
             .unwrap();
+        // The same file in both is no clash: the team's stays, this one keeps its history.
+        s.record_change(&change("p-team", "same.md", None, Some("11")), T0)
+            .unwrap();
+        let mut twin = change(&mine.id, "same.md", None, Some("11"));
+        twin.new_id = "file-same-mine".into();
+        s.record_change(&twin, T0).unwrap();
+        s.set_session_plan_file("s-1", "file-same-mine").unwrap();
         s.adopt_project(&mine.id, "p-team").unwrap();
+        let stays = s.file_at("p-team", "same.md").unwrap().unwrap();
+        assert_eq!(stays.id, "file-same.md");
+        assert_eq!(s.session_plan_file("s-1").unwrap().unwrap().id, stays.id);
+        let gone = s.file("file-same-mine").unwrap();
+        assert!(!gone.on_disk && !gone.unsent(), "{gone:?}");
+        assert_eq!(s.versions(&gone.id).unwrap().len(), 1);
         assert!(
             matches!(s.project(&mine.id), Err(StoreError::Refused(r)) if r.code == Code::NotFound)
         );
@@ -2176,7 +2220,7 @@ mod tests {
                 T0,
             )
             .unwrap();
-        let other = s.ensure_project(&r2.id, &folder, "p-b", T0).unwrap();
+        let other = s.ensure_project(&r2.id, &free, "p-b", T0).unwrap();
         s.record_change(&change(&other.id, "x.md", None, Some("ff")), T0)
             .unwrap();
         s.adopt_project(&other.id, "p-b-team").unwrap();
