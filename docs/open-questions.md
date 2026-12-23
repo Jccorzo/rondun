@@ -2180,3 +2180,8 @@ Left open, each with what the code does:
 8. **What was in `.rondun/files/` of a checkout that is made anew.** Deleting the checkout deletes
    the copies in it, and the project's own folder keeps the files. A copy that a person carries
    into the new checkout by hand isn't in any project: `rondun files status` names it.
+9. **A folder that holds another repository today, with an address of its own.** The list of the
+   first one's checkouts still names the folder, so the first one's files go on being copied into
+   `.rondun/files/` there, beside the second one's. The two projects stay apart, no agent of the
+   second is told the first's folder, and git ignores both. To do: before a pass copies into a
+   checkout, look whose repository is in it, and take the folder off the list when it is another.
