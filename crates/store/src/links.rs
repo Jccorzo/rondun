@@ -10,7 +10,8 @@
 //! ```
 //!
 //! No file moves by any of this. A project that was left keeps its files on this machine until a
-//! person shares it ([`Store::now_in`]); one with nothing in it goes ([`Store::forget_left`]).
+//! person shares it ([`Store::now_in`]); one with nothing in it goes ([`Store::forget_left`]), and
+//! is there again when something is written in its folder later ([`Store::written_again`]).
 
 use crate::error::word;
 use crate::projects::{InUse, ProjectRow, adopt, find, get, home_move, insert_seen, of_repository};
@@ -100,7 +101,13 @@ fn move_into(tx: &Transaction<'_>, repository: &str, to: &str) -> Result<()> {
     tell_again(tx, repository)
 }
 
-fn record_left(tx: &Transaction<'_>, repository: &str, project: &str, now_in: &str) -> Result<()> {
+/// `repository` left `project` and is in `now_in`: what is still in the first one's places is told.
+pub(crate) fn record_left(
+    tx: &Transaction<'_>,
+    repository: &str,
+    project: &str,
+    now_in: &str,
+) -> Result<()> {
     tx.execute(
         "INSERT INTO left_projects (repository_id, project_id, now_in) VALUES (?1, ?2, ?3)
          ON CONFLICT (repository_id, project_id) DO UPDATE SET now_in = excluded.now_in",
@@ -284,11 +291,13 @@ pub(crate) fn comes_with_a_join(
     Ok(false)
 }
 
-/// Projects of this machine with nothing left in them that a repository left (`left_projects`).
+/// Projects of this machine with nothing left in them that a repository left (`left_projects`). A
+/// file that is gone from the disk and that no server ever had is nothing: its row goes too.
 const LEFT_EMPTY: &str = "id = ?1 AND home = 'machine'
    AND EXISTS (SELECT 1 FROM left_projects WHERE project_id = ?1)
    AND NOT EXISTS (SELECT 1 FROM project_repositories WHERE project_id = ?1)
-   AND NOT EXISTS (SELECT 1 FROM project_files WHERE project_id = ?1)
+   AND NOT EXISTS (SELECT 1 FROM project_files WHERE project_id = ?1
+                      AND NOT (disk = 'gone' AND head_version = 0 AND write_id IS NULL))
    AND NOT EXISTS (SELECT 1 FROM project_shortcuts WHERE source_project_id = ?1)";
 
 /// A repository of this machine and the project it is in here.
@@ -665,6 +674,19 @@ impl Store {
         })
     }
 
+    /// The repositories whose team took them out of `project`, a project of the team that this
+    /// machine still has, for another one.
+    pub fn taken_out_of(&mut self, project: &str) -> Result<Vec<String>> {
+        self.read(Millis::ZERO, |tx| {
+            let mut stmt = tx.prepare_cached(
+                "SELECT l.repository_id FROM left_projects l JOIN projects p ON p.id = l.project_id
+                  WHERE l.project_id = ?1 AND p.home = 'team' ORDER BY l.repository_id",
+            )?;
+            let rows = stmt.query_map([project], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
+        })
+    }
+
     /// Whether a repository left `project` and nothing is left in it.
     pub fn is_left_empty(&mut self, project: &str) -> Result<bool> {
         self.read(Millis::ZERO, |tx| {
@@ -696,6 +718,39 @@ impl Store {
             };
             folder_gone(tx, &get(tx, project)?, &now_in, FolderGone::Cleared)?;
             tx.execute("DELETE FROM projects WHERE id = ?1", [project])?;
+            Ok(true)
+        })
+    }
+
+    /// Something was written in `folder`, whose project had gone with nothing in it
+    /// ([`FolderGone::Cleared`]): it is a project of this machine again, with the id `id`, which
+    /// `repositories` left. It keeps the file, is told and can be shared, and goes again once
+    /// nothing is in it. Returns whether it did.
+    pub fn written_again(
+        &mut self,
+        folder: &str,
+        repositories: &[String],
+        id: &str,
+    ) -> Result<bool> {
+        self.write(Millis::ZERO, |tx| {
+            let now_in: Option<String> = tx
+                .query_row(
+                    "SELECT project_id FROM gone_folders WHERE folder = ?1 AND how = ?2",
+                    params![folder, FolderGone::Cleared.as_str()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(now_in) = now_in else {
+                return Ok(false);
+            };
+            tx.execute("DELETE FROM gone_folders WHERE folder = ?1", [folder])?;
+            tx.execute(
+                "INSERT INTO projects (id, name, folder) VALUES (?1, ?2, ?2)",
+                params![id, folder],
+            )?;
+            for repository in repositories {
+                record_left(tx, repository, id, &now_in)?;
+            }
             Ok(true)
         })
     }
@@ -1166,6 +1221,28 @@ mod tests {
     }
 
     /// A project that joined another: what is still written in its old folder belongs to that one.
+    /// Something was written in that folder: it is a project again, once, and goes again when it is
+    /// empty.
+    #[test]
+    fn a_folder_that_went_and_is_written_in_is_a_project_again() {
+        let mut s = store();
+        let r = known(&mut s, "path:/work/app");
+        settled(&s, &r);
+        s.ensure_project(&r, &free, "p-own", T0).unwrap();
+        into_team(&s, &r, "s-1");
+        let v = view("p-team", "shop", &["s-1"]);
+        s.into_the_teams(&r, &v, &|_| true, &free).unwrap();
+        assert!(s.forget_left("p-own").unwrap());
+        assert!(!s.written_again("shop", &[r.clone()], "p-no").unwrap());
+        assert!(s.written_again("app", &[r.clone()], "p-back").unwrap());
+        assert!(!s.written_again("app", &[r.clone()], "p-twice").unwrap());
+        assert_eq!(s.project("p-back").unwrap().folder, "app");
+        assert_eq!(s.now_in("p-back").unwrap().unwrap().id, "p-team");
+        assert_eq!(s.project_of(&r).unwrap().unwrap().id, "p-team");
+        assert!(s.forget_left("p-back").unwrap());
+        assert_eq!(s.gone_folders().unwrap().len(), 1);
+    }
+
     #[test]
     fn a_folder_that_joined_is_remembered() {
         let mut s = store();

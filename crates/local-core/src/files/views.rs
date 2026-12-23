@@ -150,9 +150,13 @@ fn project_facts(
     let folder = folder_of(folders, p);
     let files = store.files(&p.id)?;
     let on_disk: Vec<&FileRow> = files.iter().filter(|f| f.on_disk).collect();
+    // One that went before any server had it waits for nothing.
+    let waits = |f: &&FileRow| {
+        f.sync == FileSync::Pending && (f.on_disk || f.head_version > 0 || f.write_id.is_some())
+    };
     let counts = FileCounts {
         files: on_disk.len() as i64,
-        pending: files.iter().filter(|f| f.sync == FileSync::Pending).count() as i64,
+        pending: files.iter().filter(waits).count() as i64,
         held_back: files
             .iter()
             .filter(|f| f.sync == FileSync::HeldBack)

@@ -10,6 +10,7 @@
 //! rondun's, files in it     ── the team's list names another ──▶ left: agents save in the team's
 //! a person's                ── the team's list names another ──▶ stays here, and is told
 //! left, nothing in it       ── the next pass ──▶ gone, with its folder
+//! gone, a file is there     ── the next round ──▶ left: an agent saved there once more
 //! left or told, files in it ── a person shares it ──▶ its files are in the team's project
 //! ```
 //!
@@ -21,8 +22,10 @@
 //! repository's count as a person's choice (`rules::project::team_has_it_elsewhere`).
 
 use super::marker::{MARKER, Marker};
+use super::sync::is_stray_temp;
 use super::{FilesError, folder_of, joined, lock_project, locked_within, mirror, still_holds};
-use rules::project::Follow;
+use rules::project::{FolderGone, Follow};
+use std::collections::BTreeSet;
 use std::path::Path;
 use store::{IntoTeams, ProjectRow, Store};
 
@@ -90,18 +93,18 @@ pub(crate) fn clear(
     }
     let beside = mirror::checkouts_of(store, &p)?;
     if mirror::has_files(store, folders, &p)?
-        || !holds_only(&folder, &[MARKER])?
+        || !holds_nothing(&folder, &[MARKER])?
         || !store.is_left_empty(id)?
         || (folder.exists() && !Marker::is_of(&folder, id))
     {
         return Ok(false);
     }
     for checkout in &beside {
-        if !holds_only(&mirror::workspace_project_dir(checkout, &p.folder), &[])? {
+        if !holds_nothing(&mirror::workspace_project_dir(checkout, &p.folder), &[])? {
             return Ok(false);
         }
     }
-    remove_litter(&folder);
+    remove_nothing_in(&folder);
     // The row goes last: a core that stops before that does the rest at its next pass. Only empty
     // folders are removed, so what an agent writes in the same moment stays, and so does the
     // project then.
@@ -122,44 +125,152 @@ pub(crate) fn clear(
     Ok(store.forget_left(id)?)
 }
 
+/// Something is in the folder of a project that went with nothing in it, or in its place beside a
+/// checkout: an agent that was told it saved there once more. Nobody said that this may go to the
+/// project its repository is in now. So the folder is a project of this machine again, which that
+/// repository left: its files are kept and told, and a person can share them. Returns the ids of
+/// these projects.
+///
+/// What a program that was stopped half way left of such a folder goes instead.
+pub(crate) fn come_again(
+    store: &mut Store,
+    folders: &platform::Folders,
+) -> Result<Vec<String>, FilesError> {
+    let mut again = Vec::new();
+    let mut failed = None;
+    for (name, now_in, how) in store.gone_folders()? {
+        if how != FolderGone::Cleared {
+            continue;
+        }
+        match comes_again(store, folders, &name, &now_in) {
+            Ok(id) => again.extend(id),
+            // The others go on; this one is tried again at the next round.
+            Err(e) => failed = failed.or(Some(e)),
+        }
+    }
+    match failed {
+        Some(e) if again.is_empty() => Err(e),
+        _ => Ok(again),
+    }
+}
+
+/// [`come_again`] for the folder `name`, whose repository is in the project `now_in`.
+fn comes_again(
+    store: &mut Store,
+    folders: &platform::Folders,
+    name: &str,
+    now_in: &str,
+) -> Result<Option<String>, FilesError> {
+    let own = folders.projects().join(name);
+    let is_ours = mirror::is_real_dir(&own) && Marker::read(&own).is_none();
+    let beside = mirror::places_beside(store, folders, name)?;
+    if !is_ours && beside.is_empty() {
+        return Ok(None);
+    }
+    let _lock = lock_project(folders, now_in)?;
+    let mut written = is_ours && mirror::has_files_in(&own)?;
+    let mut left_by = BTreeSet::new();
+    for (checkout, place) in &beside {
+        if mirror::has_files_in(place)? {
+            written = true;
+            left_by.extend(mirror::repositories_at(store, checkout, now_in)?);
+        }
+    }
+    if !written {
+        if is_ours {
+            remove_empty(&own);
+        }
+        for (checkout, _) in &beside {
+            mirror::forget_checkout(checkout, name);
+        }
+        return Ok(None);
+    }
+    if left_by.is_empty() {
+        left_by.extend(store.project_repositories(now_in)?);
+    }
+    let left_by: Vec<String> = left_by.into_iter().collect();
+    let id = super::new_id();
+    let is_back = !left_by.is_empty() && store.written_again(name, &left_by, &id)?;
+    Ok(is_back.then_some(id))
+}
+
 /// What the system's own file browser puts in a folder it shows, by its lower-case name.
 const LITTER: &[&str] = &[".ds_store", "thumbs.db", "desktop.ini"];
 
-fn is_litter(name: &std::ffi::OsStr) -> bool {
-    LITTER.contains(&name.to_string_lossy().to_lowercase().as_str())
+/// What an entry of a folder that has no use any more is.
+enum Entry {
+    /// A folder, which may hold something.
+    Folder,
+    /// Nobody misses it: the system's litter, or what a write of rondun that died half way left.
+    Nothing,
+    Something,
 }
 
-fn remove_litter(folder: &Path) {
-    for entry in std::fs::read_dir(platform::long_path(folder))
-        .into_iter()
-        .flatten()
-        .flatten()
+fn entry(name: &std::ffi::OsStr, meta: &std::fs::Metadata) -> Entry {
+    let name = name.to_string_lossy();
+    if meta.is_dir() {
+        Entry::Folder
+    } else if meta.is_file()
+        && (LITTER.contains(&name.to_lowercase().as_str()) || is_stray_temp(&name, meta))
     {
-        if is_litter(&entry.file_name()) && entry.file_type().is_ok_and(|t| t.is_file()) {
-            let _ = std::fs::remove_file(entry.path());
+        Entry::Nothing
+    } else {
+        Entry::Something
+    }
+}
+
+/// Removes the folders in `folder` that hold nothing, and the files that are nothing. Only empty
+/// folders are removed, so what comes in at the same moment stays.
+fn remove_nothing_in(folder: &Path) {
+    let entries = std::fs::read_dir(platform::long_path(folder));
+    for found in entries.into_iter().flatten().flatten() {
+        let at = found.path();
+        // Never what a link points to.
+        let Ok(meta) = at.symlink_metadata() else {
+            continue;
+        };
+        match entry(&found.file_name(), &meta) {
+            Entry::Folder => {
+                remove_nothing_in(&at);
+                let _ = std::fs::remove_dir(&at);
+            }
+            Entry::Nothing => {
+                let _ = std::fs::remove_file(&at);
+            }
+            Entry::Something => {}
         }
     }
 }
 
-/// Removes `folder` when nothing but the system's litter is in it.
+/// Removes `folder` when nothing is in it ([`holds_nothing`]).
 pub(super) fn remove_empty(folder: &Path) {
-    if holds_only(folder, &[]).unwrap_or(false) {
-        remove_litter(folder);
+    if holds_nothing(folder, &[]).unwrap_or(false) {
+        remove_nothing_in(folder);
         let _ = std::fs::remove_dir(platform::long_path(folder));
     }
 }
 
-/// Whether nothing but `names` and the system's litter is in `folder`. One that isn't there holds
-/// nothing.
-fn holds_only(folder: &Path, names: &[&str]) -> Result<bool, FilesError> {
+/// Whether nothing that anybody misses is in `folder` but `names`: no more than folders that hold
+/// nothing, the system's litter, and what a write of rondun that died half way left. One that isn't
+/// there holds nothing.
+fn holds_nothing(folder: &Path, names: &[&str]) -> Result<bool, FilesError> {
     let entries = match std::fs::read_dir(platform::long_path(folder)) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
         Err(e) => return Err(e.into()),
     };
-    for entry in entries {
-        let name = entry?.file_name();
-        if !names.iter().any(|n| name == **n) && !is_litter(&name) {
+    for found in entries {
+        let found = found?;
+        let name = found.file_name();
+        if names.iter().any(|n| name == **n) {
+            continue;
+        }
+        let nothing = match entry(&name, &found.path().symlink_metadata()?) {
+            Entry::Folder => holds_nothing(&found.path(), &[])?,
+            Entry::Nothing => true,
+            Entry::Something => false,
+        };
+        if !nothing {
             return Ok(false);
         }
     }

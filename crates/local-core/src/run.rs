@@ -662,6 +662,17 @@ impl<L: Local + LocalApi + 'static> Core<L> {
                 Some(server) => self.discover_projects(ctx, &mut store, server).await,
                 None => Default::default(),
             };
+            match crate::files::left::come_again(&mut store, &ctx.folders) {
+                Ok(again) => {
+                    for id in again {
+                        let _ = self.files_changed.send(api::ProjectId::new(id));
+                    }
+                }
+                Err(e) => (ctx.log)(&format!(
+                    "rondun core: could not look into the folders of projects that are gone: {}",
+                    e.refusal().message
+                )),
+            }
             let Ok(projects) = store.projects() else {
                 return;
             };

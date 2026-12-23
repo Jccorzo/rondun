@@ -784,6 +784,26 @@ fn checkouts_on_disk(
         .collect())
 }
 
+/// The repositories that have the checkout `checkout`: those in `project`, or, when none of these
+/// has it, any other.
+pub(super) fn repositories_at(
+    store: &mut Store,
+    checkout: &Path,
+    project: &str,
+) -> Result<Vec<String>, FilesError> {
+    let own = store.project_repositories(project)?;
+    let mut found = Vec::new();
+    for r in store.repositories(Millis::ZERO)? {
+        if checkouts_on_disk(store, &r)?.iter().any(|c| c == checkout) {
+            found.push(r.id);
+        }
+    }
+    if found.iter().any(|r| own.contains(r)) {
+        found.retain(|r| own.contains(r));
+    }
+    Ok(found)
+}
+
 /// Every checkout of this machine's repositories that is there.
 fn all_checkouts(store: &mut Store) -> Result<BTreeSet<PathBuf>, FilesError> {
     let mut all = BTreeSet::new();
@@ -808,6 +828,43 @@ pub(super) fn places_beside(
         }
     }
     Ok(found)
+}
+
+/// The places beside the checkouts of repositories that their team took out of `p`
+/// ([`Store::taken_out_of`]), where copies of its files still are: an agent that was told one may
+/// still write there. Not where `p` is shown read-only now.
+pub(super) fn left_beside(
+    store: &mut Store,
+    folders: &Folders,
+    p: &ProjectRow,
+) -> Result<Vec<(PathBuf, PathBuf)>, FilesError> {
+    if !is_local_named_project(p) {
+        return Ok(Vec::new());
+    }
+    let mut places = BTreeSet::new();
+    for repository in store.taken_out_of(&p.id)? {
+        let shows = store.scope_of(&repository)?.shortcuts;
+        if !shows.iter().any(|(source, _)| *source == p.id) {
+            let r = store.repository(&repository, Millis::ZERO)?;
+            places.extend(checkouts_on_disk(store, &r)?);
+        }
+    }
+    if places.is_empty() {
+        return Ok(Vec::new());
+    }
+    let own = checkouts_of(store, p)?;
+    let beside = |checkout: PathBuf| {
+        let place = workspace_project_dir(&checkout, &p.folder);
+        (is_real_dir(&place) && may_write(folders, &checkout)).then_some((checkout, place))
+    };
+    let places = places.into_iter().filter(|c| !own.contains(c));
+    Ok(places.filter_map(beside).collect())
+}
+
+/// What the last pass left the same in a project's folder and in its place beside `checkout`: the
+/// SHA-256 of each file, by its path.
+pub(super) fn agreed(checkout: &Path, project_folder: &str) -> BTreeMap<String, String> {
+    load_state(&state_file_path(checkout, project_folder)).files
 }
 
 pub(super) fn is_real_dir(path: &Path) -> bool {
@@ -879,15 +936,22 @@ pub(super) fn has_files(
         }
     }
     for place in places {
-        known::put_back(&platform::long_path(&place))?;
-        match scan::walk(&place, &pf::ignored) {
-            Ok(walked) if walked.files.is_empty() => {}
-            Ok(_) => return Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
+        if has_files_in(&place)? {
+            return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Whether a file is in `place`, a folder of a project or a copy of one. The caller holds the
+/// lock under which files are deleted there.
+pub(super) fn has_files_in(place: &Path) -> Result<bool, FilesError> {
+    known::put_back(&platform::long_path(place))?;
+    match scan::walk(place, &pf::ignored) {
+        Ok(walked) => Ok(!walked.files.is_empty()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Folders with files that belong to none of this machine's projects any more, beside its checkouts

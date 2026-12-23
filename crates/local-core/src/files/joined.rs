@@ -24,7 +24,7 @@ use super::{
 use rules::project::Follow;
 use rules::project_file as pf;
 use rules::{Code, Refusal};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use store::{ProjectRow, Store};
@@ -319,9 +319,10 @@ fn bring(
 }
 
 /// Brings what is in the old places of the projects that became part of `p`
-/// ([`rules::project::FolderGone::Joined`]) into its folder, which is in place: a running agent
-/// was told one of them, and may still write there. What can't be moved stays, and `rondun files
-/// status` names it ([`mirror::without_project`]). Returns whether anything came.
+/// ([`rules::project::FolderGone::Joined`]), and in the places of `p` beside the checkouts of
+/// repositories that left it ([`mirror::left_beside`]), into its folder, which is in place: a
+/// running agent was told one of them, and may still write there. What can't be moved stays, and
+/// `rondun files status` names it ([`mirror::without_project`]). Returns whether anything came.
 pub(crate) fn bring_late(
     store: &mut Store,
     folders: &platform::Folders,
@@ -338,10 +339,17 @@ pub(crate) fn bring_late(
         let _lock = lock_project(folders, &p.id)?;
         let p = store.project(&p.id)?;
         if is_ours {
-            came |= bring_known(store, folders, &p, &old)?;
+            came |= bring_known(store, folders, &p, &old, &BTreeMap::new())?;
             super::left::remove_empty(&old);
         }
         came |= bring_beside(store, folders, &p, &name)?;
+    }
+    if !mirror::left_beside(store, folders, p)?.is_empty() {
+        let _lock = lock_project(folders, &p.id)?;
+        let p = store.project(&p.id)?;
+        for place in mirror::left_beside(store, folders, &p)? {
+            came |= bring_place(store, folders, &p, &p.folder, place)?;
+        }
     }
     Ok(came)
 }
@@ -358,20 +366,35 @@ fn bring_beside(
     if team.folder == name {
         return Ok(came);
     }
-    for (checkout, place) in mirror::places_beside(store, folders, name)? {
-        came |= bring_known(store, folders, team, &place)?;
-        mirror::forget_checkout(&checkout, name);
+    for place in mirror::places_beside(store, folders, name)? {
+        came |= bring_place(store, folders, team, name, place)?;
     }
     Ok(came)
 }
 
+/// Brings what is in one place beside a checkout, that of a project with the folder `name`, into
+/// the folder of `to`, and takes the place away.
+fn bring_place(
+    store: &mut Store,
+    folders: &platform::Folders,
+    to: &ProjectRow,
+    name: &str,
+    (checkout, place): (PathBuf, PathBuf),
+) -> Result<bool, FilesError> {
+    let came = bring_known(store, folders, to, &place, &mirror::agreed(&checkout, name))?;
+    mirror::forget_checkout(&checkout, name);
+    Ok(came)
+}
+
 /// Moves every file of `old` that isn't a copy of a version of the file in `team`, and deletes
-/// the copies ([`known::delete`]). Returns whether one was moved.
+/// the copies ([`known::delete`]). `agreed`: what was a copy when the last pass was there
+/// ([`mirror::agreed`]). Returns whether one was moved.
 fn bring_known(
     store: &mut Store,
     folders: &platform::Folders,
     team: &ProjectRow,
     old: &Path,
+    agreed: &BTreeMap<String, String>,
 ) -> Result<bool, FilesError> {
     let new = folder_of(folders, team);
     known::put_back(&platform::long_path(old))?;
@@ -379,7 +402,8 @@ fn bring_known(
     for f in scan::walk(old, &pf::ignored)?.files {
         let sha = disk_sha(&platform::long_path(&old.join(&f.disk)));
         if let (Ok(Some(sha)), Some(on_disk)) = (sha, f.disk.to_str())
-            && store.keeps_content(&team.id, &f.path, &sha)?
+            && (agreed.get(&f.path) == Some(&sha)
+                || store.keeps_content(&team.id, &f.path, &sha)?)
         {
             let _ = known::delete(old, on_disk, &sha);
             continue;

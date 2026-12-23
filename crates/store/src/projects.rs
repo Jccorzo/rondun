@@ -411,6 +411,11 @@ fn attach(
                 return Err(Refusal::new(Code::Stale).into());
             }
             crate::links::tell_again(tx, repository)?;
+            if by == PlacedBy::Rondun
+                && let Some(old) = &current
+            {
+                crate::links::record_left(tx, repository, &old.id, to)?;
+            }
             wanted
         }
     };

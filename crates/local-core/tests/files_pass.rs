@@ -1950,6 +1950,7 @@ async fn a_project_without_files_joins_and_leaves_no_folder() {
         let old = folder_of(&m.folders, &own);
         if left {
             std::fs::create_dir(old.join("node_modules")).unwrap();
+            std::fs::write(old.join("node_modules/a.js"), "a").unwrap();
         }
         let r = m.pass_of(&own.id).await;
         assert_eq!(r.stopped, None, "{r:?}");

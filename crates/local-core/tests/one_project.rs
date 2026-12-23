@@ -247,6 +247,7 @@ impl Laptop {
                 let folder = self.folders.projects().join(folder);
                 files_in(&folder)
                     .keys()
+                    .filter(|path| !path.ends_with(".tmp"))
                     .for_each(|path| settle(&folder.join(path)));
             }
             self.core.round(&mut Backoff::default()).await;
@@ -519,6 +520,214 @@ async fn an_empty_second_folder_goes_by_itself() {
     assert!(mini.store.project(&old).is_err());
     let (_, told) = mini.hook(&checkout);
     assert_eq!(told, Some(checkout.join(".rondun/files/app")));
+}
+
+/// The second folder isn't quite empty: it has folders with nothing in them, or its files went, as
+/// when an agent moves them to the folder it was told. Nobody misses any of it, so it goes too.
+#[tokio::test]
+async fn a_second_folder_with_no_file_left_in_it_goes_by_itself() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let project = on_another_machine(&fake, &ana, &workspace).await;
+    for had_a_file in [false, true] {
+        let mut mini = Laptop::new(&fake, &ana);
+        mini.rounds().await;
+        let checkout = mini.repository("app", Some(APP));
+        let (repo, _) = mini.hook(&checkout);
+        mini.rounds().await;
+        let old = mini.left_by_the_old_version(&repo, "app-2");
+        let folder = mini.folders.projects().join("app-2");
+        let beside = checkout.join(".rondun/files/app-2");
+        if had_a_file {
+            save(&folder.join("plan.md"), "plan");
+            mini.rounds().await;
+            assert_eq!(files_in(&beside), texts(&[("plan.md", "plan")]));
+            assert_eq!(mini.view(&old)["counts"]["files"], 1);
+            // Moved by an agent that was told so.
+            let to = checkout.join(".rondun/files/app/plan-of-mine.md");
+            std::fs::rename(beside.join("plan.md"), to).unwrap();
+        } else {
+            for place in [&folder, &beside] {
+                std::fs::create_dir_all(place.join("personal/plans")).unwrap();
+            }
+        }
+        mini.rounds().await;
+        assert_eq!(mini.project(&repo), (project.to_string(), Home::Team));
+        assert_eq!(mini.project_folders(), ["app"], "had a file: {had_a_file}");
+        assert_eq!(folders_in(&checkout.join(".rondun/files")), ["app"]);
+        assert!(mini.store.project(&old).is_err());
+    }
+}
+
+/// A file that was deleted in the second folder is no file that waits to be sent, while another
+/// one keeps the folder there.
+#[tokio::test]
+async fn a_file_that_went_before_it_was_sent_waits_for_nothing() {
+    let fake = FakeServer::start().await;
+    let (ana, _) = person(&fake).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    mini.signed_in.store(false, Ordering::SeqCst);
+    let checkout = mini.repository("app", Some(APP));
+    let (repo, _) = mini.hook(&checkout);
+    let folder = mini.folder(&repo);
+    for name in ["one.md", "two.md"] {
+        save(&folder.join(name), name);
+    }
+    mini.rounds().await;
+    let project = mini.project(&repo).0;
+    assert_eq!(mini.view(&project)["counts"]["pending"], 2);
+    std::fs::remove_file(folder.join("one.md")).unwrap();
+    mini.rounds().await;
+    assert_eq!(files_in(&folder), texts(&[("two.md", "two.md")]));
+    assert_eq!(mini.view(&project)["counts"]["pending"], 1);
+}
+
+/// The second folder went, and a program that was stopped in the middle of it left a part of it: a
+/// folder with nothing in it, or a file of rondun's own that it had begun to write. That goes at a
+/// later round, whether the project had joined another one or had nothing in it.
+#[tokio::test]
+async fn what_a_stopped_program_left_of_a_folder_goes_later() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    on_another_machine(&fake, &ana, &workspace).await;
+    for how in ["cleared", "joined"] {
+        let mut mini = Laptop::new(&fake, &ana);
+        mini.rounds().await;
+        let checkout = mini.repository("app", Some(APP));
+        let (repo, _) = mini.hook(&checkout);
+        mini.rounds().await;
+        mini.left_by_the_old_version(&repo, "app-2");
+        mini.rounds().await;
+        assert_eq!(mini.project_folders(), ["app"]);
+        let db = rusqlite::Connection::open(mini.folders.data().join(store::FILE_NAME)).unwrap();
+        let known = db
+            .execute(
+                "UPDATE gone_folders SET how = ?1 WHERE folder = 'app-2'",
+                [how],
+            )
+            .unwrap();
+        assert_eq!(known, 1);
+
+        let places = [
+            mini.folders.projects().join("app-2"),
+            checkout.join(".rondun/files/app-2"),
+        ];
+        for place in &places {
+            std::fs::create_dir_all(place.join("notes/old")).unwrap();
+            let begun = place.join("plans/.first.md.4242-0.tmp");
+            save(&begun, "fir");
+            let long_ago = SystemTime::now() - Duration::from_secs(120);
+            let file = std::fs::File::options().write(true).open(&begun).unwrap();
+            file.set_modified(long_ago).unwrap();
+        }
+        mini.rounds().await;
+        assert_eq!(mini.project_folders(), ["app"], "{how}");
+        assert_eq!(
+            folders_in(&checkout.join(".rondun/files")),
+            ["app"],
+            "{how}"
+        );
+        assert_eq!(mini.store.projects().unwrap().len(), 1, "{how}");
+    }
+}
+
+/// The empty second folder went while an agent worked that was told it, and the agent saves there
+/// once more. The file isn't lost and goes to nobody: the folder is a project of this machine
+/// again, which says where its repository is, and a person's yes moves the file there.
+#[tokio::test]
+async fn what_is_written_in_a_folder_that_went_can_be_shared() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let project = on_another_machine(&fake, &ana, &workspace).await;
+    for in_the_checkout in [true, false] {
+        let mut mini = Laptop::new(&fake, &ana);
+        mini.rounds().await;
+        let checkout = mini.repository("app", Some(APP));
+        let (repo, _) = mini.hook(&checkout);
+        mini.rounds().await;
+        mini.left_by_the_old_version(&repo, "app-2");
+        mini.rounds().await;
+        assert_eq!(mini.project_folders(), ["app"]);
+
+        let folder = mini.folders.projects().join("app-2");
+        let beside = checkout.join(".rondun/files/app-2");
+        let text = format!("late {in_the_checkout}");
+        let path = format!("plans/late-{in_the_checkout}.md");
+        let told = if in_the_checkout { &beside } else { &folder };
+        save(&told.join(&path), &text);
+        mini.rounds().await;
+        let late = texts(&[(&path, &text)]);
+        assert_eq!(files_in(&folder), late);
+        assert_eq!(files_in(&beside), late);
+        assert_eq!(mini.project(&repo), (project.to_string(), Home::Team));
+        assert!(!there(&fake, &project).contains_key(&path));
+        assert!(!fake.any_body_holds(text.as_bytes()));
+        let all = mini.store.projects().unwrap();
+        let again = all.iter().find(|p| p.folder == "app-2").unwrap();
+        assert_eq!(again.home, Home::Machine);
+        let view = mini.view(&again.id);
+        assert_eq!(view["repository_now_in"]["id"], project.as_str());
+        assert_eq!(view["share_to"]["id"], workspace.as_str());
+
+        mini.share(&again.id, &workspace);
+        for _ in 0..3 {
+            mini.rounds().await;
+        }
+        assert_eq!(there(&fake, &project)[&path], text);
+        assert_eq!(mini.project_folders(), ["app"]);
+        assert_eq!(folders_in(&checkout.join(".rondun/files")), ["app"]);
+    }
+}
+
+/// Somebody gives the repository another project of the team, on the web, while an agent works that
+/// was told the first one's folder. What it still saves there goes where it was told it would: to
+/// the first project, while that has a repository here, and else it stays on this machine and says
+/// where the repository is.
+#[tokio::test]
+async fn what_is_written_in_the_folder_a_repository_left_is_not_lost() {
+    for has_another in [true, false] {
+        let fake = FakeServer::start().await;
+        let (ana, workspace) = person(&fake).await;
+        let first = on_another_machine(&fake, &ana, &workspace).await;
+        let mut mini = Laptop::new(&fake, &ana);
+        mini.rounds().await;
+        let checkout = mini.repository("app", Some(APP));
+        let (repo, _) = mini.hook(&checkout);
+        mini.rounds().await;
+        assert_eq!(mini.project(&repo), (first.to_string(), Home::Team));
+        if has_another {
+            let web = mini.repository("web", Some("https://github.com/acme/web.git"));
+            mini.hook(&web);
+            mini.core.round(&mut Backoff::default()).await;
+            let there = repository_there(&fake, "github.com/acme/web");
+            fake.set_repository_project(&there, &first);
+            mini.rounds().await;
+        }
+        let told = checkout.join(".rondun/files/app");
+        assert!(told.is_dir());
+
+        let second = fake.add_project(&workspace, "second");
+        fake.set_repository_project(&repository_there(&fake, APP_KEY), &second);
+        mini.rounds().await;
+        assert_eq!(mini.project(&repo), (second.to_string(), Home::Team));
+        save(&told.join("plans/late.md"), "late");
+        mini.rounds().await;
+        assert!(!there(&fake, &second).contains_key("plans/late.md"));
+        let kept = mini.folders.projects().join("app/plans/late.md");
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), "late");
+        if has_another {
+            assert_eq!(there(&fake, &first)["plans/late.md"], "late");
+            assert!(!told.exists(), "its copies here are nobody's");
+            continue;
+        }
+        assert!(!there(&fake, &first).contains_key("plans/late.md"));
+        let all = mini.store.projects().unwrap();
+        let old = all.iter().find(|p| p.folder == "app").unwrap();
+        assert_eq!(old.home, Home::Machine);
+        let view = mini.view(&old.id);
+        assert_eq!(view["repository_now_in"]["id"], second.as_str());
+        assert_eq!(view["share_to"]["id"], workspace.as_str());
+    }
 }
 
 /// The other pair of the old version: only this machine's project, with nothing in it, and the
