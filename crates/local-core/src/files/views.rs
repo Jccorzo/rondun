@@ -1164,13 +1164,16 @@ fn extract_plan_heading(markdown: &str, file_path: &str) -> Option<String> {
 /// The titles a board's sessions get in place of a generic plan-launch or handover prompt, or of
 /// none: the `# Heading` of the session's plan, else the title of the session it continues.
 #[derive(Default)]
-pub struct BoardTitles(
-    Vec<(
-        api::SessionId,
-        Option<(ProjectRow, FileRow)>,
-        Option<String>,
-    )>,
-);
+pub struct BoardTitles(Vec<TitleOf>);
+
+/// Where one session's title is.
+struct TitleOf {
+    session: api::SessionId,
+    /// The file of its plan, and the project it is in.
+    plan: Option<(ProjectRow, FileRow)>,
+    /// The title of the session it continues.
+    inherited: Option<String>,
+}
 
 /// Which titles `board` gets, as far as the store says it.
 pub fn board_titles(
@@ -1196,7 +1199,11 @@ pub fn board_titles(
             .flatten();
         let inherited = inherited_handover_title(store, &session.id, now);
         if plan.is_some() || inherited.is_some() {
-            found.push((sv.id.clone(), plan, inherited));
+            found.push(TitleOf {
+                session: sv.id.clone(),
+                plan,
+                inherited,
+            });
         }
     }
     BoardTitles(found)
@@ -1205,24 +1212,24 @@ pub fn board_titles(
 impl BoardTitles {
     /// Whether a plan is to be read for one of them.
     pub fn need_files(&self) -> bool {
-        self.0.iter().any(|(_, plan, _)| plan.is_some())
+        self.0.iter().any(|t| t.plan.is_some())
     }
 
     /// Puts what the store knows on the board.
     pub fn put(&self, board: &mut api::requests::Board) {
-        for (id, _, inherited) in &self.0 {
-            set_title(board, id, inherited.clone());
+        for t in &self.0 {
+            set_title(board, &t.session, t.inherited.clone());
         }
     }
 
     /// Reads the plans and puts their headings on the board. Called without the store.
     pub fn read(self, folders: &platform::Folders, board: &mut api::requests::Board) {
-        for (id, plan, _) in self.0 {
-            let heading = plan.and_then(|(project, file)| {
+        for t in self.0 {
+            let heading = t.plan.and_then(|(project, file)| {
                 let text = read_plan_markdown(folders, &project, &file)?;
                 extract_plan_heading(&text, &file.path)
             });
-            set_title(board, &id, heading);
+            set_title(board, &t.session, heading);
         }
     }
 }
