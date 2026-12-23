@@ -1170,16 +1170,24 @@ fn extract_plan_heading(markdown: &str, file_path: &str) -> Option<String> {
     Some(out)
 }
 
-/// Replaces generic plan-launch or handover prompt titles (or empty titles) on a board with the
-/// linked plan file's `# Heading` (or the previous session's title across a handover) so sessions
-/// always show a meaningful title. The store only says which plan it is: what this returns reads
-/// them and is called without the store.
-pub fn enrich_board_plan_titles(
+/// The titles a board's sessions get in place of a generic plan-launch or handover prompt, or of
+/// none: the `# Heading` of the session's plan, else the title of the session it continues.
+#[derive(Default)]
+pub struct BoardTitles(
+    Vec<(
+        api::SessionId,
+        Option<(ProjectRow, FileRow)>,
+        Option<String>,
+    )>,
+);
+
+/// Which titles `board` gets, as far as the store says it.
+pub fn board_titles(
     store: &mut Store,
     folders: &platform::Folders,
     board: &api::requests::Board,
     now: Millis,
-) -> impl FnOnce(&platform::Folders, &mut api::requests::Board) + use<> {
+) -> BoardTitles {
     let mut found = Vec::new();
     for sv in &board.sessions {
         let should_enrich = sv
@@ -1200,18 +1208,39 @@ pub fn enrich_board_plan_titles(
             found.push((sv.id.clone(), plan, inherited));
         }
     }
-    move |folders, board| {
-        for (id, plan, inherited) in found {
+    BoardTitles(found)
+}
+
+impl BoardTitles {
+    /// Whether a plan is to be read for one of them.
+    pub fn need_files(&self) -> bool {
+        self.0.iter().any(|(_, plan, _)| plan.is_some())
+    }
+
+    /// Puts what the store knows on the board.
+    pub fn put(&self, board: &mut api::requests::Board) {
+        for (id, _, inherited) in &self.0 {
+            set_title(board, id, inherited.clone());
+        }
+    }
+
+    /// Reads the plans and puts their headings on the board. Called without the store.
+    pub fn read(self, folders: &platform::Folders, board: &mut api::requests::Board) {
+        for (id, plan, _) in self.0 {
             let heading = plan.and_then(|(project, file)| {
                 let text = read_plan_markdown(folders, &project, &file)?;
                 extract_plan_heading(&text, &file.path)
             });
-            if let Some(title) = heading.or(inherited)
-                && let Some(sv) = board.sessions.iter_mut().find(|s| s.id == id)
-            {
-                sv.title = Some(title);
-            }
+            set_title(board, &id, heading);
         }
+    }
+}
+
+fn set_title(board: &mut api::requests::Board, id: &api::SessionId, title: Option<String>) {
+    if let Some(title) = title
+        && let Some(sv) = board.sessions.iter_mut().find(|s| s.id == *id)
+    {
+        sv.title = Some(title);
     }
 }
 

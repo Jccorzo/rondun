@@ -62,9 +62,10 @@ pub struct SocketRequest {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SocketMessage {
     Answer(SocketAnswer),
-    /// The request with this `id` takes longer than a moment (a big file is copied, git works, or
-    /// the system asks the person first whether rondun may read a folder). It goes on, its answer
-    /// still comes, and the client's next write may begin before it.
+    /// The write with this `id` takes longer than a moment (a big file is copied, git works, the
+    /// team server doesn't answer, or the system asks the person first whether rondun may read a
+    /// folder). It goes on, its answer still comes, and the client's next write may begin before
+    /// it.
     Working {
         id: u64,
     },

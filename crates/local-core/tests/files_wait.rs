@@ -271,25 +271,13 @@ fn the_other_projects_files_go_on_while_one_waits_and_it_goes_on_when_it_can() {
     assert!(stopped, "the loop stops when it is told to");
 }
 
-/// The lists the desktop app asks for again and again read files of a checkout or a plan. The store
-/// is let go before: this one is in memory, with one connection for everybody.
-#[test]
-fn no_list_holds_the_store_while_it_reads_files() {
-    if platform::Os::current() == platform::Os::Windows {
-        return;
-    }
-    use local_core::local::{ApiCall, LocalApi};
-    use local_core::local_routes::MachineFacts;
-    let mut place = Place::new();
-    place.never.take();
-    let shop = place._home.0.join("shop");
-    let local = local_core::stored::StoreLocal::new(Store::open_in_memory().unwrap(), system_now);
-    local.keep_files_in(place.folders.clone());
+/// A Claude Code session that starts in `folder`.
+fn started(local: &local_core::stored::StoreLocal, folder: &Path, name: &str) -> store::SessionRow {
     let start = store::Event {
-        root_key: format!("path:{}", shop.display()),
-        repository_name: "shop".into(),
+        root_key: format!("path:{}", folder.display()),
+        repository_name: name.into(),
         agent: api::Word(rules::session::Agent::ClaudeCode),
-        external_id: "c1".into(),
+        external_id: format!("c-{name}"),
         parent_id: None,
         event: api::Word(rules::session::HookEvent::Start),
         reason: None,
@@ -304,14 +292,19 @@ fn no_list_holds_the_store_while_it_reads_files() {
         carries_context: true,
         transcript_path: None,
         prompt: None,
-        folder: Some(shop.to_string_lossy().into_owned()),
+        folder: Some(folder.to_string_lossy().into_owned()),
         limit_resets_at: None,
     };
-    let session = local
-        .with(|s, now| s.apply_event(&start, now))
-        .unwrap()
-        .session
-        .unwrap();
+    let applied = local.with(|s, now| s.apply_event(&start, now)).unwrap();
+    applied.session.unwrap()
+}
+
+/// Saves a plan for `session`; returns its file.
+fn saved_plan(
+    place: &Place,
+    local: &local_core::stored::StoreLocal,
+    session: &store::SessionRow,
+) -> PathBuf {
     let plan = "# Shop\n\n- [ ] one\n";
     let plan = local
         .with(|s, now| {
@@ -323,7 +316,25 @@ fn no_list_holds_the_store_while_it_reads_files() {
         .with(|s, _| s.project_of(&session.repository_id))
         .unwrap()
         .unwrap();
-    let plan = local_core::files::folder_of(&place.folders, &project).join(&plan.path);
+    local_core::files::folder_of(&place.folders, &project).join(&plan.path)
+}
+
+/// The lists the desktop app asks for again and again read files of a checkout or a plan. The store
+/// is let go before: this one is in memory, with one connection for everybody.
+#[test]
+fn no_list_holds_the_store_while_it_reads_files() {
+    if platform::Os::current() == platform::Os::Windows {
+        return;
+    }
+    use local_core::local::{ApiCall, LocalApi};
+    use local_core::local_routes::MachineFacts;
+    let mut place = Place::new();
+    place.never.take();
+    let shop = place._home.0.join("shop");
+    let local = local_core::stored::StoreLocal::new(Store::open_in_memory().unwrap(), system_now);
+    local.keep_files_in(place.folders.clone());
+    let session = started(&local, &shop, "shop");
+    let plan = saved_plan(&place, &local, &session);
     std::fs::remove_file(&plan).unwrap();
     std::fs::create_dir_all(shop.join(settings_writer::cloud::INSTALL_PATH)).unwrap();
     let files = [plan, shop.join(".claude/settings.json")];
@@ -413,4 +424,102 @@ fn a_repository_list_that_waits_for_a_file_does_not_hold_the_store() {
     sender.join().unwrap();
     assert_eq!(other, Ok(1), "the store answers others");
     assert_eq!(listed, Ok(Ok(1)), "the list comes once the file opens");
+}
+
+/// The app asks for the board of every repository at once. All are answered, whatever their
+/// number, and one whose plan never opens is late alone.
+#[test]
+fn many_boards_at_once_are_all_answered() {
+    if platform::Os::current() == platform::Os::Windows {
+        return;
+    }
+    use api::socket::{Hello, SocketMessage, SocketRequest};
+    use local_core::works::{Waits, Works};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    const MANY: usize = 200;
+    let mut place = Place::new();
+    place.never.take();
+    let shop = place._home.0.join("shop");
+    let local = local_core::stored::StoreLocal::new(open_store(&place.folders), system_now);
+    local.keep_files_in(place.folders.clone());
+    let session = started(&local, &shop, "shop");
+    let plan = saved_plan(&place, &local, &session);
+    let mut repositories = vec![session.repository_id.clone()];
+    for n in 1..MANY {
+        let folder = place._home.0.join(format!("r{n}"));
+        repositories.push(started(&local, &folder, &format!("r{n}")).repository_id);
+    }
+
+    let rt = Runtime::new().unwrap();
+    for stuck in [false, true] {
+        let never = stuck.then(|| {
+            std::fs::remove_file(&plan).unwrap();
+            NeverOpens::at(plan.clone())
+        });
+        let waits = Waits {
+            answer: if stuck {
+                Duration::from_secs(8)
+            } else {
+                SOON * 3
+            },
+            ..Waits::default()
+        };
+        let statuses = rt.block_on(async {
+            let (client, core_end) = tokio::io::duplex(1 << 20);
+            let (_events, heard) = tokio::sync::broadcast::channel(1);
+            tokio::spawn(local_core::socket::serve(
+                core_end,
+                local_core::socket::Connection {
+                    api: std::sync::Arc::new(local.clone()),
+                    server: None,
+                    source: None,
+                    events: heard,
+                    now: system_now,
+                    poke: None,
+                    routes: None,
+                    files: None,
+                    me: None,
+                    works: Arc::new(Works::with_waits(waits)),
+                },
+            ));
+            let (r, mut w) = tokio::io::split(client);
+            let mut lines = BufReader::new(r).lines();
+            let hello = Hello {
+                client_version: api::Version::this(),
+                client: "app".into(),
+            };
+            let mut all = serde_json::to_string(&hello).unwrap() + "\n";
+            for (id, repository) in repositories.iter().enumerate() {
+                let ask = SocketRequest {
+                    id: id as u64,
+                    method: api::routes::Method::Get,
+                    path: api::routes::fill(
+                        api::routes::route("board").unwrap().path,
+                        &[api::LOCAL_TEAM, repository],
+                    ),
+                    body: None,
+                };
+                all += &(serde_json::to_string(&ask).unwrap() + "\n");
+            }
+            w.write_all(all.as_bytes()).await.unwrap();
+            lines.next_line().await.unwrap();
+            let mut statuses = std::collections::BTreeMap::new();
+            while statuses.len() < MANY {
+                let line = tokio::time::timeout(SOON * 3, lines.next_line()).await;
+                let line = line.expect("an answer").unwrap().unwrap();
+                if let SocketMessage::Answer(a) = serde_json::from_str(&line).unwrap() {
+                    statuses.insert(a.id, a.status);
+                }
+            }
+            statuses
+        });
+        drop(never);
+        let refused: Vec<u64> = statuses
+            .iter()
+            .filter(|(_, status)| **status != 200)
+            .map(|(id, _)| *id)
+            .collect();
+        let expected: &[u64] = if stuck { &[0] } else { &[] };
+        assert_eq!(refused, expected, "stuck: {stuck}");
+    }
 }

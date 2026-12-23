@@ -5,7 +5,7 @@
 
 use crate::connections::Connections;
 use crate::local::{
-    ApiAnswer, ApiCall, HandleRef, Local, LocalError, LocalResult, OUTBOX_ROUTES, Outgoing,
+    ApiAnswer, ApiCall, HandleRef, Local, LocalError, LocalResult, OUTBOX_ROUTES, Outgoing, Part,
     Pending, Repo, Settled, Surface, waiting,
 };
 use api::error::Current;
@@ -197,15 +197,31 @@ impl StoreLocal {
         })
     }
 
-    fn board(&self, repository: &str, call: &ApiCall<'_>) -> Result<Board, StoreError> {
-        let mut board = self.with(|s, now| s.board(repository, call.surface, now))?;
-        if let Some(folders) = self.files_folders() {
-            let titles = self.try_with(|s, now| {
-                crate::files::views::enrich_board_plan_titles(s, folders, &board, now)
-            })?;
-            titles(folders, &mut board);
+    /// Files are read only for sessions whose title is in their plan.
+    fn board(&self, repository: &str, call: &ApiCall<'_>) -> Part {
+        let folders = self.files_folders();
+        let read = self.with(|s, now| {
+            let board = s.board(repository, call.surface, now)?;
+            let titles = folders
+                .map(|folders| crate::files::views::board_titles(s, folders, &board, now))
+                .unwrap_or_default();
+            Ok((board, titles))
+        });
+        let (mut board, titles) = match read {
+            Ok(read) => read,
+            Err(e) => return Part::Whole(error_answer(e, None)),
+        };
+        titles.put(&mut board);
+        match folders {
+            Some(folders) if titles.need_files() => {
+                let folders = folders.clone();
+                Part::Files(Box::new(move || {
+                    titles.read(&folders, &mut board);
+                    json(200, &board)
+                }))
+            }
+            _ => Part::Whole(json(200, &board)),
         }
-        Ok(board)
     }
 
     fn item_view(&self, repository: &str, item: &str, call: &ApiCall<'_>) -> Option<Current> {
@@ -704,15 +720,21 @@ fn refused_before_queueing(route: &str, body: Option<&serde_json::Value>) -> Opt
 }
 
 impl crate::local::LocalApi for StoreLocal {
+    fn begin(&self, call: &ApiCall<'_>) -> Option<Part> {
+        let matched = api::routes::find(call.method, call.path)?;
+        if matched.route.name != "board" {
+            return self.answer(call).map(Part::Whole);
+        }
+        let repo = self.repo_for_path(matched.param("team")?, matched.param("repository")?)?;
+        Some(self.board(&repo.id, call))
+    }
+
     fn answer(&self, call: &ApiCall<'_>) -> Option<ApiAnswer> {
         let matched = api::routes::find(call.method, call.path)?;
         let repo = self.repo_for_path(matched.param("team")?, matched.param("repository")?)?;
         let name = matched.route.name;
         match name {
-            "board" => Some(match self.board(&repo.id, call) {
-                Ok(b) => json(200, &b),
-                Err(e) => error_answer(e, None),
-            }),
+            "board" => Some(self.board(&repo.id, call).whole()),
             "claim" => Some(self.claim(&repo, matched.param("claim")?, call)),
             "claim_release" => Some(self.release(call)),
             "claim_paths" => Some(self.paths(call)),

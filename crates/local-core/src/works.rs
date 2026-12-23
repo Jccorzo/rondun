@@ -15,8 +15,11 @@ use tokio::sync::{Semaphore, watch};
 /// What an answer takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Work {
-    /// The store alone, which never keeps anybody waiting for long.
+    /// The store alone, which never keeps anybody waiting for long, or the team server.
     Store,
+    /// A board: the store, and files for some ([`crate::local::Part`]). The app asks for all of
+    /// them at once.
+    Board,
     /// Files too.
     Files,
     /// Git and checkpoints, or two versions of a file, and the team server: as long as they take.
@@ -37,8 +40,7 @@ impl Work {
             | "local_session_pause_and_save"
             | "local_project_file_resolve" => Work::WithServer,
             "local_project_file_put" => Work::PutFile,
-            // The titles of its sessions are read from their plans.
-            "board" => Work::Files,
+            "board" => Work::Board,
             "local_card_aside"
             | "local_card_back"
             | "local_files_settings"
@@ -65,12 +67,20 @@ impl Work {
     }
 }
 
+/// Whether a request changes something. Two of the POSTs only ask: what for is in their body.
+pub fn is_write(method: Method, matched: Option<&Matched<'_>>) -> bool {
+    let asks =
+        matched.is_some_and(|m| matches!(m.route.name, "local_repositories_scan" | "plan_poll"));
+    method != Method::Get && !asks
+}
+
 /// What was asked. Two requests that ask the same are the same work.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Asked {
     method: Method,
     path: String,
     body: String,
+    is_write: bool,
 }
 
 impl Asked {
@@ -79,6 +89,7 @@ impl Asked {
             method,
             path: path.to_owned(),
             body: body.map(ToString::to_string).unwrap_or_default(),
+            is_write: is_write(method, api::routes::find(method, path).as_ref()),
         }
     }
 }
@@ -94,7 +105,7 @@ struct Running {
 pub struct Waits {
     /// For an answer that isn't long ([`Work::is_long`]). It goes on without the client then.
     pub answer: Duration,
-    /// Until the client hears that a write of files goes on ([`Work::Store`] waits for none).
+    /// Until the client hears that a write goes on.
     pub working: Duration,
 }
 
@@ -107,15 +118,19 @@ impl Default for Waits {
     }
 }
 
-/// How many answers may read files at once. Those whose file doesn't open stay until it does; this
-/// many leave threads for the rest of the core.
+/// How many answers may read files at once; the others wait for a place. Those whose file doesn't
+/// open stay until it does; this many leave threads for the rest of the core.
 pub const FILES_AT_ONCE: usize = 64;
+
+/// How many boards are read from the store at once. They take turns there anyway.
+const BOARDS_AT_ONCE: usize = 8;
 
 /// The answers in work: one per core.
 pub struct Works {
     pub waits: Waits,
     running: Mutex<HashMap<Asked, Running>>,
     files: Arc<Semaphore>,
+    boards: Arc<Semaphore>,
 }
 
 impl Default for Works {
@@ -153,6 +168,7 @@ impl Works {
             waits,
             running: Mutex::default(),
             files: Arc::new(Semaphore::new(FILES_AT_ONCE)),
+            boards: Arc::new(Semaphore::new(BOARDS_AT_ONCE)),
         }
     }
 
@@ -161,42 +177,51 @@ impl Works {
     }
 
     /// Runs `answer` on a thread of its own, off the ones that serve the socket and the hooks, and
-    /// waits for it: at most [`Waits::answer`], unless it is long. One that takes longer goes on
-    /// without the client. While the same is in work already, this waits for its turn, and is
-    /// refused at once when that one takes long itself.
+    /// waits for it: at most [`Waits::answer`] from `began` on, unless it is long. One that takes
+    /// longer goes on without the client. While the same is in work already, this waits for its
+    /// turn, and is refused at once when that one takes long itself. So does one that reads files
+    /// wait for a place: only places kept by files that don't open make it late.
     pub async fn run<T: Send + 'static>(
         self: &Arc<Self>,
         work: Work,
         asked: Asked,
+        began: Instant,
         answer: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, Refusal> {
-        let done = async {
+        let until = tokio::time::Instant::from_std(began + self.waits.answer);
+        let begins = async {
             let turn = self.turn(asked).await?;
-            let place = match work {
-                Work::Store => None,
-                _ => Some(self.files.clone().try_acquire_owned().map_err(|_| late())?),
+            let places = match work {
+                Work::Store => return Ok((turn, None)),
+                Work::Board => &self.boards,
+                Work::Files | Work::WithServer | Work::PutFile => &self.files,
             };
-            let work = tokio::task::spawn_blocking(move || {
-                let _held = (turn, place);
-                answer()
-            });
-            work.await.map_err(|_| Refusal::new(Code::Internal))
+            let place = places.clone().acquire_owned().await.map_err(|_| late())?;
+            Ok((turn, Some(place)))
         };
-        if work.is_long() {
-            return done.await;
-        }
-        tokio::time::timeout(self.waits.answer, done)
+        let held = tokio::time::timeout_at(until, begins)
             .await
-            .unwrap_or_else(|_| Err(late()))
+            .unwrap_or_else(|_| Err(late()))?;
+        let done = tokio::task::spawn_blocking(move || {
+            let _held = held;
+            answer()
+        });
+        let done = match work.is_long() {
+            true => done.await,
+            false => tokio::time::timeout_at(until, done)
+                .await
+                .map_err(|_| late())?,
+        };
+        done.map_err(|_| Refusal::new(Code::Internal))
     }
 
     /// The right to do what was asked: at once, or when the same work ends that is under way.
     async fn turn(self: &Arc<Self>, asked: Asked) -> Result<Turn, Refusal> {
         // A read is asked again and again, and the one before is as good as over. A write asked
         // twice is a second one, and who asked for the first knows that it goes on.
-        let patience = match asked.method {
-            Method::Get => self.waits.answer,
-            _ => self.waits.working,
+        let patience = match asked.is_write {
+            false => self.waits.answer,
+            true => self.waits.working,
         };
         loop {
             let (since, mut ended) = {

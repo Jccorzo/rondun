@@ -14415,7 +14415,7 @@
           "type": "object"
         },
         {
-          "description": "The request with this `id` takes longer than a moment (a big file is copied, git works, or\nthe system asks the person first whether rondun may read a folder). It goes on, its answer\nstill comes, and the client's next write may begin before it.",
+          "description": "The write with this `id` takes longer than a moment (a big file is copied, git works, the\nteam server doesn't answer, or the system asks the person first whether rondun may read a\nfolder). It goes on, its answer still comes, and the client's next write may begin before\nit.",
           "properties": {
             "id": {
               "format": "uint64",

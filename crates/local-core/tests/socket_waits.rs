@@ -12,13 +12,13 @@ use local_core::local_routes::{LocalRoutes, MachineFacts};
 use local_core::memory::MemoryLocal;
 use local_core::net::{NetConfig, Server, http_client};
 use local_core::socket::{Connection, serve};
-use local_core::works::{FILES_AT_ONCE, Waits, Works};
+use local_core::works::{Asked, FILES_AT_ONCE, Waits, Work, Works};
 use rules::Millis;
 use rules::session::Agent;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use testkit::server::{FakeServer, new_id};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
 
@@ -186,6 +186,16 @@ impl App {
         serde_json::from_str(&self.line().await).unwrap()
     }
 
+    /// The statuses of the next `many` answers, by the ids of their questions.
+    async fn statuses(&mut self, many: usize) -> std::collections::BTreeMap<u64, u16> {
+        let mut all = std::collections::BTreeMap::new();
+        for _ in 0..many {
+            let a = self.answer().await;
+            all.insert(a.id, a.status);
+        }
+        all
+    }
+
     async fn answer(&mut self) -> SocketAnswer {
         match self.message().await {
             SocketMessage::Answer(a) => a,
@@ -274,6 +284,30 @@ async fn a_question_that_is_stuck_is_in_work_once() {
     assert_eq!(app.slow.begun("/v0/local/projects"), 2);
 }
 
+/// The app asks for more lists at once than read files at the same time: the others wait for a
+/// place. Nothing is stuck, so all of them are answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn more_questions_than_places_are_all_answered() {
+    let mut app = App::open(waits(), None).await;
+    let many = FILES_AT_ONCE * 3;
+    for n in 0..many {
+        let path = app
+            .ask(n as u64, "local_project_files", &[&format!("p{n}")])
+            .await;
+        if n < FILES_AT_ONCE {
+            app.slow.stick(&path);
+        }
+    }
+    // Most of the first ones are at work and stay a moment.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    for n in 0..FILES_AT_ONCE {
+        app.slow.let_go(&format!("/v0/local/projects/p{n}/files"));
+    }
+    let statuses = app.statuses(many).await;
+    assert_eq!(statuses.len(), many);
+    assert!(statuses.values().all(|s| *s == 200), "{statuses:?}");
+}
+
 /// Every place for answers that read files is taken by one that is stuck. What reads none is
 /// answered all the same: the store's own facts, and what the team server knows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -285,22 +319,170 @@ async fn stuck_answers_leave_room_for_what_reads_no_file() {
     let http = http_client(&NetConfig::default()).unwrap();
     let server = Server::new(http, &fake.url, Some(token));
     let mut app = App::open(waits(), Some(server)).await;
+    let mut stuck = Vec::new();
     for n in 0..FILES_AT_ONCE {
         let project = format!("p{n}");
         app.slow
             .stick(&format!("/v0/local/projects/{project}/files"));
         let path = app.ask(n as u64, "local_project_files", &[&project]).await;
         app.at_work(&path, 1).await;
+        stuck.push(path);
     }
-    app.ask(100, "local_project_files", &["more"]).await;
-    let refused = app.answer().await;
-    assert_eq!((refused.id, code(&refused)), (100, (503, "unavailable")));
+    let waiting = app.ask(100, "local_project_files", &["more"]).await;
 
     app.ask(101, "local_settings", &[]).await;
     assert_eq!((app.answer().await.id, 200), (101, 200));
     app.ask(102, "me", &[]).await;
     let me = app.answer().await;
     assert_eq!((me.id, me.status), (102, 200), "{}", me.body);
+
+    // One place is free again, and the one that waited gets it.
+    assert_eq!(app.slow.begun(&waiting), 0);
+    app.slow.let_go(&stuck[0]);
+    let done = app.statuses(2).await;
+    assert_eq!(done, [(0, 200), (100, 200)].into());
+}
+
+/// When no place gets free in time, the question is late as any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_without_a_place_is_late() {
+    let short = Waits {
+        answer: Duration::from_millis(1500),
+        ..waits()
+    };
+    let mut app = App::open(short, None).await;
+    for n in 0..FILES_AT_ONCE {
+        let project = format!("p{n}");
+        app.slow
+            .stick(&format!("/v0/local/projects/{project}/files"));
+        app.ask(n as u64, "local_project_files", &[&project]).await;
+    }
+    let late = app.statuses(FILES_AT_ONCE).await;
+    assert!(late.values().all(|s| *s == 503), "{late:?}");
+    let more = app.ask(100, "local_project_files", &["more"]).await;
+    let late = app.answer().await;
+    assert_eq!((late.id, code(&late)), (100, (503, "unavailable")));
+    assert_eq!(app.slow.begun(&more), 0);
+}
+
+/// A team server that takes requests and answers none until it is told to hang up.
+struct Silent {
+    url: String,
+    asked: Arc<Mutex<Vec<String>>>,
+    hang_up: tokio::sync::mpsc::Sender<()>,
+}
+
+impl Silent {
+    async fn start() -> Silent {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (hang_up, mut told) = tokio::sync::mpsc::channel::<()>(1);
+        let log = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let mut request = BufReader::new(stream);
+                let mut first = String::new();
+                request.read_line(&mut first).await.unwrap();
+                log.lock().unwrap().push(first.trim_end().to_owned());
+                if told.recv().await.is_none() {
+                    return;
+                }
+            }
+        });
+        Silent {
+            url,
+            asked,
+            hang_up,
+        }
+    }
+
+    async fn heard(&self, many: usize) -> Vec<String> {
+        let heard = async {
+            while self.asked.lock().unwrap().len() < many {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let _ = tokio::time::timeout(SOON, heard).await;
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+/// The team server takes a write and doesn't answer. The app hears that it goes on, and its writes
+/// on this machine are done. A second write for the server keeps its place behind the first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_the_server_does_not_answer_holds_up_no_write_here() {
+    let silent = Silent::start().await;
+    let http = http_client(&NetConfig::default()).unwrap();
+    let server = Server::new(http, &silent.url, Some("t".into()));
+    let quick = Waits {
+        working: Duration::from_millis(200),
+        ..waits()
+    };
+    let mut app = App::open(quick, Some(server)).await;
+    let first = app.ask(1, "invitation_create", &["t1"]).await;
+    assert_eq!(app.message().await, SocketMessage::Working { id: 1 });
+    app.ask(2, "local_project_sync", &["p"]).await;
+    assert_eq!(app.answer().await.id, 2);
+    let second = app.ask(3, "invitation_create", &["t2"]).await;
+    assert_eq!(app.message().await, SocketMessage::Working { id: 3 });
+    app.ask(4, "local_project_sync", &["p"]).await;
+    assert_eq!(app.answer().await.id, 4);
+    let asked = silent.heard(1).await;
+    assert!(asked.len() == 1 && asked[0].contains(&first), "{asked:?}");
+
+    silent.hang_up.send(()).await.unwrap();
+    let gave_up = app.answer().await;
+    assert_eq!((gave_up.id, gave_up.status), (1, 503));
+    let asked = silent.heard(2).await;
+    assert!(asked.len() == 2 && asked[1].contains(&second), "{asked:?}");
+    silent.hang_up.send(()).await.unwrap();
+    assert_eq!(app.answer().await.id, 3);
+
+    // An open page of a plan asks the server again and again. That is no write.
+    app.ask(5, "plan_poll", &["t1", "p1"]).await;
+    assert_eq!(silent.heard(3).await.len(), 3);
+    app.ask(6, "local_project_sync", &["p"]).await;
+    assert_eq!(app.answer().await.id, 6);
+    silent.hang_up.send(()).await.unwrap();
+    assert_eq!(app.answer().await.id, 5);
+}
+
+/// The person closes the window that looks for repositories and opens it again while the system
+/// asks them about a folder: the second search waits for the first, however long that takes. A
+/// write asked twice is a second one, and who asked for it hears at once that the first goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_search_for_repositories_waits_for_the_first() {
+    let works = Arc::new(Works::with_waits(Waits {
+        working: Duration::from_millis(50),
+        ..waits()
+    }));
+    for (name, second_waits) in [
+        ("local_repositories_scan", true),
+        ("local_project_sync", false),
+    ] {
+        let route = route(name).unwrap();
+        let path = api::routes::fill(route.path, &["p"][..route.path.matches('{').count()]);
+        let (let_go, stays) = std::sync::mpsc::channel::<()>();
+        let run = |answer: Box<dyn FnOnce() -> u8 + Send>| {
+            let (works, asked) = (works.clone(), Asked::new(route.method, &path, None));
+            tokio::spawn(async move {
+                let began = Instant::now();
+                works.run(Work::Files, asked, began, answer).await
+            })
+        };
+        let first = run(Box::new(move || {
+            let _ = stays.recv();
+            1
+        }));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let second = run(Box::new(|| 2));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(second.is_finished(), !second_waits, "{name}");
+        let_go.send(()).unwrap();
+        assert_eq!(first.await.unwrap(), Ok(1), "{name}");
+        assert_eq!(second.await.unwrap().is_ok(), second_waits, "{name}");
+    }
 }
 
 /// The app doesn't wait for the answer to one write before it asks for the next: they are done in

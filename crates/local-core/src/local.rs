@@ -269,6 +269,22 @@ pub struct ApiAnswer {
     pub body: serde_json::Value,
 }
 
+/// An answer as far as the store gives it.
+pub enum Part {
+    Whole(ApiAnswer),
+    /// Files say the rest. To be run without the store: a file can keep its reader waiting.
+    Files(Box<dyn FnOnce() -> ApiAnswer + Send>),
+}
+
+impl Part {
+    pub fn whole(self) -> ApiAnswer {
+        match self {
+            Part::Whole(answer) => answer,
+            Part::Files(rest) => rest(),
+        }
+    }
+}
+
 /// A session found by its handle, with what the tools need to address it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandleRef {
@@ -289,6 +305,11 @@ pub trait LocalApi: Send + Sync {
     /// The answer to a call, or `None` when the store doesn't keep what is asked (a team's
     /// members, a teammate's checkpoint): the core then asks the server.
     fn answer(&self, call: &ApiCall<'_>) -> Option<ApiAnswer>;
+
+    /// [`LocalApi::answer`] for a caller that lets only so many answers read files at a time.
+    fn begin(&self, call: &ApiCall<'_>) -> Option<Part> {
+        self.answer(call).map(Part::Whole)
+    }
 
     /// The team's id of a repository that a path names by this machine's id, when the two
     /// differ. The server knows only its own id, so the core puts it in the path before it

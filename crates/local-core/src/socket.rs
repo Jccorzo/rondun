@@ -10,16 +10,16 @@
 //! `compatible: false` and the connection closes.
 
 use crate::config::SignIn;
-use crate::local::{ApiAnswer, ApiCall, LocalApi};
+use crate::local::{ApiAnswer, ApiCall, LocalApi, Part};
 use crate::local_routes::LocalRoutes;
 use crate::net::{Reply, Server, Surface};
-use crate::works::{Asked, Work, Works};
-use api::routes::{Caller, Method};
+use crate::works::{Asked, Work, Works, is_write};
+use api::routes::Caller;
 use api::socket::{Hello, HelloAnswer, SocketAnswer, SocketEvent, SocketMessage, SocketRequest};
 use api::{ErrorBody, Version};
 use rules::{Code, Millis, Refusal};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, broadcast, mpsc, watch};
 
@@ -76,6 +76,9 @@ struct Answering<A: LocalApi> {
     poke: Option<Arc<Notify>>,
     routes: Option<Arc<LocalRoutes>>,
     works: Arc<Works>,
+    /// The turn of the client's writes at the team server, in the order they were asked for: those
+    /// that need no server don't wait for it.
+    at_server: tokio::sync::Mutex<()>,
 }
 
 /// How long a read waits for the writes the same client asked for before it. They are over by then
@@ -146,6 +149,7 @@ where
         poke: c.poke,
         routes: c.routes,
         works: c.works,
+        at_server: Default::default(),
     });
     // Each request has a task, and this loop alone writes: a slow answer holds up nothing else.
     let (answers, mut answered) = mpsc::unbounded_channel();
@@ -164,7 +168,8 @@ where
                 };
                 line.clear();
                 let before = last_write.clone();
-                let turn = (req.method != Method::Get).then(|| {
+                let matched = api::routes::find(req.method, &req.path);
+                let turn = is_write(req.method, matched.as_ref()).then(|| {
                     let (turn, over) = watch::channel(());
                     last_write = Some(over);
                     turn
@@ -214,9 +219,8 @@ fn parse<T: serde::de::DeserializeOwned>(line: &[u8]) -> std::io::Result<Option<
 }
 
 /// Answers one request. The client's writes are done one after the other: this one begins when the
-/// one before is over, and `turn` is held for the next. A write of files may never end; after
-/// [`crate::works::Waits::working`] the client hears that it goes on, and the next one begins. Goes
-/// on when the client is gone, as a write that has begun must.
+/// one before is over, and `turn` is held for the next. Goes on when the client is gone, as a write
+/// that has begun must.
 async fn answer_one<A: LocalApi + 'static>(
     c: Arc<Answering<A>>,
     req: SocketRequest,
@@ -232,28 +236,44 @@ async fn answer_one<A: LocalApi + 'static>(
             let _ = tokio::time::timeout(READ_AFTER_WRITE, before.changed()).await;
         }
     }
-    let work = Work::of(api::routes::find(req.method, &req.path).as_ref());
-    let says_it_goes_on = is_write && work != Work::Store;
-    let working = c.works.waits.working;
-    let mut turn = turn;
-    let done = respond(&c, req);
-    tokio::pin!(done);
-    let soon = match says_it_goes_on {
-        true => tokio::time::timeout(working, &mut done).await.ok(),
-        false => Some((&mut done).await),
-    };
-    let (status, body) = match soon {
-        Some(done) => done,
-        None => {
-            let _ = answers.send(SocketMessage::Working { id });
-            turn.take();
-            done.await
-        }
-    };
+    let mut writing = turn.map(|turn| Writing {
+        id,
+        _turn: turn,
+        answers: answers.clone(),
+        hears_at: tokio::time::Instant::now() + c.works.waits.working,
+    });
+    let (status, body) = respond(&c, req, &mut writing).await;
     let _ = answers.send(SocketMessage::Answer(SocketAnswer { id, status, body }));
+    drop(writing);
     if is_write && let Some(poke) = &c.poke {
         poke.notify_one();
     }
+}
+
+/// A write under way whose client doesn't know yet that it takes long.
+struct Writing {
+    id: u64,
+    /// The next write begins when this is dropped.
+    _turn: watch::Sender<()>,
+    answers: mpsc::UnboundedSender<SocketMessage>,
+    hears_at: tokio::time::Instant,
+}
+
+/// Waits for `work`, a part of a request that can take long. When it does, the client of a write
+/// hears that it goes on ([`SocketMessage::Working`]), once, and its next write begins.
+async fn meanwhile<T>(writing: &mut Option<Writing>, work: impl Future<Output = T>) -> T {
+    tokio::pin!(work);
+    if let Some(w) = writing {
+        tokio::select! {
+            biased;
+            done = &mut work => return done,
+            () = tokio::time::sleep_until(w.hears_at) => {
+                let _ = w.answers.send(SocketMessage::Working { id: w.id });
+            }
+        }
+        *writing = None;
+    }
+    work.await
 }
 
 async fn send<W: AsyncWrite + Unpin, T: serde::Serialize>(
@@ -272,6 +292,8 @@ const MAKES_TEAM: &str = "local_team_create";
 /// What this machine says to a request.
 enum Here {
     Answer(ApiAnswer),
+    /// The rest of the answer is in files.
+    Rest(Box<dyn FnOnce() -> ApiAnswer + Send>),
     /// The store doesn't keep it: the server is asked for this path.
     AskServer(Server, String),
     /// Nobody can answer it.
@@ -306,9 +328,12 @@ impl<A: LocalApi + 'static> Answering<A> {
                 Work::WithServer => routes.facts.continue_with_server(&call, &self.sign_in()),
                 _ => routes.answer(&call),
             })
-            .or_else(|| self.api.answer(&call));
-        if let Some(a) = local {
-            return Here::Answer(a);
+            .map(Part::Whole)
+            .or_else(|| self.api.begin(&call));
+        match local {
+            Some(Part::Whole(answer)) => return Here::Answer(answer),
+            Some(Part::Files(rest)) => return Here::Rest(rest),
+            None => {}
         }
         // `local` names this machine, and `/v0/local/…` routes are only the socket's: the server
         // knows nothing of them, so they are never forwarded and never "signed out".
@@ -362,23 +387,48 @@ impl<A: LocalApi + 'static> Answering<A> {
 async fn respond<A: LocalApi + 'static>(
     c: &Arc<Answering<A>>,
     req: SocketRequest,
+    writing: &mut Option<Writing>,
 ) -> (u16, serde_json::Value) {
     let matched = api::routes::find(req.method, &req.path);
     let work = Work::of(matched.as_ref());
+    let is_write = is_write(req.method, matched.as_ref());
     let makes_team = matched.is_some_and(|m| m.route.name == MAKES_TEAM);
     let asked = Asked::new(req.method, &req.path, req.body.as_ref());
-    let here = {
-        let (c, req) = (c.clone(), req.clone());
-        move || c.here(&req)
+    let began = Instant::now();
+    let (of, whole) = (c.clone(), req.clone());
+    let here = c
+        .works
+        .run(work, asked.clone(), began, move || of.here(&whole));
+    // The store is quick, and a write for the server gets its place there in its turn.
+    let here = match work {
+        Work::Store | Work::Board => here.await,
+        Work::Files | Work::WithServer | Work::PutFile => meanwhile(writing, here).await,
     };
-    let (status, body) = match c.works.run(work, asked, here).await {
+    let (server, path) = match here {
         Ok(Here::Answer(a)) => return (a.status, a.body),
+        Ok(Here::Rest(rest)) => {
+            return match c.works.run(Work::Files, asked, began, rest).await {
+                Ok(a) => (a.status, a.body),
+                Err(why) => refused(why),
+            };
+        }
         Ok(Here::No(why)) | Err(why) => return refused(why),
-        Ok(Here::AskServer(server, _)) if makes_team => {
+        Ok(Here::AskServer(server, path)) => (server, path),
+    };
+    let ask = async {
+        let _in_order = match is_write {
+            true => Some(c.at_server.lock().await),
+            false => None,
+        };
+        if makes_team {
             return create_team(&server, c.routes.clone(), req.body.as_ref()).await;
         }
-        Ok(Here::AskServer(server, path)) => forward(&server, &req, &path).await,
+        forward(&server, &req, &path).await
     };
+    let (status, body) = meanwhile(writing, ask).await;
+    if makes_team {
+        return (status, body);
+    }
     let c = c.clone();
     tokio::task::spawn_blocking(move || {
         c.learn(&req, status, &body);

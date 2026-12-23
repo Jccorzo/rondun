@@ -1411,8 +1411,9 @@ async fn stopped_session_continues_in_place_replaces_fenced_launch_and_inherits_
         assert_eq!(sp.file_path.as_deref(), Some(plan_rel));
         assert_eq!(sp.steps.len(), 2);
         let mut board = db.board(&repo_id, rules::actions::Surface::App, t).unwrap();
-        let titles = local_core::files::views::enrich_board_plan_titles(db, &folders, &board, t);
-        titles(&folders, &mut board);
+        let titles = local_core::files::views::board_titles(db, &folders, &board, t);
+        assert!(titles.need_files());
+        titles.read(&folders, &mut board);
         let agy_sv = board
             .sessions
             .iter()
