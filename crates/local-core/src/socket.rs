@@ -9,14 +9,15 @@
 //! (answering requests and pushing events), then closed. A client too old for this core gets
 //! `compatible: false` and the connection closes.
 
-use crate::local::{ApiCall, LocalApi};
+use crate::local::{ApiAnswer, ApiCall, LocalApi};
 use crate::net::{Reply, Server, Surface};
 use api::socket::{Hello, HelloAnswer, SocketAnswer, SocketEvent, SocketMessage, SocketRequest};
 use api::{ErrorBody, Version};
 use rules::{Code, Millis, Refusal};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::{Notify, Semaphore, broadcast};
 
 /// The oldest desktop app or IDE panel this core talks to.
 pub const MINIMUM_CLIENT: Version = Version::new(0, 1, 0);
@@ -31,6 +32,10 @@ pub trait ServerSource: Send + std::marker::Sync {
     fn current(&self) -> Option<Server>;
     /// The server answered 401: the stored sign-in is read again.
     fn signed_out(&self);
+    /// Whether there is no server only because the stored sign-in couldn't be read yet.
+    fn waits(&self) -> bool {
+        false
+    }
 }
 
 /// What a connection needs besides its stream.
@@ -185,8 +190,64 @@ async fn send<W: AsyncWrite + Unpin, T: serde::Serialize>(
     w.flush().await
 }
 
+/// What an answer of this machine takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Work {
+    /// A read or a small write: at most [`ANSWER_WAIT`].
+    Short,
+    /// As long as the team server and git take.
+    WithServer,
+    /// A big file copied into its project as a stream, as long as it takes.
+    PutFile,
+}
+
+/// How long a client waits for a [`Work::Short`] answer.
+const ANSWER_WAIT: Duration = Duration::from_secs(30);
+
+/// How many answers may be in work at once. Those whose file doesn't open stay until it does;
+/// this many leave threads for the rest of the core.
+const ANSWERS_AT_ONCE: usize = 64;
+
+static ANSWERS: Semaphore = Semaphore::const_new(ANSWERS_AT_ONCE);
+
+/// What a client hears when the system keeps an answer waiting.
+fn late() -> Refusal {
+    Refusal::with_message(
+        Code::Unavailable,
+        "This takes long: rondun waits for your system. If it asks whether rondun may read a \
+         folder or use its sign-in, answer it, then try again.",
+    )
+}
+
+/// Runs `answer` on a thread of its own and waits for it, at most `wait` when there is one. An
+/// answer that takes longer goes on without the client.
+async fn apart(
+    wait: Option<Duration>,
+    answer: impl FnOnce() -> Option<ApiAnswer> + Send + 'static,
+) -> Option<ApiAnswer> {
+    let failed = |refusal| {
+        let (status, body) = refused(refusal);
+        Some(ApiAnswer { status, body })
+    };
+    let Ok(turn) = ANSWERS.try_acquire() else {
+        return failed(late());
+    };
+    let work = tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        answer()
+    });
+    let done = match wait {
+        Some(wait) => match tokio::time::timeout(wait, work).await {
+            Ok(done) => done,
+            Err(_) => return failed(late()),
+        },
+        None => work.await,
+    };
+    done.unwrap_or_else(|_| failed(Refusal::new(Code::Internal)))
+}
+
 /// The answer to one request: the store's, or the server's for what the store doesn't keep.
-async fn respond<A: LocalApi>(c: &Connection<A>, req: &SocketRequest) -> SocketAnswer {
+async fn respond<A: LocalApi + 'static>(c: &Connection<A>, req: &SocketRequest) -> SocketAnswer {
     let matched = api::routes::find(req.method, &req.path);
     if matched
         .as_ref()
@@ -202,89 +263,39 @@ async fn respond<A: LocalApi>(c: &Connection<A>, req: &SocketRequest) -> SocketA
             body,
         };
     }
-    let call = ApiCall {
-        method: req.method,
-        path: &req.path,
-        body: req.body.as_ref(),
-        surface: Surface::App,
+    // The answer may read files of a repository or a project, one of which may not open: off
+    // the socket's threads, which also send and serve the hooks.
+    let work = match matched.as_ref().map(|m| m.route.name) {
+        // Git and checkpoint work, and an answer to two versions of a file, which waits for the
+        // team server.
+        Some(
+            "local_continue_start"
+            | "local_review_start"
+            | "local_session_pause_and_save"
+            | "local_project_file_resolve",
+        ) => Work::WithServer,
+        Some("local_project_file_put") => Work::PutFile,
+        _ => Work::Short,
     };
-    let local = match &c.routes {
-        Some(routes)
-            if matched.as_ref().is_some_and(|m| {
-                matches!(
-                    m.route.name,
-                    "local_continue_start"
-                        | "local_review_start"
-                        | "local_session_pause_and_save"
-                        | "local_project_file_resolve"
-                )
-            }) =>
-        {
-            // Git and checkpoint I/O can take seconds, and an answer to two versions of a file
-            // waits for the team server. Leave the socket runtime free to handle hooks and
-            // drive the existing client during a team download.
-            let facts = routes.facts.clone();
-            let server = c.server();
-            let body = req.body.clone();
-            let path = req.path.clone();
-            let method = req.method;
-            tokio::task::spawn_blocking(move || {
-                facts.continue_with_server(
-                    &ApiCall {
-                        method,
-                        path: &path,
-                        body: body.as_ref(),
-                        surface: Surface::App,
-                    },
-                    server.as_ref(),
-                )
+    let wait = (work == Work::Short).then_some(ANSWER_WAIT);
+    let (routes, api, server) = (c.routes.clone(), c.api.clone(), c.server());
+    let (method, path, body) = (req.method, req.path.clone(), req.body.clone());
+    let local = apart(wait, move || {
+        let call = ApiCall {
+            method,
+            path: &path,
+            body: body.as_ref(),
+            surface: Surface::App,
+        };
+        routes
+            .and_then(|routes| match work {
+                Work::WithServer => routes.facts.continue_with_server(&call, server.as_ref()),
+                Work::PutFile => routes.facts.project_route(&call),
+                Work::Short => routes.answer(&call),
             })
-            .await
-            .unwrap_or_else(|_| {
-                Some(crate::local::ApiAnswer {
-                    status: 500,
-                    body: serde_json::to_value(ErrorBody::from_refusal(
-                        &Refusal::new(Code::Internal),
-                        None,
-                    ))
-                    .unwrap(),
-                })
-            })
-        }
-        // A big file is copied into its project as a stream: off the socket's threads.
-        Some(routes)
-            if matched
-                .as_ref()
-                .is_some_and(|m| m.route.name == "local_project_file_put") =>
-        {
-            let facts = routes.facts.clone();
-            let body = req.body.clone();
-            let path = req.path.clone();
-            let method = req.method;
-            tokio::task::spawn_blocking(move || {
-                facts.project_route(&ApiCall {
-                    method,
-                    path: &path,
-                    body: body.as_ref(),
-                    surface: Surface::App,
-                })
-            })
-            .await
-            .unwrap_or_else(|_| {
-                Some(crate::local::ApiAnswer {
-                    status: 500,
-                    body: serde_json::to_value(ErrorBody::from_refusal(
-                        &Refusal::new(Code::Internal),
-                        None,
-                    ))
-                    .unwrap(),
-                })
-            })
-        }
-        Some(routes) => routes.answer(&call),
-        None => None,
-    }
-    .or_else(|| c.api.answer(&call));
+            .or_else(|| api.answer(&call))
+    })
+    .await;
     // `local` names this machine, and `/v0/local/…` routes are only the socket's: the server
     // knows nothing of them, so they are never forwarded and never "signed out".
     let here = matched.as_ref().is_some_and(|m| {
@@ -323,6 +334,7 @@ async fn respond<A: LocalApi>(c: &Connection<A>, req: &SocketRequest) -> SocketA
             }
             (status, body)
         }
+        (None, None) if c.source.as_ref().is_some_and(|s| s.waits()) => refused(late()),
         (None, None) => refused(Refusal::new(Code::SignedOut)),
     };
     SocketAnswer {

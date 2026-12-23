@@ -39,7 +39,8 @@ use local_core::cloud_pair;
 use rules::ClosedList;
 use rules::session::HookEvent;
 use std::io::Write as _;
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 #[derive(clap::Subcommand)]
@@ -92,25 +93,65 @@ pub fn run(cmd: Command) -> Exit {
     let answer = Answer::new();
     let deadline = Deadline::new(started + budget);
 
+    let unsaved = Unsaved::default();
+
     // The watchdog: whatever still runs at the deadline, the tool gets its answer and the hook
-    // ends.
+    // ends. An event the store hasn't taken by then goes to the spool.
     {
         let answer = answer.clone();
         let quiet = quiet.clone();
         let deadline = deadline.clone();
+        let unsaved = unsaved.clone();
         std::thread::spawn(move || {
             deadline.wait();
             answer.give(&quiet);
+            unsaved.spool();
             std::process::exit(0);
         });
     }
 
     // Nothing the hook does may reach the tool as an error.
     std::panic::set_hook(Box::new(|_| {}));
-    let _ = std::panic::catch_unwind(|| handle(flag, &event, started, budget, &answer, &deadline));
+    let _ = std::panic::catch_unwind(|| {
+        handle(flag, &event, started, budget, &answer, &deadline, &unsaved)
+    });
     // Whatever happened, the tool has its answer.
     answer.give(&quiet);
     Exit::Done
+}
+
+/// The hook's events the store hasn't taken yet, and the spool they go to then. An event is
+/// here from the moment it is known until the store or the spool has it. One written to the
+/// spool that the store took after all changes nothing when it is read back (`store::spool`).
+#[derive(Clone, Default)]
+pub(crate) struct Unsaved(Arc<Mutex<Option<ForSpool>>>);
+
+struct ForSpool {
+    spool: PathBuf,
+    events: Vec<store::Event>,
+}
+
+impl Unsaved {
+    fn lock(&self) -> MutexGuard<'_, Option<ForSpool>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn keep(&self, spool: PathBuf, events: Vec<store::Event>) {
+        *self.lock() = Some(ForSpool { spool, events });
+    }
+
+    /// The store has them, or never will.
+    pub(crate) fn done(&self) {
+        *self.lock() = None;
+    }
+
+    fn spool(&self) {
+        if let Some(waiting) = self.lock().take() {
+            for event in &waiting.events {
+                let _ = store::spool::write(&waiting.spool, event);
+            }
+        }
+    }
 }
 
 /// When the watchdog answers for the hook and ends it. It starts at the hook's budget and moves
@@ -192,6 +233,7 @@ fn handle(
     budget: Duration,
     answer: &Answer,
     deadline: &Deadline,
+    unsaved: &Unsaved,
 ) -> Option<()> {
     let bytes = input::read(READ_WAIT.min(budget.saturating_sub(started.elapsed())))?;
     let vars: Vec<(String, String)> = std::env::vars_os()
@@ -231,12 +273,18 @@ fn handle(
         return Some(());
     }
     let folders = platform::Folders::from_env().ok();
-    if let Some(folders) = &folders
-        && let Ok(mut store) = store::Store::open(&folders.data().join(store::FILE_NAME))
-    {
-        let _ = store.note_tool_event(ev.agent, local_core::daemon::system_now());
-    }
-    let repo = resolve_repo(&ev, folders.as_ref())?;
+    // That the tool runs its hooks at all, whatever the event. After the event: it may be lost.
+    let note_tool = || {
+        if let Some(folders) = &folders
+            && let Ok(mut store) = store::Store::open(&folders.data().join(store::FILE_NAME))
+        {
+            let _ = store.note_tool_event(ev.agent, local_core::daemon::system_now());
+        }
+    };
+    let Some(repo) = resolve_repo(&ev, folders.as_ref()) else {
+        note_tool();
+        return None;
+    };
     let root = ToolPath::new(&repo.root.to_string_lossy());
     let paths = ev.repo_paths(&root);
     // Project files mirrored under `.rondun/files/` are docs/plans, never code claims.
@@ -247,10 +295,13 @@ fn handle(
         .collect();
     // An edit outside the repository (or only inside `.rondun/files/`) is not a code claim.
     if ev.event == HookEvent::BeforeEdit && code_paths.is_empty() {
+        note_tool();
         return None;
     }
     let carries = adapters::carries_lines(ev.agent, ev.dialect, &ev.tool_event);
-    let done = record::record(&ev, &repo, &code_paths, carries).unwrap_or_default();
+    let done = record::record(&ev, &repo, &code_paths, carries, unsaved).unwrap_or_default();
+    unsaved.done();
+    note_tool();
     let record::Recorded {
         mut reply,
         then,

@@ -29,6 +29,8 @@ fn session_of_this_commit() -> Option<String> {
         return None;
     }
     let mut store = store::Store::open(&path).ok()?;
+    // A session's end that the store had no time for says whether it is live.
+    let _ = store.drain_spool(&folders.spool(), local_core::daemon::system_now());
     let up: Vec<store::ToolProcess> = platform::ancestors(std::process::id())
         .into_iter()
         .map(|p| store::ToolProcess {

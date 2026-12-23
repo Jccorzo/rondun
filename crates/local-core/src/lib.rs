@@ -27,6 +27,7 @@ pub mod cloud_pair;
 pub mod cloud_wait;
 pub mod codex_trust;
 pub mod config;
+mod connections;
 pub mod continue_work;
 pub mod daemon;
 pub mod fence;

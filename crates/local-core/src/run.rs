@@ -1,19 +1,27 @@
-//! The core's two loops: sending and reading for the team, and serving the socket's clients.
+//! The core's loops: sending and reading for the team, passing over project files, and serving
+//! the socket's clients.
 //!
 //! The sending loop's state is one [`Backoff`] value: a round runs at once when it is due, then
 //! every [`api::feed::POLL_EVERY_MS`], later after failures (1 s doubling to 5 minutes), and at
 //! once when poked (a client wrote something, or the network came back). Signed out, it looks
 //! for a new token at each poll without asking the server; after 426 it waits for a poke.
+//!
+//! Files are read and written apart from the sending, each project on a thread of its own: a
+//! file may take for ever to open (macOS asks the person first, a disk doesn't answer), and then
+//! only that project waits.
 
 use crate::backoff::Backoff;
+use crate::connections::Connections;
 use crate::local::{Local, LocalApi};
 use crate::net::Server;
 use crate::socket::{Connection, serve};
 use crate::sync::{Stop, Sync};
 use api::socket::SocketEvent;
 use rules::Millis;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Notify, broadcast, watch};
@@ -53,20 +61,30 @@ pub type FindServer = Box<dyn Fn() -> Option<Server> + Send + std::marker::Sync>
 pub const SIGN_IN_READ_EVERY: Millis = Millis::MINUTE;
 
 /// What the core last read of the stored sign-in.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 struct SignInRead {
     /// When it was read (the core's clock); `None`: read it at the next ask.
     at: Option<Millis>,
     /// The token found, `None` when no sign-in was stored. `None` before the first read.
     token: Option<Option<String>>,
+    /// A read that hasn't ended: the system may be asking the person whether rondun may have
+    /// the sign-in. Its answer comes here.
+    reading: Option<mpsc::Receiver<Option<Server>>>,
 }
+
+/// How long the core waits for a read of the sign-in before it goes on with what it knew.
+const SIGN_IN_WAIT: Duration = Duration::from_secs(2);
+
+/// Why a round stops while the first read of the sign-in hasn't ended.
+const SIGN_IN_WAITS: &str = "The sign-in can't be read yet. If your system asks whether rondun \
+                             may use it, answer it.";
 
 /// A running core.
 pub struct Core<L: Local + LocalApi + 'static> {
     pub local: Arc<L>,
     /// `None` until the machine signs in, and again after the server said "signed out".
     server: Mutex<Option<Server>>,
-    find_server: FindServer,
+    find_server: Arc<FindServer>,
     /// The token the server answered 401 to: until another one is found, the core is signed
     /// out and sends nothing.
     refused_token: Mutex<Option<String>>,
@@ -97,11 +115,15 @@ pub struct Core<L: Local + LocalApi + 'static> {
     pub me_feed: Arc<crate::me_feed::MeFeed>,
 }
 
-/// What the core's passes over project files use: their own connection to the store, held
+/// What the core's passes over project files use: their own connections to the store, one held
 /// for a whole pass (a pass waits on the network with it), and this machine's folders.
 pub struct FilesCtx {
-    pub store: tokio::sync::Mutex<store::Store>,
+    stores: Connections,
     pub folders: platform::Folders,
+    /// The projects whose pass hasn't ended. A project has one pass at a time.
+    passes: Arc<Mutex<HashMap<String, Pass>>>,
+    /// How long a round waits for one project's pass before it goes on with the next.
+    wait: Duration,
     /// When local history was last pruned (5.8): at start, then once a day.
     pruned: Mutex<Option<std::time::Instant>>,
     /// Where a line about a project's passes goes: the core's standard error (its log).
@@ -111,10 +133,36 @@ pub struct FilesCtx {
 impl FilesCtx {
     pub fn new(store: store::Store, folders: platform::Folders) -> FilesCtx {
         FilesCtx {
-            store: tokio::sync::Mutex::new(store),
+            stores: Connections::new(store, Duration::ZERO),
             folders,
+            passes: Arc::default(),
+            wait: FILES_PASS_WAIT,
             pruned: Mutex::new(None),
             log: Box::new(|line| eprintln!("{line}")),
+        }
+    }
+
+    /// The same, waiting this long for one project's files (tests).
+    pub fn waiting_at_most(mut self, wait: Duration) -> FilesCtx {
+        self.wait = wait;
+        self
+    }
+
+    fn passes(&self) -> MutexGuard<'_, HashMap<String, Pass>> {
+        self.passes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Starts a project's pass; `None` while its last one hasn't ended.
+    fn start(&self, project: &str) -> Option<Passing> {
+        match self.passes().entry(project.to_owned()) {
+            Entry::Occupied(_) => None,
+            Entry::Vacant(free) => {
+                free.insert(Pass::OnTime);
+                Some(Passing {
+                    all: self.passes.clone(),
+                    project: project.to_owned(),
+                })
+            }
         }
     }
 
@@ -128,8 +176,36 @@ impl FilesCtx {
     }
 }
 
+/// Where a project's pass is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pass {
+    OnTime,
+    /// The round went on without it.
+    Late,
+}
+
+/// A pass that hasn't ended; dropped when it has, however it ended.
+struct Passing {
+    all: Arc<Mutex<HashMap<String, Pass>>>,
+    project: String,
+}
+
+impl Drop for Passing {
+    fn drop(&mut self) {
+        let mut all = self.all.lock().unwrap_or_else(|e| e.into_inner());
+        all.remove(&self.project);
+    }
+}
+
 /// How long one project's pass may start new work.
 const FILES_PASS_BUDGET: Duration = Duration::from_secs(20);
+
+/// How long a round waits for one project's pass. A pass that takes longer goes on beside the
+/// next ones.
+const FILES_PASS_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a stopped core lets the round over project files go on.
+const FILES_STOP_WAIT: Duration = Duration::from_secs(3);
 
 impl<L: Local + LocalApi + 'static> Core<L> {
     pub fn new(local: Arc<L>, find_server: FindServer, now: fn() -> Millis) -> Arc<Core<L>> {
@@ -147,7 +223,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             routes,
             local,
             server: Mutex::new(None),
-            find_server,
+            find_server: Arc::new(find_server),
             refused_token: Mutex::new(None),
             sign_in: Mutex::new(SignInRead::default()),
             poke: Arc::new(Notify::new()),
@@ -168,6 +244,9 @@ impl<L: Local + LocalApi + 'static> Core<L> {
     ///
     /// A sign-out (no sign-in stored) or a sign-in with another token empties what this machine
     /// keeps of the person: the list of their teams (`Local::forget_person`).
+    ///
+    /// The read is on a thread of its own: while it hasn't ended, the server stays what it was
+    /// ([`Core::sign_in_waits`] tells "none yet" from "signed out").
     pub fn server(&self) -> Option<Server> {
         let now = (self.now)();
         let mut server = self.server.lock().expect("server lock");
@@ -179,8 +258,31 @@ impl<L: Local + LocalApi + 'static> Core<L> {
         if !due {
             return server.clone();
         }
+        let ended = match read.reading.take() {
+            Some(reading) => match reading.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => Err(reading),
+                ended => Ok(ended.ok().flatten()),
+            },
+            None => {
+                let (tell, reading) = mpsc::channel();
+                let find = self.find_server.clone();
+                std::thread::spawn(move || {
+                    let _ = tell.send(find());
+                });
+                match reading.recv_timeout(SIGN_IN_WAIT) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => Err(reading),
+                    ended => Ok(ended.ok().flatten()),
+                }
+            }
+        };
+        let found = match ended {
+            Ok(found) => found,
+            Err(reading) => {
+                read.reading = Some(reading);
+                return server.clone();
+            }
+        };
         read.at = Some(now);
-        let found = (self.find_server)();
         let token = found.as_ref().and_then(|s| s.token().map(str::to_owned));
         let changed = match &read.token {
             // The first read: only a sign-out is news (the person's teams may still be kept).
@@ -211,9 +313,24 @@ impl<L: Local + LocalApi + 'static> Core<L> {
         self.sign_in.lock().expect("sign-in lock").at = None;
     }
 
+    /// Whether the stored sign-in was never read to the end: nobody knows yet if this machine is
+    /// signed in.
+    pub fn sign_in_waits(&self) -> bool {
+        let read = self.sign_in.lock().expect("sign-in lock");
+        read.token.is_none() && read.reading.is_some()
+    }
+
     /// One round, with its effect on the wait and the health.
     pub async fn round(&self, backoff: &mut Backoff) -> Option<Stop> {
         let Some(server) = self.server() else {
+            if self.sign_in_waits() {
+                let stop = Stop::NoAnswer(SIGN_IN_WAITS.into());
+                self.health.send_modify(|h| {
+                    h.rounds += 1;
+                    h.stopped = Some(stop.clone());
+                });
+                return Some(stop);
+            }
             // Signed out: a repository seen for the first time stays on this machine.
             let _ = crate::homes::place_signed_out(self.local.as_ref());
             self.health.send_modify(|h| {
@@ -345,93 +462,51 @@ impl<L: Local + LocalApi + 'static> Core<L> {
 
     /// One pass over each followed project's files, signed in or not: a project of this
     /// machine is scanned all the same. Each project whose files moved is said on the socket.
-    pub async fn files_round(&self) {
+    /// A project whose pass takes long doesn't hold up the next one; it is left out of the
+    /// rounds until that pass ends.
+    pub async fn files_round(self: &Arc<Self>) {
         let Some(ctx) = self.files.get() else {
             return;
         };
         let server = self.server();
-        let mut store = ctx.store.lock().await;
-        let lists = match &server {
-            Some(server) => self.discover_projects(ctx, &mut store, server).await,
-            None => Default::default(),
-        };
-        let Ok(projects) = store.projects() else {
-            return;
+        let (projects, lists) = {
+            let mut store = ctx.stores.take();
+            let lists = match &server {
+                Some(server) => self.discover_projects(ctx, &mut store, server).await,
+                None => Default::default(),
+            };
+            let Ok(projects) = store.projects() else {
+                return;
+            };
+            (projects, Arc::new(lists))
         };
         for p in projects
             .into_iter()
             .filter(|p| p.follow == rules::project::Follow::On)
         {
-            let pre_mirror =
-                crate::files::mirror::sync_project_mirrors(&mut store, &ctx.folders, &p.id).ok();
-            let mut options = crate::files::PassOptions::core(FILES_PASS_BUDGET);
-            let team = p.team_id.as_deref().map(api::TeamId::new);
-            if let Some(team) = &team
-                && !self.cloud_waits.may_send(team, (self.now)())
+            let Some(passing) = ctx.start(&p.id) else {
+                continue;
+            };
+            let (id, name) = (p.id.clone(), p.name.clone());
+            let (core, server, lists) = (self.clone(), server.clone(), lists.clone());
+            let runtime = tokio::runtime::Handle::current();
+            let pass = tokio::task::spawn_blocking(move || {
+                let _passing = passing;
+                runtime.block_on(core.project_pass(p, server.as_ref(), &lists));
+            });
+            if tokio::time::timeout(ctx.wait, pass).await.is_err()
+                && let Some(pass) = ctx.passes().get_mut(&id)
             {
-                // The team's cloud ended: its files are read, not sent, until it is on again.
-                options.push = false;
+                *pass = Pass::Late;
+                (ctx.log)(&format!(
+                    "rondun core: files: project {name} ({id}) takes long: a file may not open; \
+                     the others go on"
+                ));
             }
-            let list = p.team_id.as_ref().and_then(|id| lists.get(id));
-            let r = crate::files::sync::pass_with_list(
-                &mut store,
-                &ctx.folders,
-                &p.id,
-                server.as_ref(),
-                &options,
-                list,
-            )
-            .await;
-            if let (Some(team), Some(why)) = (&team, &r.stopped)
-                && why.code == rules::Code::CloudEnded
-            {
-                self.cloud_waits
-                    .ended(team, api::ErrorBody::from_refusal(why, None), (self.now)());
-            } else if let Some(team) = &team
-                && options.push
-                && r.sent > 0
-            {
-                self.cloud_waits.ended_wait(team);
-            }
-            if r.stopped.as_ref().map(|s| s.code) == Some(rules::Code::SignedOut) {
-                self.told_signed_out();
-            }
-            if r.fetched + r.conflicts > 0 || pre_mirror.is_some_and(|m| m.canonical_changed > 0) {
-                let _ = crate::files::mirror::sync_project_mirrors(&mut store, &ctx.folders, &p.id);
-            }
-            // Said once when a project stops on an error, and once when it runs again; not at
-            // every pass while it stays stopped.
-            let after = store.project(&p.id).ok().and_then(|now| now.stopped);
-            match &r.failed {
-                Some(f) if after != p.stopped || after.is_none() => {
-                    let at = f
-                        .path
-                        .as_deref()
-                        .map(|a| format!(" at {a}"))
-                        .unwrap_or_default();
-                    (ctx.log)(&format!(
-                        "rondun core: files: project {} ({}) stopped{at}: {} ({})",
-                        p.name,
-                        p.id,
-                        f.why.message,
-                        rules::ClosedList::as_str(f.why.code)
-                    ));
-                }
-                None if p.stopped.is_some() && after.is_none() => {
-                    (ctx.log)(&format!(
-                        "rondun core: files: project {} ({}) runs again",
-                        p.name, p.id
-                    ));
-                }
-                _ => {}
-            }
-            if p.stopped != after {
-                let _ = self.files_changed.send(api::ProjectId::new(&p.id));
-            }
-            if r.changed + r.sent + r.fetched + r.conflicts + r.held_back > 0 {
-                // Nobody listening is fine.
-                let _ = self.files_changed.send(api::ProjectId::new(&p.id));
-            }
+        }
+        // A pass that hasn't ended may be about to use a blob: another day.
+        if !ctx.passes().is_empty() {
+            return;
         }
         let due = {
             let mut last = ctx.pruned.lock().unwrap_or_else(|e| e.into_inner());
@@ -441,7 +516,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             }
             due
         };
-        if due && let Ok(freed) = store.prune_file_history((self.now)()) {
+        if due && let Ok(freed) = ctx.stores.take().prune_file_history((self.now)()) {
             let blobs = crate::files::blobs::Blobs::new(&ctx.folders);
             for sha in freed {
                 let _ = blobs.remove(&sha);
@@ -449,9 +524,135 @@ impl<L: Local + LocalApi + 'static> Core<L> {
         }
     }
 
-    /// Sends and reads until `stop` resolves. Signed out, it looks for a new token at each
-    /// poll, which costs no request; after 426 it waits for a poke (a new version restarts it).
+    /// One project's pass: its mirrors in this machine's checkouts, and its files with the
+    /// server's.
+    async fn project_pass(
+        &self,
+        p: store::ProjectRow,
+        server: Option<&Server>,
+        lists: &HashMap<String, api::project::Projects>,
+    ) {
+        let Some(ctx) = self.files.get() else {
+            return;
+        };
+        let mut store = ctx.stores.take();
+        let pre_mirror =
+            crate::files::mirror::sync_project_mirrors(&mut store, &ctx.folders, &p.id).ok();
+        let mut options = crate::files::PassOptions::core(FILES_PASS_BUDGET);
+        let team = p.team_id.as_deref().map(api::TeamId::new);
+        if let Some(team) = &team
+            && !self.cloud_waits.may_send(team, (self.now)())
+        {
+            // The team's cloud ended: its files are read, not sent, until it is on again.
+            options.push = false;
+        }
+        let list = p.team_id.as_ref().and_then(|id| lists.get(id));
+        let r = crate::files::sync::pass_with_list(
+            &mut store,
+            &ctx.folders,
+            &p.id,
+            server,
+            &options,
+            list,
+        )
+        .await;
+        if let (Some(team), Some(why)) = (&team, &r.stopped)
+            && why.code == rules::Code::CloudEnded
+        {
+            self.cloud_waits
+                .ended(team, api::ErrorBody::from_refusal(why, None), (self.now)());
+        } else if let Some(team) = &team
+            && options.push
+            && r.sent > 0
+        {
+            self.cloud_waits.ended_wait(team);
+        }
+        if r.stopped.as_ref().map(|s| s.code) == Some(rules::Code::SignedOut) {
+            self.told_signed_out();
+        }
+        if r.fetched + r.conflicts > 0 || pre_mirror.is_some_and(|m| m.canonical_changed > 0) {
+            let _ = crate::files::mirror::sync_project_mirrors(&mut store, &ctx.folders, &p.id);
+        }
+        // Said once when a project stops on an error, and once when it runs again; not at
+        // every pass while it stays stopped.
+        let after = store.project(&p.id).ok().and_then(|now| now.stopped);
+        match &r.failed {
+            Some(f) if after != p.stopped || after.is_none() => {
+                let at = f
+                    .path
+                    .as_deref()
+                    .map(|a| format!(" at {a}"))
+                    .unwrap_or_default();
+                (ctx.log)(&format!(
+                    "rondun core: files: project {} ({}) stopped{at}: {} ({})",
+                    p.name,
+                    p.id,
+                    f.why.message,
+                    rules::ClosedList::as_str(f.why.code)
+                ));
+            }
+            None if p.stopped.is_some() && after.is_none() => {
+                (ctx.log)(&format!(
+                    "rondun core: files: project {} ({}) runs again",
+                    p.name, p.id
+                ));
+            }
+            _ => {}
+        }
+        if ctx.passes().get(&p.id) == Some(&Pass::Late) {
+            (ctx.log)(&format!(
+                "rondun core: files: project {} ({}) goes on",
+                p.name, p.id
+            ));
+        }
+        if p.stopped != after {
+            let _ = self.files_changed.send(api::ProjectId::new(&p.id));
+        }
+        if r.changed + r.sent + r.fetched + r.conflicts + r.held_back > 0 {
+            // Nobody listening is fine.
+            let _ = self.files_changed.send(api::ProjectId::new(&p.id));
+        }
+    }
+
+    /// Sends and reads until `stop` resolves, and passes over project files after each round,
+    /// beside it: the next round doesn't wait for them.
     pub async fn sync_loop(self: Arc<Self>, stop: impl Future<Output = ()>) {
+        let round_over = Notify::new();
+        let (stopping, stopped) = watch::channel(false);
+        let send = async {
+            self.send_loop(&round_over, stop).await;
+            let _ = stopping.send(true);
+        };
+        tokio::join!(send, self.files_loop(&round_over, stopped));
+    }
+
+    /// A round over project files after each round of [`Core::send_loop`], or after several
+    /// when it takes longer, until `stop`.
+    async fn files_loop(self: &Arc<Self>, round_over: &Notify, mut stop: watch::Receiver<bool>) {
+        let stop = async {
+            let _ = stop.wait_for(|s| *s).await;
+        };
+        tokio::pin!(stop);
+        loop {
+            tokio::select! {
+                () = &mut stop => return,
+                () = round_over.notified() => {}
+            }
+            let round = self.files_round();
+            tokio::pin!(round);
+            tokio::select! {
+                () = &mut round => {}
+                () = &mut stop => {
+                    let _ = tokio::time::timeout(FILES_STOP_WAIT, round).await;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Signed out, it looks for a new token at each poll, which costs no request; after 426 it
+    /// waits for a poke (a new version restarts it).
+    async fn send_loop(self: &Arc<Self>, round_over: &Notify, stop: impl Future<Output = ()>) {
         tokio::pin!(stop);
         let mut backoff = Backoff::default();
         loop {
@@ -463,7 +664,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
                 only_poke = true;
             }
             if !only_poke {
-                self.files_round().await;
+                round_over.notify_one();
             }
             let poll = Duration::from_millis(api::feed::POLL_EVERY_MS as u64);
             let wait = backoff
@@ -524,5 +725,9 @@ impl<L: Local + LocalApi + 'static> crate::socket::ServerSource for Core<L> {
 
     fn signed_out(&self) {
         self.told_signed_out();
+    }
+
+    fn waits(&self) -> bool {
+        self.sign_in_waits()
     }
 }

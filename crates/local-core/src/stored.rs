@@ -3,6 +3,7 @@
 //! Every move happens in the store's own write, guarded by the old state; this file only
 //! translates. The store takes `now` on every call: the core's clock.
 
+use crate::connections::Connections;
 use crate::local::{
     ApiAnswer, ApiCall, HandleRef, Local, LocalError, LocalResult, OUTBOX_ROUTES, Outgoing,
     Pending, Repo, Settled, Surface, waiting,
@@ -15,13 +16,16 @@ use api::views::{ClaimView, PathView};
 use api::{ErrorBody, MachineId, RepositoryId, TeamId};
 use rules::repository::{Home, UploadState};
 use rules::{Code, Millis, Refusal};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use store::{ClaimRow, OutboxKind, RepositoryRow, Store, StoreError};
+
+/// How long a caller waits for its turn on the store before it opens another connection.
+const TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The store, shared by the core's tasks.
 #[derive(Clone)]
 pub struct StoreLocal {
-    store: Arc<Mutex<Store>>,
+    store: Arc<Connections>,
     now: fn() -> Millis,
     /// This machine's folders, for project files: set once by the program that opened the store
     /// (the core, the MCP server). Without them the file tools answer `unavailable`.
@@ -90,7 +94,7 @@ fn claim_view(c: &ClaimRow, paths: Vec<PathView>) -> ClaimView {
 impl StoreLocal {
     pub fn new(store: Store, now: fn() -> Millis) -> StoreLocal {
         StoreLocal {
-            store: Arc::new(Mutex::new(store)),
+            store: Arc::new(Connections::new(store, TURN_WAIT)),
             now,
             folders: Arc::new(std::sync::OnceLock::new()),
             sandbox: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -113,8 +117,9 @@ impl StoreLocal {
     }
 
     /// Reads back what hooks spooled while the store was busy, ends claims whose lease ran
-    /// out, sweeps stops, stops old agent processes after a takeover, watches for loops, and
-    /// queues the weeks' counts that changed. Whether anything moved.
+    /// out, sweeps stops, stops old agent processes after a takeover, and queues the weeks'
+    /// counts that changed. Whether anything moved. Sessions' own files are read apart from it
+    /// (`crate::loops::pass`).
     pub fn tidy(&self, spool: &std::path::Path) -> bool {
         let store_moved = self.with(|s, now| {
             let drained = s.drain_spool(spool, now).map(|d| d.done).unwrap_or(0);
@@ -123,14 +128,14 @@ impl StoreLocal {
             drained + swept > 0
         });
         let stopped = crate::continue_work::sweep_old_processes(self);
-        let looped = crate::loops::pass(self);
         let counted = crate::ledger::queue_counts(self);
-        store_moved || stopped || looped || counted
+        store_moved || stopped || counted
     }
 
-    /// Runs `f` on the store with the core's clock.
+    /// Runs `f` on the store with the core's clock. Callers take turns; one that takes longer
+    /// than [`TURN_WAIT`] doesn't hold up the next.
     pub fn with<T>(&self, f: impl FnOnce(&mut Store, Millis) -> T) -> T {
-        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        let mut store = self.store.take();
         f(&mut store, (self.now)())
     }
 

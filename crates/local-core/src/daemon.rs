@@ -15,6 +15,10 @@ use std::time::Duration;
 /// How often the core reads the spool back and tidies the claims (plan 01, section 2).
 pub const TIDY_EVERY: Duration = Duration::from_secs(30);
 
+/// How long the core waits, once stopped, for work on threads of its own to end. Less than the
+/// desktop app waits before it starts the core again.
+const STOP_WAIT: Duration = Duration::from_secs(3);
+
 /// The machine's clock, in milliseconds since 1970.
 pub fn system_now() -> Millis {
     let since = std::time::SystemTime::now()
@@ -65,7 +69,7 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
         .build()
         .map_err(|e| e.to_string())?;
     let spool = folders.spool();
-    runtime.block_on(async move {
+    let end = runtime.block_on(async move {
         let listener = platform::socket::CoreListener::bind(folders.core_address(), &lock)
             .map_err(|e| format!("the core's socket {}: {e}", folders.core_address()))?;
         crate::fence::restart(local.clone(), folders, &lock).map_err(|e| e.to_string())?;
@@ -96,7 +100,12 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
         let tidy = tokio::spawn(async move {
             loop {
                 // What hooks spooled while the store was busy, and claims whose lease ran out.
-                let moved = tidy_local.tidy(&spool);
+                let (local, spool) = (tidy_local.clone(), spool.clone());
+                let tidied = tokio::task::spawn_blocking(move || local.tidy(&spool));
+                let moved = tokio::select! {
+                    _ = tidy_stop.wait_for(|s| *s) => return,
+                    moved = tidied => moved.unwrap_or(false),
+                };
                 if moved {
                     poke.notify_one();
                 }
@@ -109,12 +118,35 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
                 }
             }
         });
+        // Sessions' own files, read for loops: apart, as one may not open.
+        let (loops_local, loops_poke) = (local.clone(), core.poke.clone());
+        let mut loops_stop = stop_rx.clone();
+        let loops = tokio::spawn(async move {
+            loop {
+                let local = loops_local.clone();
+                let read = tokio::task::spawn_blocking(move || crate::loops::pass(&local));
+                tokio::select! {
+                    _ = loops_stop.wait_for(|s| *s) => return,
+                    moved = read => if moved.unwrap_or(false) {
+                        loops_poke.notify_one();
+                    },
+                }
+                tokio::select! {
+                    _ = loops_stop.wait_for(|s| *s) => return,
+                    () = tokio::time::sleep(TIDY_EVERY) => {}
+                }
+            }
+        });
         let _ = tokio::signal::ctrl_c().await;
         let _ = stop_tx.send(true);
-        let _ = tokio::join!(sync, serve, tidy, me_feed);
+        let _ = tokio::join!(sync, serve, tidy, loops, me_feed);
         drop(lock);
         Ok(CoreEnd::Stopped)
-    })
+    });
+    // A thread that still waits for a file to open must not keep the process, and with it the
+    // version that is running.
+    runtime.shutdown_timeout(STOP_WAIT);
+    end
 }
 
 /// Runs the MCP server on standard input and output until the tool closes it. It answers from
