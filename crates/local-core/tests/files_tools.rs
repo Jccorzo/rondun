@@ -77,6 +77,7 @@ impl Setup {
             prompt: None,
             folder: Some(format!("/work/{repository}")),
             limit_resets_at: None,
+            tool: None,
         };
         let answer = self
             .local

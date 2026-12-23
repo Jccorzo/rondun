@@ -8,7 +8,7 @@ use crate::claims;
 use crate::error::word;
 use crate::outbox;
 use crate::repositories::{self, RepositorySpec};
-use crate::{Result, Store, new_id};
+use crate::{Result, Store, ToolProcess, new_id};
 use api::Word;
 use rules::actions::Surface;
 use rules::claim::{ClaimMove, ClaimState, EditVerdict, claim_step, lease_length};
@@ -89,6 +89,10 @@ pub struct Event {
     /// tool's words (`rules::stop::reset_at`). Only the time is kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_resets_at: Option<i64>,
+    /// The process of the tool the event comes from, so a commit made below it names this session
+    /// (open question G1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<ToolProcess>,
 }
 
 fn yes() -> bool {
@@ -469,6 +473,9 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
     if changed != 1 {
         return Err(Refusal::new(Code::Stale).into());
     }
+    if let Some(tool) = e.tool {
+        crate::tool_process::note(tx, &id, tool, Millis(e.at))?;
+    }
     crate::launches::note_session_event(tx, &id, e.event.0, Millis(e.at))?;
     if let (HookEvent::Prompt, Some(text)) = (e.event.0, &e.prompt) {
         tx.execute(
@@ -841,6 +848,7 @@ pub(crate) mod tests {
             prompt: None,
             folder: None,
             limit_resets_at: None,
+            tool: None,
         }
     }
 

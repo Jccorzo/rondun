@@ -59,6 +59,7 @@ fn event(n: u64, kind: HookEvent) -> Event {
         prompt: None,
         folder: None,
         limit_resets_at: None,
+        tool: None,
     }
 }
 

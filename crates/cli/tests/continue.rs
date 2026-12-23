@@ -136,6 +136,7 @@ fn event(agent: &FakeAgent, kind: HookEvent, seq: i64, root_key: &str) -> store:
         prompt: None,
         folder: None,
         limit_resets_at: None,
+        tool: None,
     }
 }
 

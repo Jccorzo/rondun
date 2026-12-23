@@ -83,6 +83,7 @@ fn start(s: &mut store::Store, root_key: &str, conv: &str, seq: i64) -> String {
         prompt: None,
         folder: None,
         limit_resets_at: None,
+        tool: None,
     };
     s.apply_event(&e, now()).unwrap().session.unwrap().handle
 }

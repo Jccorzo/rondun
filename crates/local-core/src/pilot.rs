@@ -131,6 +131,7 @@ mod tests {
             prompt: None,
             folder: Some("/work/shop".into()),
             limit_resets_at: None,
+            tool: None,
         };
         db.apply_event(&e, T).unwrap();
     }

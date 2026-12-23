@@ -1,37 +1,47 @@
-//! Which agent session a commit comes from (open question G1). Each hook event notes the
-//! process of the tool it runs in (`platform::tool_process`); a git hook walks its own
-//! ancestors and asks which live session's tool is among them. Exactly one, or none.
+//! Which agent session a commit comes from (open question G1). Each hook event names the
+//! process of the tool it runs in (`platform::tool_process`, `Event::tool`), noted in the same
+//! write; a git hook walks its own ancestors and asks which live session's tool is among them.
+//! Exactly one, or none.
 
 use crate::sessions;
 use crate::{Result, Store};
 use rules::Millis;
-use rusqlite::params;
+use rusqlite::{Transaction, params};
+use serde::{Deserialize, Serialize};
 
 /// A process, by id and start time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolProcess {
     pub pid: u32,
     pub started: u64,
 }
 
+/// Notes the process of the tool `session` runs in. The newest note wins.
+pub(crate) fn note(
+    tx: &Transaction<'_>,
+    session: &str,
+    tool: ToolProcess,
+    at: Millis,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO tool_processes (session_id, pid, started, seen_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (session_id) DO UPDATE
+           SET pid = excluded.pid, started = excluded.started, seen_at = excluded.seen_at",
+        params![session, tool.pid, tool.started as i64, at.0],
+    )?;
+    Ok(())
+}
+
 impl Store {
-    /// Notes the process of the tool `session` runs in. The newest note wins.
+    /// [`note`] by itself, without an event.
     pub fn note_tool_process(
         &mut self,
         session: &str,
         tool: ToolProcess,
         now: Millis,
     ) -> Result<()> {
-        self.write(now, |tx| {
-            tx.execute(
-                "INSERT INTO tool_processes (session_id, pid, started, seen_at)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (session_id) DO UPDATE
-                   SET pid = excluded.pid, started = excluded.started, seen_at = excluded.seen_at",
-                params![session, tool.pid, tool.started as i64, now.0],
-            )?;
-            Ok(())
-        })
+        self.write(now, |tx| note(tx, session, tool, now))
     }
 
     /// The live session whose tool is one of `ancestors` (a git hook's own, nearest first): the
@@ -77,16 +87,13 @@ mod tests {
     #[test]
     fn a_commit_belongs_to_the_live_session_whose_tool_is_above_it() {
         let mut s = store();
-        let sess = s
-            .apply_event(&event(HookEvent::Start, 1), T0)
-            .unwrap()
-            .session
-            .unwrap();
         let tool = ToolProcess {
             pid: 4242,
             started: 7,
         };
-        s.note_tool_process(&sess.id, tool, T0).unwrap();
+        let mut start = event(HookEvent::Start, 1);
+        start.tool = Some(tool);
+        let sess = s.apply_event(&start, T0).unwrap().session.unwrap();
         let shell = ToolProcess {
             pid: 4300,
             started: 9,

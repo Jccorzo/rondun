@@ -92,6 +92,7 @@ impl Machine {
             prompt: None,
             folder: None,
             limit_resets_at: None,
+            tool: None,
         };
         self.local
             .with(|s, now| s.apply_event(&event, now))

@@ -75,6 +75,7 @@ fn event(external_id: &str, kind: HookEvent, seq: i64) -> Event {
         prompt: None,
         folder: None,
         limit_resets_at: None,
+        tool: None,
     }
 }
 

@@ -182,6 +182,7 @@ mod tests {
             prompt: None,
             folder: Some(repo.to_string_lossy().into_owned()),
             limit_resets_at: None,
+            tool: None,
         };
         let session = db.apply_event(&ev, now).unwrap().session.unwrap().id;
         let turn = store::Event {

@@ -189,6 +189,7 @@ impl Laptop {
             prompt: None,
             folder: Some(checkout.to_string_lossy().into_owned()),
             limit_resets_at: None,
+            tool: None,
         };
         self.store.apply_event(&event, at).unwrap();
         let repository = self

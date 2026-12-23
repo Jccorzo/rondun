@@ -220,6 +220,7 @@ fn start_session(place: &Place) -> store::SessionRow {
         prompt: None,
         folder: None,
         limit_resets_at: None,
+        tool: None,
     };
     store.apply_event(&event, now()).unwrap().session.unwrap()
 }
@@ -262,6 +263,7 @@ fn one_machine_with_no_server_keeps_files_plans_and_history() {
         prompt: None,
         folder: None,
         limit_resets_at: None,
+        tool: None,
     };
     let session = store.apply_event(&event, now()).unwrap().session.unwrap();
 
@@ -466,6 +468,7 @@ fn a_decision_run_by_an_agent_is_refused() {
         prompt: None,
         folder: None,
         limit_resets_at: None,
+        tool: None,
     };
     let session = store.apply_event(&event, now()).unwrap().session.unwrap();
     // This test process stands for the coding tool: the command runs below it.

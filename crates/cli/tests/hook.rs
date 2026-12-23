@@ -175,6 +175,57 @@ fn the_hook_fails_open() {
     assert_eq!((out.as_str(), code), ("", 0));
 }
 
+/// How often the store at `w` was written since its log was emptied: one frame of the log ends each
+/// write. SQLite's file format: a header of 32 bytes with the page size at 8, then the frames, each
+/// a header of 24 bytes and a page. A frame that ends a write has the store's size at 4.
+fn writes(w: &World) -> usize {
+    let log = std::fs::read(
+        w.home
+            .join("data")
+            .join(format!("{}-wal", store::FILE_NAME)),
+    )
+    .unwrap();
+    if log.is_empty() {
+        return 0;
+    }
+    let number = |at: usize| u32::from_be_bytes(log[at..at + 4].try_into().unwrap());
+    let frame = 24 + number(8) as usize;
+    // What is behind the last frame of this log is from an older one.
+    let salt = &log[16..24];
+    (32..log.len())
+        .step_by(frame)
+        .filter(|at| at + frame <= log.len() && &log[at + 8..at + 16] == salt)
+        .filter(|at| number(at + 4) != 0)
+        .count()
+}
+
+/// Each write of the store waits for the disk, and a busy disk takes long: an event is one write,
+/// with the tool's process and that the tool's hooks run.
+#[test]
+fn an_event_is_one_write_of_the_store() {
+    let w = World::new("one-write");
+    w.send("claude-code/session-start", "conv-1");
+    // The first edit gives the session its work item, which the line about the files names, once.
+    w.send("claude-code/post-tool-batch-write", "conv-1");
+    // While someone has the store open its log stays.
+    let db = w.home.join("data").join(store::FILE_NAME);
+    let db = rusqlite::Connection::open(db).unwrap();
+    let empty = || {
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap()
+    };
+    for name in [
+        "claude-code/user-prompt-submit",
+        "claude-code/pre-tool-use-edit",
+        "claude-code/session-end",
+    ] {
+        empty();
+        assert_eq!(writes(&w), 0);
+        w.send(name, "conv-1");
+        assert_eq!(writes(&w), 1, "{name}");
+    }
+}
+
 /// A store folder the hook can't write: the tool still goes on.
 #[test]
 fn a_broken_store_lets_the_tool_go_on() {

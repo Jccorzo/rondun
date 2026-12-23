@@ -267,6 +267,7 @@ mod tests {
             prompt: None,
             folder: Some("/work/shop".into()),
             limit_resets_at: None,
+            tool: None,
         }
     }
 

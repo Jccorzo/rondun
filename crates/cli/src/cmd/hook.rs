@@ -283,12 +283,13 @@ fn handle(
     let _held = folders
         .as_ref()
         .and_then(|f| store::HeldOpen::of(&f.data().join(store::FILE_NAME)));
-    // That the tool runs its hooks at all, whatever the event. After the event: it may be lost.
+    // That the tool runs its hooks at all, whatever the event. After the event, which says so
+    // itself when a session took it.
     let note_tool = || {
         if let Some(folders) = &folders
             && let Ok(mut store) = store::Store::open(&folders.data().join(store::FILE_NAME))
         {
-            let _ = store.note_tool_event(ev.agent, local_core::daemon::system_now());
+            let _ = store.note_tool_event(ev.agent, clock.0);
         }
     };
     let Some(repo) = resolve_repo(&ev, folders.as_ref()) else {

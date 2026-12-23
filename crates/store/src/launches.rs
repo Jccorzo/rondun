@@ -243,6 +243,7 @@ impl Store {
                 transcript_path:None,
                 prompt:hook.prompt.clone(),folder:Some(launch.folder),
                 limit_resets_at: None,
+                tool: None,
             };
             let mut answer=sessions::apply(tx,&event,now)?;
             let Some(s)=answer.session.as_ref() else {

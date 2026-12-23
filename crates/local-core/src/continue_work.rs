@@ -720,6 +720,7 @@ mod tests {
             prompt: None,
             folder: Some(root.to_string_lossy().into_owned()),
             limit_resets_at: None,
+            tool: None,
         }
     }
 
@@ -1007,6 +1008,7 @@ mod tests {
             prompt: None,
             folder: Some(root.to_string_lossy().into_owned()),
             limit_resets_at: None,
+            tool: None,
         };
         let old = db.apply_event(&ev, now).unwrap();
         let old_sid = old.session.unwrap().id;

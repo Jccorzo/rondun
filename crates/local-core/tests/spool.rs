@@ -30,6 +30,7 @@ fn event(kind: HookEvent, seq: i64) -> store::Event {
         prompt: None,
         folder: None,
         limit_resets_at: None,
+        tool: None,
     }
 }
 

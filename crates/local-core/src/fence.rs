@@ -436,6 +436,7 @@ mod tests {
             prompt: None,
             folder: None,
             limit_resets_at: None,
+            tool: None,
         };
         let answer = db.apply_event(&edit, now).unwrap();
         let offer = db

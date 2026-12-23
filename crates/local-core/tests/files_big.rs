@@ -1133,6 +1133,7 @@ impl Socket {
             prompt: None,
             folder: Some("/work/shop".into()),
             limit_resets_at: None,
+            tool: None,
         };
         self.local
             .try_with(|s, now| {

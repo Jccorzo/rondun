@@ -153,6 +153,27 @@ fn an_end_the_store_had_no_time_for_still_ends_the_session() {
     assert_eq!(w.prepare(&later, &["message"]), "Tidy up\n");
 }
 
+/// The store is busy for as long as a session's start waits for it: the start is kept with the
+/// tool's process, so a commit made right after it names the session all the same.
+#[test]
+fn a_commit_names_a_session_whose_start_the_store_had_no_time_for() {
+    if platform::process_info(std::process::id()).is_none() {
+        return;
+    }
+    let w = World::new("busy-start");
+    w.tool_event("claude-code/session-start", "conv-0");
+    w.tool_event("claude-code/session-end", "conv-0");
+    let db = w.home.join("data").join(store::FILE_NAME);
+    let db = rusqlite::Connection::open(db).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    w.tool_event("claude-code/session-start", "conv-1");
+    db.execute_batch("COMMIT").unwrap();
+    drop(db);
+    let file = w.commit_message("Fix the login page\n");
+    let text = w.prepare(&file, &["message"]);
+    assert!(text.contains("Rondun-Session"), "{text}");
+}
+
 /// The end comes while the repository can't be read (here a git config that doesn't open, as on a
 /// network disk that is away): the end is kept all the same, and ends the conversation's session
 /// once someone looks at the store.

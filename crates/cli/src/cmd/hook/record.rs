@@ -123,7 +123,12 @@ pub fn record(
         // The folder may hold another repository than the one that got an address there.
         let _ = local_core::files::before_an_event(&mut store, &repo.root_key);
     }
-    let event = store_event(ev, repo, paths, clock);
+    let mut event = store_event(ev, repo, paths, clock);
+    // The tool's process, so a commit made below it names this session (open question G1).
+    event.tool = platform::tool_process().map(|tool| store::ToolProcess {
+        pid: tool.pid,
+        started: tool.started,
+    });
     unsaved.keep(folders.spool(), vec![event.clone()]);
     let missed = missed_failure(ev);
     if let Some((uuid, reason)) = &missed {
@@ -168,16 +173,6 @@ pub fn record(
             ids,
             ..Recorded::default()
         });
-    }
-    // The tool's process, so a commit made below it names this session (open question G1).
-    if let Some(tool) = platform::tool_process()
-        && let Some(mut store) = open(&folders)
-    {
-        let tool = store::ToolProcess {
-            pid: tool.pid,
-            started: tool.started,
-        };
-        let _ = store.note_tool_process(&session.id, tool, now);
     }
     match ev.event {
         HookEvent::Start => {
@@ -250,7 +245,8 @@ pub fn clock() -> (Millis, i64) {
     (Millis(millis), nanos)
 }
 
-/// The store's event for a common event.
+/// The store's event for a common event, without the tool's process, which takes a look at the
+/// system ([`record`]).
 pub fn store_event(
     ev: &Event,
     repo: &Repo,
@@ -287,6 +283,7 @@ pub fn store_event(
         prompt: ev.prompt.clone(),
         folder: Some(repo.root.to_string_lossy().into_owned()),
         limit_resets_at: limit_resets_at(ev, now, platform::utc_offset_minutes(now.0).ok()),
+        tool: None,
     }
 }
 

@@ -320,6 +320,7 @@ mod tests {
                     prompt: None,
                     folder: Some("/Users/camilo/notes".into()),
                     limit_resets_at: None,
+                    tool: None,
                 },
                 t0,
             )

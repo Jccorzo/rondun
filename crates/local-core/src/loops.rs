@@ -384,6 +384,7 @@ mod tests {
             prompt: None,
             folder: Some(root.to_string_lossy().into_owned()),
             limit_resets_at: None,
+            tool: None,
         }
     }
 

@@ -295,6 +295,7 @@ fn started(local: &local_core::stored::StoreLocal, folder: &Path, name: &str) ->
         prompt: None,
         folder: Some(folder.to_string_lossy().into_owned()),
         limit_resets_at: None,
+        tool: None,
     };
     let applied = local.with(|s, now| s.apply_event(&start, now)).unwrap();
     applied.session.unwrap()
