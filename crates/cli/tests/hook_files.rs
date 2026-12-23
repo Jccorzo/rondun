@@ -678,6 +678,12 @@ fn a_hook_starts_git_only_after_a_change() {
     )
     .unwrap();
     platform::make_runnable(&script).unwrap();
+    // macOS looks a new program over at its first start. A person's git has that behind it, and the
+    // hook names the folder in the checkout only when git answers soon.
+    std::process::Command::new(&script)
+        .arg("--version")
+        .output()
+        .unwrap();
     w.env
         .push(("PATH".into(), format!("{}:{path}", programs.display())));
     // The two questions of this check; a checkpoint at a turn's end asks git other things.
