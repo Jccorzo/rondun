@@ -1329,9 +1329,10 @@ mod tests {
         let v = view("p-team", "shop", &["s-1"]);
         s.into_the_teams(&r, &v, &|_| true, &free).unwrap();
         assert!(s.forget_left("p-own").unwrap());
-        assert!(!s.written_again("shop", &[r.clone()], "p-no").unwrap());
-        assert!(s.written_again("app", &[r.clone()], "p-back").unwrap());
-        assert!(!s.written_again("app", &[r.clone()], "p-twice").unwrap());
+        let left = [r.clone()];
+        assert!(!s.written_again("shop", &left, "p-no").unwrap());
+        assert!(s.written_again("app", &left, "p-back").unwrap());
+        assert!(!s.written_again("app", &left, "p-twice").unwrap());
         assert_eq!(s.project("p-back").unwrap().folder, "app");
         assert_eq!(s.now_in("p-back").unwrap().unwrap().id, "p-team");
         assert_eq!(s.project_of(&r).unwrap().unwrap().id, "p-team");
@@ -1587,7 +1588,7 @@ mod tests {
         s.into_the_teams(&new, &v, &nothing, &free).unwrap();
         assert!(s.bring_together(&old, &nothing).unwrap());
         assert_eq!(s.project_of(&old).unwrap().unwrap().id, "p-team");
-        assert_eq!(s.known_twice().unwrap(), [old.clone()]);
+        assert_eq!(s.known_twice().unwrap(), std::slice::from_ref(&old));
 
         assert!(!s.is_another(&old, "/work/app", Some(7), T0).unwrap());
         assert!(s.is_another(&old, "/work/app", Some(9), T0).unwrap());
