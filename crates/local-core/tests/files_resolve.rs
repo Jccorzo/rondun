@@ -5,6 +5,7 @@
 use api::project::{LocalFileResolve, LocalFileView, Projects};
 use api::requests::One;
 use api::{ErrorBody, MachineId, ProjectId, TeamId, Word};
+use local_core::config::{NotRead, SignIn};
 use local_core::files::resolve::{Answered, resolve};
 use local_core::files::{PassOptions, folder_of, pass};
 use local_core::local::Surface;
@@ -142,18 +143,26 @@ impl Machine {
 
     /// The answer, given as the app gives it: on a thread of its own, as the socket does.
     async fn answer(&self, copy: &str, answer: CopyAnswer, online: bool) -> Answered {
+        let sign_in = if online {
+            SignIn::In(self.server.clone())
+        } else {
+            SignIn::Out
+        };
+        self.answer_as(copy, answer, sign_in).await
+    }
+
+    async fn answer_as(&self, copy: &str, answer: CopyAnswer, sign_in: SignIn) -> Answered {
         let (local, folders, project, copy) = (
             self.local.clone(),
             self.folders.clone(),
             self.project.clone(),
             copy.to_owned(),
         );
-        let server = online.then(|| self.server.clone());
         tokio::task::spawn_blocking(move || {
             resolve(
                 &local,
                 &folders,
-                server.as_ref(),
+                &sign_in,
                 &project,
                 &copy,
                 &LocalFileResolve {
@@ -326,6 +335,19 @@ async fn a_file_that_changed_meanwhile_is_refused_and_nothing_moves() {
 async fn with_no_team_server_nothing_moves() {
     let (fake, _bob, project, mut m) = two_versions().await;
     let copy = m.copy_row();
+    // The sign-in isn't known: not "signed out", whose answer would be to sign in again.
+    for sign_in in [
+        SignIn::Waiting,
+        SignIn::Unreadable(NotRead::Refused("Deny".into())),
+        SignIn::Unreadable(NotRead::Failed("locked".into())),
+    ] {
+        let answered = m.answer_as(&copy.id, CopyAnswer::KeepBoth, sign_in).await;
+        let (status, body) = refused(answered);
+        assert_eq!(
+            (status, body.error.code.known()),
+            (503, Some(rules::Code::Unavailable))
+        );
+    }
     // Signed out.
     let (status, body) = refused(m.answer(&copy.id, CopyAnswer::KeepBoth, false).await);
     assert_eq!(

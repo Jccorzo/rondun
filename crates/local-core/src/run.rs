@@ -11,7 +11,7 @@
 //! only that project waits.
 
 use crate::backoff::Backoff;
-use crate::config::NotRead;
+use crate::config::{NotRead, SignIn};
 use crate::connections::Connections;
 use crate::local::{Local, LocalApi};
 use crate::net::Server;
@@ -86,8 +86,8 @@ struct SignInRead {
     /// When the read that gave `known` started (the core's clock): the answer is that old.
     /// `None`: read it at the next ask.
     at: Option<Millis>,
-    /// The last read had no answer. The next one is at this time, whoever asks before.
-    failed_until: Option<Millis>,
+    /// The last read had no answer, and why. The next one is at this time, whoever asks before.
+    unread: Option<(Millis, NotRead)>,
     /// The read that hasn't ended: the system may be asking the person whether rondun may have the
     /// sign-in. There is one at a time, so the person never sees two questions.
     reading: Option<Reading>,
@@ -104,10 +104,6 @@ struct Reading {
 
 /// How long the core waits for a read of the sign-in before it goes on with what it knew.
 const SIGN_IN_WAIT: Duration = Duration::from_secs(2);
-
-/// Why a round stops while no read of the sign-in had an answer.
-const SIGN_IN_WAITS: &str = "The sign-in can't be read. If your system asks whether rondun may \
-                             use it, allow it.";
 
 /// A running core.
 pub struct Core<L: Local + LocalApi + 'static> {
@@ -268,7 +264,15 @@ impl<L: Local + LocalApi + 'static> Core<L> {
         })
     }
 
-    /// The server to talk to. The stored sign-in is read again when there is none, every
+    /// The server to talk to, if this machine is signed in ([`Core::sign_in`]).
+    pub fn server(&self) -> Option<Server> {
+        match self.sign_in() {
+            SignIn::In(server) => Some(server),
+            _ => None,
+        }
+    }
+
+    /// Whether this machine is signed in. The stored sign-in is read again when there is none, every
     /// [`SIGN_IN_READ_EVERY`], and after a 401 ([`Core::told_signed_out`]): another address or
     /// token replaces the one in use. A token the server refused counts as none.
     ///
@@ -277,13 +281,31 @@ impl<L: Local + LocalApi + 'static> Core<L> {
     ///
     /// The read is on a thread of its own. While it hasn't ended, and when it had no answer (the
     /// person refused it, it failed), the server stays what it was: only a read that found no
-    /// sign-in is a sign-out ([`Core::sign_in_waits`] tells "nobody knows" from "signed out").
-    pub fn server(&self) -> Option<Server> {
-        let now = (self.now)();
+    /// sign-in is a sign-out.
+    pub fn sign_in(&self) -> SignIn {
         let mut server = self.server.lock().expect("server lock");
         let mut read = self.sign_in.lock().expect("sign-in lock");
-        let due = match read.failed_until {
-            Some(until) => now >= until,
+        self.read_again_when_due(&mut server, &mut read);
+        if let Some(server) = &*server {
+            return SignIn::In(server.clone());
+        }
+        // A read under way or without an answer may be about a new sign-in: what an earlier one
+        // found is no answer to this one.
+        if read.reading.is_some() {
+            return SignIn::Waiting;
+        }
+        match (&read.unread, &read.known) {
+            (Some((_, why)), _) => SignIn::Unreadable(why.clone()),
+            (None, StoredSignIn::In { .. }) => SignIn::Ended,
+            (None, StoredSignIn::Unknown) => SignIn::Waiting,
+            (None, StoredSignIn::Out) => SignIn::Out,
+        }
+    }
+
+    fn read_again_when_due(&self, server: &mut Option<Server>, read: &mut SignInRead) {
+        let now = (self.now)();
+        let due = match read.unread {
+            Some((until, _)) => now >= until,
             None => {
                 server.is_none()
                     || read
@@ -292,24 +314,23 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             }
         };
         if !due {
-            return server.clone();
+            return;
         }
-        let Some((started, answer)) = self.sign_in_answer(&mut read, now) else {
-            return server.clone();
+        let Some((started, answer)) = self.sign_in_answer(read, now) else {
+            return;
         };
         let found = match answer {
             Ok(found) => found,
             Err(why) => {
-                read.failed_until = Some(
-                    now + match why {
-                        NotRead::Refused(_) => SIGN_IN_ASK_AGAIN,
-                        NotRead::Failed(_) => SIGN_IN_READ_EVERY,
-                    },
-                );
-                return server.clone();
+                let wait = match why {
+                    NotRead::Refused(_) => SIGN_IN_ASK_AGAIN,
+                    NotRead::Failed(_) => SIGN_IN_READ_EVERY,
+                };
+                read.unread = Some((now + wait, why));
+                return;
             }
         };
-        read.failed_until = None;
+        read.unread = None;
         read.at = Some(started);
         let stored = match &found {
             Some(s) => StoredSignIn::In {
@@ -337,7 +358,6 @@ impl<L: Local + LocalApi + 'static> Core<L> {
         if !same {
             *server = found;
         }
-        server.clone()
     }
 
     /// The answer of the read under way, or of a new one, and when that read started. `None`: it
@@ -396,32 +416,26 @@ impl<L: Local + LocalApi + 'static> Core<L> {
         }
     }
 
-    /// Whether no read of the stored sign-in had an answer yet, though one was tried: nobody knows
-    /// if this machine is signed in.
-    pub fn sign_in_waits(&self) -> bool {
-        let read = self.sign_in.lock().expect("sign-in lock");
-        read.known == StoredSignIn::Unknown
-            && (read.reading.is_some() || read.failed_until.is_some())
-    }
-
     /// One round, with its effect on the wait and the health.
     pub async fn round(&self, backoff: &mut Backoff) -> Option<Stop> {
-        let Some(server) = self.server() else {
-            if self.sign_in_waits() {
-                let stop = Stop::NoAnswer(SIGN_IN_WAITS.into());
+        let sign_in = self.sign_in();
+        let server = match sign_in.server() {
+            Ok(server) => server.clone(),
+            Err(why) => {
+                if matches!(sign_in, SignIn::Out) {
+                    // A repository seen for the first time stays on this machine.
+                    let _ = crate::homes::place_signed_out(self.local.as_ref());
+                }
+                let stop = match why.code {
+                    rules::Code::SignedOut => Stop::SignedOut,
+                    _ => Stop::NoAnswer(why.message),
+                };
                 self.health.send_modify(|h| {
                     h.rounds += 1;
                     h.stopped = Some(stop.clone());
                 });
                 return Some(stop);
             }
-            // Signed out: a repository seen for the first time stays on this machine.
-            let _ = crate::homes::place_signed_out(self.local.as_ref());
-            self.health.send_modify(|h| {
-                h.rounds += 1;
-                h.stopped = Some(Stop::SignedOut);
-            });
-            return Some(Stop::SignedOut);
         };
         let now = (self.now)();
         // New repositories and moves first, so a join to the workspace started here is sent in
@@ -803,15 +817,11 @@ impl<L: Local + LocalApi + 'static> Core<L> {
 }
 
 impl<L: Local + LocalApi + 'static> crate::socket::ServerSource for Core<L> {
-    fn current(&self) -> Option<Server> {
-        self.server()
+    fn sign_in(&self) -> SignIn {
+        Core::sign_in(self)
     }
 
     fn signed_out(&self) {
         self.told_signed_out();
-    }
-
-    fn waits(&self) -> bool {
-        self.sign_in_waits()
     }
 }

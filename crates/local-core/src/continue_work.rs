@@ -6,6 +6,7 @@
 //! `.rondun/handoff/` (including any linked project plan), and writes `.rondun/handoff/start.sh`
 //! using each tool's own sandbox and isolation flags so existing logins stay intact.
 
+use crate::config::SignIn;
 use crate::stored::StoreLocal;
 use api::error::Current;
 use api::local::{ContinueStart, ContinueStarted};
@@ -450,7 +451,7 @@ pub fn start_local(
     req: &ContinueStart,
     now: Millis,
 ) -> Result<ContinueStarted, (Refusal, Option<Box<Current>>)> {
-    start_with_server(&local, folders, None, req, now).map_err(|e| (e, None))
+    start_with_server(&local, folders, &SignIn::Out, req, now).map_err(|e| (e, None))
 }
 
 /// A native resume keeps the same session, claim and transcript. The next prompt
@@ -528,7 +529,7 @@ fn resume_limit(
 pub(crate) fn start_with_server(
     local: &StoreLocal,
     folders: &Folders,
-    server: Option<&crate::net::Server>,
+    sign_in: &SignIn,
     req: &ContinueStart,
     now: Millis,
 ) -> Result<ContinueStarted, Refusal> {
@@ -581,7 +582,7 @@ pub(crate) fn start_with_server(
     let work = prepare(
         local,
         folders,
-        server,
+        sign_in,
         Request {
             source: Source::Click(&session_id),
             here: false,
@@ -828,7 +829,7 @@ mod tests {
                 prepare(
                     &local,
                     &folders,
-                    Some(&server),
+                    &SignIn::In(server.clone()),
                     Request {
                         source: Source::Click(&session.id),
                         here: false,

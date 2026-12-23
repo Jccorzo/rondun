@@ -10,6 +10,7 @@ use crate::run::FindServer;
 use crate::signin::TOKEN_SECRET;
 use platform::Folders;
 use platform::secrets::{SecretError, Secrets};
+use rules::{Code, Refusal};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -102,6 +103,57 @@ pub enum NotRead {
     Refused(String),
     /// The secret store or the server's file can't be read.
     Failed(String),
+}
+
+/// Whether this machine is signed in, as far as the core knows now. `run::Core::sign_in` is the one
+/// place that decides it; every route and round reads it there.
+#[derive(Clone, Debug)]
+pub enum SignIn {
+    In(Server),
+    /// No sign-in is stored. Only this may forget the person, or keep a new repository on this
+    /// machine for good.
+    Out,
+    /// The server refused the stored sign-in (its machine was removed): the person signs in again.
+    Ended,
+    /// The system hasn't given the sign-in yet: it may be asking the person.
+    Waiting,
+    /// The stored sign-in couldn't be read: refused by the person, a locked store, no answer.
+    Unreadable(NotRead),
+}
+
+impl SignIn {
+    /// The server to talk to, or what the person hears without one.
+    pub fn server(&self) -> Result<&Server, Refusal> {
+        let not_now = |why: String| Err(Refusal::with_message(Code::Unavailable, why));
+        match self {
+            SignIn::In(server) => Ok(server),
+            SignIn::Out | SignIn::Ended => Err(Refusal::new(Code::SignedOut)),
+            SignIn::Waiting => not_now(
+                "Your system hasn't given rondun its sign-in yet. If it asks whether rondun may \
+                 use it, allow it, then try again."
+                    .into(),
+            ),
+            SignIn::Unreadable(NotRead::Refused(_)) => not_now(
+                "Your system didn't let rondun use its sign-in. rondun asks again in a few \
+                 minutes: allow it then."
+                    .into(),
+            ),
+            SignIn::Unreadable(NotRead::Failed(why)) => not_now(format!(
+                "The sign-in stored on this computer can't be read: {why}"
+            )),
+        }
+    }
+}
+
+/// One read of the stored sign-in, for a command, which waits for the answer.
+impl From<Result<Option<Server>, NotRead>> for SignIn {
+    fn from(read: Result<Option<Server>, NotRead>) -> SignIn {
+        match read {
+            Ok(Some(server)) => SignIn::In(server),
+            Ok(None) => SignIn::Out,
+            Err(why) => SignIn::Unreadable(why),
+        }
+    }
 }
 
 /// The server with this machine's token. `Ok(None)`: no sign-in is stored.

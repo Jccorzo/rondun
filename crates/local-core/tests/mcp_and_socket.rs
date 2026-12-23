@@ -11,6 +11,7 @@ use api::requests::{Briefing, ChangeBody, TakeoverAccept, TakeoverOffer};
 use api::routes::Method;
 use api::socket::{Hello, HelloAnswer, SocketMessage, SocketRequest};
 use api::{ClaimId, MachineId, SessionHandle, SessionId, TakeoverId, TeamId, Version, Word};
+use local_core::config::{NotRead, SignIn};
 use local_core::local::Local;
 use local_core::mcp::Mcp;
 use local_core::memory::MemoryLocal;
@@ -575,4 +576,77 @@ async fn a_local_route_the_core_doesnt_answer_is_not_found_not_signed_out() {
     drop(w);
     drop(r);
     task.await.unwrap().unwrap();
+}
+
+/// Where the core stands with the sign-in, as a test says.
+type Stand = fn() -> SignIn;
+struct Stands(Stand);
+
+impl local_core::socket::ServerSource for Stands {
+    fn sign_in(&self) -> SignIn {
+        (self.0)()
+    }
+    fn signed_out(&self) {}
+}
+
+/// Only a machine without a sign-in is "signed out". One whose system hasn't given it yet, or
+/// refuses it, says that: the app sent the person to sign in again.
+#[tokio::test]
+async fn a_sign_in_that_cannot_be_read_now_is_not_signed_out() {
+    let stands: [(Stand, u16, &str); 4] = [
+        (|| SignIn::Out, 401, "signed_out"),
+        (|| SignIn::Ended, 401, "signed_out"),
+        (|| SignIn::Waiting, 503, "unavailable"),
+        (
+            || SignIn::Unreadable(NotRead::Refused("the person said no".into())),
+            503,
+            "unavailable",
+        ),
+    ];
+    for (stand, status, code) in stands {
+        let (_tx, events) = tokio::sync::broadcast::channel(1);
+        let (client, core_end) = tokio::io::duplex(1 << 16);
+        tokio::spawn(serve(
+            core_end,
+            Connection {
+                api: Arc::new(MemoryLocal::new(MachineId::new(new_id()))),
+                server: None,
+                source: Some(Arc::new(Stands(stand))),
+                events,
+                now: || Millis(5),
+                poke: None,
+                routes: None,
+                files: None,
+                me: None,
+            },
+        ));
+        let (read, mut w) = tokio::io::split(client);
+        let mut r = BufReader::new(read);
+        write(
+            &mut w,
+            &Hello {
+                client_version: Version::this(),
+                client: "app".into(),
+            },
+        )
+        .await;
+        line(&mut r).await;
+        // A team made from the app, and a question for the server.
+        for (id, name) in [(1, "local_team_create"), (2, "me")] {
+            let route = api::routes::route(name).unwrap();
+            write(
+                &mut w,
+                &api::socket::SocketRequest {
+                    id,
+                    method: route.method,
+                    path: route.path.to_owned(),
+                    body: Some(json!({"name": "Shop"})),
+                },
+            )
+            .await;
+            let answer = line(&mut r).await;
+            assert_eq!(answer["status"], status, "{name}: {answer}");
+            assert_eq!(answer["body"]["error"]["code"], code, "{name}: {answer}");
+        }
+    }
 }

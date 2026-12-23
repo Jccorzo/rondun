@@ -11,7 +11,8 @@
 use super::blobs::Blobs;
 use super::sync::{disk_path, disk_sha, remove_empty_parents, stat_of, write_whole};
 use super::{FilesError, folder_of, lock_project, views};
-use crate::net::{Reply, Server, Surface};
+use crate::config::SignIn;
+use crate::net::{Reply, Surface};
 use crate::stored::StoreLocal;
 use api::project::{
     CopyAnswerView, LocalCopyView, LocalFileResolve, LocalFileView, ProjectFileDelete,
@@ -97,13 +98,21 @@ struct Asked {
 pub fn resolve(
     local: &StoreLocal,
     folders: &platform::Folders,
-    server: Option<&Server>,
+    sign_in: &SignIn,
     project: &str,
     copy: &str,
     req: &LocalFileResolve,
     surface: Surface,
 ) -> Answered {
-    match ask(local, folders, server, project, copy, req.answer.0, surface) {
+    match ask(
+        local,
+        folders,
+        sign_in,
+        project,
+        copy,
+        req.answer.0,
+        surface,
+    ) {
         Ok(view) => Answered::File(view),
         Err(a) => *a,
     }
@@ -112,7 +121,7 @@ pub fn resolve(
 fn ask(
     local: &StoreLocal,
     folders: &platform::Folders,
-    server: Option<&Server>,
+    sign_in: &SignIn,
     project: &str,
     copy: &str,
     answer: CopyAnswer,
@@ -128,9 +137,7 @@ fn ask(
     let asked = local
         .with(|s, _| read(s, project, copy, answer))
         .map_err(|e| refused(e.refusal()))?;
-    let server = server
-        .ok_or_else(|| refused(Refusal::new(Code::SignedOut)))?
-        .for_surface(Surface::App);
+    let server = sign_in.server().map_err(refused)?.for_surface(Surface::App);
     let runtime = tokio::runtime::Handle::try_current().map_err(|e| {
         refused(Refusal::with_message(
             Code::Internal,

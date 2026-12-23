@@ -9,6 +9,7 @@
 //! (answering requests and pushing events), then closed. A client too old for this core gets
 //! `compatible: false` and the connection closes.
 
+use crate::config::SignIn;
 use crate::local::{ApiAnswer, ApiCall, LocalApi};
 use crate::net::{Reply, Server, Surface};
 use api::socket::{Hello, HelloAnswer, SocketAnswer, SocketEvent, SocketMessage, SocketRequest};
@@ -28,14 +29,14 @@ pub const MAX_LINE: usize = 1 << 20;
 /// Where a connection finds the team server at each request: the core's, which follows a
 /// sign-in, a sign-out or another person while the connection stays open.
 pub trait ServerSource: Send + std::marker::Sync {
-    /// The server now, `None` when signed out.
-    fn current(&self) -> Option<Server>;
+    /// Whether this machine is signed in now, with its server.
+    fn sign_in(&self) -> SignIn;
+    /// The server now, `None` without one.
+    fn current(&self) -> Option<Server> {
+        self.sign_in().server().ok().cloned()
+    }
     /// The server answered 401: the stored sign-in is read again.
     fn signed_out(&self);
-    /// Whether there is no server only because the stored sign-in couldn't be read yet.
-    fn waits(&self) -> bool {
-        false
-    }
 }
 
 /// What a connection needs besides its stream.
@@ -63,10 +64,11 @@ pub struct Connection<A: LocalApi> {
 }
 
 impl<A: LocalApi> Connection<A> {
-    fn server(&self) -> Option<Server> {
-        match &self.source {
-            Some(source) => source.current(),
-            None => self.server.clone(),
+    fn sign_in(&self) -> SignIn {
+        match (&self.source, &self.server) {
+            (Some(source), _) => source.sign_in(),
+            (None, Some(server)) => SignIn::In(server.clone()),
+            (None, None) => SignIn::Out,
         }
     }
 }
@@ -253,9 +255,9 @@ async fn respond<A: LocalApi + 'static>(c: &Connection<A>, req: &SocketRequest) 
         .as_ref()
         .is_some_and(|m| m.route.name == "local_team_create")
     {
-        let (status, body) = match &c.server() {
-            Some(server) => create_team(server, c.routes.as_deref(), req.body.as_ref()).await,
-            None => refused(Refusal::new(Code::SignedOut)),
+        let (status, body) = match c.sign_in().server() {
+            Ok(server) => create_team(server, c.routes.as_deref(), req.body.as_ref()).await,
+            Err(why) => refused(why),
         };
         return SocketAnswer {
             id: req.id,
@@ -278,7 +280,7 @@ async fn respond<A: LocalApi + 'static>(c: &Connection<A>, req: &SocketRequest) 
         _ => Work::Short,
     };
     let wait = (work == Work::Short).then_some(ANSWER_WAIT);
-    let (routes, api, server) = (c.routes.clone(), c.api.clone(), c.server());
+    let (routes, api, sign_in) = (c.routes.clone(), c.api.clone(), c.sign_in());
     let (method, path, body) = (req.method, req.path.clone(), req.body.clone());
     let local = apart(wait, move || {
         let call = ApiCall {
@@ -289,7 +291,7 @@ async fn respond<A: LocalApi + 'static>(c: &Connection<A>, req: &SocketRequest) 
         };
         routes
             .and_then(|routes| match work {
-                Work::WithServer => routes.facts.continue_with_server(&call, server.as_ref()),
+                Work::WithServer => routes.facts.continue_with_server(&call, &sign_in),
                 Work::PutFile => routes.facts.project_route(&call),
                 Work::Short => routes.answer(&call),
             })
@@ -301,10 +303,10 @@ async fn respond<A: LocalApi + 'static>(c: &Connection<A>, req: &SocketRequest) 
     let here = matched.as_ref().is_some_and(|m| {
         m.param("team") == Some(api::LOCAL_TEAM) || m.route.caller == api::routes::Caller::Local
     });
-    let (status, body) = match (local, &c.server()) {
+    let (status, body) = match (local, c.sign_in().server()) {
         (Some(a), _) => (a.status, a.body),
         (None, _) if here => refused(Refusal::new(Code::NotFound)),
-        (None, Some(server)) => {
+        (None, Ok(server)) => {
             let path = server_path(c.api.as_ref(), matched.as_ref(), &req.path);
             let (status, body) = forward(server, req, &path).await;
             if status == 401
@@ -334,8 +336,7 @@ async fn respond<A: LocalApi + 'static>(c: &Connection<A>, req: &SocketRequest) 
             }
             (status, body)
         }
-        (None, None) if c.source.as_ref().is_some_and(|s| s.waits()) => refused(late()),
-        (None, None) => refused(Refusal::new(Code::SignedOut)),
+        (None, Err(why)) => refused(why),
     };
     SocketAnswer {
         id: req.id,

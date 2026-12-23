@@ -13,6 +13,7 @@
 //! A tool with more than one file (Grok Build) is shown one file at a time: the first one the
 //! change would write. Applying it moves the next one to the front.
 
+use crate::config::SignIn;
 use crate::local::{ApiAnswer, ApiCall};
 use crate::setup_journal::{StoreJournal, import_old_journal};
 use crate::stored::StoreLocal;
@@ -97,13 +98,9 @@ pub trait MachineFacts: Send + Sync {
 
     /// Local stops, machine settings, and one-click Continue routes.
     fn continue_route(&self, call: &ApiCall<'_>) -> Option<ApiAnswer> {
-        self.continue_with_server(call, None)
+        self.continue_with_server(call, &SignIn::Out)
     }
-    fn continue_with_server(
-        &self,
-        _call: &ApiCall<'_>,
-        _server: Option<&crate::net::Server>,
-    ) -> Option<ApiAnswer> {
+    fn continue_with_server(&self, _call: &ApiCall<'_>, _sign_in: &SignIn) -> Option<ApiAnswer> {
         None
     }
 
@@ -614,11 +611,7 @@ impl MachineFacts for StoreLocal {
         Some(self.with(|s, now| session_answer(s, &folders, call, now)))
     }
 
-    fn continue_with_server(
-        &self,
-        call: &ApiCall<'_>,
-        server: Option<&crate::net::Server>,
-    ) -> Option<ApiAnswer> {
+    fn continue_with_server(&self, call: &ApiCall<'_>, sign_in: &SignIn) -> Option<ApiAnswer> {
         let matched = api::routes::find(call.method, call.path)?;
         let param = |name: &str| matched.param(name).unwrap_or_default().to_owned();
         Some(match matched.route.name {
@@ -837,7 +830,7 @@ impl MachineFacts for StoreLocal {
                     ));
                 };
                 let now = self.with(|_, t| t);
-                match crate::continue_work::start_with_server(self, &folders, server, &req, now) {
+                match crate::continue_work::start_with_server(self, &folders, sign_in, &req, now) {
                     Ok(started) => ok(&started),
                     Err(r) => {
                         let body = ErrorBody::from_refusal(&r, None);
@@ -891,7 +884,7 @@ impl MachineFacts for StoreLocal {
                 match crate::files::resolve::resolve(
                     self,
                     &folders,
-                    server,
+                    sign_in,
                     &project,
                     &copy,
                     &req,

@@ -5,6 +5,7 @@ use api::requests::ClaimRequest;
 use api::routes::Method;
 use api::socket::{Hello, SocketMessage, SocketRequest};
 use api::{MachineId, Version};
+use local_core::config::SignIn;
 use local_core::local::{Local, LocalApi};
 use local_core::memory::MemoryLocal;
 use local_core::net::{NetConfig, Server, http_client};
@@ -304,7 +305,7 @@ fn a_sign_in_that_is_not_given_yet_is_not_a_sign_out_and_stops_nothing() {
         let health = core.health.borrow();
         health.rounds >= 2 && matches!(health.stopped, Some(Stop::NoAnswer(_)))
     });
-    let waits = core.sign_in_waits();
+    let waits = matches!(core.sign_in(), SignIn::Waiting);
     // The person allows it.
     drop(allow);
     let joined = soon(&|| {
@@ -426,6 +427,8 @@ enum Read {
     Waits,
     Panics,
     Refused,
+    /// No sign-in is stored.
+    Nothing,
 }
 
 /// A core whose stored sign-in is read as a test says, with one team kept for its person.
@@ -439,6 +442,11 @@ struct SignIns {
 
 impl SignIns {
     fn new(first: Read) -> SignIns {
+        SignIns::with("https://sync.example.com".into(), first)
+    }
+
+    /// The same, signed in to the server at `url`.
+    fn with(url: String, first: Read) -> SignIns {
         use std::sync::atomic::Ordering;
         let store = store::Store::open_in_memory().unwrap();
         let local = Arc::new(local_core::stored::StoreLocal::new(store, states_now));
@@ -471,9 +479,9 @@ impl SignIns {
                 Read::Refused => {
                     return Err(local_core::config::NotRead::Refused("Deny".into()));
                 }
+                Read::Nothing => return Ok(None),
             }
-            let url = "https://sync.example.com";
-            Ok(Some(Server::new(http.clone(), url, Some(token))))
+            Ok(Some(Server::new(http.clone(), &url, Some(token))))
         });
         SignIns {
             core: Core::new(local, find, states_now),
@@ -543,7 +551,7 @@ fn a_read_from_before_a_new_sign_in_does_not_bring_the_old_one_back() {
 fn an_answer_is_as_old_as_the_start_of_its_read() {
     let s = SignIns::new(Read::Waits);
     assert_eq!(s.token(), None);
-    assert!(s.core.sign_in_waits());
+    assert!(matches!(s.core.sign_in(), SignIn::Waiting));
     // The live feed looks again while nobody is signed in: that starts no second question.
     s.core.told_signed_out();
     *s.token.lock().unwrap() = "token-new".into();
@@ -576,7 +584,11 @@ fn a_read_without_an_answer_is_not_a_sign_out() {
 fn a_refused_sign_in_is_not_a_sign_out_and_is_not_asked_for_at_once() {
     let s = SignIns::new(Read::Refused);
     assert_eq!(s.token(), None);
-    assert!(s.core.sign_in_waits(), "nobody knows, so not signed out");
+    let said = s.core.sign_in();
+    assert!(
+        matches!(said, SignIn::Unreadable(_)),
+        "nobody knows, so not signed out: {said:?}"
+    );
     for _ in 0..3 {
         s.core.told_signed_out();
         assert_eq!(s.token(), None);
@@ -586,5 +598,84 @@ fn a_refused_sign_in_is_not_a_sign_out_and_is_not_asked_for_at_once() {
     s.read_as(Read::Token);
     later(local_core::run::SIGN_IN_ASK_AGAIN);
     assert_eq!(s.token().as_deref(), Some("token-ana"));
-    assert!(!s.core.sign_in_waits());
+    assert!(matches!(s.core.sign_in(), SignIn::In(_)));
+}
+
+/// A round, and how many new repositories still wait for their first place after it.
+async fn unplaced_after_a_round(s: &SignIns) -> usize {
+    use local_core::local::Local as _;
+    let mut backoff = local_core::backoff::Backoff::default();
+    s.core.round(&mut backoff).await;
+    s.core.local.to_place().unwrap().len()
+}
+
+fn new_repository(s: &SignIns) {
+    let spec = store::RepositorySpec {
+        root_key: "github:1001".into(),
+        name: "shop".into(),
+    };
+    let added = s.core.local.with(|s, now| s.ensure_repository(&spec, now));
+    added.unwrap();
+}
+
+/// Only a machine without a stored sign-in keeps a new repository to itself for good. While the
+/// system asks the person, after they refused, and after the server refused the sign-in, the
+/// repository waits: its team may be known in a moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_repository_is_placed_only_when_no_sign_in_is_stored() {
+    let s = SignIns::new(Read::Refused);
+    new_repository(&s);
+    assert_eq!(unplaced_after_a_round(&s).await, 1, "refused by the person");
+    later(local_core::run::SIGN_IN_ASK_AGAIN);
+    s.read_as(Read::Waits);
+    assert_eq!(unplaced_after_a_round(&s).await, 1, "the system asks");
+    s.read_as(Read::Nothing);
+    s.go_on.send(()).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !matches!(s.core.sign_in(), SignIn::In(_)) && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(s.teams(), 1, "nothing so far was a sign-out");
+    // The person signs out.
+    later(local_core::run::SIGN_IN_READ_EVERY);
+    assert_eq!(unplaced_after_a_round(&s).await, 0, "no sign-in is stored");
+    assert!(matches!(s.core.sign_in(), SignIn::Out));
+    assert_eq!(s.teams(), 0);
+}
+
+/// The server refuses the stored sign-in: the person signs in again, and the repository waits for
+/// that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_the_server_refuses_places_nothing() {
+    let fake = FakeServer::start().await;
+    let s = SignIns::with(fake.url.clone(), Read::Token);
+    new_repository(&s);
+    assert_eq!(unplaced_after_a_round(&s).await, 1, "the 401 comes here");
+    assert_eq!(unplaced_after_a_round(&s).await, 1);
+    assert!(matches!(s.core.sign_in(), SignIn::Ended));
+    assert!(
+        s.core
+            .sign_in()
+            .server()
+            .is_err_and(|r| r.code == rules::Code::SignedOut)
+    );
+    assert_eq!(s.teams(), 1);
+}
+
+/// Signed out before, the person signs in, and the system asks whether rondun may read the new
+/// sign-in: the core knows of no sign-in, and may not say "signed out" while the question is open.
+#[test]
+fn a_new_sign_in_that_is_not_given_yet_is_not_signed_out() {
+    let s = SignIns::new(Read::Nothing);
+    assert!(matches!(s.core.sign_in(), SignIn::Out));
+    s.read_as(Read::Waits);
+    assert!(matches!(s.core.sign_in(), SignIn::Waiting));
+    s.read_as(Read::Refused);
+    s.core.told_signed_out();
+    s.go_on.send(()).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while matches!(s.core.sign_in(), SignIn::Waiting) && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(s.token().as_deref(), Some("token-ana"));
 }

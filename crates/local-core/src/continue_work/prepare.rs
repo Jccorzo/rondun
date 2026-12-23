@@ -1,6 +1,6 @@
 //! A command and a click select work differently. Both restore it and write the same handover.
 use super::*;
-use crate::net::Server;
+use crate::config::SignIn;
 use checkpoint::facts::Facts;
 use rules::repository::Home;
 
@@ -146,7 +146,7 @@ fn local_work(
 pub fn prepare(
     local: &StoreLocal,
     folders: &Folders,
-    server: Option<&Server>,
+    sign_in: &SignIn,
     req: Request<'_>,
     now: Millis,
 ) -> Result<Prepared, Refusal> {
@@ -161,7 +161,7 @@ pub fn prepare(
                     .ok_or_else(|| wrong("name the item to continue, such as 42"))?;
                 team_work(
                     local,
-                    server,
+                    sign_in,
                     row,
                     repo,
                     TeamTarget::Command(&wanted),
@@ -223,7 +223,7 @@ pub fn prepare(
                     .ok_or_else(|| wrong("This session has no team item."))?;
                 team_work(
                     local,
-                    server,
+                    sign_in,
                     &repository,
                     &repo,
                     TeamTarget::Click {
@@ -411,7 +411,7 @@ enum TeamTarget<'a> {
 /// Keep the store unlocked while the runtime downloads the bundle.
 fn team_work(
     local: &StoreLocal,
-    server: Option<&Server>,
+    sign_in: &SignIn,
     row: &store::RepositoryRow,
     repo: &Repo,
     target: TeamTarget<'_>,
@@ -439,7 +439,7 @@ fn team_work(
     let (Some(team), Some(team_repo)) = (&row.team_id, &row.team_repository_id) else {
         return Err(wrong("this repository's join isn't finished yet"));
     };
-    let server = server.ok_or_else(|| Refusal::new(Code::SignedOut))?;
+    let server = sign_in.server()?;
     let runtime = tokio::runtime::Handle::try_current().map_err(failed)?;
     // The offer. Nobody holding the item leaves nothing to take over: the code still comes.
     let id = store::new_id();

@@ -13,6 +13,7 @@ use checkpoint::git::Repo;
 use checkpoint::handover::{self, TAKEOVER_VAR};
 use checkpoint::redact::Redactor;
 use checkpoint::{Shelf, Take, TakeError, session_plan};
+use local_core::config::SignIn;
 use local_core::continue_work::{self, held_item, of_this_repository};
 use rules::session::Agent;
 use rules::{ClosedList, Millis};
@@ -514,20 +515,23 @@ fn continue_work(
         .transpose()
         .map_err(unexpected)?;
     let _entered = runtime.as_ref().map(|rt| rt.enter());
-    let server = if team.is_some() {
+    let sign_in = if team.is_some() {
         let secrets = platform::secrets::system(&folders).map_err(unexpected)?;
         let net = local_core::net::NetConfig::from_env().map_err(unexpected)?;
         let http = local_core::net::http_client(&net).map_err(unexpected)?;
-        local_core::config::signed_in_server(&folders, secrets.as_ref(), &http)
-            .map_err(unexpected)?
+        SignIn::from(local_core::config::read_sign_in(
+            &folders,
+            secrets.as_ref(),
+            &http,
+        ))
     } else {
-        None
+        SignIn::Out
     };
     let local = local_core::stored::StoreLocal::new(store, now);
     let work = continue_work::prepare(
         &local,
         &folders,
-        server.as_ref(),
+        &sign_in,
         continue_work::Request {
             source: continue_work::Source::Command {
                 repo: &repo,
