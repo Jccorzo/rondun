@@ -399,6 +399,7 @@ pub fn waiting(seq: i64) -> ApiAnswer {
         body: serde_json::to_value(api::requests::WaitingAnswer {
             share: rules::repository::ShareStatus::Waiting.into(),
             outbox: seq,
+            message: None,
         })
         .expect("a waiting answer is JSON"),
     }

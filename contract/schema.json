@@ -8959,6 +8959,8 @@
     "MessageWord": {
       "enum": [
         "sent",
+        "shown",
+        "passed_on",
         "waiting",
         "overdue",
         "answered",
@@ -8969,7 +8971,9 @@
       "x-labels": {
         "answered": "Answered",
         "overdue": "Overdue",
+        "passed_on": "Passed on",
         "sent": "Sent",
+        "shown": "Shown",
         "undeliverable": "Undeliverable",
         "waiting": "Waiting for an answer",
         "withdrawn": "Withdrawn"
@@ -15573,6 +15577,13 @@
     "WaitingAnswer": {
       "description": "`202 Accepted` from the local core: a write in a team repository was recorded in the outbox\nand waits to be sent. The final answer is the outbox row's, once the core sent it.",
       "properties": {
+        "message": {
+          "description": "What else the writer must know: that a message goes to another session than the one it\nnames, which is over.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "outbox": {
           "description": "The outbox row's number.",
           "format": "int64",
@@ -17270,6 +17281,14 @@
           "word": "sent"
         },
         {
+          "label": "Shown",
+          "word": "shown"
+        },
+        {
+          "label": "Passed on",
+          "word": "passed_on"
+        },
+        {
           "label": "Waiting for an answer",
           "word": "waiting"
         },
@@ -17310,6 +17329,28 @@
         {
           "label": "Shown",
           "word": "reported"
+        }
+      ]
+    },
+    {
+      "list": "message_sent",
+      "type": "MessageSent",
+      "words": [
+        {
+          "label": "Waiting to be sent",
+          "word": "queued"
+        },
+        {
+          "label": "Under way",
+          "word": "under_way"
+        },
+        {
+          "label": "Heard",
+          "word": "heard"
+        },
+        {
+          "label": "Didn't arrive",
+          "word": "not_arrived"
         }
       ]
     },

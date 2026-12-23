@@ -672,6 +672,10 @@ pub struct WaitingAnswer {
     pub share: OpenWord<rules::repository::ShareStatus>,
     /// The outbox row's number.
     pub outbox: i64,
+    /// What else the writer must know: that a message goes to another session than the one it
+    /// names, which is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// `GET /notes`: suggested notes first, then accepted ones, with the counts.

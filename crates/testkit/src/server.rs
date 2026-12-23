@@ -933,7 +933,15 @@ impl World {
             .as_ref()
             .and_then(|s| self.sessions.get(s))
             .is_some_and(|s| !s.state.is_open());
-        let word = rules::message::message_word(m.kind, m.state, m.due_at, over, now);
+        // As the team server in production says it: every notice is `sent`, and it knows of no
+        // session that goes on with another's work.
+        let fate: rules::message::Fate<()> = match m.kind {
+            MessageKind::Question if over => {
+                rules::message::Fate::NotArrived(rules::message::NotArrived::Over)
+            }
+            _ => rules::message::Fate::Waits,
+        };
+        let word = rules::message::message_word(m.kind, m.state, m.due_at, &fate, now);
         MessageView {
             id: id.clone(),
             kind: m.kind.into(),
@@ -2173,10 +2181,11 @@ fn deliveries(
                 && w.messages
                     .get(m)
                     .is_some_and(|msg| w.hears(&s.session, msg, now));
-            if heard {
-                w.receipts
-                    .entry((m.clone(), s.session.clone()))
-                    .or_insert(now);
+            let receipt = (m.clone(), s.session.clone());
+            // The sender's screens show when it was shown first.
+            if heard && !w.receipts.contains_key(&receipt) {
+                w.receipts.insert(receipt, now);
+                w.event(repo, api::feed::FeedKind::Message, m.as_str(), now);
             }
         }
     }
@@ -2613,16 +2622,12 @@ fn message_answer(
             }),
         );
     }
-    let by_recipient_or_member = match &req.session {
-        Some(s) => {
-            let holds_item = m
-                .to_item
-                .as_ref()
-                .is_some_and(|i| w.held_claim(i).is_some_and(|(_, c)| &c.session == s));
-            holds_item || m.to_session.as_ref() == Some(s)
-        }
-        None => w.role(team, &caller.user).is_some(),
-    };
+    // Whoever may read the repository may answer, from any session that isn't over.
+    let over = |s: &SessionId| w.sessions.get(s).is_some_and(|s| !s.state.is_open());
+    if req.session.as_ref().is_some_and(over) {
+        return refusal(Refusal::new(Code::SessionOver));
+    }
+    let by_recipient_or_member = w.role(team, &caller.user).is_some();
     match rules::message::message_step(
         m.state,
         rules::message::MessageMove::Answer {
