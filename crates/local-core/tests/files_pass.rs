@@ -1851,9 +1851,23 @@ async fn a_web_project_appears_on_an_empty_machine_and_not_again_after_removal()
 /// with `mine.md`, whose repository's project is `shop` on the server. The own one is shared,
 /// and not joined yet.
 async fn about_to_join(fake: &FakeServer) -> (Machine, String, store::ProjectRow) {
+    let (m, repo, own) = about_to_join_with(fake, 0, true).await;
+    (m, repo, own)
+}
+
+/// The same, with `more` other files in the team's project, and `mine.md` in the own one or
+/// nothing but its marker.
+async fn about_to_join_with(
+    fake: &FakeServer,
+    more: usize,
+    mine: bool,
+) -> (Machine, String, store::ProjectRow) {
     let (ana, team, shop) = team(fake).await;
     fake.save_project_file(&ana, &shop, "notes/a.md", b"a", 0);
     fake.save_project_file(&ana, &shop, "notes/b.md", b"b", 0);
+    for n in 0..more {
+        fake.save_project_file(&ana, &shop, &format!("more/{n}.md"), b"more", 0);
+    }
     let server_repo = fake.add_repository(&team, "shop-web");
     fake.set_repository_project(&server_repo, &shop);
     let mut m = Machine::of(fake, &ana, &team, &shop).await;
@@ -1866,9 +1880,12 @@ async fn about_to_join(fake: &FakeServer) -> (Machine, String, store::ProjectRow
         .unwrap();
     m.pass_of(&own.id).await;
     let at = folder_of(&m.folders, &own).join("mine.md");
-    std::fs::write(&at, b"mine").unwrap();
-    settle(&at);
+    if mine {
+        std::fs::write(&at, b"mine").unwrap();
+        settle(&at);
+    }
     m.pass_of(&own.id).await;
+    assert!(at.with_file_name(".rondun-project").is_file());
     local_core::files::views::share(
         &mut m.store,
         &m.folders,
@@ -1878,8 +1895,9 @@ async fn about_to_join(fake: &FakeServer) -> (Machine, String, store::ProjectRow
     )
     .unwrap();
     // Files the team's pass just wrote count as old ones, as on a real machine.
-    for path in ["notes/a.md", "notes/b.md"] {
-        settle(&m.folder().join(path));
+    let shop = m.project.clone();
+    for f in m.store.files(&shop).unwrap() {
+        settle(&m.folder().join(&f.path));
     }
     (m, repo, own)
 }
@@ -1918,6 +1936,63 @@ async fn a_project_that_joins_one_already_kept_here_deletes_nothing() {
     assert_eq!(m.store.project_of(&repo).unwrap().unwrap().id, m.project);
     assert!(m.store.project(&own.id).is_err(), "it is one project now");
     all_is_there(&fake, &mut m, &own).await;
+}
+
+/// A project with a marker and no files joins: nothing is deleted, and its folder goes. One that
+/// holds something a project never tracks stays, without a marker.
+#[tokio::test]
+async fn a_project_without_files_joins_and_leaves_no_folder() {
+    for left in [false, true] {
+        let fake = FakeServer::start().await;
+        let (mut m, repo, own) = about_to_join_with(&fake, 0, false).await;
+        let old = folder_of(&m.folders, &own);
+        if left {
+            std::fs::create_dir(old.join("node_modules")).unwrap();
+        }
+        let r = m.pass_of(&own.id).await;
+        assert_eq!(r.stopped, None, "{r:?}");
+        assert_eq!(m.store.project_of(&repo).unwrap().unwrap().id, m.project);
+        assert_eq!(
+            old.exists(),
+            left,
+            "gone when nothing but the marker was in it"
+        );
+        assert!(!old.join(".rondun-project").exists());
+        for _ in 0..2 {
+            let r = m.pass().await;
+            assert_eq!(r.stopped, None, "{r:?}");
+        }
+        assert_eq!(fake.surfaces("project_file_delete").len(), 0);
+        for path in ["notes/a.md", "notes/b.md"] {
+            assert!(m.read(path).is_some(), "{path}");
+            let there = on_server(&fake, &ProjectId::new(&m.project), path);
+            assert!(there.and_then(|f| f.content).is_some(), "{path}");
+        }
+    }
+}
+
+/// With 10 files or more in the team's project, the pass used to stop there and ask the person
+/// whether so many files are really gone. None is: the join goes through without a question.
+#[tokio::test]
+async fn a_join_into_a_project_with_many_files_asks_nothing() {
+    for mine in [true, false] {
+        let fake = FakeServer::start().await;
+        let (mut m, _, own) = about_to_join_with(&fake, 12, mine).await;
+        let r = m.pass_of(&own.id).await;
+        assert_eq!(r.stopped, None, "{r:?}");
+        for _ in 0..2 {
+            let r = m.pass().await;
+            assert_eq!(r.stopped, None, "{r:?}");
+        }
+        let shop = m.store.project(&m.project).unwrap();
+        assert_eq!(shop.folder_state, rules::project::FolderState::Ok);
+        assert_eq!(fake.surfaces("project_file_delete").len(), 0);
+        for n in 0..12 {
+            assert!(m.read(&format!("more/{n}.md")).is_some(), "{n}");
+        }
+        assert_eq!(m.read("mine.md").is_some(), mine);
+        assert!(!folder_of(&m.folders, &own).exists());
+    }
 }
 
 /// The core stops after the rows moved to the team's project and before the files did: the
