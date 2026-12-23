@@ -36,7 +36,7 @@ pub(crate) mod repo;
 
 use super::Exit;
 use adapters::{Agent, Dialect, Env, Output, Parsed, ToolPath};
-use limits::{Deadline, Limits, READ_WAIT};
+use limits::{Deadline, Limits, NOTE_WAIT, READ_WAIT};
 use local_core::cloud_pair;
 use rules::ClosedList;
 use rules::session::HookEvent;
@@ -96,8 +96,7 @@ pub fn run(cmd: Command) -> Exit {
         let deadline = deadline.clone();
         let unsaved = unsaved.clone();
         std::thread::spawn(move || {
-            deadline.wait();
-            answer.give(&quiet);
+            out_of_time(&deadline, &answer, &quiet);
             unsaved.spool();
             std::process::exit(0);
         });
@@ -111,6 +110,18 @@ pub fn run(cmd: Command) -> Exit {
     answer.give(&quiet);
     unsaved.spool();
     Exit::Done
+}
+
+/// Waits until the hook's time is over; the tool has its answer then. An answer printed at the last
+/// moment can move the deadline, so it is looked at again after that.
+fn out_of_time(deadline: &Deadline, answer: &Answer, quiet: &Output) {
+    loop {
+        deadline.wait();
+        answer.give(quiet);
+        if deadline.is_over() {
+            return;
+        }
+    }
 }
 
 /// The hook's events the store hasn't taken yet, and the spool they go to then. An event is
@@ -188,6 +199,11 @@ impl Answer {
 
     /// Prints the answer, unless one was printed before. Whether this call printed it.
     fn give(&self, out: &Output) -> bool {
+        self.give_then(out, || ())
+    }
+
+    /// [`Answer::give`], with `then` right after the print, before anyone else hears of it.
+    fn give_then(&self, out: &Output, then: impl FnOnce()) -> bool {
         let mut given = match self.0.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
@@ -197,7 +213,11 @@ impl Answer {
         }
         *given = true;
         let mut stdout = std::io::stdout().lock();
-        stdout.write_all(out.stdout.as_bytes()).is_ok() && stdout.flush().is_ok()
+        let printed = stdout.write_all(out.stdout.as_bytes()).is_ok() && stdout.flush().is_ok();
+        if printed {
+            then();
+        }
+        printed
     }
 }
 
@@ -237,14 +257,14 @@ fn handle(
         });
         let text = done.messages.as_ref().map(|m| m.text.clone());
         let reply = files::with_line(done.reply, text);
-        let printed = answer.give(&adapters::answer(
-            ev.agent,
-            ev.dialect,
-            &ev.tool_event,
-            &reply,
-        ));
+        let output = adapters::answer(ev.agent, ev.dialect, &ev.tool_event, &reply);
+        let printed = answer.give_then(&output, || {
+            if done.messages.is_some() {
+                deadline.extend_to(Instant::now() + NOTE_WAIT);
+            }
+        });
         if printed && let Some(messages) = done.messages {
-            fence::printed(&socket, messages);
+            fence::printed(&socket, messages, deadline);
         }
         if done.save {
             fence::save(&socket);
@@ -394,9 +414,13 @@ fn handle(
             info["session"] = rules::session::handle(&row.id).into();
             output.stdout = response.to_string();
         }
-        let printed = answer.give(&output);
+        let printed = answer.give_then(&output, || {
+            if taken.is_some() {
+                deadline.extend_to(Instant::now() + NOTE_WAIT);
+            }
+        });
         if printed && let (Some(m), Some(taken)) = (&messages, &taken) {
-            m.printed(taken);
+            m.printed(taken, deadline);
         }
         // After the answer: the tool goes on while a checkpoint is saved by a process of its
         // own.
@@ -466,4 +490,38 @@ fn resolve_repo(ev: &adapters::Event, folders: Option<&platform::Folders>) -> Op
         return repo::find_in_parent_workspace(std::path::Path::new(&ws.text), folders);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The hook prints an answer with messages just as its time is over: it still gets the time
+    /// to note them.
+    #[test]
+    fn an_answer_at_the_last_moment_moves_the_end() {
+        let ms = Duration::from_millis;
+        let limits = Limits {
+            answer: ms(30),
+            latest: None,
+        };
+        let started = Instant::now();
+        let deadline = Deadline::new(started, limits);
+        let answer = Answer::new();
+        // The hook is printing when the watchdog wakes up.
+        let mut printing = answer.0.lock().unwrap();
+        let watchdog = std::thread::spawn({
+            let (deadline, answer) = (deadline.clone(), answer.clone());
+            let quiet = adapters::quiet(Dialect::Claude, "Stop");
+            move || {
+                out_of_time(&deadline, &answer, &quiet);
+                Instant::now()
+            }
+        });
+        std::thread::sleep(ms(60));
+        *printing = true;
+        deadline.extend_to(started + ms(200));
+        drop(printing);
+        assert!(watchdog.join().unwrap() >= started + ms(200));
+    }
 }

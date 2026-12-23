@@ -535,9 +535,11 @@ async fn a_fenced_hook_never_opens_the_store() {
 /// After an update the core of a fenced session can still be the one from before
 /// `gives_messages`, which refuses an event that has the field. The event comes again without it
 /// and is recorded; that core gives no message after a tool. It gives them at every start: a
-/// subagent's hook leaves them, unreported, so they wait again.
+/// subagent's hook leaves them, unreported, so they wait again. A core whose store is busy after
+/// the print is told again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_core_from_before_the_update_still_gets_every_fenced_event() {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     if platform::Os::current() == platform::Os::Windows {
@@ -548,6 +550,8 @@ async fn a_core_from_before_the_update_still_gets_every_fenced_event() {
     let mut listener = platform::socket::CoreListener::bind_new(&socket).unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let asked = seen.clone();
+    let busy = Arc::new(AtomicBool::new(false));
+    let is_busy = busy.clone();
     let core = tokio::spawn(async move {
         while let Ok(mut stream) = listener.accept().await {
             let mut line = String::new();
@@ -566,7 +570,12 @@ async fn a_core_from_before_the_update_still_gets_every_fenced_event() {
                 let refusal = rules::Refusal::new(rules::Code::BadInput);
                 answer = json!(api::ErrorBody::from_refusal(&refusal, None));
             }
-            let status = if known { 200 } else { 400 };
+            let mut status = if known { 200 } else { 400 };
+            if body.get("messages").is_some() && is_busy.swap(false, Ordering::SeqCst) {
+                let refusal = rules::Refusal::new(rules::Code::Unavailable);
+                answer = json!(api::ErrorBody::from_refusal(&refusal, None));
+                status = 503;
+            }
             asked.lock().unwrap().push((req.path, status));
             let response = json!({"id":req.id,"status":status,"body":answer});
             let response = format!("{response}\n");
@@ -579,7 +588,7 @@ async fn a_core_from_before_the_update_still_gets_every_fenced_event() {
         (out, std::mem::take(&mut *seen.lock().unwrap()))
     };
     let hook = |status: u16| ("/v0/local/fence/hook".to_owned(), status);
-    let printed = ("/v0/local/fence/messages".to_owned(), 200);
+    let printed = |status: u16| ("/v0/local/fence/messages".to_owned(), status);
     let (out, asked) = send(BATCH);
     assert_eq!((out.as_str(), asked), ("", vec![hook(400), hook(200)]));
     let (out, asked) = send("claude-code/session-start-subagent-compact");
@@ -587,7 +596,10 @@ async fn a_core_from_before_the_update_still_gets_every_fenced_event() {
     assert_eq!(asked, [hook(400), hook(200)], "nothing was printed");
     let (out, asked) = send("claude-code/session-start");
     assert!(out.contains("The tests moved"), "{out}");
-    assert_eq!(asked, [hook(200), printed]);
+    assert_eq!(asked, [hook(200), printed(200)]);
+    busy.store(true, Ordering::SeqCst);
+    let (_, asked) = send("claude-code/session-start");
+    assert_eq!(asked, [hook(200), printed(503), printed(200)]);
     core.abort();
 }
 
@@ -1279,6 +1291,83 @@ fn a_hook_after_a_tool_that_could_not_print_leaves_the_message_waiting() {
     assert!(child.wait().unwrap().success());
     let (mut store, _, now) = w.store();
     assert!(store.reports_due(&me, now).unwrap().is_empty());
+    let taken = store.take_messages(&me, 10_000, now).unwrap();
+    assert!(taken.is_none(), "the hook took it, and may still print it");
+    let later = now + rules::message::GIVING_FOR;
+    let again = store.take_messages(&me, 10_000, later).unwrap().unwrap();
+    assert!(again.text.contains("> The tests moved."));
+}
+
+/// The store takes no note of a printed message, as when it is busy, until `drop` of the guard.
+struct NoNotes(rusqlite::Connection);
+
+impl NoNotes {
+    fn of(w: &World) -> NoNotes {
+        let db = find_file(&w.home, store::FILE_NAME).unwrap();
+        let db = rusqlite::Connection::open(db).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER no_notes BEFORE UPDATE ON message_deliveries
+             WHEN NEW.state = 'given' BEGIN SELECT RAISE(ABORT, 'not now'); END",
+        )
+        .unwrap();
+        NoNotes(db)
+    }
+}
+
+impl Drop for NoNotes {
+    fn drop(&mut self) {
+        self.0.execute_batch("DROP TRIGGER no_notes").unwrap();
+    }
+}
+
+/// Starts a hook after a tool and returns once it has printed the message, while it still runs.
+fn hook_that_printed(w: &World) -> std::process::Child {
+    use std::io::Read as _;
+    let (input, env) = w.moved(&sample(BATCH), "s-1");
+    let mut child = w
+        .command("claude-code", "PostToolBatch", &env)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.to_string().as_bytes()).unwrap();
+    drop(stdin);
+    let mut out = [0; 4096];
+    let n = child.stdout.as_mut().unwrap().read(&mut out).unwrap();
+    let out = String::from_utf8_lossy(&out[..n]);
+    assert!(out.contains("The tests moved"), "{out}");
+    child
+}
+
+/// The agent has the message, and the store can't note it at once: the hook tries again, so the
+/// message is reported and not given a second time.
+#[test]
+fn a_printed_message_is_noted_when_the_store_was_busy() {
+    let (w, me) = with_a_message("messages-busy", "claude-code");
+    let no_notes = NoNotes::of(&w);
+    let mut child = hook_that_printed(&w);
+    std::thread::sleep(Duration::from_millis(100));
+    drop(no_notes);
+    assert!(child.wait().unwrap().success());
+    assert_eq!(w.given(&me), 1, "the report is due");
+    assert_eq!(w.tool(BATCH, |_| {}), "", "given once");
+}
+
+/// The store never takes the note: the hook ends before the tool stops it, and the message is
+/// given again. Twice is better than never.
+#[test]
+fn a_printed_message_that_was_never_noted_is_given_again() {
+    let (w, me) = with_a_message("messages-unnoted", "claude-code");
+    let started = Instant::now();
+    let no_notes = NoNotes::of(&w);
+    let mut child = hook_that_printed(&w);
+    assert!(child.wait().unwrap().success());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    drop(no_notes);
+    assert_eq!(w.given(&me), 0);
+    let (mut store, _, now) = w.store();
     let later = now + rules::message::GIVING_FOR;
     let again = store.take_messages(&me, 10_000, later).unwrap().unwrap();
     assert!(again.text.contains("> The tests moved."));

@@ -3,15 +3,17 @@
 //!
 //! They wait in the store (`store::Store::take_messages`), put there by the core on a person's
 //! machine and by this hook in a cloud sandbox. The hook takes them right before it prints its
-//! answer and says so right after; what it took and didn't print is given by a later hook. The
-//! report to the team server, which makes a message shown, goes with the core's next round, or in
-//! a sandbox with the request after the answer.
+//! answer and notes right after that it did; what it took and didn't print is given by a later
+//! hook, and so is what it printed and couldn't note. The report to the team server, which makes
+//! a message shown, goes with the core's next round, or in a sandbox with the request after the
+//! answer.
 //!
 //! A hook also runs for a subagent, which would get a message meant for the session: often after
 //! a tool, and in Claude Code at a start, when the subagent compacts. After a tool nothing is
 //! given unless the input proves the main thread, and at a start or a prompt nothing is given
 //! when it proves a subagent (`rules::message::given_at`). The message waits for the next event.
 
+use super::limits::Deadline;
 use local_core::cloud_pair::{Hears, Moment, Pairing};
 use local_core::daemon::system_now;
 use platform::Folders;
@@ -44,9 +46,16 @@ impl Messages {
             .flatten()
     }
 
-    /// The answer with `taken` was printed.
-    pub fn printed(&self, taken: &TakenMessages) {
-        self.with(|s| s.messages_printed(&self.session, &taken.messages, system_now()));
+    /// The answer with `taken` was printed. This is noted in the store, tried again until the
+    /// hook's deadline when the store is busy: a message without the note counts as waiting again
+    /// after `rules::message::GIVING_FOR`. So when the store stays busy for longer, or the hook is
+    /// stopped between the print and the note, the agent gets the message a second time. That is
+    /// better than to note it before the print, which could lose it.
+    pub fn printed(&self, taken: &TakenMessages, deadline: &Deadline) {
+        deadline.retry(|| {
+            self.with(|s| s.messages_printed(&self.session, &taken.messages, system_now()))
+                .is_some()
+        });
     }
 
     fn hears(&self) -> Hears {
