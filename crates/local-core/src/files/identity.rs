@@ -59,7 +59,9 @@ pub(super) fn still_the_same(store: &mut Store, repository: &str) -> Result<(), 
         None => false,
     };
     if !is_known {
-        let folder = root.to_string_lossy();
+        // The key has `/` on every system, the list of checkouts the system's own separator.
+        let folder: std::path::PathBuf = root.components().collect();
+        let folder = folder.to_string_lossy();
         store.is_another(repository, &folder, made_at, super::sync::now())?;
     }
     Ok(())

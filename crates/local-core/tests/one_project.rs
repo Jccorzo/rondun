@@ -1071,6 +1071,8 @@ async fn a_repository_made_anew_in_the_folder_is_another_one() {
     let told = told.unwrap();
     assert_eq!(mini.project(&second).1, Home::Machine);
     assert_ne!(mini.project(&second).0, project);
+    let seen_in = mini.store.checkouts(&second, system_now()).unwrap();
+    assert_eq!(seen_in, [checkout.to_string_lossy()]);
     assert_eq!(files_in(&told), BTreeMap::new());
     save(&told.join("notes.md"), "secret of b");
     mini.hook(&checkout);
