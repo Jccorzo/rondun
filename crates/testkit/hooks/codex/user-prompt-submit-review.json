@@ -1,0 +1,26 @@
+{
+  "source": "recorded",
+  "note": "codex-cli 0.177.4 on macOS, recorded 2026-12-22 with `codex exec review --uncommitted` in a throwaway repository: a temporary CODEX_HOME and a local mock model server as the provider, so no sign-in; ids and folders are replaced. The review runs in a thread of its own, but its prompt has the session id of the root thread and no `agent_id`: only the file in `transcript_path` is the review's own",
+  "agent_flag": "codex",
+  "event_arg": "UserPromptSubmit",
+  "env": {},
+  "input": {
+    "session_id": "01a2a100-0000-7000-8000-000000000001",
+    "turn_id": "01a2a100-0000-7000-8000-000000000002",
+    "transcript_path": "/Users/someone/.codex/sessions/2026/12/22/rollout-2026-12-22T23-00-43-01a2a100-0000-7000-8000-00000000000a.jsonl",
+    "cwd": "/Users/someone/work/shop",
+    "hook_event_name": "UserPromptSubmit",
+    "model": "gpt-5.5",
+    "permission_mode": "bypassPermissions",
+    "prompt": "Review the current code changes (staged, unstaged, and untracked files) and provide prioritized findings."
+  },
+  "expect": {
+    "agent": "codex",
+    "session": "01a2a100-0000-7000-8000-000000000001",
+    "root": "/Users/someone/work/shop",
+    "event": "prompt",
+    "title": "Review the current code changes (staged, unstaged, and untracked files) and…",
+    "turn": "01a2a100-0000-7000-8000-000000000002",
+    "thread": "subagent"
+  }
+}

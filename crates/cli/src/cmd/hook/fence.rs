@@ -176,13 +176,15 @@ mod tests {
     }
 
     /// The core is told about messages only where it wouldn't know: after a tool on the main
-    /// thread, and at a subagent's start. Everywhere else an older core takes the event at once.
+    /// thread, and at a subagent's start or prompt. Everywhere else an older core takes the event
+    /// at once.
     #[test]
     fn the_core_hears_of_messages_only_where_the_event_does_not_say_it() {
         for (name, gives, carries) in [
             ("claude-code/post-tool-batch-write", true, false),
             ("antigravity/pre-invocation-later", true, true),
             ("claude-code/session-start-subagent-compact", false, true),
+            ("codex/user-prompt-submit-review", false, true),
         ] {
             let hook = sent(name);
             assert_eq!(hook["gives_messages"], gives, "{name}: {hook}");
@@ -196,6 +198,8 @@ mod tests {
             "claude-code/session-start-compact",
             "claude-code/user-prompt-submit",
             "codex/post-tool-use-bash",
+            "codex/user-prompt-submit",
+            "codex/user-prompt-submit-ephemeral",
             "antigravity/pre-invocation-later-subagent",
         ] {
             let other = sent(name);
