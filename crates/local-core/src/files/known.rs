@@ -45,18 +45,8 @@ fn delete_after(
         back(&aside)?;
         return Ok(false);
     }
-    #[cfg(windows)]
-    {
-        // A read-only copy can't be deleted there.
-        let mut rights = std::fs::symlink_metadata(&held)?.permissions();
-        if rights.readonly() {
-            #[allow(clippy::permissions_set_readonly_false)]
-            rights.set_readonly(false);
-            std::fs::set_permissions(&held, rights)?;
-        }
-    }
-    std::fs::remove_file(&held)?;
-    std::fs::remove_dir(&aside)?;
+    // With everything in it: a read-only file too, which Windows doesn't delete as it is.
+    platform::remove_tree(&aside)?;
     remove_empty_parents(&platform::long_path(folder), &at);
     Ok(true)
 }
