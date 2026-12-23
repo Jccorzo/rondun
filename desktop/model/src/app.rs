@@ -785,6 +785,8 @@ pub enum Msg {
     ToggleInspector,
     ToggleAgentsNow,
     SetHistorySearch(String),
+    SetPlansSearch(String),
+    SetProjectsSearch(String),
     CloseTeamMenu,
     DismissOverlay,
     SelectTeam(Option<TeamId>),
@@ -1040,6 +1042,8 @@ pub struct AppModel {
     pub plans_order: crate::plans::PlansOrder,
     pub order: Order,
     pub history_search: String,
+    pub plans_search: String,
+    pub projects_search: String,
     /// The pill filter of Sessions.
     pub sessions_filter: Filter,
     /// Sessions shows only this person's sessions.
@@ -1175,6 +1179,8 @@ impl AppModel {
             plans_order: crate::plans::PlansOrder::default(),
             order: Order::default(),
             history_search: String::new(),
+            plans_search: String::new(),
+            projects_search: String::new(),
             sessions_filter: Filter::default(),
             person_filter: None,
             selected: None,
@@ -2415,7 +2421,12 @@ impl AppModel {
 
     /// The one update function.
     pub fn update(&mut self, msg: Msg) -> Vec<Out> {
+        let workspace = self.workspace_filter.clone();
         let mut out = self.update_one(msg);
+        if workspace != self.workspace_filter {
+            self.plans_search.clear();
+            self.projects_search.clear();
+        }
         self.keep_selection(&mut out);
         // Navigation can also come from the system menu while a picker is open.
         if self.screen != Screen::Section(Section::Files) || self.files.open.is_none() {
@@ -3830,6 +3841,8 @@ impl AppModel {
             Msg::TypeLaunchModel { tool, text } => self.type_launch_model(tool, text),
             Msg::SetLaunchEffort { tool, effort } => self.set_launch_effort(tool, effort),
             Msg::SetHistorySearch(q) => self.history_search = q,
+            Msg::SetPlansSearch(q) => self.plans_search = q,
+            Msg::SetProjectsSearch(q) => self.projects_search = q,
             Msg::ToggleInspector => self.inspector_collapsed = !self.inspector_collapsed,
             Msg::ToggleAgentsNow => self.agents_now_collapsed = !self.agents_now_collapsed,
             Msg::ToggleTeamMenu => {

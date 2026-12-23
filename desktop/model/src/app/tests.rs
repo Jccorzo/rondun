@@ -2137,8 +2137,7 @@ fn a_session_opened_while_the_core_was_away_is_read_when_it_is_back() {
     assert_eq!(m.pending(), asks(&out).len() - 2, "nothing waits unsent");
 }
 
-#[test]
-fn a_plan_no_session_works_on_offers_start_with_the_default_provider() {
+fn model_with_plans() -> AppModel {
     let mut m = connected(&[]);
     let out = m.update(Msg::Show {
         section: Section::Plans,
@@ -2175,6 +2174,34 @@ fn a_plan_no_session_works_on_offers_start_with_the_default_provider() {
             plan(4, "Search", (0, 0), None),
         ]}),
     );
+    m
+}
+
+#[test]
+fn plans_search_matches_across_fields_before_grouping() {
+    let mut m = model_with_plans();
+    m.update(Msg::SetPlansSearch("SHOP   coupon 2.md".into()));
+    let props = m.plans_props(T0);
+    assert_eq!(props.groups.len(), 1);
+    assert_eq!(props.groups[0].rows.len(), 1);
+    assert_eq!(props.groups[0].rows[0].title, "Coupon field");
+    m.update(Msg::SetPlansSearch("absent".into()));
+    let props = m.plans_props(T0);
+    assert!(props.groups.is_empty() && props.empty.is_none());
+    m.update(Msg::SetPlansSearch("  ".into()));
+    assert_eq!(
+        m.plans_props(T0)
+            .groups
+            .iter()
+            .map(|g| g.rows.len())
+            .sum::<usize>(),
+        4
+    );
+}
+
+#[test]
+fn a_plan_no_session_works_on_offers_start_with_the_default_provider() {
+    let m = model_with_plans();
     let props = m.plans_props(T0);
     let row = |title: &str| {
         props
