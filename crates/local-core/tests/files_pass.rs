@@ -851,7 +851,7 @@ async fn the_cores_round_passes_over_each_followed_project_and_says_which_change
         open_store(&folders),
         local_core::daemon::system_now,
     ));
-    let core = local_core::run::Core::new(local, Box::new(|| None), local_core::daemon::system_now);
+    let core = local_core::run::Core::new(local, Box::new(|| Ok(None)), local_core::daemon::system_now);
     let _ = core
         .files
         .set(local_core::run::FilesCtx::new(store, folders.clone()));
@@ -1139,7 +1139,7 @@ async fn a_pass_that_fails_is_logged_once_and_the_project_reads_as_stopped() {
     ));
     let core = local_core::run::Core::new(
         local,
-        Box::new(move || Some(server.clone())),
+        Box::new(move || Ok(Some(server.clone()))),
         local_core::daemon::system_now,
     );
     let _ = core.files.set(
@@ -1804,7 +1804,7 @@ async fn a_web_project_appears_on_an_empty_machine_and_not_again_after_removal()
     ));
     let core = local_core::run::Core::new(
         local,
-        Box::new(move || Some(server.clone())),
+        Box::new(move || Ok(Some(server.clone()))),
         local_core::daemon::system_now,
     );
     let _ = core.files.set(local_core::run::FilesCtx::new(

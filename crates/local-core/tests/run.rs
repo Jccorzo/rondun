@@ -82,7 +82,11 @@ async fn a_write_through_the_socket_is_sent_at_once_and_the_core_waits_while_the
         &fake.url,
         Some(token),
     );
-    let core = Core::new(local.clone(), Box::new(move || Some(server.clone())), now);
+    let core = Core::new(
+        local.clone(),
+        Box::new(move || Ok(Some(server.clone()))),
+        now,
+    );
 
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
     let (pipes_tx, pipes_rx) = mpsc::channel(4);
@@ -200,8 +204,8 @@ async fn a_refused_token_is_not_sent_again_and_a_new_sign_in_is_picked_up() {
     let http = http_client(&NetConfig::default()).unwrap();
     let (url, read) = (fake.url.clone(), token.clone());
     let find: local_core::run::FindServer = Box::new(move || {
-        let t = read.lock().unwrap().clone()?;
-        Some(Server::new(http.clone(), &url, Some(t)))
+        let t = read.lock().unwrap().clone();
+        Ok(t.map(|t| Server::new(http.clone(), &url, Some(t))))
     });
     let core = Core::new(local.clone(), find, now);
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -280,7 +284,7 @@ fn a_sign_in_that_is_not_given_yet_is_not_a_sign_out_and_stops_nothing() {
     let find: local_core::run::FindServer = Box::new(move || {
         // Until the person answers; later reads have the answer.
         let _ = asked.lock().unwrap().recv();
-        Some(server.clone())
+        Ok(Some(server.clone()))
     });
     let core = Core::new(local.clone(), find, now);
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -362,12 +366,8 @@ fn the_core_follows_a_sign_out_and_a_sign_in_as_another_person() {
     let http = http_client(&NetConfig::default()).unwrap();
     let read = stored.clone();
     let find: local_core::run::FindServer = Box::new(move || {
-        let t = read.lock().unwrap().clone()?;
-        Some(Server::new(
-            http.clone(),
-            "https://sync.example.com",
-            Some(t),
-        ))
+        let t = read.lock().unwrap().clone();
+        Ok(t.map(|t| Server::new(http.clone(), "https://sync.example.com", Some(t))))
     });
     let core = Core::new(local.clone(), find, sign_in_now);
     let token = |core: &Core<local_core::stored::StoreLocal>| {
@@ -408,4 +408,183 @@ fn the_core_follows_a_sign_out_and_a_sign_in_as_another_person() {
     core.told_signed_out();
     assert_eq!(token(&core), None, "signed out");
     assert!(teams(&local).is_empty(), "a sign-out empties the teams");
+}
+
+static STATES_CLOCK: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(testkit::NOW.0);
+
+fn states_now() -> rules::Millis {
+    rules::Millis(STATES_CLOCK.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+/// What one read of the stored sign-in does in [`SignIns`].
+#[derive(Clone, Copy)]
+enum Read {
+    /// Takes the token as it is at the read's start.
+    Token,
+    /// The same, given back only once [`SignIns::go_on`] is called.
+    Waits,
+    Panics,
+    Refused,
+}
+
+/// A core whose stored sign-in is read as a test says, with one team kept for its person.
+struct SignIns {
+    core: Arc<Core<local_core::stored::StoreLocal>>,
+    token: Arc<std::sync::Mutex<String>>,
+    next: Arc<std::sync::Mutex<Read>>,
+    reads: Arc<std::sync::atomic::AtomicUsize>,
+    go_on: std::sync::mpsc::Sender<()>,
+}
+
+impl SignIns {
+    fn new(first: Read) -> SignIns {
+        use std::sync::atomic::Ordering;
+        let store = store::Store::open_in_memory().unwrap();
+        let local = Arc::new(local_core::stored::StoreLocal::new(store, states_now));
+        let team = store::TeamCacheRow {
+            id: "t1".into(),
+            name: "Acme".into(),
+            role: rules::people::Role::Owner,
+            is_personal: false,
+            updated_at: states_now(),
+            cloud: None,
+        };
+        local.with(|s, now| s.save_teams(&[team], now)).unwrap();
+        let token = Arc::new(std::sync::Mutex::new("token-ana".to_owned()));
+        let next = Arc::new(std::sync::Mutex::new(first));
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (go_on, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Mutex::new(wait);
+        let http = http_client(&NetConfig::default()).unwrap();
+        let (stored, how, count) = (token.clone(), next.clone(), reads.clone());
+        let find: local_core::run::FindServer = Box::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            let how = *how.lock().unwrap();
+            let token = stored.lock().unwrap().clone();
+            match how {
+                Read::Token => {}
+                Read::Waits => {
+                    let _ = wait.lock().unwrap().recv();
+                }
+                Read::Panics => panic!("a read that fails for the test"),
+                Read::Refused => {
+                    return Err(local_core::config::NotRead::Refused("Deny".into()));
+                }
+            }
+            let url = "https://sync.example.com";
+            Ok(Some(Server::new(http.clone(), url, Some(token))))
+        });
+        SignIns {
+            core: Core::new(local, find, states_now),
+            token,
+            next,
+            reads,
+            go_on,
+        }
+    }
+
+    fn token(&self) -> Option<String> {
+        self.core
+            .server()
+            .and_then(|s| s.token().map(str::to_owned))
+    }
+
+    fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn read_as(&self, how: Read) {
+        *self.next.lock().unwrap() = how;
+    }
+
+    fn teams(&self) -> usize {
+        let teams = self.core.local.with(|s, now| s.cached_teams(now));
+        teams.unwrap().len()
+    }
+}
+
+fn later(by: rules::Millis) {
+    STATES_CLOCK.fetch_add(by.0, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// A read waits (the system asks the person), the server refuses the token, and the person signs
+/// in again: the waiting read's answer is from before, so it is thrown away.
+#[test]
+fn a_read_from_before_a_new_sign_in_does_not_bring_the_old_one_back() {
+    let s = SignIns::new(Read::Token);
+    assert_eq!(s.token().as_deref(), Some("token-ana"));
+    later(local_core::run::SIGN_IN_READ_EVERY);
+    s.read_as(Read::Waits);
+    assert_eq!(s.token().as_deref(), Some("token-ana"), "still in use");
+    assert_eq!(s.reads(), 2);
+    s.core.told_signed_out();
+    s.read_as(Read::Token);
+    *s.token.lock().unwrap() = "token-new".into();
+    assert_eq!(
+        s.token().as_deref(),
+        Some("token-ana"),
+        "one read at a time"
+    );
+    assert_eq!(s.reads(), 2);
+    s.go_on.send(()).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while s.reads() < 3 && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        s.token();
+    }
+    assert_eq!(s.token().as_deref(), Some("token-new"));
+    assert_eq!(s.reads(), 3);
+}
+
+/// The answer of a read is as old as its start: one that waited longer than a minute is followed
+/// by another at the next ask.
+#[test]
+fn an_answer_is_as_old_as_the_start_of_its_read() {
+    let s = SignIns::new(Read::Waits);
+    assert_eq!(s.token(), None);
+    assert!(s.core.sign_in_waits());
+    // The live feed looks again while nobody is signed in: that starts no second question.
+    s.core.told_signed_out();
+    *s.token.lock().unwrap() = "token-new".into();
+    later(local_core::run::SIGN_IN_READ_EVERY);
+    s.read_as(Read::Token);
+    s.go_on.send(()).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while s.token().as_deref() != Some("token-new") && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(s.token().as_deref(), Some("token-new"));
+    assert_eq!(s.reads(), 2);
+}
+
+/// A read that ends without an answer says nothing about the sign-in.
+#[test]
+fn a_read_without_an_answer_is_not_a_sign_out() {
+    let s = SignIns::new(Read::Token);
+    assert_eq!(s.token().as_deref(), Some("token-ana"));
+    s.read_as(Read::Panics);
+    later(local_core::run::SIGN_IN_READ_EVERY);
+    assert_eq!(s.token().as_deref(), Some("token-ana"));
+    assert_eq!(s.reads(), 2);
+    assert_eq!(s.teams(), 1, "the person's teams are kept");
+}
+
+/// The person chooses Deny: rondun goes on as before, and doesn't put the question to them at
+/// every ask.
+#[test]
+fn a_refused_sign_in_is_not_a_sign_out_and_is_not_asked_for_at_once() {
+    let s = SignIns::new(Read::Refused);
+    assert_eq!(s.token(), None);
+    assert!(s.core.sign_in_waits(), "nobody knows, so not signed out");
+    for _ in 0..3 {
+        s.core.told_signed_out();
+        assert_eq!(s.token(), None);
+    }
+    assert_eq!(s.reads(), 1, "asked once");
+    assert_eq!(s.teams(), 1, "the person's teams are kept");
+    s.read_as(Read::Token);
+    later(local_core::run::SIGN_IN_ASK_AGAIN);
+    assert_eq!(s.token().as_deref(), Some("token-ana"));
+    assert!(!s.core.sign_in_waits());
 }
