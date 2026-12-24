@@ -50,7 +50,8 @@ impl Link {
 
 impl FakeServer {
     /// `false`: from now on it answers as a server from before links: `session_link` is an
-    /// unknown route, and a board has neither links nor the last work of a session.
+    /// unknown route, a board has neither links nor the last work of a session, and the week's
+    /// counts have no number of them.
     pub fn set_links(&self, on: bool) {
         self.with(|w| w.links.off = !on);
     }

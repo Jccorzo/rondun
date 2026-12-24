@@ -41,8 +41,9 @@ pub fn request(send: &PilotSend) -> (&'static str, serde_json::Value) {
 /// What the server did with one request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
-    /// Taken, or refused for good (the same request gets the same answer): the row is done.
-    Answered,
+    Taken,
+    /// Refused for good: the same request gets the same answer.
+    Refused,
     /// No answer: the row is sent again next time.
     Later,
 }
@@ -59,22 +60,35 @@ pub trait Post {
 impl Post for Server {
     async fn post(&self, path: &'static str, body: &serde_json::Value) -> Answer {
         match self.raw(api::Method::Post, path, Some(body)).await {
-            Reply::Done { .. } | Reply::Refused { .. } | Reply::NotMember(_) => Answer::Answered,
+            Reply::Done { .. } => Answer::Taken,
+            Reply::Refused { .. } | Reply::NotMember(_) => Answer::Refused,
             Reply::SignedOut | Reply::UpdateRequired(_) | Reply::NoAnswer(_) => Answer::Later,
         }
     }
 }
 
-/// Sends what waits, oldest first; stops at the first request with no answer. How many were
-/// answered.
+/// Takes the number of links out of a week's counts. Whether it was there: it is left out when
+/// there are none.
+fn leave_links_out(body: &mut serde_json::Value) -> bool {
+    let counts = body.get_mut("counts").and_then(|c| c.as_object_mut());
+    counts.is_some_and(|c| c.remove("links").is_some())
+}
+
+/// Sends what waits, oldest first; stops at the first request with no answer. A server from
+/// before links refuses a week that names their number, so it gets the week without. The pilot has
+/// no team, whose board would say what the server knows. How many were answered.
 pub async fn send(local: &StoreLocal, post: &impl Post) -> usize {
     let Ok(rows) = local.with(|s, t| s.pilot_unsent(t)) else {
         return 0;
     };
     let mut answered = 0;
     for row in rows {
-        let (path, body) = request(&row);
-        if post.post(path, &body).await == Answer::Later {
+        let (path, mut body) = request(&row);
+        let mut answer = post.post(path, &body).await;
+        if answer == Answer::Refused && leave_links_out(&mut body) {
+            answer = post.post(path, &body).await;
+        }
+        if answer == Answer::Later {
             break;
         }
         let _ = local.with(|s, t| s.pilot_sent(&row, t));
@@ -99,11 +113,21 @@ mod tests {
     impl Post for Recorded {
         async fn post(&self, path: &'static str, body: &serde_json::Value) -> Answer {
             self.0.lock().unwrap().push((path, body.clone()));
-            if self.1 {
-                Answer::Later
-            } else {
-                Answer::Answered
+            if self.1 { Answer::Later } else { Answer::Taken }
+        }
+    }
+
+    /// A server from before links, and the weeks it took.
+    #[derive(Default)]
+    struct Older(Mutex<Vec<serde_json::Value>>);
+
+    impl Post for Older {
+        async fn post(&self, _: &'static str, body: &serde_json::Value) -> Answer {
+            if body["counts"].get("links").is_some() {
+                return Answer::Refused;
             }
+            self.0.lock().unwrap().push(body["counts"].clone());
+            Answer::Taken
         }
     }
 
@@ -180,6 +204,37 @@ mod tests {
         assert!(!crate::ledger::queue_counts(&local));
         assert_eq!(run(send(&local, &post)), 0);
         assert!(post.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_older_server_gets_the_pilots_week_without_its_links() {
+        let mut db = store::Store::open_in_memory().unwrap();
+        db.pilot_join(PILOT, T).unwrap();
+        let week = |links| {
+            let week = api::views::LedgerWeek {
+                week: "2027-W02".into(),
+                warnings: 3,
+                links,
+                ..Default::default()
+            };
+            serde_json::json!({ "counts": week }).to_string()
+        };
+        db.pilot_queue_counts("2027-W02", &week(1), T).unwrap();
+        let local = StoreLocal::new(db, || T + Millis::minutes(1));
+        let post = Older::default();
+        assert_eq!(run(send(&local, &post)), 1);
+        let took = post.0.lock().unwrap().clone();
+        assert_eq!(took.len(), 1, "the numbers arrived");
+        assert_eq!(took[0]["warnings"], 3);
+        assert_eq!(run(send(&local, &post)), 0, "sent once");
+        // A server that knows them gets them, in one request.
+        local
+            .with(|s, t| s.pilot_queue_counts("2027-W02", &week(2), t))
+            .unwrap();
+        let newer = Recorded::default();
+        assert_eq!(run(send(&local, &newer)), 1);
+        let sent = newer.0.lock().unwrap().clone();
+        assert_eq!((sent.len(), &sent[0].1["counts"]["links"]), (1, &2.into()));
     }
 
     #[test]

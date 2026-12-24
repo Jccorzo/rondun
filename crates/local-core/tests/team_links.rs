@@ -537,6 +537,44 @@ async fn an_older_server_gets_no_link_until_it_is_new() {
     assert_eq!(laptop.asks("shop"), (0, 0));
 }
 
+/// A server from before links refuses a week that names their number, and with it every other number
+/// in it. It gets the week without; the number follows once the server knows links.
+#[tokio::test]
+async fn an_older_server_still_gets_the_weeks_counts_after_a_link() {
+    let w = World::new().await;
+    w.fake.set_links(false);
+    let (laptop, _desk, old, _) = w.stopped_here_went_on_there().await;
+    laptop.round().await;
+    let repository = laptop.repository("shop");
+    let ids = laptop.local.try_with(|s, now| {
+        let row = s.repository(&repository, now).unwrap();
+        let machine = MachineId::new(s.machine_id(now).unwrap());
+        (machine, RepositoryId::new(row.team_repository_id.unwrap()))
+    });
+    let (machine, repository) = ids.unwrap();
+    let week = rules::ledger::week_of(now());
+    let sent = || {
+        let counts = w.fake.week_counts(&machine, &repository, &week);
+        counts.map(|c| (c.stops_by_kind.limit, c.links))
+    };
+    assert_eq!(sent(), Some((1, 0)));
+
+    let here = laptop.works("shop", Agent::Codex, "here");
+    laptop.links_pair(&old, &here);
+    w.minutes(1);
+    laptop.stops("shop", Agent::Codex, "here");
+    laptop.round().await;
+    assert_eq!(sent(), Some((2, 0)), "the numbers after the link");
+
+    w.fake.set_links(true);
+    w.minutes(1);
+    laptop.works("shop", Agent::Codex, "here");
+    laptop.round().await;
+    w.minutes(1);
+    laptop.round().await;
+    assert_eq!(sent(), Some((2, 1)));
+}
+
 /// The board here is one an older core saved, though the server knows links, and nothing changes
 /// in the repository.
 #[tokio::test]

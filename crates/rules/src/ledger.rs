@@ -53,6 +53,10 @@ pub fn week_of(at: Millis) -> String {
     format!("{year:04}-W{week:02}")
 }
 
+/// A week's counts that the team's server refused are sent once more after this long, though no
+/// number changed: the server may take them by then.
+pub const REFUSED_WEEK_AGAIN: Millis = Millis::DAY;
+
 pub const SAME_TEST_FAILS: u32 = 3;
 pub const SAME_COMMAND: u32 = 5;
 pub const SAME_TOOL_CALLS: u32 = 5;

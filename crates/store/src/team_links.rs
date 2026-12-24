@@ -124,6 +124,17 @@ fn is_waiting(tx: &Transaction<'_>, entity: &str) -> Result<bool> {
         .query_row([entity], |r| r.get(0))?)
 }
 
+/// Whether the server of the repository's team knows links, by its last board: only then may a
+/// request to it name them.
+pub(crate) fn server_knows_links(tx: &Transaction<'_>, repository: &str) -> Result<bool> {
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM team_copies WHERE repository_id = ?1 AND {LISTS_LINKS})"
+    );
+    Ok(tx
+        .prepare_cached(&sql)?
+        .query_row([repository], |r| r.get(0))?)
+}
+
 /// Queues for the server what the person said about a pair of this machine's sessions, once:
 /// when both are in a team, no join left one behind, the server knows the one that stopped, and
 /// its answers have links (an older server knows none, so they wait). A link taken back is

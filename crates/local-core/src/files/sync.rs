@@ -8,7 +8,9 @@ use super::push::{self, Sent, Wait};
 use super::scan::{self, Depth, Finding, Known};
 use super::{FilesError, folder_of, lock_project};
 use crate::net::{Reply, Server};
-use api::project::{ProjectChanges, ProjectFileContent, ProjectFileView, Projects};
+use api::project::{
+    ProjectChanges, ProjectFileContent, ProjectFileVersions, ProjectFileView, Projects,
+};
 use api::requests::One;
 use api::{Current, ErrorBody};
 use base64::Engine as _;
@@ -1472,13 +1474,13 @@ impl Pass<'_> {
         answer: Sent,
     ) -> Result<bool, FilesError> {
         match answer {
-            Sent::Stored(view) => {
+            Sent::Stored(stored) => {
                 self.store.settle_write(
                     &write.write_id,
                     SyncMove::Accepted {
                         disk_is_what_was_sent: true,
                     },
-                    &WriteAnswer::Stored(view),
+                    &stored,
                 )?;
                 self.report.sent += 1;
                 // A delete is taken even by a full project, so it says nothing about room for
@@ -1570,6 +1572,18 @@ impl Pass<'_> {
         Ok(())
     }
 
+    /// Whether the conflict `f` still ends as it was read: the team can have gone on since, which
+    /// its answer then says ([`Store::record_head`]). Ask under the project's lock, before the
+    /// folder changes; the next pass places it then.
+    fn ends_the_same(&mut self, f: &FileRow) -> bool {
+        let same = self
+            .store
+            .file(&f.id)
+            .is_ok_and(|now| now.answer == f.answer);
+        self.report.left += usize::from(!same);
+        same
+    }
+
     /// The steps of 3.7, each from the blob folder, each safe to repeat: the copy with the bytes
     /// that were sent, then the original with the team's head, unless the person edited again.
     async fn place_conflict(
@@ -1619,6 +1633,9 @@ impl Pass<'_> {
             None => None,
         };
         let _lock = lock_project(self.folders, &p.id)?;
+        if !self.ends_the_same(f) {
+            return Ok(());
+        }
         let at = disk_path(folder, &f.path);
         let on_disk = disk_sha(&at)?;
         let untouched = on_disk.as_deref() == Some(sent.as_str());
@@ -1656,6 +1673,9 @@ impl Pass<'_> {
         sent: &str,
     ) -> Result<(), FilesError> {
         let _lock = lock_project(self.folders, &p.id)?;
+        if !self.ends_the_same(f) {
+            return Ok(());
+        }
         let f = self.store.file(&f.id)?;
         let at = disk_path(folder, &f.path);
         let on_disk = disk_sha(&at)?;
@@ -1719,10 +1739,12 @@ impl Pass<'_> {
                     cursor = 0;
                     continue;
                 }
-                let mut whole = true;
+                // The last change of the page before the first one that has to be seen again.
+                let (mut whole, mut seen) = (true, cursor);
                 for view in &page.files {
                     self.at = Some(view.path.clone());
-                    match self.record_head(p, folder, view) {
+                    match self.record_head(p, folder, view).await {
+                        Ok(true) if whole => seen = view.seq,
                         Ok(true) => {}
                         Ok(false) => whole = false,
                         Err(e) => {
@@ -1732,6 +1754,7 @@ impl Pass<'_> {
                     }
                 }
                 if !whole {
+                    self.store.set_cursor(&p.id, seen)?;
                     break;
                 }
                 self.store.set_cursor(&p.id, page.next_after)?;
@@ -1821,6 +1844,9 @@ impl Pass<'_> {
             None => None,
         };
         let _lock = lock_project(self.folders, &p.id)?;
+        if !self.ends_the_same(f) {
+            return Ok(());
+        }
         let f = self.store.file(&f.id)?;
         let at = disk_path(folder, &f.path);
         let to = disk_path(folder, &copy.path);
@@ -1867,7 +1893,7 @@ impl Pass<'_> {
         }
         let placed = store::BigPlaced {
             copy_moved_ns: moved,
-            original_away: head_big || head.sha256.is_none(),
+            original_away: head_big,
             sandbox: self.options.sandbox,
         };
         self.store
@@ -2005,17 +2031,70 @@ impl Pass<'_> {
         Ok(())
     }
 
-    /// Records one change of the team's. A file of this machine, never sent, at the same path
-    /// is moved aside first if it is held back (a rename loses no bytes). Returns whether the
-    /// change is recorded.
-    fn record_head(
+    /// Records one change of the team's. Returns whether it is recorded: one that isn't is seen again
+    /// by the next pass.
+    async fn record_head(
         &mut self,
         p: &ProjectRow,
         folder: &Path,
         view: &ProjectFileView,
     ) -> Result<bool, FilesError> {
+        let sandbox = self.options.sandbox;
+        let local = {
+            let _lock = lock_project(self.folders, &p.id)?;
+            match self.store.record_head(&p.id, view, sandbox)? {
+                HeadSeen::MaybeThis(local) => local,
+                seen => return self.make_room(p, folder, view, seen),
+            }
+        };
+        let Some(its) = self.file_of_the_team(p, &local.id).await else {
+            self.report.left += 1;
+            return Ok(false);
+        };
         let _lock = lock_project(self.folders, &p.id)?;
-        match self.store.record_head(&p.id, view, self.options.sandbox)? {
+        let seen = match its {
+            Some(its) => self.store.record_head(&p.id, &its, sandbox)?,
+            None => self.store.record_head_of(&p.id, view, sandbox, &local.id)?,
+        };
+        self.make_room(p, folder, view, seen)
+    }
+
+    /// The team's file with this id, or `Some(None)` when it has none. `None`: not known now.
+    async fn file_of_the_team(
+        &mut self,
+        p: &ProjectRow,
+        id: &str,
+    ) -> Option<Option<ProjectFileView>> {
+        let (Some(server), Some(team)) = (self.server, p.team_id.clone()) else {
+            return None;
+        };
+        if self.late() {
+            return None;
+        }
+        let reply: Reply<One<ProjectFileVersions>> = server
+            .route::<(), _>("project_file_versions", &[&team, &p.id, id], None, None)
+            .await;
+        match reply {
+            Reply::Done { answer, .. } => Some(Some(answer.view.file)),
+            Reply::Refused { body, .. } if body.error.code.known() == Some(Code::NotFound) => {
+                Some(None)
+            }
+            _ => None,
+        }
+    }
+
+    /// After [`Store::record_head`] of `view`, under the project's lock: a file of this machine,
+    /// never sent, at its path is moved aside first if it is held back (a rename loses no bytes).
+    /// Returns whether the change is recorded: one whose path the team's deleted file still has
+    /// here is not, and is seen again after this pass removed that file.
+    fn make_room(
+        &mut self,
+        p: &ProjectRow,
+        folder: &Path,
+        view: &ProjectFileView,
+        seen: HeadSeen,
+    ) -> Result<bool, FilesError> {
+        match seen {
             HeadSeen::PathTaken(local) => {
                 if local.sync != FileSync::HeldBack || local.base_version != 0 {
                     // Pending: its send gets `stale` and a conflict copy.
@@ -2032,6 +2111,10 @@ impl Pass<'_> {
                     self.store.record_head(&p.id, view, self.options.sandbox)?,
                     HeadSeen::PathTaken(_)
                 ))
+            }
+            HeadSeen::PathLeaves(_) | HeadSeen::MaybeThis(_) => {
+                self.report.left += 1;
+                Ok(false)
             }
             _ => Ok(true),
         }

@@ -177,7 +177,7 @@ impl Upload<'_> {
             };
             if let Some(written) = up.written {
                 store.transfer_ended(&w.file_id)?;
-                return Ok(BigSent::Sent(Sent::Stored(written.file)));
+                return Ok(BigSent::Sent(push::stored(written)));
             }
             let mut tags: BTreeMap<i64, String> = up
                 .upload
@@ -234,7 +234,7 @@ impl Upload<'_> {
             return Ok(match reply {
                 Reply::Done { answer, .. } => {
                     store.transfer_ended(&w.file_id)?;
-                    BigSent::Sent(Sent::Stored(answer.view.file))
+                    BigSent::Sent(push::stored(answer.view))
                 }
                 Reply::Refused { body, .. } if upload_gone(&body) => {
                     store.drop_write(&w.write_id)?;
