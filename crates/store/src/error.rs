@@ -11,6 +11,9 @@ pub enum StoreError {
     Busy,
     /// The file was written by a newer rondun, whose schema this one doesn't know.
     NewerSchema(i64),
+    /// The file's schema has the number of one this rondun knows, and other tables: a build that
+    /// was never released made it ([`crate::schema::RELEASED`]).
+    OtherBuild(i64),
     /// A word in the file that this version doesn't know.
     UnknownWord(rules::UnknownWord),
     Sql(rusqlite::Error),
@@ -36,6 +39,13 @@ impl fmt::Display for StoreError {
             StoreError::NewerSchema(v) => write!(
                 f,
                 "the local store was written by a newer rondun (schema {v}); update rondun"
+            ),
+            StoreError::OtherBuild(v) => write!(
+                f,
+                "the local store was made by a test build of rondun (its schema {v} has other \
+                 tables), so it is left as it is. Stop rondun, then put the newest copy from the \
+                 {} folder beside it in its place, or move it away",
+                crate::copies::FOLDER
             ),
             StoreError::UnknownWord(w) => write!(f, "local store: {w}"),
             StoreError::Sql(e) => write!(f, "local store: {e}"),

@@ -86,6 +86,7 @@ fn may_pass(e: &StoreError) -> bool {
     match e {
         StoreError::Busy | StoreError::Io(_) | StoreError::Sql(_) => true,
         StoreError::NewerSchema(_)
+        | StoreError::OtherBuild(_)
         | StoreError::Refused(_)
         | StoreError::UnknownWord(_)
         | StoreError::Json(_) => false,

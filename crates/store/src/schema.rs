@@ -20,9 +20,16 @@ use rules::sql::{
     CLAIM_STATUS, FILE_WORD, ITEM_STATUS, SESSION_STATUS, SESSION_WORD, SHARE_STATUS, check_in,
     inline,
 };
+use rusqlite::Connection;
 
 /// The schema's version, kept in `PRAGMA user_version`.
 pub const VERSION: i64 = 29;
+
+/// The newest version a release of rondun has made (0.2.19). A number above it belongs to nobody
+/// before the release: two branches can give the same one to different tables, and a store that a
+/// build of one of them made looks like the other's by its number. Such a store is compared with
+/// the tables of its version ([`shape`]) before it moves on.
+pub const RELEASED: i64 = 27;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -923,6 +930,30 @@ ALTER TABLE sessions ADD COLUMN files_line_item TEXT;
 /// The SQL of one version's step.
 pub type Step = fn() -> String;
 
+/// What a store's tables are: each column with its table, type and default, and each index. The
+/// words a CHECK allows are not part of it: a step made today lists today's words.
+pub(crate) fn shape(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT t.name || '.' || c.name || ' ' || c.type || ' ' || c.\"notnull\" || ' '
+             || coalesce(c.dflt_value, '') || ' ' || c.pk
+           FROM main.sqlite_schema t, pragma_table_info(t.name) c WHERE t.type = 'table'
+         UNION ALL SELECT 'index ' || name FROM main.sqlite_schema WHERE type = 'index'
+         ORDER BY 1",
+    )?;
+    stmt.query_map([], |r| r.get(0))?.collect()
+}
+
+/// [`shape`] of a store that `steps` made, up to `version`.
+pub(crate) fn shape_at(steps: &[(i64, Step)], version: i64) -> rusqlite::Result<Vec<String>> {
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    for (_, sql) in steps.iter().filter(|(step, _)| *step <= version) {
+        conn.execute_batch(&sql())?;
+    }
+    shape(&conn)
+}
+
+/// `CHECK (<col> IN (…))`, or NULL.
 fn check_in_or_null<T: ClosedList>(column: &str) -> String {
     let words: Vec<String> = T::ALL.iter().map(|w| format!("'{}'", w.as_str())).collect();
     format!(
@@ -2298,6 +2329,52 @@ UPDATE repositories SET became = 'repo-team' WHERE id = 'repo-here';",
         assert_eq!(rows, expected, "each version adds rows to ROWS_ADDED_AT");
     }
 
+    /// Two branches gave the number 28 to different tables before either was released. A store
+    /// that a build of the other one made, or an early build of this one, is told by its tables. It
+    /// is left as it is: nothing is written, and no copy pushes out the ones from before.
+    #[test]
+    fn a_store_of_another_builds_28_is_refused_and_left_as_it_is() {
+        let early = || {
+            let first = "ALTER TABLE session_project_access ADD COLUMN first_at INTEGER;";
+            assert!(version_session_links().contains(first));
+            version_session_links().replace(first, "")
+        };
+        let others: [(&str, String); 2] = [
+            ("the other branch", version_one_project()),
+            ("an early build", early()),
+        ];
+        for (whose, step) in others {
+            let dir = std::env::temp_dir().join(format!("as-other-28-{}", crate::new_id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("store.db");
+            let conn = Connection::open(&file).unwrap();
+            for (_, sql) in MIGRATIONS.iter().filter(|(v, _)| *v <= 27) {
+                conn.execute_batch(&sql()).unwrap();
+            }
+            conn.execute_batch(&step).unwrap();
+            conn.execute_batch(
+                "INSERT INTO repositories (id, root_key, name) VALUES ('r', 'path:/shop', 'shop');
+                 PRAGMA user_version = 28;",
+            )
+            .unwrap();
+            let before = (shape(&conn).unwrap(), counts(&conn));
+            match Store::open(&file) {
+                Err(e @ crate::StoreError::OtherBuild(28)) => {
+                    assert!(e.to_string().contains("test build"), "{whose}: {e}");
+                }
+                other => panic!("{whose}: {:?}", other.map(|_| "opened")),
+            }
+            let version: i64 = conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(version, 28, "{whose}");
+            assert_eq!((shape(&conn).unwrap(), counts(&conn)), before, "{whose}");
+            assert!(crate::copies::list(&file).unwrap().is_empty(), "{whose}");
+            drop(conn);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
     fn counts(conn: &Connection) -> Vec<(String, i64)> {
         let tables: Vec<String> = conn
             .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
@@ -2368,6 +2445,11 @@ UPDATE repositories SET became = 'repo-team' WHERE id = 'repo-here';",
                 counts(&conn)
             };
             let mut store = Store::open(&file).unwrap_or_else(|e| panic!("from {at}: {e}"));
+            assert_eq!(
+                shape(store.conn()).unwrap(),
+                shape_at(MIGRATIONS, VERSION).unwrap(),
+                "from {at}"
+            );
             let version: i64 = store
                 .conn()
                 .query_row("PRAGMA user_version", [], |r| r.get(0))

@@ -202,6 +202,13 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Another process may have migrated while this one waited for the lock.
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        // A number no release has had may be another branch's. Nothing is changed then, and no
+        // copy is taken: it could push out the one from before.
+        if (schema::RELEASED + 1..target).contains(&version)
+            && schema::shape(&tx)? != schema::shape_at(steps, version)?
+        {
+            return Err(StoreError::OtherBuild(version));
+        }
         // A store that has data and is about to change is copied first, under this same lock
         // ([`copies`]). A new store, or one another process migrated meanwhile, isn't.
         if version > 0
