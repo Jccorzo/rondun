@@ -111,12 +111,10 @@ fn laptop_line(
     if let Some(sid) = session {
         let t = now();
         if let Some(plan) = &found.plan {
-            let _ =
-                store.record_session_access(sid, &project.id, plan, "read", "Session briefing", t);
+            let _ = store.record_session_access(sid, &project.id, plan, "read", store::BRIEFING, t);
         }
         for path in &found.mentions {
-            let _ =
-                store.record_session_access(sid, &project.id, path, "read", "Session briefing", t);
+            let _ = store.record_session_access(sid, &project.id, path, "read", store::BRIEFING, t);
         }
     }
     let (folder, read_only) = if let Some(wm) = checkout.and_then(|root| {
@@ -150,35 +148,42 @@ fn laptop_line(
     ))
 }
 
-/// Records live session file access when an agent writes inside `<repo>/.rondun/files/<project>/`.
-fn record_workspace_file_touches(store: &mut Store, ev: &Event, repo: &Repo, session: &str) {
-    let root = ToolPath::new(&repo.root.to_string_lossy());
-    let paths = ev.repo_paths(&root);
-    let prefix = format!("{}/", cloud::FILES_DIR);
-    let touched: Vec<(&str, &str)> = paths
-        .iter()
-        .filter_map(|p| {
-            let rest = p.strip_prefix(&prefix)?;
-            let (proj_folder, rel) = rest.split_once('/')?;
-            if proj_folder.starts_with('.') || rel.is_empty() {
-                return None;
-            }
-            Some((proj_folder, rel))
-        })
-        .collect();
-    if touched.is_empty() {
+/// Records the project files an agent's edit wrote: in the checkout's copy
+/// (`<repo>/.rondun/files/<project>/`) or in the project's own folder
+/// (`~/rondun/projects/<project>/`), which prompts and the app name to an agent.
+fn record_workspace_file_touches(
+    store: &mut Store,
+    folders: &Folders,
+    ev: &Event,
+    repo: &Repo,
+    session: &str,
+) {
+    if ev.paths.is_empty() {
         return;
     }
     let Ok(projects) = store.projects() else {
         return;
     };
+    let root = ToolPath::new(&repo.root.to_string_lossy());
     let t = now();
-    for (proj_folder, rel) in touched {
-        if let Some(proj) = projects.iter().find(|p| p.folder == proj_folder) {
+    for project in projects
+        .iter()
+        .filter(|p| !p.read_only && !p.folder.is_empty())
+    {
+        let copy = root.join(&ToolPath::with_style(
+            &format!("{}/{}", cloud::FILES_DIR, project.folder),
+            root.style,
+        ));
+        let own = local_core::files::folder_of(folders, project);
+        let own = ToolPath::new(&own.to_string_lossy());
+        for path in [copy, own].iter().flat_map(|top| ev.repo_paths(top)) {
+            if path.starts_with('.') {
+                continue;
+            }
             let _ = store.record_session_access(
                 session,
-                &proj.id,
-                rel,
+                &project.id,
+                &path,
                 "write",
                 "Workspace file write",
                 t,
@@ -257,7 +262,7 @@ pub fn at_event(
         if ev.event == HookEvent::AfterTools
             && let Some(sid) = ids.session.as_deref()
         {
-            record_workspace_file_touches(&mut store, ev, repo, sid);
+            record_workspace_file_touches(&mut store, &folders, ev, repo, sid);
         }
         if matches!(
             ev.event,

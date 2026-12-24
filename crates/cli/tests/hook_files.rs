@@ -567,6 +567,43 @@ fn a_new_session_that_takes_an_item_is_told_of_the_plan_made_for_it_elsewhere() 
 
 /// The nudge at a turn's end: plan-like Markdown changed in the repository and no project file
 /// saved; said once, at the next event that carries text, and never for the same change twice.
+/// A prompt and the app name a plan by its path in the project's own folder, so an agent edits it
+/// there and not in the checkout's copy.
+#[test]
+fn a_project_file_edited_in_its_own_folder_is_the_sessions_write() {
+    let w = World::new();
+    let session = on_issue_42(&w, "conv-own-folder");
+    let (_, folders) = local(&w);
+    let edit = |path: std::path::PathBuf| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "# Plan\n\n- [x] one\n").unwrap();
+        let path = path.to_string_lossy().into_owned();
+        w.send_with("claude-code/post-tool-use-edit", "conv-own-folder", |v| {
+            v["tool_use_id"] = new_id().into();
+            v["tool_input"]["file_path"] = path.clone().into();
+            v["tool_response"]["filePath"] = path.clone().into();
+        });
+    };
+    let written = || -> Vec<String> {
+        let (mut store, _) = local(&w);
+        store
+            .session_access(&session)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.source == "Workspace file write")
+            .map(|r| r.path)
+            .collect()
+    };
+    edit(folders.projects().join("shop/plans/rollout.md"));
+    assert_eq!(written(), ["plans/rollout.md"]);
+    // The checkout's copy, as before, and a file of neither.
+    edit(w.files().join("shop/plans/copy.md"));
+    edit(w.repo().join("plans/not-a-project-file.md"));
+    let mut all = written();
+    all.sort();
+    assert_eq!(all, ["plans/copy.md", "plans/rollout.md"]);
+}
+
 #[test]
 fn a_turn_that_wrote_a_plan_in_the_repository_is_told_once_to_save_it() {
     const NUDGE: &str = "rondun: you wrote";
