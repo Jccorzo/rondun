@@ -91,6 +91,7 @@ pub fn document() -> Value {
         FenceReply,
         FenceView,
         LocalStops,
+        LocalSyncAnswer,
         LocalLedger,
         TakeoverGrade,
         One<LoopView>,

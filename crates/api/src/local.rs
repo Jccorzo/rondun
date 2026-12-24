@@ -502,6 +502,13 @@ pub struct LocalStops {
     pub stops: Vec<crate::views::StopView>,
 }
 
+/// The answer of `POST /v0/local/sync`: the core's next round with the team servers begins now. A
+/// hook asks for it once it gave its agent messages, so that they count as shown at once.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalSyncAnswer {
+    pub server_time: Time,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MachineSettings {
     pub version: i64,

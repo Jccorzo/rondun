@@ -45,8 +45,9 @@ closed_list! {
         /// Open past its due time: its person sees it.
         Overdue = "overdue", "Overdue",
         Answered = "answered", "Answered",
-        /// Nobody hears it: its session is over and no other is known to go on with its work, or
-        /// that session heard nothing for a day.
+        /// Nobody heard it, by what the machine that says so knows: its session is over and no other
+        /// goes on with its work, or that session heard nothing for a day. If that changes, it is
+        /// still heard, and has another word then.
         Undeliverable = "undeliverable", "Undeliverable",
         Withdrawn = "withdrawn", "Withdrawn",
     }
@@ -195,7 +196,7 @@ pub enum DeliveryMove {
     /// The hook printed it: the agent has it.
     Printed,
     /// The agent has it already: this machine gave it the message this one passes on
-    /// ([`passed_on_id`]).
+    /// ([`passed_on_id`]). Or its session is over, and one that goes on with its work heard it.
     HasIt,
     /// The team server took the report, or answered that it takes none.
     Settled,
@@ -233,8 +234,11 @@ pub enum Line<S> {
     Replaced(S),
     /// Another session took its work over; which one isn't known here.
     TakenOver,
-    /// It is over since then, and nobody goes on with its work.
+    /// It ran on this machine, is over since then, and nobody goes on with its work.
     Over(Millis),
+    /// It ran on another machine, and is over since then. Only that machine knows whether its
+    /// conversation was opened again.
+    OverElsewhere(Millis),
 }
 
 /// Who gets a message that is for a session.
@@ -242,8 +246,13 @@ pub enum Line<S> {
 pub enum Reach<S> {
     /// The session itself.
     Itself,
-    /// The session that goes on with its work now.
+    /// The last session known to go on with its work. That one may be over too, on another
+    /// machine: the message goes there all the same, because only that machine knows whether the
+    /// conversation was opened again, and then gives it the message.
     Successor(S),
+    /// The session itself, over since then on another machine: if its conversation was opened
+    /// again, that machine gives it the message.
+    OverElsewhere(Millis),
     /// Some session goes on with its work, but which one isn't known here.
     Unknown,
     /// Nobody, since then.
@@ -272,7 +281,8 @@ pub fn way<S: Clone + PartialEq, E>(
         let at = &through[through.len() - 1];
         match line(at)? {
             Line::Open if through.len() == 1 => break Reach::Itself,
-            Line::Open => break Reach::Successor(at.clone()),
+            Line::OverElsewhere(since) if through.len() == 1 => break Reach::OverElsewhere(since),
+            Line::Open | Line::OverElsewhere(_) => break Reach::Successor(at.clone()),
             Line::TakenOver => break Reach::Unknown,
             Line::Over(since) => break Reach::Nobody(since),
             // Sessions that replaced each other in a circle: nobody knows who is left.
@@ -284,7 +294,7 @@ pub fn way<S: Clone + PartialEq, E>(
 }
 
 /// How long a message waits for a session that is over: its tool may open the conversation again,
-/// or another session take the work over. Then its sender is told that it didn't arrive.
+/// or another session take the work over. Then its sender is told that nobody heard it.
 pub const COMES_BACK: Millis = Millis::minutes(15);
 
 /// What becomes of a message.
@@ -296,15 +306,17 @@ pub enum Fate<S> {
     Heard,
     /// It goes to this session, once something passes it on ([`Passing`]).
     PassOn(S),
-    /// Nobody hears it, and its sender is told why.
+    /// Nobody heard it, and its sender is told why. It is still heard when that changes.
     NotArrived(NotArrived),
 }
 
-/// Why nobody hears a message to a session.
+/// Why nobody heard a message to a session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotArrived {
     /// The session is over, and no other goes on with its work.
     Over,
+    /// The session is over, on another machine. That no other goes on with its work isn't known.
+    OverElsewhere,
     /// Another session took its work over; which one isn't known here.
     Unknown,
     /// The session isn't over, and in a day it heard nothing: it went quiet.
@@ -334,13 +346,30 @@ pub fn fate<S>(
         Some(Reach::Nobody(since)) if now.0.saturating_sub(since.0) >= COMES_BACK.0 => {
             Fate::NotArrived(NotArrived::Over)
         }
+        Some(Reach::OverElsewhere(since))
+            if now.0.saturating_sub(since.max(sent_at).0) >= COMES_BACK.0 =>
+        {
+            Fate::NotArrived(NotArrived::OverElsewhere)
+        }
         Some(Reach::Unknown) => Fate::NotArrived(NotArrived::Unknown),
         Some(Reach::Itself)
             if kind == MessageKind::Notice && now.0.saturating_sub(sent_at.0) >= NEWS_FOR.0 =>
         {
             Fate::NotArrived(NotArrived::Quiet)
         }
-        Some(Reach::Itself | Reach::Nobody(_)) | None => Fate::Waits,
+        Some(Reach::Itself | Reach::OverElsewhere(_) | Reach::Nobody(_)) | None => Fate::Waits,
+    }
+}
+
+/// Whether a message goes on to the next session although one before it on its way has it already.
+/// A notice that one of them heard was heard. An open question goes to every other conversation
+/// that goes on with the work, and never twice to the same one. `by_any`: one of the sessions heard
+/// it. `by_conversation`: one of those of the next one's own conversation did, before it was closed
+/// and opened again.
+pub fn goes_on(kind: MessageKind, by_any: bool, by_conversation: bool) -> bool {
+    match kind {
+        MessageKind::Notice => !by_any,
+        MessageKind::Question => !by_conversation,
     }
 }
 
@@ -354,7 +383,7 @@ pub enum Passing {
     On,
     /// A session that goes on with the work heard it.
     Heard,
-    /// This machine gave it up ([`SentState::NotArrived`]).
+    /// This machine gave it up ([`SentState::given_up`]).
     GivenUp,
 }
 
@@ -365,11 +394,13 @@ impl<S> Fate<S> {
             (Fate::Heard, _) => Fate::Heard,
             // A question that was heard is still open.
             (_, Passing::Heard) if kind == MessageKind::Notice => Fate::PassOn(()),
+            (Fate::NotArrived(NotArrived::OverElsewhere), Passing::Nobody) => Fate::Waits,
             (Fate::NotArrived(why), _) => Fate::NotArrived(why),
             (_, Passing::GivenUp) => Fate::NotArrived(NotArrived::Over),
             (Fate::Waits, _) => Fate::Waits,
             (Fate::PassOn(_), Passing::On | Passing::Heard) => Fate::PassOn(()),
-            (Fate::PassOn(_), Passing::Nobody) => Fate::NotArrived(NotArrived::Unknown),
+            // Another machine sees to it: nothing is known here of what became of it.
+            (Fate::PassOn(_), Passing::Nobody) => Fate::Waits,
         }
     }
 }
@@ -396,11 +427,33 @@ closed_list! {
         /// Heard, answered or taken back, or a notice to an item or to everyone that the team server
         /// has: nothing more to do.
         Heard = "heard", "Heard",
-        /// Nobody hears it. The session that sent it isn't told yet, or none of this machine did.
+        /// Nobody heard it ([`Fate::NotArrived`]). The session that sent it isn't told yet, or none
+        /// of this machine did. It is followed further: it is still heard when its session, or one
+        /// that goes on with that one's work, comes back.
         NotArrived = "not_arrived", "Didn't arrive",
-        /// Nobody hears it, and a hook told the session that sent it, or the one that goes on with
-        /// that one's work.
+        /// The same, and a hook told the session that sent it, or the one that goes on with that
+        /// one's work.
         Told = "told", "Didn't arrive, and its sender knows",
+        /// The team server didn't take it: nothing more to do.
+        Refused = "refused", "Refused",
+    }
+}
+
+impl SentState {
+    /// Whether the team server has it and nobody is known to have heard it: every round of the core
+    /// asks what becomes of it now.
+    pub fn is_followed(self) -> bool {
+        self == SentState::UnderWay || self.given_up()
+    }
+
+    /// Whether it counts as not arrived by now.
+    pub fn given_up(self) -> bool {
+        matches!(self, SentState::NotArrived | SentState::Told)
+    }
+
+    /// Whether nothing more is to be done with it.
+    pub fn is_done(self) -> bool {
+        matches!(self, SentState::Heard | SentState::Refused)
     }
 }
 
@@ -409,8 +462,11 @@ closed_list! {
 pub enum SentMove {
     /// The team server took it.
     Accepted,
-    /// The team server refused it ([`passed_on_already`] is no refusal).
+    /// The team server refused it.
     Refused,
+    /// The team server refused the notice that passes it on ([`passed_on_already`] is no refusal).
+    /// It still has the message itself.
+    NotPassedOn,
     /// [`Fate::Heard`].
     Heard,
     /// [`Fate::PassOn`]: it is sent again, to the session that goes on with the work.
@@ -428,9 +484,10 @@ pub fn sent_step(from: SentState, mv: SentMove) -> Option<SentState> {
     use SentState as S;
     match (from, mv) {
         (S::Queued, M::Accepted) => Some(S::UnderWay),
-        (S::Queued, M::Refused) => Some(S::NotArrived),
-        (S::UnderWay, M::Heard) => Some(S::Heard),
-        (S::UnderWay, M::PassOn) => Some(S::Queued),
+        (S::Queued, M::Refused) => Some(S::Refused),
+        (S::Queued, M::NotPassedOn) => Some(S::NotArrived),
+        (S::UnderWay | S::NotArrived | S::Told, M::Heard) => Some(S::Heard),
+        (S::UnderWay | S::NotArrived | S::Told, M::PassOn) => Some(S::Queued),
         (S::UnderWay, M::GiveUp) => Some(S::NotArrived),
         (S::NotArrived, M::Told) => Some(S::Told),
         _ => None,
@@ -452,14 +509,19 @@ pub fn unlisted_is_closed(listed: usize) -> bool {
     listed < QUESTIONS_LISTED
 }
 
+/// What the sender of a message is told that waits for a session that is over on another machine.
+const IF_OPENED_AGAIN: &str = "If its conversation is opened again within a day, it may still hear \
+     this. To reach somebody now, write to the item, or to everyone.";
+
 impl NotArrived {
-    /// Why, about the session `at` (its handle).
+    /// Why, about the session `at` (its handle), and what the sender can do.
     fn why(self, at: &str) -> String {
         match self {
             NotArrived::Over => format!(
                 "{at} is over, and no other session goes on with its work. Write to the item, or \
                  to everyone."
             ),
+            NotArrived::OverElsewhere => format!("{at} is over. {IF_OPENED_AGAIN}"),
             NotArrived::Unknown => format!(
                 "another session took over the work of {at}, and which one isn't known here. \
                  Write to the item: whoever holds it hears it."
@@ -479,26 +541,52 @@ impl NotArrived {
     }
 
     /// What the sender of a message to `to` is told. `at`: the session it was with last, `to`
-    /// itself or one that went on with its work.
+    /// itself or one that went on with its work. It claims no more than is known: that a notice
+    /// wasn't heard so far, when only another machine knows whether it still will be, and of a
+    /// question only that it has no answer, because its session may have read it.
     pub fn line(self, kind: MessageKind, to: &str, at: &str, body: &str) -> String {
-        let then = match kind {
-            MessageKind::Notice => "",
-            MessageKind::Question => " The question stays on the board: anyone may answer it.",
+        let (what, then) = match (kind, self) {
+            (MessageKind::Notice, NotArrived::OverElsewhere) => ("wasn't heard yet", ""),
+            (MessageKind::Notice, _) => ("didn't arrive", ""),
+            (MessageKind::Question, _) => (
+                "has no answer",
+                " The question stays on the board: anyone may answer it.",
+            ),
         };
-        format!(
-            "{} didn't arrive: {}{then}",
-            yours(kind, to, body),
-            self.why(at)
-        )
+        format!("{} {what}: {}{then}", yours(kind, to, body), self.why(at))
     }
 }
 
 /// What the sender of a message to `to` is told when it goes to `by` instead. Not that `by` heard
-/// it: nobody knows that yet.
-pub fn passed_on_line(kind: MessageKind, to: &str, by: &str, body: &str) -> String {
+/// it: nobody knows that yet. `by_is_over`: as far as is known here ([`Reach::OverElsewhere`]).
+pub fn passed_on_line(
+    kind: MessageKind,
+    to: &str,
+    by: &str,
+    by_is_over: bool,
+    body: &str,
+) -> String {
+    let yours = yours(kind, to, body);
+    if by_is_over {
+        return format!(
+            "{yours} goes to {by}, which went on with the work of {to} and is over too. \
+             {IF_OPENED_AGAIN}"
+        );
+    }
+    format!("{yours} goes to {by}, which goes on with the work of {to}.")
+}
+
+/// What the sender of a message to `to` is told when that one is over, on another machine.
+pub fn waits_line(kind: MessageKind, to: &str, body: &str) -> String {
+    let yours = yours(kind, to, body);
+    format!("{yours} waits for {to}, which is over. {IF_OPENED_AGAIN}")
+}
+
+/// What the sender of a notice to `to` is told when it was told before that nobody heard it.
+pub fn heard_after_all_line(to: &str, body: &str) -> String {
     format!(
-        "{} goes to {by}, which goes on with the work of {to}.",
-        yours(kind, to, body)
+        "{} was heard after all.",
+        yours(MessageKind::Notice, to, body)
     )
 }
 
@@ -833,9 +921,18 @@ mod tests {
         let circle = [(1, Replaced(2)), (2, Replaced(1))];
         assert_eq!(follow(&circle), Reach::Unknown);
         assert_eq!(whole(&circle).through, [1, 2]);
+        // Over on another machine: the message is with that one, or goes to it all the same.
+        let away = Millis(7);
+        assert_eq!(
+            follow(&[(1, OverElsewhere(away))]),
+            Reach::OverElsewhere(away)
+        );
+        let ended = [(1, Replaced(2)), (2, OverElsewhere(away))];
+        assert_eq!(follow(&ended), Reach::Successor(2));
     }
 
-    /// That a session goes on with the work is no proof that the message went there.
+    /// That a session goes on with the work says nothing of the message: neither that it went there
+    /// nor that it didn't.
     #[test]
     fn a_message_is_passed_on_only_when_something_passes_it_on() {
         use MessageKind::*;
@@ -843,9 +940,12 @@ mod tests {
         let on = || Fate::PassOn(2u8);
         for kind in [Notice, Question] {
             let known = |fate: Fate<u8>, passing| fate.known(kind, passing);
+            assert_eq!(known(on(), Passing::Nobody), Fate::Waits, "{kind}");
+            let away = || Fate::NotArrived(NotArrived::OverElsewhere);
+            assert_eq!(known(away(), Passing::Nobody), Fate::Waits, "{kind}");
             assert_eq!(
-                known(on(), Passing::Nobody),
-                gone(NotArrived::Unknown),
+                known(away(), Passing::GivenUp),
+                gone(NotArrived::OverElsewhere),
                 "{kind}"
             );
             assert_eq!(known(on(), Passing::On), Fate::PassOn(()), "{kind}");
@@ -898,6 +998,18 @@ mod tests {
                 at(kind, false, Some(Reach::Unknown), Millis(0)),
                 Fate::NotArrived(NotArrived::Unknown)
             );
+            // Its machine may have opened it again: the wait begins when the message was sent, too.
+            let away = |since| Some(Reach::OverElsewhere(Millis(since)));
+            assert_eq!(
+                at(kind, false, away(-day.0), Millis(COMES_BACK.0 - 1)),
+                Fate::Waits
+            );
+            for since in [-day.0, 0] {
+                assert_eq!(
+                    at(kind, false, away(since), COMES_BACK),
+                    Fate::NotArrived(NotArrived::OverElsewhere)
+                );
+            }
             let soon = Millis(day.0 - 1);
             assert_eq!(at(kind, false, Some(Reach::Itself), soon), Fate::Waits);
             // To an item or to everyone: it waits for whoever is there.
@@ -911,18 +1023,37 @@ mod tests {
     }
 
     #[test]
-    fn a_sent_message_moves_until_it_is_heard_or_its_sender_told() {
+    fn a_sent_message_moves_until_it_is_heard_or_refused() {
         use SentMove as M;
         use SentState::*;
         assert_eq!(sent_step(Queued, M::Accepted), Some(UnderWay));
-        assert_eq!(sent_step(Queued, M::Refused), Some(NotArrived));
-        assert_eq!(sent_step(UnderWay, M::PassOn), Some(Queued));
-        assert_eq!(sent_step(UnderWay, M::Heard), Some(Heard));
+        assert_eq!(sent_step(Queued, M::Refused), Some(Refused));
+        assert_eq!(sent_step(Queued, M::NotPassedOn), Some(NotArrived));
         assert_eq!(sent_step(UnderWay, M::GiveUp), Some(NotArrived));
-        // Nobody hears it: that is done once its sender knows.
         assert_eq!(sent_step(NotArrived, M::Told), Some(Told));
-        for done in [Heard, NotArrived, Told] {
-            for mv in [M::Accepted, M::Refused, M::Heard, M::PassOn, M::GiveUp] {
+        // Also after its sender was told that nobody heard it: its session comes back after all.
+        for followed in [UnderWay, NotArrived, Told] {
+            assert!(followed.is_followed() && !followed.is_done(), "{followed}");
+            assert_eq!(sent_step(followed, M::Heard), Some(Heard), "{followed}");
+            assert_eq!(sent_step(followed, M::PassOn), Some(Queued), "{followed}");
+            for mv in [M::Accepted, M::Refused, M::NotPassedOn] {
+                assert_eq!(sent_step(followed, mv), None, "{followed} {mv:?}");
+            }
+        }
+        // Its sender is told once.
+        assert_eq!(sent_step(Told, M::GiveUp), None);
+        assert_eq!(sent_step(Told, M::Told), None);
+        for done in [Heard, Refused] {
+            assert!(done.is_done() && !done.is_followed(), "{done}");
+            for mv in [
+                M::Accepted,
+                M::Refused,
+                M::NotPassedOn,
+                M::Heard,
+                M::PassOn,
+                M::GiveUp,
+                M::Told,
+            ] {
                 assert_eq!(sent_step(done, mv), None, "{done} {mv:?}");
             }
         }
@@ -931,9 +1062,18 @@ mod tests {
             assert_eq!(sent_step(Queued, mv), None, "{mv:?}");
         }
         assert_eq!(sent_step(UnderWay, M::Told), None);
-        assert_eq!(sent_step(Heard, M::Told), None);
         assert!(passed_on_already(Code::IdReused));
         assert!(!passed_on_already(Code::NotFound));
+    }
+
+    /// A notice is heard by one of them. A question needs an answer, so whoever goes on with the work
+    /// gets it, but no conversation gets it again because it was closed and opened.
+    #[test]
+    fn a_question_goes_on_to_every_other_conversation() {
+        use MessageKind::*;
+        assert!(goes_on(Notice, false, false) && goes_on(Question, false, false));
+        assert!(!goes_on(Notice, true, false) && !goes_on(Notice, true, true));
+        assert!(goes_on(Question, true, false) && !goes_on(Question, true, true));
     }
 
     /// A board lists so many open questions and no more: one that isn't on a full one may be open.
@@ -1011,12 +1151,42 @@ mod tests {
         let line = NotArrived::Quiet.line(MessageKind::Notice, "s_bbb", "s_ccc", "Which port?");
         assert!(line.contains("to s_bbb (\"Which port?\")"), "{line}");
         assert!(line.contains("s_ccc has heard nothing"), "{line}");
-        let line = passed_on_line(MessageKind::Notice, "s_bbb", "s_ccc", "Hi");
+        let line = passed_on_line(MessageKind::Notice, "s_bbb", "s_ccc", false, "Hi");
         assert_eq!(
             line,
             "Your notice to s_bbb (\"Hi\") goes to s_ccc, which goes on with the work of s_bbb."
         );
         assert_eq!(NotArrived::Over.refusal("s_bbb").code, Code::WrongState);
+    }
+
+    /// Only the machine of a session knows whether its conversation was opened again, and only a
+    /// question's session whether it read the question.
+    #[test]
+    fn the_sender_is_told_no_more_than_is_known() {
+        use MessageKind::*;
+        let away = NotArrived::OverElsewhere;
+        let last = passed_on_line(Notice, "s_bbb", "s_ccc", true, "Hi");
+        assert!(last.contains("goes to s_ccc") && last.contains("over too"));
+        for text in [
+            away.line(Notice, "s_bbb", "s_bbb", "Hi"),
+            away.line(Question, "s_bbb", "s_bbb", "Hi"),
+            waits_line(Notice, "s_bbb", "Hi"),
+            last,
+        ] {
+            assert_eq!(text.lines().count(), 1, "{text}");
+            assert!(text.contains("may still hear"), "{text}");
+            assert!(!text.contains("didn't arrive"), "{text}");
+            assert!(!text.contains("no other session"), "{text}");
+        }
+        for why in [NotArrived::Over, NotArrived::Unknown, away] {
+            let line = why.line(Question, "s_bbb", "s_bbb", "Which port?");
+            assert!(line.contains("has no answer"), "{line}");
+            assert!(!line.contains("arrive"), "{line}");
+        }
+        assert_eq!(
+            heard_after_all_line("s_bbb", "Hi"),
+            "Your notice to s_bbb (\"Hi\") was heard after all."
+        );
     }
 
     #[test]
