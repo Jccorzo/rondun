@@ -354,6 +354,12 @@ C11. **Uploads to the team (2026-12-13).** Each checkpoint of a team repository 
     2026-12-18:* the server gives them only to a reader who gets the conversation, and erases
     them when it drops the conversation (`api::facts::without_conversation`). They are still
     stored as plain facts until then; moving them into the conversation file would end that.
+    *Added 2026-12-24:* a pass looks at a session's checkpoints from the newest down and stops
+    at the first one that is settled, so a session with nothing to send costs one read of
+    `upload.json`. The older waiting ones are skipped together, under one lock, before a newer
+    one is sent; while a hook holds the lock, the newest waits with them. **Open:** a waiting
+    checkpoint that passes its 14 days is never settled, and nothing deletes it. A session with
+    only such ones has all of them opened in every pass, as before.
 C12. **Deleting saved work deletes it on the team server too.** `rondun checkpoint delete`
     deletes here at once and leaves `<seq>.withdraw.json` (`withdrawing`) for each checkpoint
     that was sent or may be in flight; the core's next pass sends the server's delete first,

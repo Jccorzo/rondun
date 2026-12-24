@@ -1,7 +1,9 @@
 //! The checkpoint outbox against the test server: each checkpoint saved for a team repository
 //! is uploaded by the core's pass, once, in the repository's mode.
 //!
-//! - Only the newest of a session is sent; older waiting ones are skipped as superseded.
+//! - Only the newest of a session is sent; older waiting ones are skipped as superseded, before
+//!   it, or it waits too.
+//! - A pass opens one file of a session with nothing to send, and none of one that may not send.
 //! - A pass without an answer leaves it waiting; the next pass (or the first after a restart)
 //!   sends it, and a pass after that sends nothing.
 //! - `off` skips it; `conversation` sends the redacted conversation, which opens on the reader.
@@ -9,6 +11,7 @@
 use api::{ItemId, MachineId, SessionId};
 use checkpoint::shelf::{CONVERSATION_FILE, UploadRecord};
 use checkpoint::{Shelf, Take};
+use local_core::cloud_wait::CloudWaits;
 use local_core::memory::MemoryLocal;
 use local_core::net::{NetConfig, Server, http_client};
 use local_core::sync::{Stop, Sync};
@@ -205,9 +208,11 @@ async fn the_newest_checkpoint_is_uploaded_once_and_a_lost_answer_is_sent_again(
     // doesn't leave the machine.
     assert!(got.files.iter().all(|x| x.name != CONVERSATION_FILE));
     assert_eq!(got.facts["mode"], "requests");
-    // Nothing more to send.
+    // Nothing more to send, and one file opened to know it: the newest one's record.
     let begins = f.fake.count("checkpoint_begin");
+    let opened = f.shelf.opened();
     assert_eq!(f.pass(T + 3_000).await.unwrap(), transfer::Pass::default());
+    assert_eq!(f.shelf.opened(), opened + 1);
     assert_eq!(f.fake.count("checkpoint_begin"), begins);
 
     // The network is down: the next one stays waiting, and is sent when it is back.
@@ -393,4 +398,103 @@ async fn a_checkpoint_deleted_here_is_deleted_on_the_server_after_a_crash_too() 
     assert_eq!(f.pass(T + 5_000).await.unwrap(), transfer::Pass::default());
     assert_eq!(f.fake.count("checkpoint_delete"), deletes);
     assert_eq!(f.fake.count("checkpoint_begin"), 1);
+}
+
+/// Nobody looks under a sent checkpoint again, so one that is still waiting must not get there:
+/// while an older one can't be settled, because a hook is saving, the newest waits too.
+#[tokio::test]
+async fn the_newest_checkpoint_waits_while_an_older_one_is_locked() {
+    let f = Fixture::new("locked").await;
+    let s = f.session.as_str().to_owned();
+    let first = f.save("fn login() { 1 }\n", T, None);
+    let second = f.save("fn login() { 2 }\n", T + 1_000, None);
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(f.root.join("checkpoints").join(&s).join(".lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let mut held = Some(lock);
+    // The hook is done as soon as the pass asks for the repository's setting: after the older
+    // one was tried, before anything of the newest is made.
+    let asked = f.fake.count("settings");
+    let pass = f.pass(T + 2_000);
+    tokio::pin!(pass);
+    let done = loop {
+        tokio::select! {
+            biased;
+            done = &mut pass => break done.unwrap(),
+            () = tokio::task::yield_now() => {
+                if f.fake.count("settings") > asked {
+                    held = None;
+                }
+            }
+        }
+    };
+    assert_eq!(done, transfer::Pass::default());
+    assert_eq!(f.upload(first), CheckpointUpload::Waiting);
+    assert_eq!(f.upload(second), CheckpointUpload::Waiting);
+    drop(held);
+    let done = f.pass(T + 3_000).await.unwrap();
+    assert_eq!(done.skipped, [(s.clone(), first)]);
+    assert_eq!(done.sent, [(s.clone(), second)]);
+}
+
+/// An older checkpoint that can never be sent, because it lost its facts, holds nothing back.
+#[tokio::test]
+async fn the_newest_checkpoint_is_sent_over_one_that_lost_its_facts() {
+    let f = Fixture::new("lost").await;
+    let s = f.session.as_str().to_owned();
+    let first = f.save("fn login() { 1 }\n", T, None);
+    let second = f.save("fn login() { 2 }\n", T + 1_000, None);
+    let third = f.save("fn login() { 3 }\n", T + 2_000, None);
+    let lost = f.shelf.load(&s, first).unwrap().dir;
+    std::fs::remove_file(lost.join("facts.json")).unwrap();
+    let done = f.pass(T + 3_000).await.unwrap();
+    assert_eq!(done.skipped, [(s.clone(), second)]);
+    assert_eq!(done.sent, [(s.clone(), third)]);
+}
+
+#[tokio::test]
+async fn checkpoints_of_a_session_that_may_not_send_are_not_opened() {
+    let mut f = Fixture::new("may-not").await;
+    // A repository of this machine only.
+    let alone = f.local.add_repository("github:1002", "notes");
+    let teams = f.session.clone();
+    f.session = f.local.start_session(&alone, testkit::NOW.into()).0;
+    f.save("fn login() { 1 }\n", T, None);
+    let kept = f.save("fn login() { 2 }\n", T + 1_000, None);
+    let opened = f.shelf.opened();
+    assert_eq!(f.pass(T + 2_000).await.unwrap(), transfer::Pass::default());
+    assert_eq!(f.shelf.opened(), opened);
+    assert_eq!(f.upload(kept), CheckpointUpload::Waiting);
+
+    // A team whose cloud ended.
+    f.session = teams;
+    let s = f.session.as_str().to_owned();
+    let first = f.save("fn login() { 3 }\n", T + 3_000, None);
+    let second = f.save("fn login() { 4 }\n", T + 4_000, None);
+    let waits = CloudWaits::default();
+    let ended = rules::Refusal::new(rules::Code::CloudEnded);
+    waits.ended(
+        &f.team,
+        api::ErrorBody::from_refusal(&ended, None),
+        Millis(T + 5_000),
+    );
+    let pass = |at| {
+        transfer::pass_waiting(
+            f.local.as_ref(),
+            &f.server,
+            &f.shelf,
+            Millis(T + at),
+            &waits,
+        )
+    };
+    let opened = f.shelf.opened();
+    assert_eq!(pass(5_000).await.unwrap(), transfer::Pass::default());
+    assert_eq!(f.shelf.opened(), opened);
+    // The cloud is on again: all of it goes, in order.
+    waits.ended_wait(&f.team);
+    let done = pass(6_000).await.unwrap();
+    assert_eq!(done.skipped, [(s.clone(), first)]);
+    assert_eq!(done.sent, [(s.clone(), second)]);
 }
