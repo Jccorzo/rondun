@@ -358,7 +358,21 @@ pub(crate) fn move_sync(
     guard: &str,
     args: &[&dyn rusqlite::ToSql],
 ) -> Result<FileSync> {
-    let to = file_sync_step(row.sync, mv)?;
+    move_sync_by(tx, row, &[mv], set, guard, args)
+}
+
+/// [`move_sync`] by several moves, one after another, in one write.
+fn move_sync_by(
+    tx: &Transaction<'_>,
+    row: &FileRow,
+    moves: &[SyncMove],
+    set: &str,
+    guard: &str,
+    args: &[&dyn rusqlite::ToSql],
+) -> Result<FileSync> {
+    let to = moves
+        .iter()
+        .try_fold(row.sync, |from, mv| file_sync_step(from, *mv))?;
     let sql = format!(
         "UPDATE project_files SET sync = '{}', {set} WHERE id = ?1 AND sync = '{}' {guard}",
         to.as_str(),
@@ -370,6 +384,22 @@ pub(crate) fn move_sync(
         return Err(stale("This file changed meanwhile."));
     }
     Ok(to)
+}
+
+/// Whether another file on disk (than `but`) has this name, but for its case. Only one of them can
+/// go to the team: the index `project_files_path` lets a second one in only as `bad_name`.
+fn name_is_taken(
+    tx: &Transaction<'_>,
+    project: &str,
+    path_key: &str,
+    but: Option<&str>,
+) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM project_files WHERE project_id = ?1 AND path_key = ?2
+           AND id IS NOT ?3 AND disk = 'present' AND (held IS NULL OR held <> 'bad_name'))",
+        params![project, path_key, but],
+        |r| r.get(0),
+    )?)
 }
 
 /// Why new content stays on this machine, decided from its name and size: the core checks
@@ -386,13 +416,7 @@ fn hold_for(
     if check_path(&row.path).is_err() {
         return Ok(Some(HeldBack::BadName));
     }
-    let twin: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM project_files WHERE project_id = ?1 AND path_key = ?2
-           AND id <> ?3 AND disk = 'present' AND (held IS NULL OR held <> 'bad_name'))",
-        params![row.project_id, row.path_key, row.id],
-        |r| r.get(0),
-    )?;
-    if twin && row.on_disk {
+    if row.on_disk && name_is_taken(tx, &row.project_id, &row.path_key, Some(&row.id))? {
         return Ok(Some(HeldBack::BadName));
     }
     if row.on_disk {
@@ -550,19 +574,25 @@ fn record_change(tx: &Transaction<'_>, c: &DiskChange, now: Millis) -> Result<Fi
                 )?;
                 return get(tx, &r.id);
             }
-            let clear = if file_sync_step(r.sync, SyncMove::Changed)? == FileSync::Pending {
-                ", held = NULL, answer = NULL"
+            let to_send = file_sync_step(r.sync, SyncMove::Changed)? == FileSync::Pending;
+            let (moves, clear): (&[SyncMove], &str) = if !to_send {
+                (&[SyncMove::Changed], "")
+            } else if name_is_taken(tx, &c.project, &r.path_key, Some(&r.id))? {
+                (
+                    &[SyncMove::Changed, SyncMove::Hold(HeldBack::BadName)],
+                    ", held = 'bad_name', answer = NULL",
+                )
             } else {
-                ""
+                (&[SyncMove::Changed], ", held = NULL, answer = NULL")
             };
             let presence = match r.presence {
                 Some(p) => Some(presence_step(p, PresenceMove::ChangedHere)?.as_str()),
                 None => None,
             };
-            move_sync(
+            move_sync_by(
                 tx,
                 r,
-                SyncMove::Changed,
+                moves,
                 &format!(
                     "disk = 'present', disk_sha256 = ?2, disk_size = ?3, disk_mtime_ns = ?4,
                      executable = ?5, changed_at = ?6, presence = ?8{clear}"
@@ -582,15 +612,7 @@ fn record_change(tx: &Transaction<'_>, c: &DiskChange, now: Millis) -> Result<Fi
         }
         None => {
             let key = path_key(&c.path);
-            // A twin by letter case is held back before it is inserted, so it never meets the
-            // one-file-per-path index.
-            let twin: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM project_files WHERE project_id = ?1 AND path_key = ?2
-                   AND disk = 'present' AND (held IS NULL OR held <> 'bad_name'))",
-                params![c.project, key],
-                |r| r.get(0),
-            )?;
-            let first_hold = if twin {
+            let first_hold = if name_is_taken(tx, &c.project, &key, None)? {
                 Some(HeldBack::BadName)
             } else if over_top {
                 Some(HeldBack::OverTop)
@@ -2234,6 +2256,32 @@ mod tests {
                 None => assert!(matches!(todo, HeadSeen::Remove(_)), "{todo:?}"),
             }
         }
+    }
+
+    /// Two files whose names differ only in their case, on a disk that has both. The second waits
+    /// for another name, and is edited, or put back, as any other file.
+    #[test]
+    fn a_second_file_of_a_name_is_edited_and_put_back() {
+        let mut s = store();
+        let p = team_project(&mut s);
+        let bad_name = (FileSync::HeldBack, Some(HeldBack::BadName));
+        let mut save = |path: &str, seen: Option<&str>, sha: Option<&str>| {
+            let f = s
+                .record_change(&change(&p, path, seen, sha), T0)
+                .unwrap_or_else(|e| panic!("{path} {seen:?} {sha:?}: {e}"));
+            assert_eq!(f.disk_sha256.as_deref(), sha);
+            (f.sync, f.held)
+        };
+        save("plan.md", None, Some("aa"));
+        assert_eq!(save("Plan.md", None, Some("bb")), bad_name);
+        assert_eq!(save("Plan.md", Some("bb"), Some("cc")), bad_name);
+        // The first goes, so the name is the second's from its next edit on.
+        save("plan.md", Some("aa"), None);
+        assert_eq!(
+            save("Plan.md", Some("cc"), Some("dd")),
+            (FileSync::Pending, None)
+        );
+        assert_eq!(save("plan.md", None, Some("ee")), bad_name);
     }
 
     #[test]
