@@ -107,6 +107,8 @@ CREATE TABLE successors (
   session_id TEXT PRIMARY KEY,
   repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
   to_session TEXT NOT NULL,
+  -- When this machine learned it, by its own clock.
+  known_at INTEGER NOT NULL,
   CHECK (to_session <> session_id)
 ) STRICT;
 CREATE TABLE sent_messages (
@@ -2296,8 +2298,8 @@ INSERT INTO waiting_contents (project_id, size, sha256) VALUES ('proj-team', 3, 
         ),
         (
             30,
-            r#"INSERT INTO successors (session_id, repository_id, to_session)
-  VALUES ('sess-elsewhere', 'repo-team', 'sess-working');
+            r#"INSERT INTO successors (session_id, repository_id, to_session, known_at)
+  VALUES ('sess-elsewhere', 'repo-team', 'sess-working', 2700);
 INSERT INTO sent_messages (id, key, repository_id, why, kind, from_session, from_whom, named,
     first_to, since, state, under_id, to_session, body)
   VALUES ('message-4', 'message-4', 'repo-team', 'sent', 'notice', 'sess-working', 's_working',
