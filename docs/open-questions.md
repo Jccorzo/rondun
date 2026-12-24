@@ -2172,7 +2172,8 @@ What it does:
   over a file the team has: it waits as before, and is told with the same command. A file that waits
   and is changed goes on waiting, and then the new content does too. So does what rondun itself
   puts under another name (`Store::wait_along`): the second text of a file that was changed in two
-  places at once, or what an agent still wrote into an old place. The yes is for all of it.
+  places at once, what an agent still wrote into an old place, or the new file a session's plan goes
+  on in. The yes is for all of it.
 - A repository that gets a remote has a second key in the store. It is taken for the same one when
   its `.git` folder says so (`files::identity`), never by its name.
 
@@ -2423,3 +2424,8 @@ made on several branches. What was decided where they meet:
    made after 0.2.19 is found once the sample is made again from a later release.
 7. **Decided: a link leads to messages, a takeover first.** "A message to a session that is over" has
    the order. `store::session_links::same` says for both what one conversation is.
+8. **Decided: what rondun makes of a plan that waits for a yes waits too.** A session's plan goes on
+   in a new file when the person edited it, when the work went on in a linked session, or when the
+   conversation was closed and opened again. Before, that file was sent to the team without the yes.
+   A linked session that changes the plan's own file changes a file that waits, and it goes on
+   waiting. A file that session makes itself is new, and is sent.
