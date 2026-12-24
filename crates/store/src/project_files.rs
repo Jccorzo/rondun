@@ -539,6 +539,26 @@ fn waits_in_place_of(tx: &Transaction<'_>, row: &FileRow) -> Result<bool> {
         && (row.held.is_some_and(HeldBack::outlives_a_change) || row_waits(tx, row)?))
 }
 
+/// [`Store::wait_along`], inside a write.
+fn wait_along(
+    tx: &Transaction<'_>,
+    project: &str,
+    path: &str,
+    was: Option<&str>,
+    contents: &[(i64, Option<&str>)],
+) -> Result<()> {
+    let file_waits = match at_path(tx, project, path)? {
+        Some(row) => waits_in_place_of(tx, &row)?,
+        None => false,
+    };
+    if file_waits || (was.is_some() && content_waits(tx, project, None, was)?) {
+        for (size, sha256) in contents {
+            wait_for_a_yes_to(tx, project, *size, *sha256)?;
+        }
+    }
+    Ok(())
+}
+
 /// What is in `project`, a project of this machine that is the team's from now on, waits for a
 /// person's yes ([`HeldBack::NotShared`]): each file on disk, and each content that was saved in it,
 /// under whatever name it comes back ([`wait_for_a_yes_to`]). A second file of a name (`bad_name`)
@@ -1730,6 +1750,36 @@ impl Store {
         self.write(Millis::ZERO, |tx| share_waiting(tx, project))
     }
 
+    /// rondun itself is about to give `contents` (size and SHA-256; none for one that wasn't read)
+    /// a place in the folder of `project`: that of the file at `path`, or one beside it under a new
+    /// name. `was`: what they were made from, where that is known. When the file, or what they
+    /// were made from, waits for a person's yes ([`HeldBack::NotShared`]), they wait too, under
+    /// whatever name the next scan finds them. So this is asked before they are in the folder.
+    pub fn wait_along(
+        &mut self,
+        project: &str,
+        path: &str,
+        was: Option<&str>,
+        contents: &[(i64, Option<&str>)],
+    ) -> Result<()> {
+        // Nothing waits in most projects. Then no lock is waited for.
+        let any: bool = self.read(Millis::ZERO, |tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM waiting_contents WHERE project_id = ?1)
+                     OR EXISTS (SELECT 1 FROM project_files WHERE project_id = ?1
+                                 AND sync = 'held_back' AND held = 'not_shared')",
+                [project],
+                |r| r.get(0),
+            )?)
+        })?;
+        if !any {
+            return Ok(());
+        }
+        self.write(Millis::ZERO, |tx| {
+            wait_along(tx, project, path, was, contents)
+        })
+    }
+
     /// The write to send for a pending file. A write already claimed is returned as it is,
     /// byte for byte, until the server answers; else this one is claimed with what is on disk
     /// now, based on the base version. `None` when there is nothing to send.
@@ -2551,6 +2601,33 @@ mod tests {
         }
         assert_eq!(save(&mut s, "t3-copy.md", "t3"), TO_SEND);
         assert_eq!(save(&mut s, "x2-copy.md", "x2"), WAITS);
+    }
+
+    /// rondun gives a content another name: in the place of a file that waits, beside it, or made
+    /// from what waits. The content waits then, before any scan saw it.
+    #[test]
+    fn what_rondun_puts_beside_a_file_that_waits_waits_too() {
+        let mut s = waiting(&[("x.md", "xx"), ("gone.md", "gg"), ("TWIN.md", "nn")]);
+        let mut along = |path: &str, was: Option<&str>, sha: &str| {
+            let contents = [(3, Some(sha)), (0, Some("empty"))];
+            s.wait_along("p", path, was, &contents).unwrap();
+            let kept = format!("{path} (conflict {sha}).md");
+            let is = save(&mut s, &kept, sha);
+            assert_eq!(save(&mut s, &format!("{path} {sha}.md"), "empty"), TO_SEND);
+            is
+        };
+        assert_eq!(along("x.md", None, "x1"), WAITS);
+        assert_eq!(along("X.md", None, "x2"), WAITS);
+        assert_eq!(along("elsewhere.md", Some("gg"), "g1"), WAITS);
+        assert_eq!(along("elsewhere.md", Some("g1"), "g2"), WAITS);
+        assert_eq!(along("elsewhere.md", Some("other"), "o1"), TO_SEND);
+        assert_eq!(along("elsewhere.md", None, "o2"), TO_SEND);
+
+        // After the yes nothing waits.
+        s.share_waiting("p").unwrap();
+        s.wait_along("p", "x.md", Some("xx"), &[(3, Some("x3"))])
+            .unwrap();
+        assert_eq!(save(&mut s, "late.md", "x3"), TO_SEND);
     }
 
     /// What waits for a person's yes is copied over a file that is on its way to the team. The

@@ -16,7 +16,7 @@
 
 use super::blobs::Blobs;
 use super::marker::{MARKER, Marker};
-use super::sync::{disk_path, disk_sha, now, remove_empty_parents};
+use super::sync::{self, disk_path, disk_sha, now, remove_empty_parents};
 use super::{
     FilesError, folder_of, is_gone, known, lock_project, make_folder, mirror, put_back,
     ready_folder, scan,
@@ -298,7 +298,7 @@ fn bring(
     known::put_back(&platform::long_path(old))?;
     let mut left = Vec::new();
     for f in scan::walk(old, &pf::ignored)?.files {
-        if let Err(why) = bring_one(old, &new, &f) {
+        if let Err(why) = bring_one(store, &team.id, old, &new, &f, None) {
             left.push(Left {
                 path: f.path,
                 why: why.refusal(),
@@ -408,12 +408,22 @@ fn bring_known(
             let _ = known::delete(old, on_disk, &sha);
             continue;
         }
-        came |= bring_one(old, &new, &f).is_ok();
+        let was = agreed.get(&f.path).map(String::as_str);
+        came |= bring_one(store, &team.id, old, &new, &f, was).is_ok();
     }
     Ok(came)
 }
 
-fn bring_one(old: &Path, new: &Path, f: &scan::Found) -> Result<(), FilesError> {
+/// Moves one file of `old` to its place in `new`, the folder of `project`, or beside another file
+/// that is there. `was`: what it was made from, where that is known ([`sync::wait_along`]).
+fn bring_one(
+    store: &mut Store,
+    project: &str,
+    old: &Path,
+    new: &Path,
+    f: &scan::Found,
+    was: Option<&str>,
+) -> Result<(), FilesError> {
     let from = platform::long_path(&old.join(&f.disk));
     let mut to = f.path.clone();
     way_to(new, &to)?;
@@ -424,10 +434,64 @@ fn bring_one(old: &Path, new: &Path, f: &scan::Found) -> Result<(), FilesError> 
             return Ok(());
         }
         // Made since the two folders were compared: both stay.
-        let taken = |path: &str| new.join(path).symlink_metadata().is_ok();
-        to = pf::conflict_path(&to, "this machine", now(), taken);
+        to = sync::name_aside(new, &to);
     }
+    sync::wait_along(store, project, &f.path, was, &from)?;
     platform::move_file(&from, &disk_path(new, &to))?;
     remove_empty_parents(old, &old.join(&f.disk));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mirror::tests::{back_in_team, scan_one, setup};
+    use rules::project_file::HeldBack;
+
+    /// An agent goes on writing in a place it was told before. What it makes of a file that waits
+    /// for a person's yes waits too, also when it comes to stand beside that file.
+    #[test]
+    fn what_comes_from_an_old_place_waits_as_the_file_it_was() {
+        let (root, folders, mut store, _, repository) = setup("late");
+        let now = rules::Millis(2_000);
+        let p = store
+            .ensure_project(&repository, &|_: &str| false, &store::new_id(), now)
+            .unwrap();
+        let (old, new) = (root.join("old"), folder_of(&folders, &p));
+        for dir in [&old, &new] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let scan = |store: &mut Store, path: &str| scan_one(store, &folders, &p, path);
+        for path in ["a.md", "gone.md"] {
+            std::fs::write(new.join(path), "waits").unwrap();
+            scan(&mut store, path);
+        }
+        back_in_team(&mut store, &p);
+        std::fs::remove_file(new.join("gone.md")).unwrap();
+        scan(&mut store, "gone.md");
+
+        for path in ["a.md", "gone.md", "new.md"] {
+            std::fs::write(old.join(path), format!("written into {path}")).unwrap();
+        }
+        let waits = super::super::blobs::sha256_hex(b"waits");
+        let agreed = ["a.md", "gone.md"].map(|path| (path.to_owned(), waits.clone()));
+        assert!(bring_known(&mut store, &folders, &p, &old, &agreed.into()).unwrap());
+        let found = scan::walk(&new, &pf::ignored).unwrap().files;
+        let mut held: Vec<_> = found
+            .iter()
+            .map(|f| {
+                let text = std::fs::read_to_string(new.join(&f.path)).unwrap();
+                (text, scan(&mut store, &f.path))
+            })
+            .collect();
+        held.sort();
+        let want = [
+            ("waits", Some(HeldBack::NotShared)),
+            ("written into a.md", Some(HeldBack::NotShared)),
+            ("written into gone.md", Some(HeldBack::NotShared)),
+            ("written into new.md", None),
+        ];
+        assert_eq!(held, want.map(|(text, why)| (text.to_owned(), why)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
