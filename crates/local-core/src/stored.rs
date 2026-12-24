@@ -114,13 +114,15 @@ impl StoreLocal {
 
     /// Reads back what hooks spooled while the store was busy, ends claims whose lease ran
     /// out, sweeps stops, stops old agent processes after a takeover, watches for loops, and
-    /// queues the weeks' counts that changed. Whether anything moved.
+    /// queues the weeks' counts that changed and the links between sessions that waited. Whether
+    /// anything moved.
     pub fn tidy(&self, spool: &std::path::Path) -> bool {
         let store_moved = self.with(|s, now| {
             let drained = s.drain_spool(spool, now).map(|d| d.done).unwrap_or(0);
             let swept = s.sweep_claims(now).unwrap_or(0);
             let _ = s.sweep_stops(now);
-            drained + swept > 0
+            let queued = s.queue_links(now).unwrap_or(false);
+            drained + swept > 0 || queued
         });
         let stopped = crate::continue_work::sweep_old_processes(self);
         let looped = crate::loops::pass(self);
@@ -408,11 +410,14 @@ impl Local for StoreLocal {
                         .as_str()
                         .and_then(|w| w.parse().ok())
                         .unwrap_or(Surface::Agent);
+                    let elsewhere: Option<api::views::RepositoryRef> =
+                        serde_json::from_value(row.body["repository"].clone()).unwrap_or(None);
                     Ok(Outgoing::Request {
                         route: route.name,
                         params,
                         body: row.body["body"].clone(),
                         surface,
+                        elsewhere: elsewhere.and_then(|r| Some((r.team?, r.id))),
                     })
                 }
             };
@@ -481,8 +486,11 @@ impl Local for StoreLocal {
     }
 
     fn forget_person(&self) -> LocalResult<()> {
-        self.with(|s, now| s.save_teams(&[], now))
-            .map_err(local_err)
+        self.with(|s, now| {
+            s.save_teams(&[], now)?;
+            s.set_person(None, now)
+        })
+        .map_err(local_err)
     }
 
     fn outcome(&self, seq: i64) -> LocalResult<Option<Settled>> {
@@ -562,7 +570,8 @@ impl Local for StoreLocal {
                 .iter()
                 .map(|t| store::TeamCacheRow::of_view(t, now))
                 .collect();
-            s.save_teams(&rows, now)
+            s.save_teams(&rows, now)?;
+            s.set_person(Some(me.person.id.as_str()), now)
         })
         .map_err(local_err)
     }

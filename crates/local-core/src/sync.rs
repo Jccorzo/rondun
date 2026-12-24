@@ -314,11 +314,13 @@ impl<L: Local> Sync<L> {
             params,
             body,
             surface,
+            elsewhere,
         } = &row.send
         else {
             unreachable!("a request row")
         };
-        let Some((team, repo_seg)) = repo.server_segments() else {
+        let named = elsewhere.as_ref().map(|(t, r)| (t.as_str(), r.as_str()));
+        let Some((team, repo_seg)) = named.or(repo.server_segments()) else {
             return Ok(Step::Left);
         };
         let mut all = vec![team, repo_seg];
@@ -332,6 +334,13 @@ impl<L: Local> Sync<L> {
             Reply::Done { answer, .. } => {
                 self.local.settle(row.seq, Settled::Accepted(answer))?;
                 round.accepted += 1;
+                Ok(Step::Next)
+            }
+            // What another team answers says nothing about the row's own: its rows don't wait
+            // for it, and its repository doesn't leave.
+            Reply::Refused { body, .. } | Reply::NotMember(body) if elsewhere.is_some() => {
+                self.local.settle(row.seq, Settled::Refused(body))?;
+                round.refused += 1;
                 Ok(Step::Next)
             }
             other => self.react(repo, Some(row.seq), other, round),

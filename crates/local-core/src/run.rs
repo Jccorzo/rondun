@@ -167,7 +167,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
     /// token replaces the one in use. A token the server refused counts as none.
     ///
     /// A sign-out (no sign-in stored) or a sign-in with another token empties what this machine
-    /// keeps of the person: the list of their teams (`Local::forget_person`).
+    /// keeps of the person: who they are and the list of their teams (`Local::forget_person`).
     pub fn server(&self) -> Option<Server> {
         let now = (self.now)();
         let mut server = self.server.lock().expect("server lock");

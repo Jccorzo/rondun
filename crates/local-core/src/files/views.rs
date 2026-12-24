@@ -1708,8 +1708,16 @@ pub fn plans(
         .filter(|a| a.access == "write")
         .map(|a| (a.session_id, a.project_id, a.path))
         .collect();
+    // Where a link of the team says that the work is on another machine.
+    let left: BTreeSet<String> = store
+        .team_links(now)?
+        .into_iter()
+        .filter(|l| l.current)
+        .filter_map(|l| Some(l.from?.id))
+        .collect();
     let moved_on = |id: &str| {
         links.iter().any(|l| l.current && l.from.id == id)
+            || left.contains(id)
             || takeovers.iter().any(|(from, _, _)| from == id)
     };
 

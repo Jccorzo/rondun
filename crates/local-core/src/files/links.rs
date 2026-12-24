@@ -10,16 +10,19 @@ use super::views::{
 use api::local::{
     LinkChoice, LinkChoices, LinkDecision, LinkEnd, LinkPlan, LinkSuggestion, SessionLink,
 };
-use api::views::action_views;
+use api::views::{ActionView, RepositoryRef, action_views};
 use api::{ProjectFileId, ProjectId, SessionId, Time};
 use rules::actions::{Actor, Surface, session_link_actions};
 use rules::people::Role;
 use rules::repository::Home;
 use rules::session_link::{self as link, After, LinkReason, LinkState};
 use rules::{Code, Millis, Refusal};
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use store::{LinkCandidate, LinkSaid, Near, RepositoryRow, SessionRow, Store};
+use store::{
+    LinkCandidate, LinkSaid, Near, RemoteCandidate, RepositoryRow, SessionRow, Store, TeamLinkRow,
+};
 
 /// The sessions named to the person for one that stopped. They choose among more in the picker.
 const SUGGESTIONS: usize = 5;
@@ -166,18 +169,16 @@ impl Repositories {
             && !store.left_behind(&session.id, now)?)
     }
 
-    /// One end of a pair, with its repository when the other end is in another one.
+    /// One end of a pair, with its repository when the other end is in another one, `other`.
     fn end(
         &self,
         store: &mut Store,
         folders: &platform::Folders,
         session: &SessionRow,
-        other: &SessionRow,
+        other: &str,
         now: Millis,
     ) -> LinkEnd {
-        let repository = self
-            .of_session(session)
-            .filter(|r| r.id != other.repository_id);
+        let repository = self.of_session(session).filter(|r| r.id != other);
         LinkEnd {
             session: SessionId::new(&session.id),
             agent: session.agent.into(),
@@ -187,6 +188,110 @@ impl Repositories {
             repository: repository.cloned().map(repository_ref),
         }
     }
+
+    /// An end on another machine, as the team's board names it. Its person only when that isn't
+    /// the one signed in here, and its repository when the other end is in another one than
+    /// `other`.
+    fn end_elsewhere(&self, end: LinkEnd, mine: bool, other: &str) -> LinkEnd {
+        let repository = end.repository.map(|r| self.here(r));
+        LinkEnd {
+            person: end.person.filter(|_| !mine),
+            repository: repository.filter(|r| r.id.as_str() != other),
+            ..end
+        }
+    }
+
+    /// A repository as the server names it, by the id it has on this machine, when it is here.
+    fn here(&self, there: RepositoryRef) -> RepositoryRef {
+        let mut in_team = self.0.iter().filter(|r| r.home == Home::Team);
+        let id = there.id.as_str();
+        in_team
+            .find(|r| r.team_repository_id.as_ref().unwrap_or(&r.id) == id)
+            .map_or(there, |r| repository_ref(r.clone()))
+    }
+
+    /// A link that the team's boards list, for this reader.
+    fn team_link(
+        &self,
+        store: &mut Store,
+        folders: &platform::Folders,
+        l: TeamLinkRow,
+        surface: Surface,
+        now: Millis,
+    ) -> SessionLink {
+        let of = |s: &Option<SessionRow>, end: &LinkEnd| match (s, &end.repository) {
+            (Some(s), _) => s.repository_id.clone(),
+            (None, Some(r)) => self.here(r.clone()).id.to_string(),
+            (None, None) => String::new(),
+        };
+        let from_in = of(&l.from, &l.view.from);
+        let to_in = of(&l.to, &l.view.to);
+        let mut end = |s: &Option<SessionRow>, end: LinkEnd, other: &str| match s {
+            Some(s) => self.end(store, folders, s, other, now),
+            None => self.end_elsewhere(end, l.mine, other),
+        };
+        let from = end(&l.from, l.view.from, &to_in);
+        let to = end(&l.to, l.view.to, &from_in);
+        // What a session here stopped for is newer than the board.
+        let (pause_reason, limit_resets_at) = match &l.from {
+            Some(s) => (
+                s.pause_reason.map(Into::into),
+                s.limit_resets_at.map(Time::from),
+            ),
+            None => (l.view.pause_reason, l.view.limit_resets_at),
+        };
+        SessionLink {
+            from,
+            to,
+            stopped_at: l.view.stopped_at,
+            back_at: l.view.back_at,
+            current: l.current,
+            pause_reason: pause_reason.filter(|_| l.current),
+            limit_resets_at: limit_resets_at.filter(|_| l.current),
+            actions: actions(surface, l.mine),
+        }
+    }
+}
+
+/// What the reader may do with a link: only the person of its sessions takes it back.
+fn actions(surface: Surface, mine: bool) -> Vec<ActionView> {
+    action_views(session_link_actions(&Actor {
+        surface,
+        role: Some(Role::Member),
+        is_holders_person: mine,
+        is_sender: mine,
+    }))
+}
+
+/// Every link this machine knows, the newest stop first: those of its own sessions, and those
+/// the team's boards list, teammates' too.
+pub fn links(
+    store: &mut Store,
+    folders: &platform::Folders,
+    surface: Surface,
+    now: Millis,
+) -> Result<Vec<SessionLink>, FilesError> {
+    let repositories = Repositories(store.repositories(now)?);
+    let mut links = Vec::new();
+    for l in store.session_links(now)? {
+        let limit = l.from.limit_resets_at.map(Time::from);
+        links.push(SessionLink {
+            from: repositories.end(store, folders, &l.from, &l.to.repository_id, now),
+            to: repositories.end(store, folders, &l.to, &l.from.repository_id, now),
+            stopped_at: l.from_at.into(),
+            back_at: l.back_at.map(Into::into),
+            current: l.current,
+            pause_reason: l.from.pause_reason.filter(|_| l.current).map(Into::into),
+            limit_resets_at: limit.filter(|_| l.current),
+            // Both sessions are of this machine's person.
+            actions: actions(surface, true),
+        });
+    }
+    for l in store.team_links(now)? {
+        links.push(repositories.team_link(store, folders, l, surface, now));
+    }
+    links.sort_by_key(|l| Reverse(l.stopped_at));
+    Ok(links)
 }
 
 /// The links and the suggestions, for the sessions summary and as the answer to a decision.
@@ -197,38 +302,18 @@ pub fn session_links(
     now: Millis,
 ) -> Result<api::local::SessionLinks, FilesError> {
     let repositories = Repositories(store.repositories(now)?);
-    // Both sessions are of this machine's person.
-    let actions = action_views(session_link_actions(&Actor {
-        surface,
-        role: Some(Role::Owner),
-        is_holders_person: true,
-        is_sender: true,
-    }));
-    let mut links = Vec::new();
-    let mut continued = Vec::new();
-    for l in store.session_links(now)? {
-        if l.current {
-            continued.push(l.from.id.clone());
-        }
-        let limit = l.from.limit_resets_at.map(Time::from);
-        links.push(SessionLink {
-            from: repositories.end(store, folders, &l.from, &l.to, now),
-            to: repositories.end(store, folders, &l.to, &l.from, now),
-            stopped_at: l.from_at.into(),
-            back_at: l.back_at.map(Into::into),
-            current: l.current,
-            pause_reason: l.from.pause_reason.filter(|_| l.current).map(Into::into),
-            limit_resets_at: limit.filter(|_| l.current),
-            actions: actions.clone(),
-        });
-    }
+    let links = links(store, folders, surface, now)?;
+    let is_continued = |s: &SessionRow| {
+        let mut current = links.iter().filter(|l| l.current);
+        current.any(|l| l.from.session.as_str() == s.id)
+    };
     let mut suggestions = Vec::new();
     let questions = store.settings(now)?.link_questions.and_then(|q| q.known());
     if questions.unwrap_or_default().asks() {
         for r in &repositories.0 {
             for s in store.open_sessions(&r.id, now)? {
                 if link::may_ask(s.state, s.word, s.started_at, s.worked_at, now)
-                    && !continued.contains(&s.id)
+                    && !is_continued(&s)
                 {
                     suggest(store, folders, &repositories, s, now, &mut suggestions)?;
                 }
@@ -264,7 +349,7 @@ fn suggest(
             out.push(LinkSuggestion {
                 from: SessionId::new(&source.session.id),
                 stopped_at: source.session.worked_at.into(),
-                to: repositories.end(store, folders, other, &source.session, now),
+                to: repositories.end(store, folders, other, &source.session.repository_id, now),
                 reason: reason.into(),
                 at: at.into(),
             });
@@ -277,8 +362,9 @@ fn suggest(
     Ok(())
 }
 
-/// `local_session_links`: the sessions the person may link this one to, the ones rondun would
-/// ask about first, then the nearest repository's, and in each the one that worked last.
+/// `local_session_links`: the sessions the person may link this one to, those on their other
+/// machines too, the ones rondun would ask about first, then the nearest repository's, and in
+/// each the one that worked last.
 pub fn choices(
     store: &mut Store,
     folders: &platform::Folders,
@@ -287,6 +373,7 @@ pub fn choices(
 ) -> Result<LinkChoices, FilesError> {
     let this = store.newest_session(session, now)?;
     let (went_on, came_from) = store.link_candidates(&this.id, now)?;
+    let elsewhere = store.remote_candidates(&this.id, now)?;
     let mut picker = Picker {
         folders,
         repositories: Repositories(store.repositories(now)?),
@@ -304,7 +391,8 @@ pub fn choices(
         } else {
             None
         };
-        after.push(picker.choice(store, &this, c, reason, Vec::new())?);
+        let near = c.near;
+        after.push((near, picker.choice(store, &this, c, reason, Vec::new())?));
     }
     let mut before = Vec::with_capacity(came_from.len());
     for c in came_from {
@@ -315,16 +403,29 @@ pub fn choices(
         } else {
             None
         };
-        before.push(picker.choice(store, &this, c, reason, plans)?);
+        let near = c.near;
+        before.push((near, picker.choice(store, &this, c, reason, plans)?));
     }
-    after.sort_by_key(|c| c.reason.is_none());
-    before.sort_by_key(|c| c.reason.is_none());
+    for (list, found) in [(&mut after, elsewhere.0), (&mut before, elsewhere.1)] {
+        let found = found.into_iter();
+        list.extend(found.map(|c| (c.near, picker.choice_elsewhere(&this, c))));
+    }
     Ok(LinkChoices {
         session: SessionId::new(&this.id),
-        went_on: after,
-        came_from: before,
+        went_on: in_order(after),
+        came_from: in_order(before),
         plans: picker.plans(plans),
     })
+}
+
+/// The ones with a reason first. Then the present stop's, the nearest repository first and in it
+/// the one that worked last, and the earlier stops as they come.
+fn in_order(mut choices: Vec<(Near, LinkChoice)>) -> Vec<LinkChoice> {
+    choices.sort_by_key(|(near, c)| {
+        let present = c.back_at.is_none().then_some((*near, Reverse(c.worked_at)));
+        (c.reason.is_none(), c.back_at.is_some(), present)
+    });
+    choices.into_iter().map(|(_, c)| c).collect()
 }
 
 /// rondun asks only within one project, and only about where a session's work is now.
@@ -361,9 +462,29 @@ impl Picker<'_> {
             folder: store.session_folder(other)?,
             reason: reason.map(|(r, _)| r.into()),
             in_team: self.in_team && self.repositories.in_team(store, other, now)?,
-            other: self.repositories.end(store, self.folders, other, this, now),
+            other: self
+                .repositories
+                .end(store, self.folders, other, &this.repository_id, now),
             plans: self.plans(plans),
         })
+    }
+
+    /// A session on another of the person's machines: only what the team's board says of it.
+    fn choice_elsewhere(&self, this: &SessionRow, c: RemoteCandidate) -> LinkChoice {
+        let end = c.other.named();
+        LinkChoice {
+            stopped_at: c.stopped_at.into(),
+            back_at: None,
+            word: c.other.view.word,
+            worked_at: c.other.worked_at.into(),
+            folder: None,
+            reason: None,
+            in_team: true,
+            other: self
+                .repositories
+                .end_elsewhere(end, true, &this.repository_id),
+            plans: Vec::new(),
+        }
     }
 
     fn plans(&mut self, plans: Vec<PlanFile>) -> Vec<LinkPlan> {
@@ -400,8 +521,12 @@ pub fn decide(
     let state = decision.decision.0;
     let mut plans = Vec::new();
     if state == LinkState::Linked {
-        let from = store.newest_session(decision.from.as_str(), now)?;
-        plans = worked_plans(store, folders, &from, PLANS, now)?;
+        match store.newest_session(decision.from.as_str(), now) {
+            Ok(from) => plans = worked_plans(store, folders, &from, PLANS, now)?,
+            // One of another machine: its plans are there.
+            Err(e) if e.code() == Some(Code::NotFound) => {}
+            Err(e) => return Err(e.into()),
+        }
     }
     let chosen = decision
         .plan

@@ -227,6 +227,7 @@ impl MemoryLocal {
                         params,
                         body,
                         surface,
+                        elsewhere: None,
                     },
                     upload: UploadState::Pending,
                     answer: None,
@@ -339,6 +340,7 @@ impl Local for MemoryLocal {
                             params,
                             body,
                             surface,
+                            elsewhere,
                         } => {
                             let mut body = body.clone();
                             map_ids(&mut body, &m.mappings);
@@ -355,6 +357,7 @@ impl Local for MemoryLocal {
                                 params,
                                 body,
                                 surface: *surface,
+                                elsewhere: elsewhere.clone(),
                             }
                         }
                     };

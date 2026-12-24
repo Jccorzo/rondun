@@ -110,8 +110,8 @@ pub trait MachineFacts: Send + Sync {
     /// Cache one team in the local store so project views show real names instead of UUIDs.
     fn cache_team(&self, _team: &TeamView) {}
 
-    /// Replace cached teams in the local store from `GET /v0/me`.
-    fn cache_teams(&self, _teams: &[TeamView]) {}
+    /// Keep what `GET /v0/me` said: who is signed in, and their teams.
+    fn keep_me(&self, _me: &api::requests::MeAnswer) {}
 
     /// The team server freed space in `project` at the person's word, asked through this
     /// socket: the project's `quota_full` stop is over, and this machine forgets what the server
@@ -938,14 +938,8 @@ impl MachineFacts for StoreLocal {
         });
     }
 
-    fn cache_teams(&self, teams: &[TeamView]) {
-        self.with(|s, now| {
-            let rows: Vec<store::TeamCacheRow> = teams
-                .iter()
-                .map(|t| store::TeamCacheRow::of_view(t, now))
-                .collect();
-            let _ = s.save_teams(&rows, now);
-        });
+    fn keep_me(&self, me: &api::requests::MeAnswer) {
+        let _ = crate::local::Local::cache_me(self, me);
     }
 }
 

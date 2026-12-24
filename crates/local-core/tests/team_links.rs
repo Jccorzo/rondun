@@ -1,0 +1,734 @@
+//! Links between sessions that a team sees: two machines of one person, a teammate, a server
+//! from before links, and what never leaves the machine. Each machine has a real store and core
+//! and asks as the desktop app does; the server is the test server.
+
+use api::local::{LinkChoice, LinkChoices, LocalPlans, LocalSessionsSummary, SessionLinks};
+use api::views::SessionLink;
+use api::{MachineId, SessionId, TeamId, Word};
+use local_core::backoff::Backoff;
+use local_core::local::ApiCall;
+use local_core::local_routes::LocalRoutes;
+use local_core::net::{NetConfig, Server, http_client};
+use local_core::run::Core;
+use local_core::stored::StoreLocal;
+use local_core::sync::Stop;
+use rules::actions::Surface;
+use rules::people::Role;
+use rules::session::{Agent, HookEvent, PauseReason};
+use rules::{Code, Millis};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use store::{SessionRow, Store};
+use testkit::server::{FakeServer, TestPerson};
+
+static CLOCK: AtomicI64 = AtomicI64::new(0);
+static SEQ: AtomicI64 = AtomicI64::new(0);
+
+fn now() -> Millis {
+    Millis(CLOCK.load(Ordering::SeqCst))
+}
+
+/// A person's machine. `signed_in`: the sign-in its core finds.
+struct Machine {
+    root: PathBuf,
+    folders: platform::Folders,
+    local: Arc<StoreLocal>,
+    routes: LocalRoutes,
+    core: Arc<Core<StoreLocal>>,
+    signed_in: Arc<Mutex<Option<Server>>>,
+    online: AtomicBool,
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Machine {
+    fn new(fake: &FakeServer, person: &TestPerson, name: &str) -> Machine {
+        let root = std::env::temp_dir().join(format!("rondun-tl-{}", testkit::server::new_id()));
+        let vars = platform::Vars {
+            rondun_home: Some(root.clone()),
+            user_id: Some("test".into()),
+            ..platform::Vars::default()
+        };
+        let folders = platform::Folders::resolve(platform::Os::current(), &vars).unwrap();
+        std::fs::create_dir_all(folders.data()).unwrap();
+        let mut store = Store::open(&folders.data().join(store::FILE_NAME)).unwrap();
+        let machine = store.machine_id(now()).unwrap();
+        let token = fake.add_machine(person, &MachineId::new(&machine), name);
+        let local = Arc::new(StoreLocal::new(store, now));
+        local.keep_files_in(folders.clone());
+        let http = http_client(&NetConfig::default()).unwrap();
+        let server = Server::new(http, &fake.url, Some(token));
+        let signed_in = Arc::new(Mutex::new(Some(server)));
+        let found = signed_in.clone();
+        let find = Box::new(move || found.lock().unwrap().clone());
+        Machine {
+            root,
+            folders,
+            routes: LocalRoutes {
+                setup: Err("no settings files in this test".into()),
+                facts: local.clone(),
+                now,
+            },
+            core: Core::new(local.clone(), find, now),
+            local,
+            signed_in,
+            online: AtomicBool::new(true),
+        }
+    }
+
+    /// One event now of a conversation in `repository`.
+    fn does(&self, repository: &str, agent: Agent, id: &str, event: HookEvent) -> SessionRow {
+        self.does_with(repository, agent, id, event, |_| {})
+    }
+
+    fn does_with(
+        &self,
+        repository: &str,
+        agent: Agent,
+        id: &str,
+        event: HookEvent,
+        edit: impl FnOnce(&mut store::Event),
+    ) -> SessionRow {
+        let limit = event == HookEvent::TurnFailed;
+        let mut e = store::Event {
+            root_key: format!("github:{repository}"),
+            repository_name: repository.into(),
+            agent: Word(agent),
+            external_id: id.into(),
+            parent_id: None,
+            event: Word(event),
+            reason: limit.then_some(Word(PauseReason::RateLimit)),
+            attended: None,
+            at: now().0,
+            // As a hook's clock: finer than the time, and never the same twice.
+            seq: now().0 * 1_000_000 + SEQ.fetch_add(1, Ordering::SeqCst),
+            paths: vec![],
+            tool_digests: vec![],
+            title: (event == HookEvent::Prompt).then(|| format!("Title of {id}")),
+            repeat_key: None,
+            ran_shell: false,
+            carries_context: true,
+            transcript_path: None,
+            prompt: None,
+            folder: Some(self.root.join(repository).to_string_lossy().into_owned()),
+            limit_resets_at: None,
+        };
+        edit(&mut e);
+        let done = self.local.with(|s, now| s.apply_event(&e, now)).unwrap();
+        done.session.expect("a session")
+    }
+
+    fn works(&self, repository: &str, agent: Agent, id: &str) -> SessionRow {
+        self.does(repository, agent, id, HookEvent::Prompt)
+    }
+
+    fn stops(&self, repository: &str, agent: Agent, id: &str) -> SessionRow {
+        self.does(repository, agent, id, HookEvent::TurnFailed)
+    }
+
+    /// The conversation is given the plan [`PLAN`], and edits files.
+    fn works_on_the_plan(&self, repository: &str, agent: Agent, id: &str) -> SessionRow {
+        self.does_with(repository, agent, id, HookEvent::Prompt, |e| {
+            e.prompt = Some(format!("Build {PLAN}"));
+            // Before the edit.
+            (e.at, e.seq) = (e.at - 1000, e.seq - 1_000_000_000);
+        });
+        self.does_with(repository, agent, id, HookEvent::AfterTools, |e| {
+            e.paths = vec!["src/login.rs".into()];
+        })
+    }
+
+    /// What the core does by itself: it tidies the store, then sends and reads.
+    async fn round(&self) {
+        self.local.tidy(&self.root.join("spool"));
+        if !self.online.load(Ordering::SeqCst) {
+            return;
+        }
+        let stop = self.core.round(&mut Backoff::default()).await;
+        assert!(matches!(stop, None | Some(Stop::SignedOut)), "{stop:?}");
+    }
+
+    /// The person shares the repository with the team. The session that was there ended before.
+    async fn shares(&self, repository: &str, team: &TeamId) -> String {
+        self.does(repository, Agent::ClaudeCode, "first", HookEvent::Start);
+        self.does(repository, Agent::ClaudeCode, "first", HookEvent::End);
+        self.round().await;
+        let id = self.repository(repository);
+        self.local
+            .with(|s, now| s.start_join(&id, team.as_str(), &[], now))
+            .unwrap();
+        self.round().await;
+        id
+    }
+
+    fn repository(&self, name: &str) -> String {
+        let key = format!("github:{name}");
+        let row = self.local.with(|s, now| s.repository_by_key(&key, now));
+        row.unwrap().unwrap().id
+    }
+
+    fn ask(
+        &self,
+        surface: Surface,
+        name: &str,
+        params: &[&str],
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let r = api::routes::route(name).unwrap();
+        let path = api::routes::fill(r.path, params);
+        let call = ApiCall {
+            method: r.method,
+            path: &path,
+            body: body.as_ref(),
+            surface,
+        };
+        let a = self.routes.answer(&call).expect("a local route");
+        (a.status, a.body)
+    }
+
+    fn summary(&self) -> SessionLinks {
+        let (status, body) = self.ask(Surface::App, "local_sessions_summary", &[], None);
+        assert_eq!(status, 200, "{body}");
+        let summary: LocalSessionsSummary = serde_json::from_value(body).unwrap();
+        summary.links.expect("this core knows links")
+    }
+
+    fn links(&self) -> Vec<SessionLink> {
+        self.summary().links
+    }
+
+    fn choices(&self, session: &SessionRow) -> LinkChoices {
+        let (status, body) = self.ask(Surface::App, "local_session_links", &[&session.id], None);
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_value(body).unwrap()
+    }
+
+    fn says(&self, from: &str, to: &str, stopped_at: Millis, decision: &str) -> (u16, Value) {
+        let body = json!({
+            "from": from, "to": to, "stopped_at": stopped_at.0, "decision": decision,
+        });
+        self.ask(Surface::App, "local_link_decide", &[], Some(body))
+    }
+
+    /// The person links two sessions.
+    fn links_pair(&self, from: &SessionRow, to: &SessionRow) {
+        let (status, body) = self.says(&from.id, &to.id, from.worked_at, "linked");
+        assert_eq!(status, 200, "{body}");
+    }
+
+    /// The person does what a choice of the picker offers.
+    fn links_to(&self, from: &SessionRow, choice: &LinkChoice) {
+        let to = choice.other.session.as_str();
+        let (status, body) = self.says(&from.id, to, Millis(choice.stopped_at.0), "linked");
+        assert_eq!(status, 200, "{body}");
+    }
+
+    fn takes_back(&self, link: &SessionLink) -> (u16, Value) {
+        let (from, to) = (link.from.session.as_str(), link.to.session.as_str());
+        self.says(from, to, Millis(link.stopped_at.0), "dismissed")
+    }
+
+    /// How many sessions ask for the person, by the machine's own stops and by the board.
+    fn asks(&self, repository: &str) -> (usize, u32) {
+        let id = self.repository(repository);
+        self.local.with(|s, now| {
+            let board = s.board(&id, Surface::App, now).unwrap();
+            (s.open_stops(now).unwrap().len(), board.counts.needs_you)
+        })
+    }
+
+    fn waiting(&self, repository: &str) -> usize {
+        let id = self.repository(repository);
+        let rows = self.local.with(|s, now| s.pending(&id, 1000, now));
+        rows.unwrap().len()
+    }
+}
+
+const PLAN: &str = "personal/plans/login.md";
+
+struct World {
+    fake: FakeServer,
+    ana: TestPerson,
+    bo: TestPerson,
+    team: TeamId,
+}
+
+impl World {
+    async fn new() -> World {
+        let fake = FakeServer::start().await;
+        CLOCK.store(fake.clock.now().0, Ordering::SeqCst);
+        let (ana, bo) = (fake.add_person("Ana"), fake.add_person("Bo"));
+        let team = fake.add_team(&bo);
+        fake.add_member(&team, &ana, Role::Member);
+        World {
+            fake,
+            ana,
+            bo,
+            team,
+        }
+    }
+
+    fn minutes(&self, n: i64) {
+        self.fake.clock.advance(Millis(n * 60_000));
+        CLOCK.store(self.fake.clock.now().0, Ordering::SeqCst);
+    }
+
+    /// Ana's laptop and her desk, both with `shop` in the team. Claude Code stopped at its limit
+    /// on the laptop, then Codex worked at the desk, and both have the newest board.
+    async fn stopped_here_went_on_there(&self) -> (Machine, Machine, SessionRow, SessionRow) {
+        let laptop = Machine::new(&self.fake, &self.ana, "laptop");
+        let desk = Machine::new(&self.fake, &self.ana, "desk");
+        laptop.shares("shop", &self.team).await;
+        desk.shares("shop", &self.team).await;
+        self.minutes(1);
+        laptop.works("shop", Agent::ClaudeCode, "old");
+        self.minutes(1);
+        let old = laptop.stops("shop", Agent::ClaudeCode, "old");
+        self.minutes(8);
+        let new = desk.works("shop", Agent::Codex, "new");
+        for machine in [&laptop, &desk, &laptop] {
+            machine.round().await;
+        }
+        (laptop, desk, old, new)
+    }
+
+    fn linked(&self) -> Vec<(String, String)> {
+        let linked = self.fake.linked().into_iter();
+        linked
+            .map(|(f, t)| (f.to_string(), t.to_string()))
+            .collect()
+    }
+}
+
+fn ends(l: &SessionLink) -> (&str, &str) {
+    (l.from.session.as_str(), l.to.session.as_str())
+}
+
+/// The choices that are sessions of the person's other machines.
+fn elsewhere(choices: Vec<LinkChoice>) -> Vec<LinkChoice> {
+    let mut choices = choices;
+    choices.retain(|c| c.other.machine.is_some());
+    choices
+}
+
+fn may_remove(l: &SessionLink) -> bool {
+    l.actions.iter().any(|a| a.allowed)
+}
+
+#[tokio::test]
+async fn work_that_went_on_at_another_machine_is_linked_from_the_picker() {
+    let w = World::new().await;
+    let (laptop, desk, old, new) = w.stopped_here_went_on_there().await;
+    assert_eq!(laptop.asks("shop"), (1, 1));
+    // Nothing is asked about a session of another machine: the person chooses it.
+    assert!(laptop.summary().suggestions.is_empty());
+    let offered = laptop.choices(&old).went_on;
+    assert_eq!(offered.len(), 1);
+    let choice = &offered[0];
+    assert_eq!(choice.other.session.as_str(), new.id);
+    assert_eq!(choice.other.title.as_deref(), Some("Title of new"));
+    assert_eq!(choice.other.machine.as_ref().unwrap().name, "desk");
+    assert_eq!(
+        (&choice.other.person, &choice.other.repository),
+        (&None, &None)
+    );
+    assert_eq!(choice.worked_at, new.worked_at.into());
+    assert_eq!((&choice.reason, &choice.folder), (&None, &None));
+    assert!(choice.in_team);
+
+    laptop.links_to(&old, choice);
+    let links = laptop.links();
+    assert_eq!(links.len(), 1);
+    assert_eq!(ends(&links[0]), (old.id.as_str(), new.id.as_str()));
+    assert!(links[0].current && may_remove(&links[0]));
+    assert!(links[0].from.machine.is_none());
+    assert_eq!(links[0].to.machine.as_ref().unwrap().name, "desk");
+    assert_eq!(
+        links[0].pause_reason.as_ref().unwrap().as_str(),
+        "rate_limit"
+    );
+    assert!(
+        laptop.choices(&old).went_on.is_empty(),
+        "its work is somewhere"
+    );
+
+    laptop.round().await;
+    assert_eq!(w.linked(), [(old.id.clone(), new.id.clone())]);
+    assert_eq!(w.fake.surfaces("session_link"), [Some("app".to_owned())]);
+    // The server's number has the link in it already, and takes it away once.
+    assert_eq!(laptop.asks("shop"), (0, 0));
+    assert_eq!(laptop.links(), links, "the same once the board lists it");
+    // The desk shows where its work came from.
+    desk.round().await;
+    let there = desk.links();
+    assert_eq!(there.len(), 1);
+    assert_eq!(there[0].from.machine.as_ref().unwrap().name, "laptop");
+    assert!(there[0].to.machine.is_none());
+    assert!(there[0].current && may_remove(&there[0]));
+    // From its side, the same session is one its work may have come from.
+    assert!(elsewhere(desk.choices(&new).came_from).is_empty());
+
+    // The person goes back to the laptop. It knows before the server does.
+    w.minutes(5);
+    laptop.works("shop", Agent::ClaudeCode, "old");
+    assert!(!laptop.links()[0].current);
+    w.minutes(1);
+    laptop.stops("shop", Agent::ClaudeCode, "old");
+    assert_eq!(laptop.asks("shop").0, 1);
+    laptop.round().await;
+    assert_eq!(laptop.asks("shop"), (1, 1));
+    desk.round().await;
+    assert!(!desk.links()[0].current);
+}
+
+#[tokio::test]
+async fn work_that_came_from_another_machine_is_linked_and_taken_back_on_either() {
+    let w = World::new().await;
+    let (laptop, desk, old, new) = w.stopped_here_went_on_there().await;
+    let offered = elsewhere(desk.choices(&new).came_from);
+    assert_eq!(offered.len(), 1);
+    let choice = &offered[0];
+    assert_eq!(choice.other.session.as_str(), old.id);
+    assert_eq!(choice.stopped_at, old.worked_at.into());
+    let said = desk.says(&old.id, &new.id, Millis(choice.stopped_at.0), "linked");
+    assert_eq!(said.0, 200, "{}", said.1);
+    desk.round().await;
+    laptop.round().await;
+    assert_eq!(laptop.asks("shop"), (0, 0));
+    // The laptop takes back what was said at the desk.
+    w.minutes(1);
+    let link = laptop.links().remove(0);
+    assert_eq!(laptop.takes_back(&link).0, 200);
+    assert!(laptop.links().is_empty());
+    assert_eq!(laptop.asks("shop").0, 1);
+    laptop.round().await;
+    assert_eq!(w.linked(), []);
+    assert_eq!(laptop.asks("shop"), (1, 1));
+    desk.round().await;
+    assert!(desk.links().is_empty());
+    // Linked again, and taken back where it was made.
+    w.minutes(1);
+    let again = &elsewhere(desk.choices(&new).came_from)[0];
+    desk.says(&old.id, &new.id, Millis(again.stopped_at.0), "linked");
+    desk.round().await;
+    laptop.round().await;
+    assert_eq!(laptop.links().len(), 1);
+    w.minutes(1);
+    desk.takes_back(&desk.links()[0]);
+    desk.round().await;
+    laptop.round().await;
+    assert!(laptop.links().is_empty() && desk.links().is_empty());
+}
+
+#[tokio::test]
+async fn a_link_of_two_sessions_here_is_the_teams_too_and_taken_back_at_another_machine() {
+    let w = World::new().await;
+    let (laptop, desk, old, _) = w.stopped_here_went_on_there().await;
+    let bos = Machine::new(&w.fake, &w.bo, "tower");
+    bos.shares("shop", &w.team).await;
+    let here = laptop.works("shop", Agent::Codex, "here");
+    laptop.links_pair(&old, &here);
+    laptop.round().await;
+    // It is on the board now, and shows once.
+    laptop.round().await;
+    let links = laptop.links();
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        (&links[0].from.machine, &links[0].to.machine),
+        (&None, &None)
+    );
+    assert_eq!(laptop.asks("shop"), (0, 0));
+
+    // A teammate sees whose it is and where, and can't take it back.
+    bos.round().await;
+    let theirs = bos.links();
+    assert_eq!(theirs.len(), 1);
+    assert_eq!(ends(&theirs[0]), ends(&links[0]));
+    for end in [&theirs[0].from, &theirs[0].to] {
+        assert_eq!(end.person.as_ref().unwrap().name, "Ana");
+        assert_eq!(end.machine.as_ref().unwrap().name, "laptop");
+    }
+    assert!(theirs[0].current && !may_remove(&theirs[0]));
+    assert_eq!(bos.asks("shop"), (0, 0));
+    let refused = bos.takes_back(&theirs[0]);
+    assert_eq!(refused.0, 403, "{}", refused.1);
+    assert_eq!(bos.waiting("shop"), 0);
+
+    // The desk knows it is hers, though neither session is there.
+    desk.round().await;
+    let there = desk.links();
+    assert!(may_remove(&there[0]));
+    assert!(there[0].from.person.is_none() && there[0].from.machine.is_some());
+    // An agent may not.
+    let (_, body) = desk.ask(Surface::Agent, "local_sessions_summary", &[], None);
+    assert_eq!(body["links"]["links"][0]["actions"][0]["allowed"], false);
+    w.minutes(1);
+    assert_eq!(desk.takes_back(&there[0]).0, 200);
+    desk.round().await;
+    laptop.round().await;
+    assert!(laptop.links().is_empty());
+    assert_eq!(laptop.asks("shop"), (1, 1));
+    // Said and settled: nothing is sent again.
+    let sent = w.fake.count("session_link");
+    laptop.round().await;
+    desk.round().await;
+    assert_eq!(w.fake.count("session_link"), sent);
+}
+
+#[tokio::test]
+async fn an_older_server_gets_no_link_until_it_is_new() {
+    let w = World::new().await;
+    w.fake.set_links(false);
+    let (laptop, _desk, old, _) = w.stopped_here_went_on_there().await;
+    assert!(
+        laptop.choices(&old).went_on.is_empty(),
+        "its board has no work times"
+    );
+    let here = laptop.works("shop", Agent::Codex, "here");
+    laptop.links_pair(&old, &here);
+    laptop.round().await;
+    assert_eq!(w.fake.count("session_link"), 0);
+    assert_eq!(laptop.waiting("shop"), 0, "nothing blocks the outbox");
+    // The link holds on this machine. The number is the server's, as before.
+    assert_eq!(laptop.links().len(), 1);
+    assert_eq!(laptop.asks("shop"), (0, 1));
+
+    w.fake.set_links(true);
+    w.minutes(1);
+    laptop.works("shop", Agent::Codex, "here");
+    laptop.round().await;
+    laptop.round().await;
+    assert_eq!(w.linked(), [(old.id.clone(), here.id.clone())]);
+    assert_eq!(laptop.asks("shop"), (0, 0));
+}
+
+#[tokio::test]
+async fn a_decision_made_offline_arrives_late_and_the_last_word_stands() {
+    let w = World::new().await;
+    let (laptop, desk, old, new) = w.stopped_here_went_on_there().await;
+    laptop.online.store(false, Ordering::SeqCst);
+    laptop.links_to(&old, &elsewhere(laptop.choices(&old).went_on)[0]);
+    // A minute later, at the desk, another one is what went on.
+    w.minutes(1);
+    let other = desk.works("shop", Agent::Codex, "other");
+    desk.links_pair(&old, &other);
+    desk.round().await;
+    // Offline, the laptop shows what was said there.
+    laptop.round().await;
+    assert_eq!(ends(&laptop.links()[0]).1, new.id);
+    laptop.online.store(true, Ordering::SeqCst);
+    laptop.round().await;
+    laptop.round().await;
+    assert_eq!(w.linked(), [(old.id.clone(), other.id.clone())]);
+    let links = laptop.links();
+    assert_eq!(links.len(), 1);
+    assert_eq!(ends(&links[0]), (old.id.as_str(), other.id.as_str()));
+    assert_eq!(laptop.waiting("shop"), 0);
+}
+
+#[tokio::test]
+async fn a_refused_link_blocks_nothing_and_the_next_board_shows_the_truth() {
+    let w = World::new().await;
+    let (laptop, _desk, old, _) = w.stopped_here_went_on_there().await;
+    laptop.links_to(&old, &elsewhere(laptop.choices(&old).went_on)[0]);
+    laptop.works("shop", Agent::Codex, "later");
+    let no = rules::Refusal::new(Code::NotAllowed);
+    w.fake.refuse_once("session_link", no);
+    laptop.round().await;
+    assert_eq!(laptop.waiting("shop"), 0);
+    assert!(laptop.links().is_empty());
+    assert_eq!(laptop.asks("shop"), (1, 1));
+}
+
+#[tokio::test]
+async fn work_that_went_on_elsewhere_is_not_asked_about_and_leaves_the_plan() {
+    let w = World::new().await;
+    let laptop = Machine::new(&w.fake, &w.ana, "laptop");
+    let desk = Machine::new(&w.fake, &w.ana, "desk");
+    let shop = laptop.shares("shop", &w.team).await;
+    desk.shares("shop", &w.team).await;
+    let first = laptop.works("shop", Agent::Codex, "helper");
+    laptop.local.with(|s, now| {
+        let folders = &laptop.folders;
+        let project = local_core::files::project_of_repository(s, folders, &shop, now).unwrap();
+        let (text, by) = ("# Login\n\n- [ ] Build it\n", Some(first.id.as_str()));
+        let tool = rules::project_file::VersionSource::Tool;
+        local_core::files::write_text(s, folders, &project.id, PLAN, text, None, tool, by, now)
+            .unwrap();
+    });
+    let on_the_plan = || {
+        let (status, body) = laptop.ask(Surface::App, "local_plans", &[], None);
+        assert_eq!(status, 200, "{body}");
+        let plans: LocalPlans = serde_json::from_value(body).unwrap();
+        plans.plans[0].session.clone().unwrap().to_string()
+    };
+    w.minutes(1);
+    laptop.works_on_the_plan("shop", Agent::ClaudeCode, "old");
+    w.minutes(1);
+    let old = laptop.stops("shop", Agent::ClaudeCode, "old");
+    assert_eq!(on_the_plan(), old.id);
+    w.minutes(1);
+    desk.works("shop", Agent::Codex, "new");
+    desk.round().await;
+    laptop.round().await;
+    laptop.links_to(&old, &elsewhere(laptop.choices(&old).went_on)[0]);
+    assert_eq!(on_the_plan(), first.id);
+    // Another one takes the plan up here. The work of `old` is at the desk already.
+    w.minutes(1);
+    laptop.works_on_the_plan("shop", Agent::OpenCode, "other");
+    assert!(laptop.summary().suggestions.is_empty());
+    let link = laptop.links().remove(0);
+    let (_, body) = laptop.takes_back(&link);
+    let said: SessionLinks = serde_json::from_value(body).unwrap();
+    assert_eq!(said.suggestions.len(), 1);
+    assert_eq!(said.suggestions[0].from.as_str(), old.id);
+}
+
+#[tokio::test]
+async fn a_link_between_two_repositories_of_a_team_names_the_other_one() {
+    let w = World::new().await;
+    let (laptop, desk, old, _) = w.stopped_here_went_on_there().await;
+    let shop = laptop.repository("shop");
+    desk.shares("api", &w.team).await;
+    // The laptop has no work in `api` that the team knows, and still sees the repository.
+    let api = laptop.shares("api", &w.team).await;
+    let there = desk.works("api", Agent::Codex, "there");
+    desk.round().await;
+    laptop.round().await;
+    let offered = elsewhere(laptop.choices(&old).went_on);
+    // This repository's session first.
+    let names: Vec<_> = offered
+        .iter()
+        .map(|c| c.other.repository.as_ref().map(|r| r.name.as_str()))
+        .collect();
+    assert_eq!(names, [None, Some("api")]);
+    assert_eq!(
+        offered[1].other.repository.as_ref().unwrap().id.as_str(),
+        api
+    );
+    laptop.links_to(&old, &offered[1]);
+    laptop.round().await;
+    laptop.round().await;
+    let links = laptop.links();
+    assert_eq!(links.len(), 1, "both boards list it");
+    assert_eq!(ends(&links[0]), (old.id.as_str(), there.id.as_str()));
+    let ids = [&links[0].from, &links[0].to].map(|e| e.repository.clone().unwrap().id.to_string());
+    assert_eq!(ids, [shop, api]);
+    desk.round().await;
+    assert_eq!(desk.links().len(), 1);
+}
+
+#[tokio::test]
+async fn a_link_is_taken_back_where_the_repository_of_its_source_is_not() {
+    let w = World::new().await;
+    let (laptop, desk, old, _) = w.stopped_here_went_on_there().await;
+    laptop.shares("api", &w.team).await;
+    let here = laptop.works("api", Agent::Codex, "here");
+    laptop.links_pair(&old, &here);
+    laptop.round().await;
+    // Ana's third machine has only `api`.
+    let tablet = Machine::new(&w.fake, &w.ana, "tablet");
+    tablet.shares("api", &w.team).await;
+    tablet.round().await;
+    let link = tablet.links().remove(0);
+    let shop = link.from.repository.as_ref().unwrap();
+    assert_eq!(shop.name, "shop");
+    w.minutes(1);
+    assert_eq!(tablet.takes_back(&link).0, 200);
+    tablet.round().await;
+    assert_eq!(w.linked(), []);
+    laptop.round().await;
+    desk.round().await;
+    assert!(laptop.links().is_empty() && desk.links().is_empty());
+    // She is no longer in the team of the other repository: the server refuses, and `api` stays.
+    let other = w.fake.add_team(&w.bo);
+    w.fake.add_member(&other, &w.ana, Role::Member);
+    laptop.shares("infra", &other).await;
+    w.minutes(1);
+    laptop.works("infra", Agent::ClaudeCode, "moved");
+    let moved = laptop.stops("infra", Agent::ClaudeCode, "moved");
+    w.minutes(1);
+    let here = laptop.works("api", Agent::Codex, "here");
+    laptop.links_pair(&moved, &here);
+    laptop.round().await;
+    tablet.round().await;
+    let link = tablet.links().remove(0);
+    w.fake.remove_member(&other, &w.ana);
+    assert_eq!(tablet.takes_back(&link).0, 200);
+    tablet.round().await;
+    assert_eq!(tablet.waiting("api"), 0);
+    let id = tablet.repository("api");
+    let kept = tablet.local.with(|s, now| s.repository(&id, now)).unwrap();
+    assert_eq!(kept.home, rules::repository::Home::Team);
+}
+
+#[tokio::test]
+async fn a_private_or_left_behind_session_is_never_named_to_the_server() {
+    let w = World::new().await;
+    let laptop = Machine::new(&w.fake, &w.ana, "laptop");
+    // `closed` ended before the repository was shared, and the join left it behind.
+    laptop.works("shop", Agent::Codex, "closed");
+    let closed = laptop.does("shop", Agent::Codex, "closed", HookEvent::End);
+    let secret = laptop.works("secret", Agent::ClaudeCode, "secret");
+    laptop.stops("secret", Agent::ClaudeCode, "secret");
+    laptop.shares("shop", &w.team).await;
+    w.minutes(1);
+    laptop.works("shop", Agent::ClaudeCode, "old");
+    let old = laptop.stops("shop", Agent::ClaudeCode, "old");
+    w.minutes(1);
+    let private = laptop.works("secret", Agent::Codex, "private");
+    laptop.round().await;
+    for (from, to) in [(&closed, &old), (&secret, &old), (&old, &private)] {
+        laptop.links_pair(from, to);
+    }
+    let choices = laptop.choices(&old);
+    assert!(choices.went_on.iter().all(|c| !c.in_team));
+    laptop.round().await;
+    laptop.round().await;
+    assert_eq!(w.fake.count("session_link"), 0);
+    assert_eq!(laptop.links().len(), 3);
+    for id in [&closed.id, &secret.id, &private.id] {
+        assert!(!w.fake.any_body_holds(id.as_bytes()), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn signing_out_and_leaving_the_team_forget_what_was_the_teams() {
+    let w = World::new().await;
+    let (laptop, _desk, old, _) = w.stopped_here_went_on_there().await;
+    let here = laptop.works("shop", Agent::OpenCode, "here");
+    laptop.links_to(&old, &elsewhere(laptop.choices(&old).went_on)[0]);
+    laptop.round().await;
+    w.minutes(1);
+    let idle = laptop.works("shop", Agent::ClaudeCode, "first");
+    let desks = || elsewhere(laptop.choices(&idle).came_from).len();
+    assert_eq!(desks(), 1);
+    // Signed out, no session of the board is known to be this person's.
+    let server = laptop.signed_in.lock().unwrap().take();
+    w.minutes(60);
+    laptop.round().await;
+    assert_eq!(desks(), 0);
+    // A link with an end here is still theirs: no one else could have made it.
+    assert!(may_remove(&laptop.links()[0]));
+    *laptop.signed_in.lock().unwrap() = server;
+    w.minutes(60);
+    // For a repository it hasn't seen the core asks who is signed in.
+    laptop.works("notes", Agent::ClaudeCode, "note");
+    laptop.round().await;
+    assert_eq!(desks(), 1);
+    // The repository leaves the team: its links with other machines go, those here stay.
+    laptop.links_pair(&here, &idle);
+    let id = laptop.repository("shop");
+    laptop.local.with(|s, now| s.leave(&id, now)).unwrap();
+    let links = laptop.links();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].from.session, SessionId::new(&here.id));
+    assert!(elsewhere(laptop.choices(&old).went_on).is_empty());
+    assert_eq!(laptop.waiting("shop"), 0);
+}
