@@ -1832,6 +1832,11 @@ mod tests {
             assert_eq!(shown(&mut s), made, "{is_here}");
             // It stays the one the person made here.
             assert_eq!(s.ledger_facts(T0, "", None, T0).unwrap().links, [at(9)]);
+            // So it does when it is too old for a board that has the other one, said again since.
+            let back = listed("desk-0", &other, LinkState::Dismissed, (0, 5, 1000));
+            let later = at(9) + link::LISTED_FOR;
+            shows_at(&mut s, &app, Some(vec![back]), sessions(), later);
+            assert_eq!(shown(&mut s), made, "{is_here}");
         }
     }
 
