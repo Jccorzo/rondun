@@ -968,8 +968,14 @@ pub(crate) fn process_info(pid: u32) -> Option<crate::process::ProcessInfo> {
             parent,
             started: (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime),
             name,
+            session: None,
         })
     }
+}
+
+/// Windows has no sessions of this kind.
+pub(crate) fn system_session_of(_pid: u32) -> Option<u32> {
+    None
 }
 
 /// Only macOS swaps two names in one call.

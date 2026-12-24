@@ -251,9 +251,14 @@ impl Laptop {
                     .filter(|path| !path.ends_with(".tmp"))
                     .for_each(|path| settle(&folder.join(path)));
             }
-            self.core.round(&mut Backoff::default()).await;
-            self.core.files_round().await;
+            self.look().await;
         }
+    }
+
+    /// One look of the core, which leaves a file that changed a moment ago for the next.
+    async fn look(&self) {
+        self.core.round(&mut Backoff::default()).await;
+        self.core.files_round().await;
     }
 
     /// The folder of the repository's project here.
@@ -852,6 +857,232 @@ async fn a_project_the_team_has_is_the_teams_again() {
     let view = mini.view(first.as_str());
     assert_eq!(view["counts"]["held_back"], 0);
     assert!(view["share_to"].is_null());
+}
+
+/// What waits for a person's yes waits under another name too: renamed, renamed again, copied and
+/// the first deleted, moved to another folder, in the project's folder or in its copy beside a
+/// checkout, or saved by an agent's tool. The same yes sends it all.
+#[tokio::test]
+async fn what_waits_for_a_yes_waits_under_another_name() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let first = on_another_machine(&fake, &ana, &workspace).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    mini.rounds().await;
+    let checkout = mini.repository("app", Some(APP));
+    let (repo, _) = mini.hook(&checkout);
+    mini.rounds().await;
+    let folder = mini.folder(&repo);
+    let leave = rules::project::ProjectHomeMove::Leave;
+    mini.store
+        .project_home(first.as_str(), leave, None)
+        .unwrap();
+    let texts_here = ["renamed", "copied", "moved", "beside", "told"];
+    for text in texts_here {
+        save(&folder.join(format!("plans/{text}.md")), text);
+    }
+    for _ in 0..2 {
+        mini.rounds().await;
+    }
+    assert_eq!(mini.project(&repo), (first.to_string(), Home::Team));
+    let beside = checkout.join(".rondun/files/app");
+    assert_eq!(files_in(&beside)["plans/beside.md"], "beside");
+
+    let rename = |dir: &Path, from: &str, to: &str| {
+        let to = dir.join(to);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::rename(dir.join(from), to).unwrap();
+    };
+    rename(&folder, "plans/renamed.md", "plans/other.md");
+    save(&folder.join("plans/copy.md"), "copied");
+    rename(&folder, "plans/moved.md", "notes/old/moved.md");
+    rename(&beside, "plans/beside.md", "plans/beside-2.md");
+    mini.write_file(&repo, "plans/by-a-tool.md", "told");
+    mini.rounds().await;
+    rename(&folder, "plans/other.md", "other.md");
+    std::fs::remove_file(folder.join("plans/copied.md")).unwrap();
+    mini.rounds().await;
+    rename(&folder, "plans/copy.md", "plans/copy-2.md");
+    save(&folder.join("plans/new.md"), "new");
+    mini.rounds().await;
+
+    let sent = texts(&[("plans/first.md", "first"), ("plans/new.md", "new")]);
+    assert_eq!(there(&fake, &first), sent);
+    for text in texts_here {
+        assert!(!fake.any_body_holds(text.as_bytes()), "{text}");
+    }
+    let view = mini.view(first.as_str());
+    assert_eq!(view["counts"]["held_back"], 6);
+    assert_eq!(view["share_to"]["id"], workspace.as_str());
+
+    mini.share(first.as_str(), &workspace);
+    mini.rounds().await;
+    let all = texts(&[
+        ("notes/old/moved.md", "moved"),
+        ("other.md", "renamed"),
+        ("plans/beside-2.md", "beside"),
+        ("plans/by-a-tool.md", "told"),
+        ("plans/copy-2.md", "copied"),
+        ("plans/first.md", "first"),
+        ("plans/new.md", "new"),
+        ("plans/told.md", "told"),
+    ]);
+    assert_eq!(there(&fake, &first), all);
+    assert_eq!(files_in(&folder), all);
+}
+
+/// A file that waits for a person's yes changes twice between two looks of the core, or is still
+/// being saved at the look. Its copy, and the file itself under a new name, wait whatever text of it
+/// they hold. What never waited goes to the team at the same look.
+#[tokio::test]
+async fn what_waits_waits_while_it_is_being_saved() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let first = on_another_machine(&fake, &ana, &workspace).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    mini.rounds().await;
+    let checkout = mini.repository("app", Some(APP));
+    let (repo, _) = mini.hook(&checkout);
+    mini.rounds().await;
+    let folder = mini.folder(&repo);
+    save(&folder.join("plans/team.md"), "the team has this plan");
+    mini.rounds().await;
+    let leave = rules::project::ProjectHomeMove::Leave;
+    mini.store
+        .project_home(first.as_str(), leave, None)
+        .unwrap();
+    let names = ["saved", "twice", "script", "renamed", "going"];
+    for name in names {
+        let text = format!("{name} waits here");
+        save(&folder.join(format!("plans/{name}.md")), &text);
+    }
+    for _ in 0..2 {
+        mini.rounds().await;
+    }
+    assert_eq!(mini.view(first.as_str())["counts"]["held_back"], 5);
+
+    let at = |name: &str| folder.join(format!("plans/{name}.md"));
+    // Saved again and again with one text, and copied.
+    save(&at("saved-copy"), "saved: quite another text");
+    std::fs::write(at("saved"), "saved: quite another text").unwrap();
+    // Copied between two edits.
+    save(&at("twice-copy"), "twice waits here, two");
+    std::fs::write(at("twice"), "twice waits here, two and three").unwrap();
+    // A script that keeps the last text beside each of its edits, as `sed -i.orig` does.
+    save(
+        &folder.join("plans/script.md.orig"),
+        "script waits here 1 2",
+    );
+    save(&at("script"), "script waits here 1 2 3");
+    // Another name and another text at once, and one more edit after the look.
+    std::fs::remove_file(at("renamed")).unwrap();
+    save(&at("renamed-2"), "renamed waits here, under another name");
+    std::fs::remove_file(at("going")).unwrap();
+    std::fs::write(at("going-2"), "going waits here, still written").unwrap();
+    // Work that never waited.
+    save(&at("new"), "a plan of today that nobody has yet");
+    save(&at("team"), "the team has this plan and its second part");
+    mini.look().await;
+    std::fs::write(at("going-2"), "nothing of the first is left").unwrap();
+    mini.rounds().await;
+
+    let sent = texts(&[
+        ("plans/first.md", "first"),
+        ("plans/new.md", "a plan of today that nobody has yet"),
+        (
+            "plans/team.md",
+            "the team has this plan and its second part",
+        ),
+    ]);
+    assert_eq!(there(&fake, &first), sent);
+    for (name, text) in files_in(&folder) {
+        let went = fake.any_body_holds(text.as_bytes());
+        assert!(!went || sent.contains_key(&name), "{name}");
+    }
+    assert_eq!(mini.view(first.as_str())["counts"]["held_back"], 8);
+
+    mini.share(first.as_str(), &workspace);
+    mini.rounds().await;
+    assert_eq!(there(&fake, &first), files_in(&folder));
+}
+
+/// Where the two edits of [`what_waits_waits_in_the_copy_that_rondun_makes`] are.
+#[derive(Clone, Copy, Debug)]
+enum Edited {
+    /// In the project's folder, and in its copy beside the checkout.
+    Folder,
+    /// In the copies beside two checkouts.
+    TwoCheckouts,
+    /// In the project's folder, and in the copy that an agent was told before its repository got
+    /// another project.
+    OldPlace,
+}
+
+/// A file that waits for a person's yes is edited in two places before rondun compared them. It
+/// keeps one text under the file's name and puts the other beside it, under a name of its own. Both
+/// wait. So does the edit of a copy whose file is gone from the folder.
+#[tokio::test]
+async fn what_waits_waits_in_the_copy_that_rondun_makes() {
+    for edited in [Edited::Folder, Edited::TwoCheckouts, Edited::OldPlace] {
+        let fake = FakeServer::start().await;
+        let (ana, workspace) = person(&fake).await;
+        let first = on_another_machine(&fake, &ana, &workspace).await;
+        let mut mini = Laptop::new(&fake, &ana);
+        mini.rounds().await;
+        let checkouts = ["app", "again"].map(|name| mini.repository(name, Some(APP)));
+        let (repo, _) = mini.hook(&checkouts[0]);
+        mini.rounds().await;
+        mini.hook(&checkouts[1]);
+        let folder = mini.folder(&repo);
+        let leave = rules::project::ProjectHomeMove::Leave;
+        mini.store
+            .project_home(first.as_str(), leave, None)
+            .unwrap();
+        for path in ["plans/x.md", "plans/away.md"] {
+            save(&folder.join(path), "waits");
+        }
+        mini.rounds().await;
+        assert_eq!(mini.project(&repo), (first.to_string(), Home::Team));
+        let beside = checkouts.map(|at| at.join(".rondun/files/app"));
+        for place in &beside {
+            assert_eq!(files_in(place)["plans/x.md"], "waits", "{edited:?}");
+        }
+
+        let places = match edited {
+            Edited::TwoCheckouts => [&beside[0], &beside[1]],
+            Edited::Folder | Edited::OldPlace => [&folder, &beside[0]],
+        };
+        let edits = [format!("one {edited:?}"), format!("two {edited:?}")];
+        for (place, text) in places.iter().zip(&edits) {
+            save(&place.join("plans/x.md"), text);
+        }
+        let away = format!("three {edited:?}");
+        std::fs::remove_file(folder.join("plans/away.md")).unwrap();
+        save(&beside[0].join("plans/away.md"), &away);
+        if let Edited::OldPlace = edited {
+            let second = fake.add_project(&workspace, "second");
+            fake.set_repository_project(&repository_there(&fake, APP_KEY), &second);
+        }
+        mini.rounds().await;
+
+        let mut here = files_in(&folder);
+        assert_eq!(here.remove("plans/first.md").unwrap(), "first");
+        assert_eq!(here.remove("plans/away.md").as_ref(), Some(&away));
+        let kept: Vec<&String> = here.values().collect();
+        assert_eq!(here.len(), 2, "{edited:?}: {here:?}");
+        assert!(here.contains_key("plans/x.md"), "{here:?}");
+        assert!(edits.iter().all(|text| kept.contains(&text)), "{here:?}");
+        let sent = texts(&[("plans/first.md", "first")]);
+        assert_eq!(there(&fake, &first), sent, "{edited:?}");
+        for text in edits.iter().chain([&away]) {
+            assert!(!fake.any_body_holds(text.as_bytes()), "{text}");
+        }
+        assert_eq!(mini.view(first.as_str())["counts"]["held_back"], 3);
+
+        mini.share(first.as_str(), &workspace);
+        mini.rounds().await;
+        assert_eq!(there(&fake, &first), files_in(&folder), "{edited:?}");
+    }
 }
 
 /// The other pair of the old version: only this machine's project, with nothing in it, and the

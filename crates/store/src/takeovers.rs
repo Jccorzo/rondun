@@ -181,11 +181,13 @@ pub(crate) fn accept_in(
     } else {
         Some(sessions::get(tx, &t.from_session)?)
     };
+    if let Some(old) = &old {
+        sessions::carry_warning(tx, &old.id, session)?;
+    }
     if let Some(old) = old.filter(|o| o.state.is_open()) {
         let next = session_step(Some(old.state), SessionMove::TakenOver)?;
         tx.execute(
-            "UPDATE sessions SET state = ?1, pause_reason = NULL, ended_at = ?2,
-                       pending_warning = NULL
+            "UPDATE sessions SET state = ?1, pause_reason = NULL, ended_at = ?2
                      WHERE id = ?3 AND state = ?4",
             params![next.as_str(), now.0, old.id, old.state.as_str()],
         )?;

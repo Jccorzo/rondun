@@ -133,6 +133,33 @@ impl Store {
                     Ok(rows.collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?)
                 })
                 .unwrap_or_default();
+            // What became of each message, by what is known here of the sessions: the server knows
+            // less, and says less.
+            let words = self.read(now, |tx| {
+                let lines = crate::sent::Lines {
+                    repository,
+                    board: Some(&board),
+                };
+                let mut words = Vec::new();
+                for m in board.notices.iter().chain(&board.questions) {
+                    let way = match (m.address(), &m.to_session) {
+                        (rules::message::Address::Session, Some(s)) => {
+                            Some(lines.way(tx, s.as_str())?)
+                        }
+                        _ => None,
+                    };
+                    let passing = match &way {
+                        Some(w) => crate::sent::passing(tx, &lines, m, &w.through, now)?,
+                        None => rules::message::Passing::Nobody,
+                    };
+                    words.push(m.word_now(way.map(|w| w.reach), passing, now));
+                }
+                Ok(words)
+            })?;
+            let messages = board.notices.iter_mut().chain(&mut board.questions);
+            for (m, word) in messages.zip(words) {
+                m.word = word;
+            }
             for s in &mut board.sessions {
                 if s.title.is_none()
                     && let Some(t) = local_titles.get(s.id.as_str())

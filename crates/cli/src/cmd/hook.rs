@@ -398,6 +398,9 @@ fn handle(
         deadline.extend_to(Instant::now() + cloud_pair::ASK_WAIT + PAIR_MARGIN);
         rt.block_on(messages.exchange(p, url, key, &repo.name, cloud_pair::Moment::BeforeAnswer));
     }
+    // In a sandbox no core runs: the hook reports by itself.
+    let core = folders.as_ref().filter(|_| pairing.is_none());
+    let mut waking = None;
     // The answer, with the project files' line and the session's messages when there are any,
     // then the checkpoint. The files step says when: as early as it can.
     let say = |line: Option<String>| {
@@ -427,6 +430,7 @@ fn handle(
         });
         if printed && let (Some(m), Some(taken)) = (&messages, &taken) {
             m.printed(taken, deadline);
+            waking = core.map(messages::Waking::start);
         }
         // After the answer: the tool goes on while a checkpoint is saved by a process of its
         // own.
@@ -436,6 +440,9 @@ fn handle(
         printed
     };
     files::at_event(&ev, &repo, &ids, started, deadline, say);
+    if let Some(waking) = waking {
+        waking.finish();
+    }
     // After the tool has its answer and the files step: the queue goes to the team server.
     if let Some((p, url, key)) = &pairing
         && cloud_pair::sends(ev.event)

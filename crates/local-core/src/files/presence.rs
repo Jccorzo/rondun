@@ -252,9 +252,7 @@ pub async fn fetch_version(
     let check = {
         let part = part.clone();
         let mtime_ns = super::scan::mtime_ns(&mtime);
-        tokio::task::spawn_blocking(move || bucket::hash_file(&part, held, mtime_ns))
-            .await
-            .map_err(|e| FilesError::Io(std::io::Error::other(e.to_string())))??
+        tokio::task::spawn_blocking(move || bucket::hash_file(&part, held, mtime_ns)).await??
     };
     if held != total as u64 || check.as_deref() != Some(sha.as_str()) {
         let _ = std::fs::remove_file(&part);
@@ -292,14 +290,10 @@ pub async fn fetch_version(
             let moved =
                 before_replacing(f.unsent() || held || !as_scanned) == Replace::MoveAsideFirst;
             if moved {
-                let taken = |path: &str| folder.join(path).symlink_metadata().is_ok();
-                let aside = pf::conflict_path(&f.path, "this machine", now(), taken);
-                if let Err(e) = platform::move_file(&at, &disk_path(&folder, &aside)) {
-                    if platform::is_busy(&e) {
-                        return Ok(Fetched::Later);
-                    }
-                    return Err(e.into());
-                }
+                match super::sync::move_aside(store, &p.id, &folder, &f.path) {
+                    Err(FilesError::Io(e)) if platform::is_busy(&e) => return Ok(Fetched::Later),
+                    moved => moved?,
+                };
             }
             if let Err(e) = platform::replace_file_with(&at, &part) {
                 if platform::is_busy(&e) {

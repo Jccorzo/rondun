@@ -928,7 +928,20 @@ impl World {
 
     fn message_view(&self, id: &MessageId, now: Millis) -> MessageView {
         let m = &self.messages[id];
-        let word = rules::message::message_word(m.kind, m.state, m.due_at, false, now);
+        let over = m
+            .to_session
+            .as_ref()
+            .and_then(|s| self.sessions.get(s))
+            .is_some_and(|s| !s.state.is_open());
+        // As the team server in production says it: every notice is `sent`, and it knows of no
+        // session that goes on with another's work.
+        let fate: rules::message::Fate<()> = match m.kind {
+            MessageKind::Question if over => {
+                rules::message::Fate::NotArrived(rules::message::NotArrived::Over)
+            }
+            _ => rules::message::Fate::Waits,
+        };
+        let word = rules::message::message_word(m.kind, m.state, m.due_at, &fate, now);
         MessageView {
             id: id.clone(),
             kind: m.kind.into(),
@@ -970,7 +983,7 @@ impl World {
         }
     }
 
-    fn board(&self, repo: &RepositoryId, now: Millis) -> Board {
+    fn board(&self, repo: &RepositoryId, reader: &UserId, now: Millis) -> Board {
         let mut items: Vec<&ItemId> = self
             .items
             .iter()
@@ -999,7 +1012,8 @@ impl World {
             .filter(|(_, m)| &m.repository == repo && m.state == MessageState::Open)
             .map(|(id, _)| id)
             .collect();
-        questions.sort();
+        questions.sort_by_key(|id| (self.messages[*id].created_at, *id));
+        questions.truncate(rules::message::QUESTIONS_LISTED);
         let questions: Vec<MessageView> = questions
             .into_iter()
             .map(|id| self.message_view(id, now))
@@ -1018,19 +1032,26 @@ impl World {
             items,
             sessions,
             questions,
-            notices: self.notices(repo, now),
+            notices: self.notices(repo, reader, now),
             notes: Vec::new(),
             as_of: None,
         }
     }
 
-    /// The notices of the last day, newest first.
-    fn notices(&self, repo: &RepositoryId, now: Millis) -> Vec<MessageView> {
+    /// The notices of the last day the reader is told of, newest first: to everyone, to a session
+    /// of theirs (over or not), and to an item one of those holds.
+    fn notices(&self, repo: &RepositoryId, reader: &UserId, now: Millis) -> Vec<MessageView> {
+        let theirs = |s: &SessionId| self.sessions.get(s).is_some_and(|s| &s.user == reader);
         let mut ids: Vec<&MessageId> = self
             .messages
             .iter()
             .filter(|(_, m)| &m.repository == repo && m.kind == MessageKind::Notice)
             .filter(|(_, m)| now - m.created_at < rules::message::NEWS_FOR)
+            .filter(|(_, m)| match (&m.to_item, &m.to_session) {
+                (Some(i), _) => self.held_claim(i).is_some_and(|(_, c)| theirs(&c.session)),
+                (None, Some(s)) => theirs(s),
+                (None, None) => true,
+            })
             .map(|(id, _)| id)
             .collect();
         ids.sort_by_key(|id| (std::cmp::Reverse(self.messages[*id].created_at), *id));
@@ -1382,7 +1403,7 @@ fn route(
     let p = |n: &str| m.param(n).unwrap_or("").to_owned();
     match name {
         "batch" => batch(w, &caller, &repo, tri!(parse(body)), now),
-        "board" => (200, json(&w.board(&repo, now))),
+        "board" => (200, json(&w.board(&repo, &caller.user, now))),
         "briefing" => briefing(
             w,
             &SessionId::new(m.query_value("session").unwrap_or("")),
@@ -1422,6 +1443,19 @@ fn route(
             now,
         ),
         "message_deliveries" => deliveries(w, &caller, &repo, tri!(parse(body)), now),
+        "message_withdraw" => {
+            message_withdraw(w, &caller, &repo, &MessageId::new(p("message")), now)
+        }
+        "takeover_read" => match w.takeovers.contains_key(&TakeoverId::new(p("takeover"))) {
+            true => (
+                200,
+                json(&One {
+                    server_time: now.into(),
+                    view: w.takeover_view(&TakeoverId::new(p("takeover")), now),
+                }),
+            ),
+            false => refusal(Refusal::new(Code::NotFound)),
+        },
         "message_answer" => message_answer(
             w,
             &caller,
@@ -2148,10 +2182,11 @@ fn deliveries(
                 && w.messages
                     .get(m)
                     .is_some_and(|msg| w.hears(&s.session, msg, now));
-            if heard {
-                w.receipts
-                    .entry((m.clone(), s.session.clone()))
-                    .or_insert(now);
+            let receipt = (m.clone(), s.session.clone());
+            // The sender's screens show when it was shown first.
+            if heard && !w.receipts.contains_key(&receipt) {
+                w.receipts.insert(receipt, now);
+                w.event(repo, api::feed::FeedKind::Message, m.as_str(), now);
             }
         }
     }
@@ -2516,7 +2551,12 @@ fn message_put(
     now: Millis,
 ) -> Answer {
     if let Some(m) = w.messages.get(&id) {
-        return if m.body == req.body && m.to_item == req.to_item && m.to_session == req.to_session {
+        let same = m.body == req.body
+            && m.to_item == req.to_item
+            && m.to_session == req.to_session
+            && m.from_session == req.from_session
+            && m.from_user == caller.user;
+        return if same {
             (
                 200,
                 json(&One {
@@ -2525,7 +2565,8 @@ fn message_put(
                 }),
             )
         } else {
-            refusal(Refusal::new(Code::IdReused))
+            let current = Current::Message(w.message_view(&id, now));
+            refusal_with(Refusal::new(Code::IdReused), current)
         };
     }
     if req.to_item.is_some() && req.to_session.is_some() {
@@ -2588,16 +2629,12 @@ fn message_answer(
             }),
         );
     }
-    let by_recipient_or_member = match &req.session {
-        Some(s) => {
-            let holds_item = m
-                .to_item
-                .as_ref()
-                .is_some_and(|i| w.held_claim(i).is_some_and(|(_, c)| &c.session == s));
-            holds_item || m.to_session.as_ref() == Some(s)
-        }
-        None => w.role(team, &caller.user).is_some(),
-    };
+    // Whoever may read the repository may answer, from any session that isn't over.
+    let over = |s: &SessionId| w.sessions.get(s).is_some_and(|s| !s.state.is_open());
+    if req.session.as_ref().is_some_and(over) {
+        return refusal(Refusal::new(Code::SessionOver));
+    }
+    let by_recipient_or_member = w.role(team, &caller.user).is_some();
     match rules::message::message_step(
         m.state,
         rules::message::MessageMove::Answer {
@@ -2624,6 +2661,38 @@ fn message_answer(
             refusal_with(r, current)
         }
     }
+}
+
+/// Its sender takes back an open question. Any other message is refused, with the message as it is
+/// now.
+fn message_withdraw(
+    w: &mut World,
+    caller: &Caller,
+    repo: &RepositoryId,
+    id: &MessageId,
+    now: Millis,
+) -> Answer {
+    let Some(m) = w.messages.get(id) else {
+        return refusal(Refusal::new(Code::NotFound));
+    };
+    let by_sender = m.from_user == caller.user;
+    if !(m.state == MessageState::Withdrawn && by_sender) {
+        let mv = rules::message::MessageMove::Withdraw { by_sender };
+        match rules::message::message_step(m.state, mv) {
+            Ok(s) => {
+                w.messages.get_mut(id).expect("message").state = s;
+                w.event(repo, api::feed::FeedKind::Message, id.as_str(), now);
+            }
+            Err(r) => return refusal_with(r, Current::Message(w.message_view(id, now))),
+        }
+    }
+    (
+        200,
+        json(&One {
+            server_time: now.into(),
+            view: w.message_view(id, now),
+        }),
+    )
 }
 
 // ---- Checkpoints ----

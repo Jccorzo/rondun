@@ -6,18 +6,31 @@
 //! row stays after the message was given, without its text, so the same message is never given
 //! twice, however often the server lists it. A list replaces what waits: a question that was
 //! answered or withdrawn meanwhile is no longer given.
+//!
+//! What waits for a session that is over goes to the one that goes on with its work ([`hand_on`]):
+//! the server lists nothing for a session that is over. When both are of this machine, the new one
+//! gets it here; otherwise this machine passes it on by the team server ([`crate::sent`]), as its
+//! sender's machine may do too. `rules::message::message_key` says that all of these are one.
+//!
+//! A message that was handed on is a row of the new session that names the old one (`for_session`).
+//! Until a hook takes it, that is only where it is laid out: the hook asks once more who goes on
+//! with the work, because a person can take a link back.
 
 use crate::error::word;
-use crate::{Result, Store};
+use crate::sent::{self, Heard, Lines};
+use crate::{Result, Store, sessions};
 use api::MessageId;
 use api::delivery::{SHOWN_MAX, SessionMessages, SessionShown};
+use api::requests::Board;
 use api::views::MessageView;
 use rules::message::{
-    DeliveryMove, DeliveryState, GIVING_FOR, delivery_now, delivery_step, still_news,
+    DeliveryMove, DeliveryState, GIVING_FOR, MessageWord, NEWS_FOR, Passing, Reach, SentState,
+    answer_id, delivery_now, delivery_step, message_key, still_news,
 };
 use rules::session::SessionState;
 use rules::{ClosedList, Millis};
 use rusqlite::{OptionalExtension, Transaction, params};
+use std::collections::{HashMap, HashSet};
 
 /// How long a message that was given and reported is remembered.
 const KEEP: Millis = Millis::days(30);
@@ -67,18 +80,149 @@ fn state(
         .transpose()
 }
 
-/// The reports of `messages` are dealt with.
-fn settle(tx: &Transaction<'_>, session: &str, messages: &[MessageId], now: Millis) -> Result<()> {
+/// The reports of `messages`, made for `session`, are dealt with. A message that was handed on is
+/// reported for the session it was for: the team server knows of no other.
+fn settle(tx: &Transaction<'_>, session: &str, messages: &[MessageId]) -> Result<()> {
     for m in messages {
-        let from = state(tx, session, m.as_str(), now)?;
+        let from = Some(DeliveryState::Given);
         if let Some(to) = delivery_step(from, DeliveryMove::Settled) {
             tx.execute(
                 "UPDATE message_deliveries SET state = ?3
-                  WHERE session_id = ?1 AND message_id = ?2 AND state = 'given'",
+                  WHERE coalesce(for_session, session_id) = ?1 AND message_id = ?2
+                    AND state = 'given'",
                 params![session, m.as_str(), to.as_str()],
             )?;
         }
     }
+    Ok(())
+}
+
+/// The rows of `session` that are the message with `key`: its id and its state.
+pub(crate) fn same_message(
+    tx: &Transaction<'_>,
+    session: &str,
+    key: &str,
+    now: Millis,
+) -> Result<Vec<(String, DeliveryState)>> {
+    rows_of(tx, "session_id = ?1", session, key, now)
+}
+
+/// The rows that are the message with `key`, of those `whose` holds for.
+fn rows_of(
+    tx: &Transaction<'_>,
+    whose: &str,
+    session: &str,
+    key: &str,
+    now: Millis,
+) -> Result<Vec<(String, DeliveryState)>> {
+    let rows: Vec<(String, String, Option<i64>, Option<String>)> = tx
+        .prepare_cached(&format!(
+            "SELECT message_id, state, giving_until, for_session FROM message_deliveries
+              WHERE {whose}"
+        ))?
+        .query_map([session], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::new();
+    for (id, state, until, for_session) in rows {
+        if message_key(&id, for_session.as_deref().unwrap_or(session)) == key {
+            let state = delivery_now(word(&state)?, until.map(Millis), now);
+            out.push((id, state));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the agent of `session` itself has the message with `key`, or a hook is giving it now.
+pub(crate) fn has_it(tx: &Transaction<'_>, session: &str, key: &str, now: Millis) -> Result<bool> {
+    let rows = same_message(tx, session, key, now)?;
+    Ok(rows.iter().any(|(_, s)| *s != DeliveryState::Waiting))
+}
+
+/// Whether the message with `key` was heard for `session`, or is being given now: by its own agent
+/// ([`has_it`]), or by the one of another session that was given it in its place. That stays heard
+/// when the link to that one is taken back.
+pub(crate) fn was_given(
+    tx: &Transaction<'_>,
+    session: &str,
+    key: &str,
+    now: Millis,
+) -> Result<bool> {
+    let whose = "session_id = ?1 OR for_session = ?1";
+    let rows = rows_of(tx, whose, session, key, now)?;
+    Ok(rows.iter().any(|(_, s)| *s != DeliveryState::Waiting))
+}
+
+/// Whether the answer to `session`'s own question is here, for it or for whoever goes on with its
+/// work.
+pub(crate) fn has_answer(tx: &Transaction<'_>, session: &str, question: &str) -> Result<bool> {
+    Ok(tx
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM message_deliveries
+              WHERE message_id = ?2 AND coalesce(for_session, session_id) = ?1)",
+        )?
+        .query_row(params![session, question], |r| r.get(0))?)
+}
+
+/// `m`, the answer to `session`'s own question, waits for it, as when the team server lists it. A
+/// session this store doesn't know is left to the server.
+pub(crate) fn wait_for(tx: &Transaction<'_>, session: &str, m: &MessageView) -> Result<()> {
+    let Some(state) = delivery_step(None, DeliveryMove::Listed) else {
+        return Ok(());
+    };
+    tx.execute(
+        "INSERT INTO message_deliveries (session_id, message_id, state, view, sent_at)
+         SELECT id, ?2, ?3, ?4, ?5 FROM sessions WHERE id = ?1
+         ON CONFLICT DO NOTHING",
+        params![
+            session,
+            m.id.as_str(),
+            state.as_str(),
+            serde_json::to_string(m)?,
+            m.created_at.0
+        ],
+    )?;
+    Ok(())
+}
+
+/// A later session heard the message that was sent to `session` of this machine under the id
+/// `message`: it counts as shown to `session` too, and the team server is told so. Then everybody
+/// who asks about that one knows it: its sender, the web app, a machine that doesn't know who goes
+/// on with the work. `listed`: the team server says now that it wasn't shown, after it took the
+/// report of it.
+pub(crate) fn heard_later(
+    tx: &Transaction<'_>,
+    session: &str,
+    message: &str,
+    sent_at: Millis,
+    listed: bool,
+    now: Millis,
+) -> Result<()> {
+    // Given to the one that goes on with its work here, the row for that one says it.
+    let handed: Option<String> = tx
+        .prepare_cached(
+            "SELECT session_id FROM message_deliveries
+              WHERE for_session = ?1 AND message_id = ?2 AND state <> 'waiting' LIMIT 1",
+        )?
+        .query_row([session, message], |r| r.get(0))
+        .optional()?;
+    let row = handed.as_deref().unwrap_or(session);
+    let from = state(tx, row, message, now)?;
+    let mv = match from {
+        Some(DeliveryState::Reported) if listed => DeliveryMove::Listed,
+        _ => DeliveryMove::HasIt,
+    };
+    let Some(to) = delivery_step(from, mv) else {
+        return Ok(());
+    };
+    tx.execute(
+        "INSERT INTO message_deliveries (session_id, message_id, state, sent_at, given_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT DO UPDATE SET state = ?3, view = NULL, giving_until = NULL, given_at = ?5
+           WHERE state IN ('waiting', 'giving', 'reported')",
+        params![row, message, to.as_str(), sent_at.0, now.0],
+    )?;
     Ok(())
 }
 
@@ -103,7 +247,8 @@ fn list(
     let mut waiting: Vec<String> = tx
         .prepare_cached(
             "SELECT message_id FROM message_deliveries
-              WHERE session_id = ?1 AND (state = 'waiting' OR (state = 'giving' AND giving_until <= ?2))",
+              WHERE session_id = ?1 AND for_session IS NULL
+                AND (state = 'waiting' OR (state = 'giving' AND giving_until <= ?2))",
         )?
         .query_map(params![session, now.0], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
@@ -119,6 +264,28 @@ fn list(
         let view = serde_json::to_string(m)?;
         match (from, delivery_step(from, DeliveryMove::Listed)) {
             (None, Some(to)) => {
+                // Its sender passes on what this machine handed on: one message.
+                let mut has_it = false;
+                let key = message_key(m.id.as_str(), session);
+                for (id, state) in same_message(tx, session, &key, now)? {
+                    if state == DeliveryState::Waiting {
+                        tx.execute(
+                            "DELETE FROM message_deliveries WHERE session_id = ?1 AND message_id = ?2",
+                            params![session, id],
+                        )?;
+                    } else {
+                        has_it = true;
+                    }
+                }
+                if let (true, Some(to)) = (has_it, delivery_step(from, DeliveryMove::HasIt)) {
+                    tx.execute(
+                        "INSERT INTO message_deliveries
+                           (session_id, message_id, state, sent_at, given_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![session, m.id.as_str(), to.as_str(), m.created_at.0, now.0],
+                    )?;
+                    continue;
+                }
                 tx.execute(
                     "INSERT INTO message_deliveries (session_id, message_id, state, view, sent_at)
                      VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -146,6 +313,343 @@ fn list(
     Ok(())
 }
 
+/// Drops what was handed on, or waits for a session that is over, and was answered or shown to
+/// another since: the server lists neither.
+fn drop_settled(tx: &Transaction<'_>, repository: &str, board: &Board, now: Millis) -> Result<()> {
+    let handed: Vec<(String, String, String)> = tx
+        .prepare_cached(&format!(
+            "SELECT d.session_id, d.message_id, d.view FROM message_deliveries d
+               JOIN sessions s ON s.id = d.session_id
+              WHERE s.repository_id = ?1 AND (d.for_session IS NOT NULL OR s.state NOT IN ({}))
+                AND (d.state = 'waiting' OR (d.state = 'giving' AND d.giving_until <= ?2))",
+            open_states()
+        ))?
+        .query_map(params![repository, now.0], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for (session, id, view) in handed {
+        let Ok(m) = serde_json::from_str::<MessageView>(&view) else {
+            continue;
+        };
+        let settled = if m.is_notice() {
+            let mut notices = board.notices.iter();
+            notices.any(|b| b.id == m.id && b.shown_at.is_some())
+        } else {
+            m.answer.is_none() && sent::is_closed(board, m.id.as_str())
+        };
+        if settled {
+            drop_row(tx, &session, &id)?;
+        }
+    }
+    Ok(())
+}
+
+fn drop_row(tx: &Transaction<'_>, session: &str, message: &str) -> Result<()> {
+    tx.execute(
+        "DELETE FROM message_deliveries WHERE session_id = ?1 AND message_id = ?2",
+        params![session, message],
+    )?;
+    Ok(())
+}
+
+/// A message that waits for a session, by what is known here.
+struct Waits {
+    /// The session it is for.
+    to: String,
+    /// The session it is with: that one, or one of this machine that it was passed on to, for a
+    /// question that one heard as a notice.
+    with: String,
+    message: MessageView,
+    /// The session that has its row here: one that is over, or one it was handed on to.
+    listed_for: Option<String>,
+}
+
+/// What waits for sessions of `repository`: what this machine had listed for those that are over,
+/// what it handed on, and what the board has. Messages this machine's person may not read are in
+/// none of them.
+fn waiting(
+    tx: &Transaction<'_>,
+    repository: &str,
+    board: &Board,
+    open: &OpenQuestions<'_>,
+    now: Millis,
+) -> Result<Vec<Waits>> {
+    let listed: Vec<(String, String, Option<String>, String)> = tx
+        .prepare_cached(&format!(
+            "SELECT d.session_id, d.message_id, d.for_session, d.view FROM message_deliveries d
+               JOIN sessions s ON s.id = d.session_id
+              WHERE s.repository_id = ?1 AND (d.for_session IS NOT NULL OR s.state NOT IN ({}))
+                AND (d.state = 'waiting' OR (d.state = 'giving' AND d.giving_until <= ?2))
+              ORDER BY d.sent_at, d.message_id",
+            open_states()
+        ))?
+        .query_map(params![repository, now.0], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::new();
+    for (session, id, for_session, view) in listed {
+        let to = for_session.unwrap_or_else(|| session.clone());
+        match serde_json::from_str::<MessageView>(&view) {
+            Ok(message)
+                if message.answer.is_some()
+                    || message
+                        .to_session
+                        .as_ref()
+                        .is_some_and(|s| s.as_str() == to) =>
+            {
+                out.push(Waits {
+                    with: to.clone(),
+                    to,
+                    message,
+                    listed_for: Some(session),
+                });
+            }
+            // One to an item or to everyone, the server lists for the new session itself.
+            _ => drop_row(tx, &session, &id)?,
+        }
+    }
+    let unshown = board.notices.iter().filter(|m| m.shown_at.is_none());
+    for m in unshown.chain(&board.questions) {
+        if let Some(to) = &m.to_session {
+            out.push(Waits {
+                to: to.as_str().to_owned(),
+                with: to.as_str().to_owned(),
+                message: m.clone(),
+                listed_for: None,
+            });
+        }
+    }
+    out.extend(questions_passed_on(tx, repository, open)?);
+    Ok(out)
+}
+
+/// The open questions to a session, by what each has in common with the notices that pass it on
+/// ([`message_key`]).
+type OpenQuestions<'a> = HashMap<String, (&'a str, &'a MessageView)>;
+
+fn open_questions(board: &Board) -> OpenQuestions<'_> {
+    let to_sessions = board.questions.iter().filter_map(|q| {
+        let to = q.to_session.as_ref()?.as_str();
+        Some((message_key(q.id.as_str(), to), (to, q)))
+    });
+    to_sessions.collect()
+}
+
+/// The questions of `open` that a session of this machine heard as a notice that passed them
+/// on, and that is over by now.
+fn questions_passed_on(
+    tx: &Transaction<'_>,
+    repository: &str,
+    open: &OpenQuestions<'_>,
+) -> Result<Vec<Waits>> {
+    if open.is_empty() {
+        return Ok(Vec::new());
+    }
+    let heard: Vec<(String, String)> = tx
+        .prepare_cached(&format!(
+            "SELECT DISTINCT d.message_id, coalesce(d.for_session, d.session_id)
+               FROM message_deliveries d JOIN sessions s ON s.id = d.session_id
+              WHERE s.repository_id = ?1 AND s.state NOT IN ({})
+                AND d.state IN ('given', 'reported')",
+            open_states()
+        ))?
+        .query_map([repository], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::new();
+    for (id, with) in heard {
+        if let Some((to, q)) = open.get(&message_key(&id, &with))
+            && *to != with
+        {
+            out.push(Waits {
+                to: (*to).to_owned(),
+                with,
+                message: (*q).clone(),
+                listed_for: None,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Sees to what waits for sessions of `repository` that are over and whose work another one goes on
+/// with, and to what was handed on to one that doesn't any more. When both are of this machine, the
+/// new one gets it here. When one of those on the way is, this machine passes it on by the team
+/// server ([`sent::take_up`]): the machine of the new session can't say for the old one that it was
+/// shown, and the machine of the old one is the only one that surely sees it. What a later session
+/// heard already counts as shown to the old one.
+///
+/// `copy_seq`: the feed number of `board`. `fresh`: it was read just now. Repeating it changes
+/// nothing.
+pub(crate) fn hand_on(
+    tx: &Transaction<'_>,
+    repository: &str,
+    board: &Board,
+    copy_seq: i64,
+    fresh: bool,
+    now: Millis,
+) -> Result<()> {
+    let lines = Lines {
+        repository,
+        board: Some(board),
+    };
+    drop_settled(tx, repository, board, now)?;
+    let open = open_questions(board);
+    for w in waiting(tx, repository, board, &open, now)? {
+        let done = hand_on_one(tx, &lines, &w, &open, (copy_seq, fresh), now)?;
+        if let (true, Some(session)) = (done, &w.listed_for) {
+            drop_row(tx, session, w.message.id.as_str())?;
+        }
+    }
+    Ok(())
+}
+
+/// [`hand_on`], of one message. Whether nothing more is to be done with its row here.
+fn hand_on_one(
+    tx: &Transaction<'_>,
+    lines: &Lines<'_>,
+    w: &Waits,
+    open: &OpenQuestions<'_>,
+    (copy_seq, fresh): (i64, bool),
+    now: Millis,
+) -> Result<bool> {
+    let (m, to) = (&w.message, w.to.as_str());
+    let (id, way) = (m.id.as_str(), lines.way(tx, &w.with)?);
+    if matches!(way.reach, Reach::Itself | Reach::OverElsewhere(_)) {
+        return Ok(true);
+    }
+    let key = message_key(id, to);
+    // An answer that is passed on is a message of its own.
+    let followed = match &m.answer {
+        Some(_) => match answer_id(id) {
+            Some(answer) => sent::followed(tx, &message_key(&answer, to))?,
+            None => None,
+        },
+        None => sent::followed(tx, &key)?,
+    };
+    let old_here = lines.here(tx, to)?;
+    let notice = m.answer.is_none() && m.is_notice();
+    let heard = match notice {
+        true => sent::heard(tx, lines, (id, to), &way.through, &[], now)?,
+        false => Heard::No,
+    };
+    // Also by one that nothing here says is on the way from `to`. An open question goes on all the
+    // same: the notice that passes it on was heard, and it has no answer yet.
+    let by_another = notice && followed == Some(SentState::Heard) && !open.contains_key(&key);
+    if by_another || matches!(heard, Heard::By(_)) {
+        if old_here {
+            let listed = fresh && w.listed_for.is_none();
+            heard_later(tx, to, id, m.created_at.into(), listed, now)?;
+        }
+        return Ok(w.listed_for.as_deref() != Some(to));
+    }
+    let linked = matches!(way.reach, Reach::Linked(_));
+    let next = match way.reach {
+        // It waits there already.
+        Reach::Successor(next) | Reach::Linked(next) if w.listed_for.as_ref() == Some(&next) => {
+            return Ok(false);
+        }
+        Reach::Successor(next) | Reach::Linked(next) => next,
+        Reach::Itself | Reach::OverElsewhere(_) => return Ok(true),
+        // Its conversation may be opened again, or another session take the work over: as long as
+        // the message is news, counted from the end of a session that didn't hear it before.
+        reach @ (Reach::Unknown | Reach::Nobody(_)) => {
+            let mut since = Millis::from(m.answered_at.unwrap_or(m.created_at));
+            if let Reach::Nobody(ended) = reach {
+                since = since.max(ended);
+            }
+            return Ok(now.0.saturating_sub(since.0) >= NEWS_FOR.0);
+        }
+    };
+    let mut one_is_here = false;
+    for session in &way.through {
+        one_is_here |= lines.here(tx, session)?;
+    }
+    let own_words =
+        m.answer.is_none() && m.from_session.as_ref().is_some_and(|s| s.as_str() == next);
+    let answer_followed = m.answer.is_some() && followed.is_some();
+    if own_words || !one_is_here || answer_followed {
+        return Ok(true);
+    }
+    let goes_on = if m.answer.is_some() {
+        // Only this machine gives or sends it.
+        let mut given = false;
+        for session in &way.through {
+            given |= was_given(tx, session, &key, now)?;
+        }
+        !given
+    } else {
+        notice || sent::question_goes_on(tx, &next, &key, now)?
+    };
+    match heard {
+        _ if !goes_on => {}
+        Heard::No if old_here && w.with == to && lines.here(tx, &next)? => {
+            if same_message(tx, &next, &key, now)?.is_empty() {
+                give(tx, m, to, &next, now)?;
+            }
+        }
+        // Only this machine knows of a link, and can't say for a session of another one that it was
+        // shown.
+        _ if linked => {}
+        // Whoever follows it asks the team server first.
+        _ => sent::take_up(tx, lines, m, (to, &w.with), copy_seq)?,
+    }
+    Ok(true)
+}
+
+/// `m`, a message for session `to`, waits for `next`, which goes on with the work of `to`.
+fn give(tx: &Transaction<'_>, m: &MessageView, to: &str, next: &str, now: Millis) -> Result<()> {
+    let Some(state) = delivery_step(None, DeliveryMove::Listed) else {
+        return Ok(());
+    };
+    let mut m = m.clone();
+    if m.word.known() == Some(MessageWord::Undeliverable) {
+        m.word = MessageWord::Waiting.into();
+    }
+    m.word = m.word_now(Some(Reach::<String>::Itself), Passing::Nobody, now);
+    tx.execute(
+        "INSERT INTO message_deliveries
+           (session_id, message_id, state, view, sent_at, for_session)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            next,
+            m.id.as_str(),
+            state.as_str(),
+            serde_json::to_string(&m)?,
+            m.created_at.0,
+            to
+        ],
+    )?;
+    Ok(())
+}
+
+/// Of the sessions `handed` whose messages were handed on to `session`, those whose work goes on
+/// elsewhere by now, or whose link was taken back.
+fn no_longer_for<'a>(
+    tx: &Transaction<'_>,
+    session: &str,
+    handed: impl Iterator<Item = &'a str>,
+) -> Result<HashSet<String>> {
+    let handed: HashSet<&str> = handed.collect();
+    let mut out = HashSet::new();
+    if handed.is_empty() {
+        return Ok(out);
+    }
+    let repository = sessions::get(tx, session)?.repository_id;
+    let copy = sent::copy(tx, &repository)?;
+    let lines = Lines {
+        repository: &repository,
+        board: copy.as_ref().map(|(board, _)| board),
+    };
+    for to in handed {
+        if !lines.leads_to(tx, to, session)? {
+            out.insert(to.to_owned());
+        }
+    }
+    Ok(out)
+}
+
 impl Store {
     /// Takes the team server's answer about one session: the reports it dealt with, and what the
     /// session hasn't been shown.
@@ -157,7 +661,7 @@ impl Store {
         now: Millis,
     ) -> Result<()> {
         self.write(now, |tx| {
-            settle(tx, session, settled, now)?;
+            settle(tx, session, settled)?;
             list(tx, session, listed, settled, now)
         })
     }
@@ -184,15 +688,23 @@ impl Store {
             return Ok(None);
         }
         self.write(now, |tx| {
-            let rows: Vec<(String, String)> = tx
+            let rows: Vec<(String, String, Option<String>)> = tx
                 .prepare_cached(&format!(
-                    "SELECT message_id, view FROM message_deliveries WHERE {WAITING}
+                    "SELECT message_id, view, for_session FROM message_deliveries WHERE {WAITING}
                       ORDER BY sent_at, message_id"
                 ))?
-                .query_map(params![session, now.0], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .query_map(params![session, now.0], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
                 .collect::<rusqlite::Result<_>>()?;
+            let handed = rows.iter().filter_map(|(_, _, to)| to.as_deref());
+            let elsewhere = no_longer_for(tx, session, handed)?;
             let mut views = Vec::with_capacity(rows.len());
-            for (id, view) in rows {
+            for (id, view, for_session) in rows {
+                // The next round sees to it ([`hand_on`]).
+                if for_session.as_ref().is_some_and(|to| elsewhere.contains(to)) {
+                    continue;
+                }
                 // A message this version can't read, or one that is no news any more, isn't given.
                 match serde_json::from_str::<MessageView>(&view) {
                     Ok(m)
@@ -203,7 +715,7 @@ impl Store {
                             now,
                         ) =>
                     {
-                        views.push(m);
+                        views.push((m, for_session.map(api::SessionId::new)));
                     }
                     _ => {
                         tx.execute(
@@ -213,11 +725,12 @@ impl Store {
                     }
                 }
             }
-            let Some((text, n)) = api::delivery::for_agent(&views, room) else {
+            let told = views.iter().map(|(m, to)| m.told(to.as_ref()));
+            let Some((text, n)) = api::delivery::told_in(told, room) else {
                 return Ok(None);
             };
             let mut messages = Vec::with_capacity(n);
-            for m in &views[..n] {
+            for (m, _) in &views[..n] {
                 let from = state(tx, session, m.id.as_str(), now)?;
                 let Some(to) = delivery_step(from, DeliveryMove::Take) else {
                     continue;
@@ -304,10 +817,10 @@ impl Store {
             };
             let given: Vec<(String, String)> = tx
                 .prepare_cached(
-                    "SELECT d.session_id, d.message_id FROM message_deliveries d
-                       JOIN sessions s ON s.id = d.session_id
+                    "SELECT coalesce(d.for_session, d.session_id) AS reader, d.message_id
+                       FROM message_deliveries d JOIN sessions s ON s.id = d.session_id
                       WHERE s.repository_id = ?1 AND d.state = 'given'
-                      ORDER BY d.session_id, d.given_at, d.message_id LIMIT ?2",
+                      ORDER BY reader, d.given_at, d.message_id LIMIT ?2",
                 )?
                 .query_map(params![repository, SHOWN_MAX as i64], |r| {
                     Ok((r.get(0)?, r.get(1)?))
@@ -357,7 +870,7 @@ impl Store {
     ) -> Result<()> {
         self.write(now, |tx| {
             for s in &due.shown {
-                settle(tx, s.session.as_str(), &s.messages, now)?;
+                settle(tx, s.session.as_str(), &s.messages)?;
             }
             let (sessions, as_of) = listed.map_or((None, 0), |(s, at)| (Some(s), at.0));
             let newest = tx.execute(
@@ -376,17 +889,9 @@ impl Store {
                     .map_or(&[][..], |d| &d.messages);
                 list(tx, s.session.as_str(), &s.messages, settled, now)?;
             }
-            // A session that ended hears nothing any more.
-            tx.execute(
-                &format!(
-                    "DELETE FROM message_deliveries
-                      WHERE state IN ('waiting', 'giving') AND session_id IN
-                        (SELECT id FROM sessions
-                          WHERE repository_id = ?1 AND state NOT IN ({}))",
-                    open_states()
-                ),
-                [repository],
-            )?;
+            if let Some((board, seq)) = sent::copy(tx, repository)? {
+                hand_on(tx, repository, &board, seq, false, now)?;
+            }
             tx.execute(
                 "DELETE FROM message_deliveries WHERE state = 'reported' AND given_at < ?1",
                 [now.0.saturating_sub(KEEP.0)],

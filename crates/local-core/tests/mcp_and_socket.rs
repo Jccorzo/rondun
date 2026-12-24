@@ -288,7 +288,7 @@ async fn a_question_follows_the_item_after_a_takeover() {
     let new_seq = new["structuredContent"]["outbox"].as_i64().unwrap();
     match ana.local.outcome(old_seq).unwrap() {
         Some(local_core::local::Settled::Refused(body)) => {
-            assert_eq!(body.error.code.known(), Some(rules::Code::NotAllowed));
+            assert_eq!(body.error.code.known(), Some(rules::Code::SessionOver));
         }
         other => panic!("{other:?}"),
     }

@@ -8084,6 +8084,18 @@
       ],
       "type": "object"
     },
+    "LocalSyncAnswer": {
+      "description": "The answer of `POST /v0/local/sync`: the core's next round with the team servers begins now. A\nhook asks for it once it gave its agent messages, so that they count as shown at once.",
+      "properties": {
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time"
+      ],
+      "type": "object"
+    },
     "LocalTeamCopyAnswer": {
       "additionalProperties": false,
       "description": "`POST /v0/local/repositories/{repository}/team-copy`: the person's answer to the card\n`rules::attention::Card::TeamHasIt`. `team` joins the team's copy (`team` names the team,\none of the teams that have it; the repository joins it as a join from this machine would,\nwith the history choice of `history`); `machine` keeps it on this machine only. Either way\nthe card is not asked again for this repository. The answer is the repository now.",
@@ -9164,6 +9176,8 @@
     "MessageWord": {
       "enum": [
         "sent",
+        "shown",
+        "passed_on",
         "waiting",
         "overdue",
         "answered",
@@ -9174,7 +9188,9 @@
       "x-labels": {
         "answered": "Answered",
         "overdue": "Overdue",
+        "passed_on": "Passed on",
         "sent": "Sent",
+        "shown": "Shown",
         "undeliverable": "Undeliverable",
         "waiting": "Waiting for an answer",
         "withdrawn": "Withdrawn"
@@ -15906,6 +15922,13 @@
     "WaitingAnswer": {
       "description": "`202 Accepted` from the local core: a write in a team repository was recorded in the outbox\nand waits to be sent. The final answer is the outbox row's, once the core sent it.",
       "properties": {
+        "message": {
+          "description": "What else the writer must know: that the session a message names is over, and which one gets\nit instead, if another goes on with its work.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "outbox": {
           "description": "The outbox row's number.",
           "format": "int64",
@@ -17635,6 +17658,14 @@
           "word": "sent"
         },
         {
+          "label": "Shown",
+          "word": "shown"
+        },
+        {
+          "label": "Passed on",
+          "word": "passed_on"
+        },
+        {
           "label": "Waiting for an answer",
           "word": "waiting"
         },
@@ -17675,6 +17706,50 @@
         {
           "label": "Shown",
           "word": "reported"
+        }
+      ]
+    },
+    {
+      "list": "message_followed",
+      "type": "MessageFollowed",
+      "words": [
+        {
+          "label": "Sent from here",
+          "word": "sent"
+        },
+        {
+          "label": "Found waiting",
+          "word": "found"
+        }
+      ]
+    },
+    {
+      "list": "message_sent",
+      "type": "MessageSent",
+      "words": [
+        {
+          "label": "Waiting to be sent",
+          "word": "queued"
+        },
+        {
+          "label": "Under way",
+          "word": "under_way"
+        },
+        {
+          "label": "Heard",
+          "word": "heard"
+        },
+        {
+          "label": "Didn't arrive",
+          "word": "not_arrived"
+        },
+        {
+          "label": "Didn't arrive, and its sender knows",
+          "word": "told"
+        },
+        {
+          "label": "Refused",
+          "word": "refused"
         }
       ]
     },
@@ -19916,6 +19991,14 @@
       "method": "POST",
       "name": "local_stop_drop",
       "path": "/v0/local/stops/{stop}/drop",
+      "request": null
+    },
+    {
+      "answer": "LocalSyncAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_sync",
+      "path": "/v0/local/sync",
       "request": null
     },
     {

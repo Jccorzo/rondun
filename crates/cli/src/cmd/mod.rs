@@ -16,6 +16,15 @@ pub mod update;
 
 use std::process::ExitCode;
 
+/// Who runs this command: a person, an agent, or nobody can say. The one place that looks, for a
+/// commit's session and for what only a person decides.
+fn run_by(store: &mut store::Store, folders: &platform::Folders) -> store::Result<store::RunBy> {
+    let now = local_core::daemon::system_now();
+    // A session's start or end that the store had no time for says whose the command is.
+    let _ = store.drain_spool(&folders.spool(), now);
+    store.run_by(&platform::above(std::process::id()), now)
+}
+
 /// How the command ends (plan 01, 4.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {

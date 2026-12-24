@@ -156,6 +156,17 @@ pub enum Finding {
     Gone { id: String, path: String },
 }
 
+/// A new or changed file that is still being written, as it is now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Early {
+    pub path: String,
+    pub seen: Option<String>,
+    pub disk: OnDisk,
+    /// Its content, which isn't in the blob folder yet. A file over 1 MiB isn't read before it is
+    /// settled: its `disk` has no SHA-256.
+    pub bytes: Vec<u8>,
+}
+
 /// What one scan found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scanned {
@@ -166,6 +177,8 @@ pub struct Scanned {
     pub skipped: usize,
     /// Files still being written (changed less than `SETTLE` ago): the next scan takes them.
     pub unsettled: usize,
+    /// Those files, where the scan was asked for them.
+    pub early: Vec<Early>,
     /// So many files are gone at once that it may be a mistake (`rules::project::many_missing`):
     /// no `Gone` is in `findings`, and the folder should move to `many_missing`.
     pub many_gone: bool,
@@ -228,7 +241,7 @@ pub fn scan(
         read: hash_big,
         ..BigFiles::default()
     };
-    scan_with(root, known, blobs, depth, now, &big)
+    scan_with(root, known, blobs, depth, now, &big, false)
 }
 
 /// How a scan treats files over 1 MiB.
@@ -246,7 +259,8 @@ pub struct BigFiles {
     pub until: Option<std::time::Instant>,
 }
 
-/// [`scan`], with how big files are read.
+/// [`scan`], with how big files are read. `early`: files still being written are looked at too
+/// ([`Scanned::early`]).
 pub fn scan_with(
     root: &Path,
     known: &[Known],
@@ -254,6 +268,7 @@ pub fn scan_with(
     depth: Depth,
     now: Millis,
     big: &BigFiles,
+    early: bool,
 ) -> io::Result<Scanned> {
     let walked = walk(root, &pf::ignored)?;
     let mut out = Scanned {
@@ -295,6 +310,7 @@ pub fn scan_with(
             k.size == Some(size) && k.mtime_ns == Some(f.mtime_ns) && k.executable == executable
         });
         let seen = row.and_then(|k| k.sha256.clone());
+        let unsettled = depth != Depth::Last && !pf::settled(ns_to_millis(f.mtime_ns), now);
         if f.size > pf::MAX_FILE_BYTES as u64 {
             let asked = big.asked.as_deref() == Some(path.as_str());
             let readable = big.read
@@ -324,8 +340,21 @@ pub fn scan_with(
             if same_stat && row.is_some_and(|k| k.sha256.is_some()) {
                 continue;
             }
-            if depth != Depth::Last && !pf::settled(ns_to_millis(f.mtime_ns), now) {
+            if unsettled {
                 out.unsettled += 1;
+                if early && !same_stat {
+                    out.early.push(Early {
+                        path,
+                        seen,
+                        disk: OnDisk {
+                            sha256: None,
+                            size,
+                            mtime_ns: f.mtime_ns,
+                            executable,
+                        },
+                        bytes: Vec::new(),
+                    });
+                }
                 continue;
             }
             let at = root.join(&f.disk);
@@ -360,7 +389,7 @@ pub fn scan_with(
         if same_stat && depth == Depth::Quick {
             continue;
         }
-        if depth != Depth::Last && !pf::settled(ns_to_millis(f.mtime_ns), now) {
+        if unsettled && !early {
             out.unsettled += 1;
             continue;
         }
@@ -375,6 +404,16 @@ pub fn scan_with(
             mtime_ns: f.mtime_ns,
             executable,
         };
+        if unsettled {
+            out.unsettled += 1;
+            out.early.push(Early {
+                path,
+                seen,
+                disk,
+                bytes,
+            });
+            continue;
+        }
         if let Some(k) = row
             && k.sha256.as_deref() != Some(sha.as_str())
             && k.incoming_sha256.as_deref() == Some(sha.as_str())
@@ -612,6 +651,39 @@ mod tests {
         assert_eq!(first.unsettled, 1);
         let later = scan(&project, &[], &blobs, Depth::Quick, later(), false).unwrap();
         assert_eq!(later.findings.len(), 1);
+    }
+
+    /// Asked for them, the scan says what files still being written hold now. It keeps nothing of
+    /// them, and the next scan takes them as before.
+    #[test]
+    fn a_file_still_being_written_is_looked_at_when_asked() {
+        let (_d, blobs, project) = setup("early");
+        std::fs::write(project.join("draft.md"), b"half").unwrap();
+        std::fs::write(project.join("clip.mp4"), vec![7u8; pf::MAX_FILE_BYTES + 1]).unwrap();
+        let big = BigFiles {
+            read: true,
+            ..BigFiles::default()
+        };
+        let look = |known: &[Known], now: Millis| {
+            scan_with(&project, known, &blobs, Depth::Quick, now, &big, true).unwrap()
+        };
+        let now = crate::daemon::system_now();
+        let first = look(&[], now);
+        assert!(first.findings.is_empty(), "{first:?}");
+        assert_eq!(first.unsettled, 2);
+        let early: Vec<_> = first.early.iter().collect();
+        assert_eq!(early[0].path, "clip.mp4");
+        assert_eq!(early[0].disk.sha256, None);
+        assert_eq!(early[0].disk.size, pf::MAX_FILE_BYTES as i64 + 1);
+        assert_eq!(early[1].disk.sha256, Some(sha256_hex(b"half")));
+        assert_eq!(early[1].bytes, b"half");
+        assert!(!blobs.root().exists(), "nothing is kept yet");
+        let settled = look(&[], later());
+        assert_eq!(settled.findings.len(), 2);
+        assert!(settled.early.is_empty(), "{settled:?}");
+        // As the last scan recorded them: nothing to look at.
+        let again = look(&known_of(&settled), now);
+        assert!(again.early.is_empty() && again.findings.is_empty());
     }
 
     #[test]

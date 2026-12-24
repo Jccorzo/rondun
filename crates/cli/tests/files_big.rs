@@ -3,6 +3,8 @@
 //! each file is, its size and whether it is on this machine; `get`, `free` and `put` move a
 //! file's bytes; `setting` changes how big a file comes by itself.
 
+mod person;
+
 use api::requests::One;
 use api::{MachineId, project::Projects};
 use local_core::net::{NetConfig, Reply, Server, http_client};
@@ -11,7 +13,6 @@ use rules::ClosedList as _;
 use rules::project_file::MAX_FILE_BYTES;
 use rules::project_presence::Presence;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use testkit::server::{FakeServer, new_id};
 
 const BIN: &str = env!("CARGO_BIN_EXE_rondun");
@@ -49,7 +50,7 @@ impl Home {
     }
 
     fn run(&self, args: &[&str]) -> Ran {
-        let out = Command::new(BIN)
+        let out = person::command(BIN)
             .args(args)
             .current_dir(&self.dir)
             .env_clear()

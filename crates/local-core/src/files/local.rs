@@ -263,6 +263,8 @@ pub fn save_session_plan(
     let folder = folder_of(folders, &project);
     let sha = sha256_hex(text.as_bytes());
     let mut path = None;
+    // The plans that this text goes on from in a new file: each one's path, and what was saved.
+    let mut goes_on_from = Vec::new();
     let plan = store.session_plan_file(&s.id)?;
     if plan.is_none() {
         // A conversation opened again: the tool's transcript still holds what was planned before.
@@ -270,6 +272,7 @@ pub fn save_session_plan(
             if last_saved(store, folders, &f)?.is_some_and(|old| is_same_plan(&old, text)) {
                 return Ok(None);
             }
+            goes_on_from.push((f.path, None));
         }
     }
     if let Some(f) = plan {
@@ -301,6 +304,7 @@ pub fn save_session_plan(
         // The person edited it, or removed it, or it went on in another session: the plan goes
         // on in a new file.
         path = Some(next_free(store, &project.id, &f.path, &folder)?);
+        goes_on_from.push((f.path, last));
     }
     let path = match path {
         Some(p) => p,
@@ -323,6 +327,11 @@ pub fn save_session_plan(
             p
         }
     };
+    // When a plan waits for a person's yes, so does the file it goes on in.
+    for (from, was) in &goes_on_from {
+        let text = (text.len() as i64, Some(sha.as_str()));
+        store.wait_along(&project.id, from, was.as_deref(), &[text])?;
+    }
     let row = write_text(
         store,
         folders,

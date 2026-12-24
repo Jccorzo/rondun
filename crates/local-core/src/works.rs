@@ -52,6 +52,7 @@ impl Work {
             | "local_stop_drop"
             | "local_stop_notified"
             | "local_stops"
+            | "local_sync"
             | "local_takeover_grade"
             | "local_team_create"
             | "local_transfers" => Work::Store,

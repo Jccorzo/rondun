@@ -18,7 +18,7 @@ use rules::project_media::{self as pm, PreviewSize, PreviewState};
 use rules::project_presence::{Presence, fetches_again_by_itself};
 use rules::repository::Home;
 use rules::{Code, Millis, Refusal};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -129,6 +129,9 @@ pub struct PassReport {
     pub late: bool,
     /// Why the pass stopped early, or sending stopped for the whole project.
     pub stopped: Option<Refusal>,
+    /// The program stopped in the middle of the pass ([`FilesError::CutShort`]): no error, and
+    /// nothing is written down for it.
+    pub cut_short: bool,
     /// The error that ended the pass, if one did. The project then reads as stopped
     /// (`ProjectRow.stopped`) until a pass runs through.
     pub failed: Option<PassFailure>,
@@ -257,6 +260,7 @@ pub(crate) async fn pass_with_list(
                 let _ = store.set_stopped(&project, None);
             }
         }
+        Err(FilesError::CutShort) => report.cut_short = true,
         Err(e) => {
             let failed = PassFailure {
                 path: at,
@@ -305,6 +309,47 @@ pub(crate) fn disk_sha(path: &Path) -> std::io::Result<Option<String>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// Before the file at `at` gets a place in the folder of `project` that rondun chooses: that of the
+/// file `path`, or one beside it. When that one waits for a person's yes, so does this
+/// ([`Store::wait_along`]; `was` as there). A big file is known by its size: reading one takes long.
+pub(super) fn wait_along(
+    store: &mut Store,
+    project: &str,
+    path: &str,
+    was: Option<&str>,
+    at: &Path,
+) -> Result<(), FilesError> {
+    let size = at.symlink_metadata()?.len();
+    let sha256 = if size > pf::MAX_FILE_BYTES as u64 {
+        None
+    } else {
+        disk_sha(at)?
+    };
+    let content = (size as i64, sha256.as_deref());
+    Ok(store.wait_along(project, path, was, &[content])?)
+}
+
+/// A free name in `folder` for what is at `path` there and has to make room.
+pub(super) fn name_aside(folder: &Path, path: &str) -> String {
+    let taken = |path: &str| folder.join(path).symlink_metadata().is_ok();
+    pf::conflict_path(path, "this machine", now(), taken)
+}
+
+/// Moves the file `path` of `project` aside in `folder`, by a rename that never replaces another
+/// file, and returns its new name. What waits for a person's yes waits there too.
+pub(super) fn move_aside(
+    store: &mut Store,
+    project: &str,
+    folder: &Path,
+    path: &str,
+) -> Result<String, FilesError> {
+    let at = disk_path(folder, path);
+    let aside = name_aside(folder, path);
+    wait_along(store, project, path, None, &at)?;
+    platform::move_file(&at, &disk_path(folder, &aside))?;
+    Ok(aside)
 }
 
 pub(crate) fn stat_of(
@@ -377,10 +422,11 @@ fn in_bucket(v: &ProjectFileView) -> bool {
 
 impl Pass<'_> {
     /// Something about one file alone went wrong: it waits for a later pass, with why, and the
-    /// pass goes on with the others. A store that fails is the whole pass's.
+    /// pass goes on with the others. A store that fails, and the program's stop, are the whole
+    /// pass's.
     fn skip(&mut self, path: &str, e: FilesError) -> Result<(), FilesError> {
-        if let FilesError::Store(e) = e {
-            return Err(FilesError::Store(e));
+        if matches!(e, FilesError::Store(_) | FilesError::CutShort) {
+            return Err(e);
         }
         self.report.left += 1;
         self.report.skipped.push(PassFailure {
@@ -1063,6 +1109,7 @@ impl Pass<'_> {
             }
         }
         let rows = self.store.files(&p.id)?;
+        let waiting = self.store.waiting_files(&p.id)?;
         let elsewhere = |path: &str| self.elsewhere.iter().any(|left| left.path == path);
         let known: Vec<Known> = rows
             .iter()
@@ -1103,17 +1150,20 @@ impl Pass<'_> {
             // reads each whole: a hash cut short would start again, and never end.
             until: self.options.sandbox.then_some(self.options.deadline),
         };
+        let early = waiting.is_some();
         // Off the async threads: a big file's hash reads all of it.
         let found = {
             let (folder, known, blobs) = (folder.to_owned(), known.clone(), self.blobs.clone());
             let at = now();
             tokio::task::spawn_blocking(move || {
-                scan::scan_with(&folder, &known, &blobs, depth, at, &big)
+                scan::scan_with(&folder, &known, &blobs, depth, at, &big, early)
             })
-            .await
-            .map_err(|e| FilesError::Io(std::io::Error::other(e.to_string())))??
+            .await??
         };
         self.report.scanned += known.len().max(found.findings.len());
+        if let Some(waiting) = &waiting {
+            super::waits::beside(self.store, &p.id, &rows, waiting, &self.blobs, &found)?;
+        }
         if found.many_gone {
             if self.options.record_deletes {
                 self.store
@@ -1124,75 +1174,113 @@ impl Pass<'_> {
             self.put_back(&rows, folder)?;
         }
         for finding in found.findings {
-            let change = match finding {
-                Finding::Changed { path, seen, disk } => DiskChange {
-                    project: p.id.clone(),
-                    path,
-                    new_id: uuid::Uuid::new_v4().to_string(),
-                    content: Some(DiskStat {
-                        sha256: disk.sha256,
-                        size: disk.size,
-                        mtime_ns: disk.mtime_ns,
-                        executable: disk.executable,
-                    }),
-                    seen,
-                    made_by: VersionSource::Folder,
-                    session: None,
-                },
-                Finding::Gone { id, path } => {
-                    let Some(row) = rows.iter().find(|r| r.id == id) else {
-                        continue;
-                    };
-                    if !self.options.record_deletes {
-                        self.put_back(std::slice::from_ref(row), folder)?;
-                        continue;
-                    }
-                    DiskChange {
-                        project: p.id.clone(),
-                        path,
-                        new_id: uuid::Uuid::new_v4().to_string(),
-                        content: None,
-                        seen: row.disk_sha256.clone(),
-                        made_by: VersionSource::Folder,
-                        session: None,
-                    }
-                }
-                Finding::FinishPull { id, disk } => {
-                    let row = self.store.file(&id)?;
-                    self.at = Some(row.path.clone());
-                    let stat = DiskStat {
-                        sha256: disk.sha256.clone(),
-                        size: disk.size,
-                        mtime_ns: disk.mtime_ns,
-                        executable: disk.executable,
-                    };
-                    self.store.pulled(
-                        &id,
-                        row.head_version,
-                        disk.sha256.as_deref(),
-                        Some(&stat),
-                        None,
-                        now(),
-                    )?;
-                    self.report.fetched += 1;
-                    continue;
-                }
-            };
-            self.at = Some(change.path.clone());
-            match self.store.record_change(&change, now()) {
-                Ok(row) => {
-                    self.report.changed += 1;
-                    if row.sync == FileSync::HeldBack {
-                        self.report.held_back += 1;
-                    }
-                }
-                // A tool wrote the file since the rows were read: the next scan sees it.
-                Err(store::StoreError::Refused(r)) if r.code == Code::Stale => {}
-                Err(e) => return Err(e.into()),
-            }
+            self.record(p, folder, &rows, finding)?;
+        }
+        for e in found.early {
+            self.record_early(p, folder, &rows, waiting.as_ref(), e)?;
         }
         self.store.set_project_times(&p.id, Some(now()), None)?;
         Ok(true)
+    }
+
+    /// Another file still being written that holds what waits for a yes is written down now, so
+    /// that what is saved in it next waits too. Any other is for the next scan.
+    fn record_early(
+        &mut self,
+        p: &ProjectRow,
+        folder: &Path,
+        rows: &[FileRow],
+        waiting: Option<&HashSet<String>>,
+        e: scan::Early,
+    ) -> Result<(), FilesError> {
+        let row = rows.iter().find(|r| r.on_disk && r.path == e.path);
+        let waits_already = row.is_some_and(|r| waiting.is_some_and(|w| w.contains(&r.id)));
+        let sha256 = e.disk.sha256.as_deref();
+        if waits_already || !self.store.content_waits(&p.id, e.disk.size, sha256)? {
+            return Ok(());
+        }
+        if sha256.is_some() {
+            self.blobs.put(&e.bytes)?;
+        }
+        let (path, seen, disk) = (e.path, e.seen, e.disk);
+        self.record(p, folder, rows, Finding::Changed { path, seen, disk })
+    }
+
+    /// Writes down one thing a scan of `rows` found.
+    fn record(
+        &mut self,
+        p: &ProjectRow,
+        folder: &Path,
+        rows: &[FileRow],
+        finding: Finding,
+    ) -> Result<(), FilesError> {
+        let change = match finding {
+            Finding::Changed { path, seen, disk } => DiskChange {
+                project: p.id.clone(),
+                path,
+                new_id: uuid::Uuid::new_v4().to_string(),
+                content: Some(DiskStat {
+                    sha256: disk.sha256,
+                    size: disk.size,
+                    mtime_ns: disk.mtime_ns,
+                    executable: disk.executable,
+                }),
+                seen,
+                made_by: VersionSource::Folder,
+                session: None,
+            },
+            Finding::Gone { id, path } => {
+                let Some(row) = rows.iter().find(|r| r.id == id) else {
+                    return Ok(());
+                };
+                if !self.options.record_deletes {
+                    self.put_back(std::slice::from_ref(row), folder)?;
+                    return Ok(());
+                }
+                DiskChange {
+                    project: p.id.clone(),
+                    path,
+                    new_id: uuid::Uuid::new_v4().to_string(),
+                    content: None,
+                    seen: row.disk_sha256.clone(),
+                    made_by: VersionSource::Folder,
+                    session: None,
+                }
+            }
+            Finding::FinishPull { id, disk } => {
+                let row = self.store.file(&id)?;
+                self.at = Some(row.path.clone());
+                let stat = DiskStat {
+                    sha256: disk.sha256.clone(),
+                    size: disk.size,
+                    mtime_ns: disk.mtime_ns,
+                    executable: disk.executable,
+                };
+                self.store.pulled(
+                    &id,
+                    row.head_version,
+                    disk.sha256.as_deref(),
+                    Some(&stat),
+                    None,
+                    now(),
+                )?;
+                self.report.fetched += 1;
+                return Ok(());
+            }
+        };
+        self.at = Some(change.path.clone());
+        match self.store.record_change(&change, now()) {
+            Ok(row) => {
+                self.report.changed += 1;
+                if row.sync == FileSync::HeldBack {
+                    self.report.held_back += 1;
+                }
+            }
+            // A tool wrote the file since the rows were read: the next scan sees it.
+            Err(store::StoreError::Refused(r)) if r.code == Code::Stale => {}
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
     }
 
     // ---- 4. Send (5.5) ----
@@ -1933,13 +2021,12 @@ impl Pass<'_> {
                     // Pending: its send gets `stale` and a conflict copy.
                     return Ok(true);
                 }
-                let taken = |path: &str| folder.join(path).symlink_metadata().is_ok();
-                let aside = pf::conflict_path(&local.path, "this machine", now(), taken);
-                let from = disk_path(folder, &local.path);
-                let to = disk_path(folder, &aside);
-                if from.symlink_metadata().is_ok() {
-                    platform::move_file(&from, &to)?;
-                }
+                let is_there = disk_path(folder, &local.path).symlink_metadata().is_ok();
+                let aside = if is_there {
+                    move_aside(self.store, &p.id, folder, &local.path)?
+                } else {
+                    name_aside(folder, &local.path)
+                };
                 self.store.move_aside(&local.id, &aside)?;
                 Ok(!matches!(
                     self.store.record_head(&p.id, view, self.options.sandbox)?,
@@ -2035,7 +2122,7 @@ impl Pass<'_> {
             // The person changed it since the scan: the next scan records it, and it is sent.
             return Ok(());
         }
-        move_unsent_big_aside(folder, &f, &at)?;
+        move_unsent_big_aside(self.store, folder, &f)?;
         let sha = self.blobs.put(bytes)?;
         // A file open in another program on Windows can't be replaced: tried again next pass.
         if let Err(e) = write_whole(&at, bytes, executable) {
@@ -2068,7 +2155,7 @@ impl Pass<'_> {
         if !self.disk_is_as_scanned(&f, &at)? {
             return Ok(());
         }
-        move_unsent_big_aside(folder, &f, &at)?;
+        move_unsent_big_aside(self.store, folder, &f)?;
         if f.on_disk {
             match std::fs::remove_file(&at) {
                 Ok(()) => remove_empty_parents(folder, &at),
@@ -2211,14 +2298,12 @@ impl Pass<'_> {
 /// overwritten or removed: its bytes are too big for the blob folder, so it moves aside first,
 /// by a rename that never replaces another file. The next scan records the copy as this
 /// machine's.
-fn move_unsent_big_aside(folder: &Path, f: &FileRow, at: &Path) -> Result<(), FilesError> {
+fn move_unsent_big_aside(store: &mut Store, folder: &Path, f: &FileRow) -> Result<(), FilesError> {
     let big = f.on_disk && f.disk_size.is_some_and(|z| z > pf::MAX_FILE_BYTES as i64);
     if !big || !(f.unsent() || f.sync == FileSync::HeldBack) {
         return Ok(());
     }
-    let taken = |path: &str| folder.join(path).symlink_metadata().is_ok();
-    let aside = pf::conflict_path(&f.path, "this machine", now(), taken);
-    platform::move_file(at, &disk_path(folder, &aside))?;
+    move_aside(store, &f.project_id, folder, &f.path)?;
     Ok(())
 }
 
@@ -2246,5 +2331,38 @@ pub(crate) fn remove_empty_parents(folder: &Path, file: &Path) {
             break;
         }
         dir = d.parent();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::mirror::tests::{back_in_team, scan_one, setup};
+
+    /// A file that waits for a person's yes makes room for the team's of the same name, a moment
+    /// after somebody wrote to it. What was written waits where it is now, with no scan between.
+    #[test]
+    fn what_waits_is_moved_aside_with_what_no_scan_saw() {
+        let (root, folders, mut store, _, repository) = setup("aside");
+        let p = store
+            .ensure_project(&repository, &|_: &str| false, &store::new_id(), now())
+            .unwrap();
+        let folder = folder_of(&folders, &p);
+        std::fs::create_dir_all(&folder).unwrap();
+        let big = "b".repeat(pf::MAX_FILE_BYTES + 1);
+        for path in ["small.md", "big.md"] {
+            std::fs::write(folder.join(path), "waits").unwrap();
+            scan_one(&mut store, &folders, &p, path);
+        }
+        back_in_team(&mut store, &p);
+        for (path, text) in [("small.md", "edited"), ("big.md", &big), ("new.md", "new")] {
+            std::fs::write(folder.join(path), text).unwrap();
+            let aside = move_aside(&mut store, &p.id, &folder, path).unwrap();
+            assert!(!folder.join(path).exists());
+            let held = scan_one(&mut store, &folders, &p, &aside);
+            let want = (path != "new.md").then_some(HeldBack::NotShared);
+            assert_eq!(held, want, "{path}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

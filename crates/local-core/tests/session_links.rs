@@ -621,6 +621,64 @@ fn a_new_plan_never_replaces_the_one_that_went_on_in_another_session() {
     }
 }
 
+/// Why the next change of a session's plan goes into a new file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum GoesOn {
+    /// The work went on in a linked session, which has the plan.
+    Linked,
+    /// The person edited it.
+    Edited,
+    /// The tool closed the conversation and opened it again.
+    OpenedAgain,
+}
+
+/// The plan was saved while its project was only on this machine, and waits for a person's yes to
+/// go to the team. The new file its next change goes into is what rondun makes of it, so that one
+/// waits too, and the same yes sends both.
+#[test]
+fn a_plan_that_waits_for_a_yes_waits_in_the_new_file_it_goes_on_in() {
+    for why in [GoesOn::Linked, GoesOn::Edited, GoesOn::OpenedAgain] {
+        let p = Place::new();
+        let claude = p.says(Agent::ClaudeCode, "claude", "Fix the colours", 1);
+        let plan = p.saves_plan(&claude, "Choose them").expect("a new plan");
+        // The team has the project, and this machine is in the team again.
+        let example = api::examples::all()
+            .into_iter()
+            .find(|e| e.name == "project.active");
+        let mut view: api::requests::One<api::project::ProjectView> =
+            serde_json::from_value(example.unwrap().json).unwrap();
+        view.view.id = api::ProjectId::new(&p.project);
+        let back = |s: &mut Store, _| s.back_in_team(&view.view);
+        assert!(p.local.with(back).unwrap());
+        let file = |id: &str| p.local.with(|s, _| s.file(id)).unwrap();
+        let waits = Some(rules::project_file::HeldBack::NotShared);
+        assert_eq!(file(&plan).held, waits);
+
+        match why {
+            GoesOn::Linked => {
+                let codex = p.says(Agent::Codex, "codex", "Go on", 10);
+                assert_eq!(p.decide(&claude, &codex.id, "linked").0, 200);
+                assert_eq!(p.step(&codex.id), "Choose them");
+            }
+            GoesOn::Edited => {
+                let folder = p.folders.projects().join("shop");
+                std::fs::write(folder.join(file(&plan).path), "# Mine now\n").unwrap();
+            }
+            GoesOn::OpenedAgain => {
+                p.does(Agent::ClaudeCode, "claude", HookEvent::End, 10, |_| {});
+            }
+        }
+        let claude = p.says(Agent::ClaudeCode, "claude", "Now the door", 20);
+        let other = p.saves_plan(&claude, "Paint it").expect("a new plan");
+        assert_ne!(other, plan, "{why:?}");
+        assert_eq!(file(&other).held, waits, "{why:?}");
+        // Both, and the plan the story began with.
+        let shares = |s: &mut Store, _| s.share_waiting(&p.project);
+        assert_eq!(p.local.with(shares).unwrap(), 3, "{why:?}");
+        assert_eq!((file(&plan).held, file(&other).held), (None, None));
+    }
+}
+
 #[test]
 fn a_conversation_is_asked_about_once_and_not_for_being_opened_again() {
     let p = Place::new();

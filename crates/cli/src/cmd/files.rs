@@ -10,6 +10,7 @@ use super::Exit;
 use local_core::files::{self, FilesError, views};
 use rules::actions::Surface;
 use rules::project::{FolderChoice, FolderState, Follow, ProjectLink};
+use rules::project_file::HeldBack;
 use rules::project_presence::Presence;
 use rules::{ClosedList, Millis};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -211,23 +212,17 @@ fn project(c: &mut Ctx, name: Option<&str>) -> Result<ProjectRow, Stop> {
     files::project_of_repository(&mut c.store, &c.folders, &repo.id, now()).map_err(said)
 }
 
-/// Refuses a decision when a coding tool's session runs above this command.
+/// Refuses a decision unless a person runs this command, and not an agent, or nobody can say who.
 fn person_only(c: &mut Ctx) -> Result<(), Stop> {
-    let up: Vec<store::ToolProcess> = platform::ancestors(std::process::id())
-        .into_iter()
-        .map(|p| store::ToolProcess {
-            pid: p.pid,
-            started: p.started,
-        })
-        .collect();
-    if let Ok(Some(_)) = c.store.session_of_ancestors(&up, now()) {
-        return Err(Stop(Exit::WrongUse)).inspect_err(|_| {
-            eprintln!(
-                "rondun: this decides something for your person. Ask your person to run this."
-            );
-        });
-    }
-    Ok(())
+    let why = match super::run_by(&mut c.store, &c.folders).map_err(said)? {
+        store::RunBy::Person => return Ok(()),
+        store::RunBy::Agent(_) => "Ask your person to run this.",
+        store::RunBy::Unknown => {
+            "Nothing says who runs it. A person runs this in a terminal, not in the background."
+        }
+    };
+    eprintln!("rondun: this decides something for your person. {why}");
+    Err(Stop(Exit::WrongUse))
 }
 
 fn word<T: ClosedList>(w: &api::OpenWord<T>) -> String {
@@ -428,6 +423,15 @@ fn go(what: What) -> Result<(), Stop> {
             }
             .map_err(said)?;
             let size = rules::project_file::size_words(row.disk_size.unwrap_or_default());
+            // The core doesn't send it before a person says yes; `status` has the command.
+            if row.held == Some(HeldBack::NotShared) {
+                println!(
+                    "{}: saved, {size}. Not sent: {}",
+                    row.path,
+                    HeldBack::NotShared.label()
+                );
+                return Ok(());
+            }
             // In a cloud sandbox, whose passes send no big file by themselves: sent now.
             if !move_asked(&mut c, &p, &row.path)? {
                 println!("{}: saved, {size}. The core sends it.", row.path);

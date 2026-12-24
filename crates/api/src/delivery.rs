@@ -6,10 +6,13 @@
 //! ([`crate::views::MessageView::shown_at`]). A cloud session does both with its events
 //! ([`crate::connector::CloudEventsRequest`]); every other machine with the route here.
 
+use crate::OpenWord;
 use crate::common::*;
 use crate::views::MessageView;
-use rules::ClosedList;
-use rules::message::{TOLD_FIRST, Told};
+use rules::message::{
+    MessageKind, MessageState, MessageWord, Passing, Reach, TOLD_FIRST, Told, fate, message_word,
+};
+use rules::{ClosedList, Millis};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -53,11 +56,15 @@ pub struct SessionMessages {
 /// them are in it: whole messages from the first on. The others wait for the next time. `None`
 /// when there is none, or the first one doesn't fit.
 pub fn for_agent(messages: &[MessageView], room: usize) -> Option<(String, usize)> {
+    told_in(messages.iter().map(|m| m.told(None)), room)
+}
+
+/// [`for_agent`], of messages as [`MessageView::told`] says them.
+pub fn told_in(told: impl IntoIterator<Item = String>, room: usize) -> Option<(String, usize)> {
     let mut text = TOLD_FIRST.to_owned();
     let mut chars = text.chars().count();
     let mut n = 0;
-    for m in messages {
-        let one = m.told();
+    for one in told {
         let more = one.chars().count() + 2;
         if chars + more > room {
             break;
@@ -71,8 +78,10 @@ pub fn for_agent(messages: &[MessageView], room: usize) -> Option<(String, usize
 }
 
 impl MessageView {
-    /// This message in the text an agent gets, marked as the words of others.
-    pub fn told(&self) -> String {
+    /// This message in the text an agent gets, marked as the words of others. `for_session`: the
+    /// session it was for, when the agent's goes on with that one's work.
+    pub fn told(&self, for_session: Option<&SessionId>) -> String {
+        let for_session = for_session.map(|s| rules::session::handle(s.as_str()));
         let session = self
             .from_session
             .as_ref()
@@ -85,6 +94,7 @@ impl MessageView {
             from_session: session.as_deref(),
             body: &self.body,
             answer: self.answer.as_deref(),
+            for_session: for_session.as_deref(),
         })
     }
 
@@ -96,6 +106,36 @@ impl MessageView {
             (None, Some(_)) => Address::Session,
             (None, None) => Address::Everyone,
         }
+    }
+
+    /// Its word at `now`, for a reader who knows that `reach` gets it (`None`: it isn't to a
+    /// session) and what passes it on (`passing`): the one definition ([`rules::message::fate`],
+    /// [`rules::message::Fate::known`]) on what the team server said.
+    pub fn word_now<S>(
+        &self,
+        reach: Option<Reach<S>>,
+        passing: Passing,
+        now: Millis,
+    ) -> OpenWord<MessageWord> {
+        let (Some(kind), Some(said)) = (self.kind.known(), self.word.known()) else {
+            return self.word.clone();
+        };
+        let state = match (kind, said) {
+            (MessageKind::Notice, _) => MessageState::Sent,
+            (_, MessageWord::Answered) => MessageState::Answered,
+            (_, MessageWord::Withdrawn) => MessageState::Withdrawn,
+            // The server knows of an end that isn't known here.
+            (_, MessageWord::Undeliverable) if matches!(reach, None | Some(Reach::Itself)) => {
+                return self.word.clone();
+            }
+            (MessageKind::Question, _) => MessageState::Open,
+        };
+        let settled = match kind {
+            MessageKind::Notice => self.shown_at.is_some(),
+            MessageKind::Question => state != MessageState::Open,
+        };
+        let fate = fate(kind, settled, reach, self.created_at.into(), now).known(kind, passing);
+        message_word(kind, state, self.due_at.map(Into::into), &fate, now).into()
     }
 
     /// Whether it is a notice.
@@ -124,6 +164,59 @@ mod tests {
                 ..one.view.clone()
             })
             .collect()
+    }
+
+    #[test]
+    fn a_word_is_what_became_of_the_message_by_now() {
+        let example = |name: &str| -> MessageView {
+            let one = crate::examples::all().into_iter().find(|e| e.name == name);
+            let one: crate::requests::One<MessageView> =
+                serde_json::from_value(one.expect("an example").json).unwrap();
+            one.view
+        };
+        let sent = example("message.sent");
+        let at = Millis::from(sent.created_at);
+        let on = |m: &MessageView, reach: Option<Reach<u8>>, passing: Passing, now: Millis| {
+            m.word_now(reach, passing, now).as_str().to_owned()
+        };
+        let word =
+            |m: &MessageView, reach: Option<Reach<u8>>, now: Millis| on(m, reach, Passing::On, now);
+        let day = at + rules::message::NEWS_FOR;
+        assert_eq!(word(&sent, Some(Reach::Itself), at), "sent");
+        assert_eq!(word(&sent, Some(Reach::Itself), day), "undeliverable");
+        assert_eq!(word(&sent, None, day), "sent", "not to a session");
+        assert_eq!(word(&sent, Some(Reach::Successor(2)), at), "passed_on");
+        // Another session goes on with the work, or its conversation may be open again on its own
+        // machine: what became of the message isn't known here, and nothing is claimed.
+        for reach in [Reach::Successor(2), Reach::OverElsewhere(Millis::ZERO)] {
+            assert_eq!(on(&sent, Some(reach), Passing::Nobody, day), "sent");
+        }
+        let gave_up = Some(Reach::OverElsewhere(Millis::ZERO));
+        assert_eq!(on(&sent, gave_up, Passing::GivenUp, day), "undeliverable");
+        assert_eq!(
+            word(&sent, Some(Reach::Nobody(Millis::ZERO)), at),
+            "undeliverable"
+        );
+        // As a server that knows less says it.
+        let shown = MessageView {
+            word: MessageWord::Sent.into(),
+            ..example("message.shown")
+        };
+        assert_eq!(
+            word(&shown, Some(Reach::Nobody(Millis::ZERO)), day),
+            "shown"
+        );
+        let question = example("message.undeliverable");
+        assert_eq!(word(&question, Some(Reach::Successor(2)), at), "passed_on");
+        assert_eq!(word(&question, Some(Reach::Itself), at), "undeliverable");
+        for reach in [Reach::Successor(2), Reach::OverElsewhere(Millis::ZERO)] {
+            assert_eq!(on(&question, Some(reach), Passing::Nobody, at), "waiting");
+        }
+        let answered = example("message.answered");
+        assert_eq!(
+            word(&answered, Some(Reach::Nobody(Millis::ZERO)), at),
+            "answered"
+        );
     }
 
     #[test]

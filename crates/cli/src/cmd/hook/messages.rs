@@ -5,8 +5,9 @@
 //! machine and by this hook in a cloud sandbox. The hook takes them right before it prints its
 //! answer and notes right after that it did; what it took and didn't print is given by a later
 //! hook, and so is what it printed and couldn't note. The report to the team server, which makes
-//! a message shown, goes with the core's next round, or in a sandbox with the request after the
-//! answer.
+//! a message shown, goes with the core's next round, which the hook asks for at once
+//! ([`Waking`]), or in a sandbox with the request after the answer. Until then another machine
+//! may give the message to a session that takes the work over.
 //!
 //! A hook also runs for a subagent, which would get a message meant for the session: often after
 //! a tool, and in Claude Code at a start, when the subagent compacts. After a tool nothing is
@@ -14,10 +15,70 @@
 //! when it proves a subagent (`rules::message::given_at`). The message waits for the next event.
 
 use super::limits::Deadline;
+use api::routes::route;
+use api::socket::{Hello, SocketRequest};
+use api::version::Version;
 use local_core::cloud_pair::{Hears, Moment, Pairing};
 use local_core::daemon::system_now;
 use platform::Folders;
+use std::io::{BufRead, BufReader, Write};
+use std::sync::mpsc;
+use std::time::Duration;
 use store::{Store, TakenMessages};
+
+/// How long the hook waits for the core to take [`Waking`]'s request, at its end.
+const WAKE_WAIT: Duration = Duration::from_millis(300);
+
+/// The core is asked to begin its next round, on a thread of its own: the rest of the hook goes on.
+/// With no core that answers, the report waits for one.
+pub struct Waking(mpsc::Receiver<()>);
+
+impl Waking {
+    pub fn start(folders: &Folders) -> Waking {
+        let (done, waking) = mpsc::channel();
+        let core = folders.core_address().clone();
+        std::thread::spawn(move || {
+            let _ = ask_for_a_round(&core);
+            let _ = done.send(());
+        });
+        Waking(waking)
+    }
+
+    /// Returns when the core has the request, or didn't take it in time.
+    pub fn finish(self) {
+        let _ = self.0.recv_timeout(WAKE_WAIT);
+    }
+}
+
+fn ask_for_a_round(core: &platform::CoreAddress) -> std::io::Result<()> {
+    let Some(sync) = route("local_sync") else {
+        return Ok(());
+    };
+    let (read, mut write) = platform::socket::connect_blocking(core)?;
+    let hello = Hello {
+        client_version: Version::this(),
+        client: "command".to_owned(),
+    };
+    let request = SocketRequest {
+        id: 1,
+        method: sync.method,
+        path: sync.path.to_owned(),
+        body: None,
+    };
+    let mut lines = serde_json::to_vec(&hello)?;
+    lines.push(b'\n');
+    serde_json::to_writer(&mut lines, &request)?;
+    lines.push(b'\n');
+    write.write_all(&lines)?;
+    write.flush()?;
+    // Its hello, and the answer: gone before that, the request might not be read. A core that
+    // doesn't know the route begins a round all the same, as after every write.
+    let mut read = BufReader::new(read);
+    for _ in 0..2 {
+        read.read_until(b'\n', &mut Vec::new())?;
+    }
+    Ok(())
+}
 
 /// The messages of one session. Every failure leaves them where they are, for the next event.
 pub struct Messages {
