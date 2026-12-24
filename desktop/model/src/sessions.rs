@@ -422,13 +422,13 @@ impl AppModel {
         let mut out: Vec<Entry> = Vec::new();
         for r in rows.iter().filter(|r| r.group != Group::Ended) {
             let plan = self.plan_view(&r.session).cloned();
-            // A plan is approved where it was made: not in the session its work went on in.
-            let made_here = plan.as_ref().is_some_and(|p| {
-                p.turns
-                    .first()
-                    .is_none_or(|first| first.session == r.session)
+            // The person already went on with a plan that came here by a link: another tool
+            // can't be asked to approve it.
+            let linked_here = plan.as_ref().is_some_and(|p| {
+                let first = p.turns.first();
+                first.is_some_and(|t| t.session != r.session) && self.came_by_link(&r.session)
             });
-            let not_approved = made_here
+            let not_approved = !linked_here
                 && plan.as_ref().and_then(|p| plan_approval(p.approved))
                     == Some(PlanApproval::NotApproved);
             let mine = r.person.is_none();

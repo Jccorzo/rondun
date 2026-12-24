@@ -1762,6 +1762,18 @@ pub enum ScreenProps {
     People(crate::people::PeopleProps),
 }
 
+/// Why a session stopped, as a sentence about its tool.
+fn why_stopped(tool: &str, why: Option<&api::OpenWord<rules::session::PauseReason>>) -> String {
+    use rules::session::PauseReason;
+    match why.and_then(|p| p.known()) {
+        Some(PauseReason::RateLimit) => format!("{tool} hit its usage limit"),
+        Some(PauseReason::Billing) => format!("{tool} stopped for billing"),
+        Some(PauseReason::Error) => format!("{tool} stopped with an error"),
+        Some(reason @ PauseReason::Person) => format!("{tool} was {}", reason.label()),
+        None => format!("{tool} stopped"),
+    }
+}
+
 fn duration_label(ms: i64) -> String {
     if ms <= 0 {
         return "Off".into();
@@ -3035,23 +3047,13 @@ impl AppModel {
             .map(|a| (a.as_str().to_owned(), a.label().to_owned()));
         let is_stopped = row.is_some_and(|r| r.group == Group::NeedsYou);
         let stopped = row.and_then(|r| match r.session_view.word.known() {
-            Some(rules::words::SessionWord::Stopped) => Some(
-                match r.session_view.pause_reason.as_ref().and_then(|p| p.known()) {
-                    Some(rules::session::PauseReason::RateLimit) => {
-                        format!("{} hit its usage limit", r.tool)
-                    }
-                    Some(rules::session::PauseReason::Billing) => {
-                        format!("{} stopped for billing", r.tool)
-                    }
-                    Some(rules::session::PauseReason::Error) => {
-                        format!("{} stopped with an error", r.tool)
-                    }
-                    Some(reason @ rules::session::PauseReason::Person) => {
-                        format!("{} was {}", r.tool, reason.label())
-                    }
-                    None => format!("{} stopped", r.tool),
-                },
-            ),
+            // The board forgets why a session stopped after a while; its link doesn't.
+            _ if let Some(why) = r.continued.as_ref().and_then(|l| l.pause_reason.as_ref()) => {
+                Some(why_stopped(&r.tool, Some(why)))
+            }
+            Some(rules::words::SessionWord::Stopped) => {
+                Some(why_stopped(&r.tool, r.session_view.pause_reason.as_ref()))
+            }
             Some(rules::words::SessionWord::Quiet) if r.group == Group::NeedsYou => {
                 Some(format!("{} went quiet while holding work", r.tool))
             }
@@ -3062,8 +3064,10 @@ impl AppModel {
             Some(r) => {
                 if let Some(what) = stopped {
                     let reset = r
-                        .session_view
-                        .limit_resets_at
+                        .continued
+                        .as_ref()
+                        .and_then(|l| l.limit_resets_at)
+                        .or(r.session_view.limit_resets_at)
                         .map(|at| rules::stop::limit_reset_line(at.into(), now, self.offset.0));
                     let what = reset.map_or(what.clone(), |line| format!("{what}. {line}"));
                     facts.push(("Stopped".into(), what));

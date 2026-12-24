@@ -2465,6 +2465,7 @@ impl AppModel {
     /// The one update function.
     pub fn update(&mut self, msg: Msg) -> Vec<Out> {
         let workspace = self.workspace_filter.clone();
+        let linking_at = self.link_picker.is_some().then(|| self.place());
         let mut out = self.update_one(msg);
         if workspace != self.workspace_filter {
             self.plans_search.clear();
@@ -2475,6 +2476,9 @@ impl AppModel {
         if self.screen != Screen::Section(Section::Files) || self.files.open.is_none() {
             self.files.close_repo_picker();
         }
+        if linking_at.is_some_and(|at| at != self.place()) {
+            self.link_picker = None;
+        }
         if self.add_repo.open
             && let Some(project) = &self.add_repo.project
             && (self.screen != Screen::Section(Section::Files)
@@ -2484,6 +2488,22 @@ impl AppModel {
             self.add_repo.open = false;
         }
         out
+    }
+
+    /// The kind of screen that shows, and the session of a session's own screen.
+    fn place(
+        &self,
+    ) -> (
+        std::mem::Discriminant<Screen>,
+        Option<Section>,
+        Option<SessionId>,
+    ) {
+        let (section, session) = match &self.screen {
+            Screen::Section(s) => (Some(*s), None),
+            Screen::Work(w) => (None, Some(w.session.clone())),
+            _ => (None, None),
+        };
+        (std::mem::discriminant(&self.screen), section, session)
     }
 
     pub(crate) fn update_one(&mut self, msg: Msg) -> Vec<Out> {
@@ -4579,7 +4599,7 @@ impl AppModel {
         }
     }
 
-    fn move_continue(&mut self, mv: ContinueMove) {
+    pub(crate) fn move_continue(&mut self, mv: ContinueMove) {
         if let Screen::Work(w) = &mut self.screen {
             w.cont = std::mem::take(&mut w.cont).step(mv);
             if w.tab == WorkTab::Handover

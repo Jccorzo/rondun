@@ -18,6 +18,7 @@ use crate::now::{Row, agent_name, went_on_in};
 use crate::props::Action;
 use crate::sessions::AnswerProps;
 use crate::undo::{Done, UndoEvent};
+use crate::work::{Continue, ContinueMove};
 
 /// At most this many sessions the work came from are named on one session.
 const CAME_FROM_SHOWN: usize = 3;
@@ -203,6 +204,12 @@ impl AppModel {
         session: &'a SessionId,
     ) -> impl Iterator<Item = &'a LinkSuggestion> {
         links.suggestions.iter().filter(move |s| &s.from == session)
+    }
+
+    /// Whether the person said that this session went on with another one's work.
+    pub(crate) fn came_by_link(&self, session: &SessionId) -> bool {
+        self.session_links()
+            .is_some_and(|l| l.links.iter().any(|l| &l.to.session == session))
     }
 
     /// The short question on the row of a session that has one.
@@ -467,10 +474,16 @@ impl AppModel {
             Err(failure) => match self.link_picker.as_mut().filter(|p| p.session == on) {
                 Some(p) => {
                     p.failed = Some(failure.message);
-                    self.read_link_choices(out, now);
+                    if self.connection.may_write() {
+                        self.read_link_choices(out, now);
+                    }
                 }
                 None => self.link_failed = Some((on, failure.message)),
             },
+        }
+        // With the core gone nothing can be read; the next connection reads all of it.
+        if !self.connection.may_write() {
+            return;
         }
         // A link changes what asks for the person, which session a plan is at, and the stops.
         // The newer read of the links wins over one already on its way.
@@ -485,6 +498,19 @@ impl AppModel {
     fn linked(&mut self, out: &mut Vec<Out>, on: SessionId, d: &LinkDecision, now: Millis) {
         if self.link_picker.as_ref().is_some_and(|p| p.session == on) {
             self.link_picker = None;
+        }
+        // Nothing to hand over any more: a choice of a provider not yet made is over.
+        if let Screen::Work(w) = &self.screen
+            && w.session == d.from
+            && matches!(
+                w.cont,
+                Continue::Closed
+                    | Continue::Picking { .. }
+                    | Continue::Cancelled { .. }
+                    | Continue::Failed { .. }
+            )
+        {
+            self.move_continue(ContinueMove::Close);
         }
         self.step_undo(
             out,
@@ -536,9 +562,11 @@ impl AppModel {
                 }
             }
         }
+        // The person's own workspace has nobody else in it.
         let team = row
             .as_ref()
-            .is_some_and(|r| self.repo_team(&r.repository).is_some());
+            .and_then(|r| self.repo_team(&r.repository))
+            .is_some_and(|t| self.team_view(&t).is_none_or(|t| !t.is_personal));
         let mut what = vec![words::WHAT_A_LINK_DOES.to_owned()];
         if team {
             what.push(words::ONLY_HERE.into());

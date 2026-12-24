@@ -427,7 +427,7 @@ fn the_picker_says_when_there_is_nothing_and_escape_closes_it() {
     let p = m.link_picker_props(T0).unwrap();
     assert_eq!(
         p.empty.as_deref(),
-        Some("rondun hasn't seen work in another conversation here yet.")
+        Some("There is no other session here to link yet.")
     );
     // The keys of Sessions wait while it is open.
     let out = m.update(Msg::SessionsKey {
@@ -459,6 +459,87 @@ fn a_refused_answer_is_said_on_its_own_session() {
     assert_eq!(l.failed.as_deref(), Some("It worked again."));
     assert!(l.ask.unwrap().answers.iter().all(|a| a.enabled));
     assert_eq!(select(&mut m, "b").link.unwrap().failed, None);
+}
+
+#[test]
+fn a_linked_session_still_says_why_it_stopped_when_the_board_forgot() {
+    let mut l = link("a", "b", true);
+    l["pause_reason"] = "rate_limit".into();
+    l["limit_resets_at"] = (T0.0 + 3_600_000).into();
+    let mut m = linked(
+        &[("quiet", "a"), ("working", "b")],
+        links(json!([l]), json!([])),
+    );
+    let w = open_work(&mut m, "a");
+    let (_, why) = w.facts.iter().find(|(k, _)| k == "Stopped").unwrap();
+    assert!(
+        why.starts_with("Claude Code hit its usage limit. "),
+        "{why}"
+    );
+    // One that only went quiet has no reason to give.
+    let l = links(json!([link("a", "b", true)]), json!([]));
+    let mut m = linked(&[("quiet", "a"), ("working", "b")], l);
+    let w = open_work(&mut m, "a");
+    assert!(w.facts.iter().all(|(k, _)| k != "Stopped"));
+}
+
+#[test]
+fn a_core_that_goes_away_during_a_decision_leaves_nothing_waiting() {
+    let mut m = linked(
+        &[("stopped", "a"), ("working", "b")],
+        links(json!([]), json!([suggestion("a", "b")])),
+    );
+    let q = select(&mut m, "a").link.unwrap().ask.unwrap();
+    ask_for(
+        &press(&mut m, q.answers[0].action.clone()),
+        "/v0/local/links",
+    );
+    m.update(Msg::Disconnected { now: T0 });
+    let out = m.update(Msg::Connected {
+        core_version: "0.1.0".into(),
+        compatible: true,
+        now: T0,
+    });
+    for read in ["/sessions/summary", "/local/plans", "/local/stops"] {
+        ask_for(&out, read);
+    }
+}
+
+#[test]
+fn linking_from_the_hand_over_panel_closes_it() {
+    let mut m = linked(
+        &[("stopped", "a"), ("working", "b")],
+        links(json!([]), json!([suggestion("a", "b")])),
+    );
+    open_work(&mut m, "a");
+    m.update(Msg::SetWorkTab(WorkTab::Handover));
+    let Screen::Work(w) = &m.screen else {
+        panic!("the session shows");
+    };
+    assert!(matches!(w.cont, Continue::Picking { .. }));
+    let q = m.work_props(w, T0).link.unwrap().ask.unwrap();
+    let out = press(&mut m, q.answers[0].action.clone());
+    let sent = ask_for(&out, "/v0/local/links");
+    let said = answered(links(json!([link("a", "b", true)]), json!([])));
+    answer(&mut m, &sent, said);
+    let Screen::Work(w) = &m.screen else {
+        panic!("the session shows");
+    };
+    assert_eq!((&w.cont, w.tab), (&Continue::Closed, WorkTab::Plan));
+}
+
+#[test]
+fn the_picker_closes_when_another_session_opens_and_not_on_a_read() {
+    let mut m = linked(
+        &[("stopped", "a"), ("working", "b")],
+        links(json!([]), json!([])),
+    );
+    press(&mut m, Action::OpenLinks("a".into()));
+    m.update(Msg::Tick { now: T0 });
+    assert!(m.link_picker_props(T0).is_some());
+    // From the menu bar or a notification.
+    open_work(&mut m, "b");
+    assert!(m.link_picker_props(T0).is_none());
 }
 
 #[test]
@@ -517,7 +598,7 @@ fn a_linked_session_is_not_told_that_its_limit_reset() {
 }
 
 #[test]
-fn a_plan_keeps_its_author_first_and_asks_for_approval_only_there() {
+fn a_plan_keeps_its_author_first_and_a_link_asks_for_no_approval() {
     let mut m = linked(
         &[("working", "a"), ("working", "b")],
         links(json!([]), json!([])),
@@ -553,6 +634,12 @@ fn a_plan_keeps_its_author_first_and_asks_for_approval_only_there() {
             json!([turn("a", "claude-code", 1), turn("b", "codex", 2)]),
         ),
     );
+    // rondun handed it over: the plan still waits for an answer.
+    assert_eq!(m.needs_you_parts(), (1, 0));
+    summary(
+        &mut m,
+        Some(links(json!([link("a", "b", true)]), json!([]))),
+    );
     m.update(Msg::SetPlansOrder(crate::plans::PlansOrder::ByProvider));
     let p = m.plans_props(T0);
     assert_eq!(p.groups[0].title, "Claude Code");
@@ -561,6 +648,10 @@ fn a_plan_keeps_its_author_first_and_asks_for_approval_only_there() {
     // Codex goes on with a plan made in Claude Code: there is nothing to approve in Codex.
     assert_eq!(m.needs_you_parts(), (0, 0));
     // The person went back: every turn is named, and the icons once.
+    summary(
+        &mut m,
+        Some(links(json!([link("a", "b", false)]), json!([]))),
+    );
     read(
         &mut m,
         plan(
