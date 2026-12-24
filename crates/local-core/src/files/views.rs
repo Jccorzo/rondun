@@ -1238,8 +1238,8 @@ fn extract_plan_heading(markdown: &str, file_path: &str) -> Option<String> {
 }
 
 /// The title of a session as a person sees it. A title that is empty, or only the text rondun
-/// started the session with, gives way to its plan's `# Heading`, or to the title of the session
-/// it continues.
+/// started the session with, gives way to the one its conversation had before the tool closed
+/// it, to its plan's `# Heading`, or to the title of the session it continues.
 pub(super) fn shown_title(
     store: &mut Store,
     folders: &platform::Folders,
@@ -1249,6 +1249,12 @@ pub(super) fn shown_title(
     let own = session.title.clone().filter(|t| !t.trim().is_empty());
     if own.as_deref().is_some_and(|t| !is_launch_boilerplate(t)) {
         return own;
+    }
+    // A conversation opened again has no title until its next prompt: it keeps the one it had.
+    let earlier = store.earlier_sessions(session, now).unwrap_or_default();
+    let mut titles = earlier.into_iter().filter_map(|s| s.title);
+    if let Some(had) = titles.find(|t| !t.trim().is_empty() && !is_launch_boilerplate(t)) {
+        return Some(had);
     }
     if let Ok(Some((proj, file))) = find_plan_for_session(store, folders, session, now)
         && let Some(md) = read_plan_markdown(folders, &proj, &file)
@@ -1562,11 +1568,10 @@ pub fn plans(
         if let Some(file) = plan_of.get(to.as_str())
             && plan_of.get(from.as_str()) == Some(file)
         {
-            moves_of.entry(file.clone()).or_default().push(Moved {
-                from,
-                to: now_in.get(to).unwrap_or(to),
-                at: *at,
-            });
+            moves_of
+                .entry(file.clone())
+                .or_default()
+                .push(Moved { from, to, at: *at });
         }
     }
     // Who did more than read a plan: a session that edited files, or wrote the plan's own file.
@@ -1582,20 +1587,47 @@ pub fn plans(
             || takeovers.iter().any(|(from, _, _)| from == id)
     };
 
+    // Once work moved, a session that went on to another plan no longer has this one, unless a
+    // link says it does.
+    let has_another = |id: &str, file: &String| {
+        let plan = plan_of.get(id);
+        plan.is_some_and(|p| p != file)
+            && !links
+                .iter()
+                .any(|l| l.current && l.to.id == id && l.plan_file.as_ref() == Some(file))
+    };
+
     let mut plans = Vec::new();
     for (p, files) in projects.iter().zip(files_of) {
         for f in files {
-            let moves = moves_of.remove(&f.id).unwrap_or_default();
             let ids = sessions_of.remove(&f.id).unwrap_or_default();
-            // A conversation has one place, its newest session's, unless that one went on to
-            // another plan.
-            let is_here = |id: &str| {
-                plan_of.get(id) == Some(&f.id) || moves.iter().any(|m| m.from == id || m.to == id)
+            // A conversation has one place: its newest session, or the last one that worked on
+            // this plan when the newest went on to another.
+            let place = |id: &str| -> &str {
+                // A session this machine no longer has is in no plan.
+                let Some(newest) = now_in.get(id) else {
+                    return "";
+                };
+                if plan_of.get(newest.as_str()).is_none_or(|p| p == &f.id) {
+                    return newest;
+                }
+                let rows = ids.iter().filter(|x| now_in.get(*x) == Some(newest));
+                rows.max_by_key(|x| known.get(*x).map(|s| s.generation))
+                    .unwrap_or(newest)
             };
+            let moves: Vec<Moved<'_>> = moves_of
+                .remove(&f.id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|m| Moved {
+                    from: place(m.from),
+                    to: place(m.to),
+                    at: m.at,
+                })
+                .collect();
             let mut here: BTreeMap<&str, Vec<&store::SessionRow>> = BTreeMap::new();
             for id in ids.iter().filter(|id| known.contains_key(*id)) {
-                let newest = now_in.get(id).filter(|id| is_here(id)).unwrap_or(id);
-                here.entry(newest).or_default().push(&known[id]);
+                here.entry(place(id)).or_default().push(&known[id]);
             }
             for m in &moves {
                 here.entry(m.from).or_default();
@@ -1638,7 +1670,7 @@ pub fn plans(
                             || edited.contains(&s.id)
                             || wrote.contains(&(s.id.clone(), p.id.clone(), f.path.clone()))
                     }),
-                    moved_on: moved_on(&s.id),
+                    moved_on: moved_on(&s.id) || (!moves.is_empty() && has_another(&s.id, &f.id)),
                     started_at: started(s),
                     last_event_at: s.last_event_at,
                 })

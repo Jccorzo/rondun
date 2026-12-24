@@ -251,7 +251,7 @@ pub fn choices(
     after.sort_by_key(|c| c.reason.is_none());
     before.sort_by_key(|c| c.reason.is_none());
     Ok(LinkChoices {
-        session: SessionId::new(session),
+        session: SessionId::new(&this.id),
         went_on: after,
         came_from: before,
     })

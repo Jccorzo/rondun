@@ -47,7 +47,7 @@ fn quoted(states: &[TakeoverState]) -> String {
 
 /// Two rows of one conversation. A tool that closes a conversation and opens it again gets a new
 /// row, with the next `generation`; a link is about the conversation, so it shows the newest.
-fn same(a: &str, b: &str) -> String {
+pub(crate) fn same(a: &str, b: &str) -> String {
     format!(
         "{a}.repository_id = {b}.repository_id AND {a}.agent = {b}.agent
          AND {a}.machine_id = {b}.machine_id AND {a}.external_id = {b}.external_id"
@@ -359,7 +359,8 @@ impl Store {
     }
 
     /// The plan that came to a session, or to an earlier one of its conversation, with the
-    /// newest link to it. It stays the session's plan until the person takes the link back.
+    /// newest link to it. It stays the session's plan until the person takes the link back, or
+    /// rondun continues the conversation in another session.
     pub fn linked_plan(&mut self, to: &str) -> Result<Option<String>> {
         self.read(Millis::ZERO, |tx| {
             let mut stmt = tx.prepare_cached(&format!(
@@ -367,8 +368,12 @@ impl Store {
                  JOIN sessions t ON {} AND t.generation <= s.generation
                  JOIN session_links l ON l.to_session = t.id
                  WHERE s.id = ?1 AND l.state = 'linked' AND l.plan_file IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sessions o WHERE {}
+                     AND o.generation >= t.generation AND o.generation < s.generation AND {})
                  ORDER BY l.from_at DESC, l.from_session LIMIT 1",
-                same("t", "s")
+                same("t", "s"),
+                same("o", "s"),
+                is_taken_over("o")
             ))?;
             Ok(stmt.query_row([to], |r| r.get(0)).optional()?)
         })
@@ -916,6 +921,16 @@ mod tests {
         assert_ne!(again.id, old.id);
         assert_eq!(s.newest_session(&old.id, at(4)).unwrap().id, old.id);
         assert!(s.earlier_sessions(&again, at(4)).unwrap().is_empty());
+        // A plan that came to it by a link went on with the work.
+        s.conn().execute("PRAGMA foreign_keys = OFF", []).unwrap();
+        s.conn()
+            .execute(
+                "INSERT INTO session_links VALUES (?1, 1, 1, ?2, 2, 'linked', 'plan', 1)",
+                [&next.id, &old.id],
+            )
+            .unwrap();
+        assert_eq!(s.linked_plan(&old.id).unwrap().as_deref(), Some("plan"));
+        assert_eq!(s.linked_plan(&again.id).unwrap(), None);
     }
 
     #[test]
