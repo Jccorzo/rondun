@@ -3,20 +3,23 @@
 //! and asks as the desktop app does; the server is the test server.
 
 use api::local::{LinkChoice, LinkChoices, LocalPlans, LocalSessionsSummary, SessionLinks};
+use api::requests::Board;
 use api::views::SessionLink;
 use api::{MachineId, SessionId, TeamId, Word};
 use local_core::backoff::Backoff;
 use local_core::local::ApiCall;
 use local_core::local_routes::LocalRoutes;
-use local_core::net::{NetConfig, Server, http_client};
+use local_core::net::{NetConfig, Reply, Server, http_client};
 use local_core::run::Core;
 use local_core::stored::StoreLocal;
 use local_core::sync::Stop;
 use rules::actions::Surface;
-use rules::people::Role;
+use rules::people::{CloudAccess, Role};
 use rules::session::{Agent, HookEvent, PauseReason};
+use rules::session_link::LinkState;
 use rules::{Code, Millis};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -561,7 +564,6 @@ async fn a_refused_link_blocks_nothing_and_the_next_board_shows_the_truth() {
     let w = World::new().await;
     let (laptop, _desk, old, _) = w.stopped_here_went_on_there().await;
     laptop.links_to(&old, &elsewhere(laptop.choices(&old).went_on)[0]);
-    laptop.works("shop", Agent::Codex, "later");
     let no = rules::Refusal::new(Code::NotAllowed);
     w.fake.refuse_once("session_link", no);
     laptop.round().await;
@@ -683,6 +685,13 @@ async fn a_link_is_taken_back_where_the_repository_of_its_source_is_not() {
     laptop.round().await;
     tablet.round().await;
     let link = tablet.links().remove(0);
+    // What the other team refuses isn't sent again: the link is back.
+    let no = rules::Refusal::new(Code::CloudEnded);
+    w.fake.refuse_once("session_link", no);
+    assert_eq!(tablet.takes_back(&link).0, 200);
+    assert!(tablet.links().is_empty());
+    tablet.round().await;
+    assert_eq!((tablet.waiting("api"), tablet.links().len()), (0, 1));
     w.fake.remove_member(&other, &w.ana);
     assert_eq!(tablet.takes_back(&link).0, 200);
     tablet.round().await;
@@ -690,6 +699,52 @@ async fn a_link_is_taken_back_where_the_repository_of_its_source_is_not() {
     let id = tablet.repository("api");
     let kept = tablet.local.with(|s, now| s.repository(&id, now)).unwrap();
     assert_eq!(kept.home, rules::repository::Home::Team);
+}
+
+#[tokio::test]
+async fn a_link_taken_back_while_the_cloud_ended_goes_later_also_without_its_source() {
+    let w = World::new().await;
+    let (laptop, _desk, old, _) = w.stopped_here_went_on_there().await;
+    laptop.shares("api", &w.team).await;
+    let here = laptop.works("api", Agent::Codex, "here");
+    laptop.links_pair(&old, &here);
+    laptop.round().await;
+    let tablet = Machine::new(&w.fake, &w.ana, "tablet");
+    tablet.shares("api", &w.team).await;
+    tablet.round().await;
+    w.fake.set_cloud(&w.bo, CloudAccess::Ended);
+    w.minutes(1);
+    assert_eq!(tablet.takes_back(&tablet.links()[0]).0, 200);
+    tablet.round().await;
+    assert_eq!(tablet.waiting("api"), 1);
+    assert!(tablet.links().is_empty());
+    w.fake.set_cloud(&w.bo, CloudAccess::Paid);
+    w.minutes(1);
+    tablet.round().await;
+    assert_eq!(tablet.waiting("api"), 0);
+    assert_eq!(w.linked(), []);
+}
+
+#[tokio::test]
+async fn a_link_reads_the_same_on_the_boards_of_both_repositories() {
+    let w = World::new().await;
+    let (laptop, desk, old, _) = w.stopped_here_went_on_there().await;
+    laptop.shares("api", &w.team).await;
+    desk.shares("api", &w.team).await;
+    w.minutes(1);
+    let here = laptop.works("api", Agent::Codex, "here");
+    laptop.links_pair(&old, &here);
+    laptop.round().await;
+    desk.round().await;
+    assert!(desk.links()[0].current);
+    // Only `shop` sees an event, and the desk shows the link of either board.
+    w.minutes(5);
+    laptop.works("shop", Agent::ClaudeCode, "old");
+    laptop.round().await;
+    desk.round().await;
+    let there = desk.links_there(&w.team, &["api"]).await;
+    assert!(!there[0].3);
+    assert_eq!(listed(&desk.links()), there);
 }
 
 #[tokio::test]
@@ -755,4 +810,229 @@ async fn signing_out_and_leaving_the_team_forget_what_was_the_teams() {
     assert_eq!(links[0].from.session, SessionId::new(&here.id));
     assert!(elsewhere(laptop.choices(&old).went_on).is_empty());
     assert_eq!(laptop.waiting("shop"), 0);
+}
+
+/// A link, as a list shows it: its ends, its stop, and whether it is current.
+type Listed = (String, String, i64, bool);
+
+fn listed(links: &[SessionLink]) -> Vec<Listed> {
+    let one = |l: &SessionLink| {
+        let (from, to) = ends(l);
+        (from.into(), to.into(), l.stopped_at.0, l.current)
+    };
+    let mut out: Vec<Listed> = links.iter().map(one).collect();
+    out.sort();
+    out
+}
+
+impl Machine {
+    /// The links the server lists to this machine's person on the boards of these repositories.
+    async fn links_there(&self, team: &TeamId, repositories: &[&str]) -> Vec<Listed> {
+        let server = self.signed_in.lock().unwrap().clone().unwrap();
+        let mut out = Vec::new();
+        for name in repositories {
+            let id = self.repository(name);
+            let row = self.local.with(|s, now| s.repository(&id, now)).unwrap();
+            let id = row.team_repository_id.unwrap_or(row.id);
+            let params = [team.as_str(), &id];
+            let board: Reply<Board> = server.route::<(), _>("board", &params, None, None).await;
+            let Reply::Done { answer, .. } = board else {
+                panic!("no board of {name}");
+            };
+            let links = answer.links.unwrap().into_iter();
+            let linked = links.filter(|l| l.state.known() == Some(LinkState::Linked));
+            out.extend(listed(&linked.map(|l| l.link).collect::<Vec<_>>()));
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+
+/// Numbers in a fixed order for each seed (xorshift).
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+
+    fn one<'a, T>(&mut self, of: &'a [T]) -> Option<&'a T> {
+        (!of.is_empty()).then(|| &of[self.below(of.len())])
+    }
+}
+
+/// A conversation of the test, and its session here when it is open.
+struct Conversation {
+    machine: usize,
+    repository: &'static str,
+    agent: Agent,
+    id: &'static str,
+    session: Option<SessionRow>,
+}
+
+/// Ana links, takes back, links again, closes, opens and works, on two machines that are
+/// offline now and then. Whatever the order, once both have sent and read everything they list
+/// what the server lists.
+#[tokio::test]
+async fn after_any_order_of_events_every_machine_lists_what_the_server_does() {
+    // The last one found a take-back that a board of a moment before undid.
+    for seed in (1..=20).chain([629]) {
+        any_order(seed).await;
+    }
+}
+
+async fn any_order(seed: u64) {
+    let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let w = World::new().await;
+    let machines = [
+        Machine::new(&w.fake, &w.ana, "laptop"),
+        Machine::new(&w.fake, &w.ana, "desk"),
+    ];
+    let repositories = ["shop", "api"];
+    for m in &machines {
+        for r in repositories {
+            m.shares(r, &w.team).await;
+        }
+    }
+    let conversation = |machine, repository, agent, id| Conversation {
+        machine,
+        repository,
+        agent,
+        id,
+        session: None,
+    };
+    let mut conversations = [
+        conversation(0, "shop", Agent::ClaudeCode, "a"),
+        conversation(0, "shop", Agent::Codex, "b"),
+        conversation(0, "api", Agent::Cursor, "c"),
+        conversation(1, "shop", Agent::Codex, "x"),
+        conversation(1, "api", Agent::ClaudeCode, "y"),
+    ];
+    let mut done = Vec::new();
+    // Each session as `a1`: its conversation and its generation.
+    let mut names = HashMap::new();
+    for _ in 0..80 {
+        w.minutes(1 + dice.below(3) as i64);
+        let n = dice.below(conversations.len());
+        let c = &mut conversations[n];
+        let m = &machines[c.machine];
+        let mut does = |event| {
+            let s = m.does(c.repository, c.agent, c.id, event);
+            names.insert(s.id.clone(), format!("{}{}", c.id, s.generation));
+            s
+        };
+        let here = dice.below(2);
+        match dice.below(14) {
+            0 | 1 => {
+                c.session = Some(does(HookEvent::Prompt));
+                done.push(format!("{} works", c.id));
+            }
+            2 if c.session.is_some() => {
+                c.session = Some(does(HookEvent::TurnFailed));
+                done.push(format!("{} stops", c.id));
+            }
+            3 | 4 if c.session.is_some() => {
+                does(HookEvent::End);
+                c.session = None;
+                done.push(format!("{} closes", c.id));
+            }
+            3 | 4 => {
+                c.session = Some(does(HookEvent::Start));
+                done.push(format!("{} opens", c.id));
+            }
+            5 | 6 => {
+                let Some(s) = &c.session else { continue };
+                let choices = m.choices(s);
+                let is_source = dice.below(2) == 0;
+                let mut list = if is_source {
+                    choices.went_on
+                } else {
+                    choices.came_from
+                };
+                // The team never hears of the one from before the join.
+                list.retain(|c| names.contains_key(c.other.session.as_str()));
+                let Some(choice) = dice.one(&list) else {
+                    continue;
+                };
+                let (this, other) = (choices.session.as_str(), choice.other.session.as_str());
+                let (from, to) = if is_source {
+                    (this, other)
+                } else {
+                    (other, this)
+                };
+                let body = json!({
+                    "from": from, "to": to, "stopped_at": choice.stopped_at,
+                    "back_at": choice.back_at, "decision": "linked",
+                });
+                let (status, body) =
+                    m.ask(Surface::App, "local_link_decide", &[], Some(body.clone()));
+                done.push(format!("{} -> {} at {}", names[from], names[to], c.machine));
+                assert_eq!(status, 200, "{seed}: {body}\n{}", done.join("\n"));
+                let is_it =
+                    |l: &SessionLink| (ends(l), l.stopped_at) == ((from, to), choice.stopped_at);
+                let linked = m.links().into_iter().filter(is_it);
+                assert_eq!(linked.count(), 1, "{seed}: linked\n{}", done.join("\n"));
+            }
+            7 => {
+                let links = machines[here].links();
+                let Some(link) = dice.one(&links) else {
+                    continue;
+                };
+                assert_eq!(machines[here].takes_back(link).0, 200);
+                let (from, to) = ends(link);
+                done.push(format!(
+                    "{} -> {} taken back at {here}",
+                    names[from], names[to]
+                ));
+                let left = machines[here].links();
+                let is_it =
+                    |l: &SessionLink| (ends(l), l.stopped_at) == (ends(link), link.stopped_at);
+                assert!(!left.iter().any(is_it), "{seed}: {}", done.join("\n"));
+            }
+            8 => {
+                let online = &machines[here].online;
+                online.fetch_xor(true, Ordering::SeqCst);
+                done.push(format!("{here} goes on or off line"));
+            }
+            9 => {
+                let clouds = [CloudAccess::Ended, CloudAccess::Paid];
+                let cloud = clouds[dice.below(2)];
+                w.fake.set_cloud(&w.bo, cloud);
+                done.push(format!("the team's cloud is {cloud}"));
+            }
+            _ => {
+                machines[here].round().await;
+                done.push(format!("{here} sends and reads"));
+            }
+        }
+    }
+    for m in &machines {
+        m.online.store(true, Ordering::SeqCst);
+    }
+    w.fake.set_cloud(&w.bo, CloudAccess::Paid);
+    // One round to say it all, one to hear what the other said, and one for an answer to that.
+    for _ in 0..3 {
+        w.minutes(10);
+        for m in &machines {
+            m.round().await;
+        }
+    }
+    for (n, m) in machines.iter().enumerate() {
+        let named = |links: Vec<Listed>| -> Vec<Listed> {
+            let one = |(from, to, at, current): Listed| {
+                (names[&from].clone(), names[&to].clone(), at, current)
+            };
+            links.into_iter().map(one).collect()
+        };
+        assert_eq!(
+            named(listed(&m.links())),
+            named(m.links_there(&w.team, &repositories).await),
+            "seed {seed}, machine {n}, after\n{}",
+            done.join("\n")
+        );
+    }
 }

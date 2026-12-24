@@ -320,6 +320,10 @@ impl<L: Local> Sync<L> {
             unreachable!("a request row")
         };
         let named = elsewhere.as_ref().map(|(t, r)| (t.as_str(), r.as_str()));
+        let of_another_team = named.is_some_and(|(team, _)| {
+            let own = repo.team.as_ref().map(|t| t.as_str());
+            own != Some(team)
+        });
         let Some((team, repo_seg)) = named.or(repo.server_segments()) else {
             return Ok(Step::Left);
         };
@@ -338,7 +342,7 @@ impl<L: Local> Sync<L> {
             }
             // What another team answers says nothing about the row's own: its rows don't wait
             // for it, and its repository doesn't leave.
-            Reply::Refused { body, .. } | Reply::NotMember(body) if elsewhere.is_some() => {
+            Reply::Refused { body, .. } | Reply::NotMember(body) if of_another_team => {
                 self.local.settle(row.seq, Settled::Refused(body))?;
                 round.refused += 1;
                 Ok(Step::Next)
