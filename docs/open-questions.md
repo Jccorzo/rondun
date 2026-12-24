@@ -2593,25 +2593,36 @@ itself (`local_core::cloud_pair`). Five things made them come late or twice.
    the new session has those messages. It is the same on a person's machine. Only what a hook
    printed counts. **Open:** a sandbox that is made anew has an empty store, so there everything of
    the last day comes once more. Only the server can close that ("A message to a session that is
-   over", 8).
+   over", 8). **Also open:** a message sent to the session by its name that waited when the sandbox
+   went to sleep isn't given to the new session, and one sent to it while it sleeps isn't either (the
+   same section, 3). A message to everyone, or to the item, is.
 2. **Settled: the newest message is given first.** An answer holds about 10,000 characters. Messages
    were given from the oldest on, so a new one waited behind every old one. Now the newest that fit
    go in, in the order they were sent, each with how long ago that was, and a last line says how
-   many older ones wait (`api::delivery::told_in`). **Open, server:** it lists the 50 oldest that a
-   session hasn't been shown (`LISTED_MAX`). With more than 50, the newest are listed only once
-   enough old ones were given. To do: the server lists the 50 newest, still from the oldest to the
-   newest. A client of any version can read that.
+   many older ones wait (`api::delivery::told_in`). An answer counts from when it was given.
+   **Open, server:** it lists the 50 oldest that a session hasn't been shown
+   (`api::delivery::LISTED_MAX`). With more than 50, the newest are listed only once enough old ones
+   were given. To do: the server lists the 50 newest, still from the oldest to the newest. A client
+   of any version can read that.
 3. **Settled: a message is noted as given when the hook has ended.** Claude Code drops what a hook
    printed when it stops the hook: at its time limit, or when the person stops the turn. In a sandbox
    the hook goes on for some seconds after its answer, and the message counted as given by then. Now
    the note is the hook's last step, and the server is told with the next event. A hook that is
    stopped leaves the message waiting for `rules::message::GIVING_FOR`; then a later event gives it.
+   A stop in the last fraction of a millisecond, between the note and the hook's end, still loses it.
    On a person's machine nothing slow comes after the answer, and the note is made at once as before,
-   because another machine may take the work over.
-4. **Settled: a session doesn't get its own notice back.** The connector doesn't know which session
-   calls it, so the server has the notice as the person's alone and lists it for that session too.
-   The hook after the tool sees the call and its answer, and the store keeps the id as the session's
-   own (`store::Store::sent_through_connector`). It isn't reported as shown. **Open, server:** for
+   because another machine may take the work over. **Open, on every machine:** when another
+   `UserPromptSubmit` hook refuses the prompt, or the person stops the turn while that hook still
+   runs, Claude Code drops the text of every prompt hook, also of those that had ended (tried with
+   2.1.358). A message in it counts as given and is lost. To do: look in the conversation's file at
+   the next event whether the message is there, before it is reported.
+4. **Settled: a session doesn't get its own notice to everyone back.** The connector doesn't know
+   which session calls it, so the server has the notice as the person's alone and lists it for that
+   session too. The hook after the tool sees the call and its answer, and the store keeps the id as
+   the session's own (`store::Store::sent_through_connector`). It isn't reported as shown, unless the
+   server's list is full (2): own notices would keep their places there, and nothing newer would come.
+   A message through the connector to the session itself, or on a person's machine to the item it
+   holds, still comes back once. **Open, server:** for
    everybody else such a notice still names no session, and the answer to a question asked through
    the connector reaches only the board. To do: the hook names the session of a message to the
    server, which keeps it as the sender. **Also open:** a tool that Claude Code moves to the
