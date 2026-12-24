@@ -464,7 +464,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
         .filter(|t| rules::item::check_title(t).is_ok());
     if e.event.0 == HookEvent::Prompt {
         // The session's mark is still the one it stopped with.
-        crate::links::keep_ended_stop(tx, &before, (e.seq, Millis(e.at)))?;
+        crate::links::keep_ended_stop(tx, &before, repo.lease, (e.seq, Millis(e.at)))?;
     }
     let changed = tx.execute(
         "UPDATE sessions SET state = ?1, pause_reason = ?2, ended_at = ?3,

@@ -2,9 +2,10 @@
 //! facts rondun needs to ask about one. A link changes no session, claim, stop or takeover.
 
 use crate::{Result, SessionRow, Store, sessions, team_links};
+use rules::session::{SessionState, is_fresh, session_word};
 use rules::session_link::{self as link, LinkState};
 use rules::takeover::TakeoverState;
-use rules::{ClosedList, Code, Millis, Refusal, session::SessionState};
+use rules::{ClosedList, Code, Millis, Refusal};
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::collections::HashSet;
 
@@ -386,15 +387,21 @@ fn earlier_candidates(
 
 /// Keeps the stop that a prompt ends, when the person may link it later
 /// (`rules::session_link::ends_a_stop`), with the sessions that worked meanwhile. `before`: the
-/// session as it was; `back`: the prompt's number, and its time.
+/// session as it was; `lease`: its repository's; `back`: the prompt's number, and its time.
+///
+/// The stop lasted from the session's last work to this prompt, whenever the prompt is read: a
+/// start hook in between doesn't make it shorter, nor the spool longer.
 pub(crate) fn keep_ended_stop(
     tx: &Transaction<'_>,
     before: &SessionRow,
+    lease: Millis,
     back: (i64, Millis),
 ) -> Result<()> {
+    let word = session_word(before.status, is_fresh(before.worked_at, lease, back.1));
     // Opened again and not worked in since: its mark is from before.
     let reopened = before.started_at.is_after(before.worked_at);
-    if before.is_child || !link::ends_a_stop(before.state, before.word, reopened) {
+    // A script's own runs are no stops of a person.
+    if !before.attended || before.is_child || !link::ends_a_stop(before.state, word, reopened) {
         return Ok(());
     }
     tx.prepare_cached(&format!(
@@ -405,6 +412,12 @@ pub(crate) fn keep_ended_stop(
          WHERE s.id = ?1 AND o.attended = 1 AND o.parent_external_id IS NULL
            AND NOT EXISTS (SELECT 1 FROM sessions t
              WHERE {conversation} AND t.generation > o.generation)
+           -- Opening a conversation sets its mark too, but one that did nothing else has no
+           -- work that stopped. A failed turn is work, whatever came before it.
+           AND (s.state = '{paused}' OR EXISTS (SELECT 1 FROM sessions t
+             WHERE {earlier} AND ({its_work} > t.started_at
+               OR EXISTS (SELECT 1 FROM prompts WHERE session_id = t.id
+                          UNION ALL SELECT 1 FROM touches WHERE session_id = t.id))))
            -- One that rondun continued went on there.
            AND NOT EXISTS (SELECT 1 FROM sessions t
              WHERE {earlier} AND {its_mark} = {this} AND {is_taken_over})
@@ -418,6 +431,8 @@ pub(crate) fn keep_ended_stop(
         conversation = same("t", "o"),
         earlier = same("t", "s"),
         its_mark = mark("t"),
+        its_work = worked_at("t"),
+        paused = SessionState::Paused.as_str(),
         is_taken_over = is_taken_over("t"),
     ))?
     .execute(params![before.id, back.0, back.1.0, MEANWHILE_LIMIT])?;
@@ -1535,16 +1550,17 @@ mod tests {
         assert_eq!((&links[0].from.id, &links[0].to.id), (&again.id, &third.id));
     }
 
+    /// The sessions kept for the stops of the conversation `id`, the newest stop first.
+    fn kept(s: &Store, id: &str) -> String {
+        let sql = "SELECT coalesce(group_concat(name, ' '), '') FROM (
+            SELECT o.external_id AS name FROM earlier_stops e
+              JOIN sessions s ON s.id = e.session_id JOIN sessions o ON o.id = e.other_session
+            WHERE s.external_id = ?1 ORDER BY e.mark DESC, e.other_mark DESC)";
+        s.conn().query_row(sql, [id], |r| r.get(0)).unwrap()
+    }
+
     #[test]
     fn only_a_stop_in_the_middle_with_work_elsewhere_is_kept_for_later() {
-        // The sessions kept for the stops of `id`, the newest stop first.
-        let kept = |s: &Store, id: &str| -> String {
-            let sql = "SELECT coalesce(group_concat(name, ' '), '') FROM (
-                SELECT o.external_id AS name FROM earlier_stops e
-                  JOIN sessions s ON s.id = e.session_id JOIN sessions o ON o.id = e.other_session
-                WHERE s.external_id = ?1 ORDER BY e.mark DESC, e.other_mark DESC)";
-            s.conn().query_row(sql, [id], |r| r.get(0)).unwrap()
-        };
         let a = Agent::ClaudeCode;
         // A turn that ended is no stop, however long ago, and nor is one nobody worked in.
         let mut s = store();
@@ -1565,6 +1581,10 @@ mod tests {
             (e.attended, e.parent_id) = (attended, parent.map(Into::into));
             apply(&mut s, &e);
         }
+        apply(
+            &mut s,
+            &ev(Agent::OpenCode, "child", HookEvent::Prompt, 311),
+        );
         apply(&mut s, &ev(a, "old", HookEvent::Prompt, 900));
         assert_eq!(kept(&s, "old"), "watched");
         // A subagent's own stop is its parent's.
@@ -1581,6 +1601,108 @@ mod tests {
         let again = apply(&mut s, &ev(a, "old", HookEvent::Prompt, 1804));
         assert_eq!(kept(&s, "old"), "new watched");
         assert_eq!(again.generation, 2);
+    }
+
+    #[test]
+    fn a_start_hook_before_the_prompt_ends_no_silence() {
+        let a = Agent::ClaudeCode;
+        for opened in [false, true] {
+            let mut s = store();
+            apply(&mut s, &edit(a, "old", "src/a.rs", 1));
+            apply(&mut s, &ev(Agent::Codex, "new", HookEvent::Prompt, 50));
+            // The terminal died, so no end came; the tool starts again with the conversation.
+            if opened {
+                apply(&mut s, &ev(a, "old", HookEvent::Start, 100));
+            }
+            let old = apply(&mut s, &ev(a, "old", HookEvent::Prompt, 101));
+            assert_eq!(old.generation, 1);
+            let (went_on, _) = s.link_candidates(&old.id, at(102)).unwrap();
+            let went_on: Vec<_> = went_on.iter().map(earlier).collect();
+            assert_eq!(went_on, [("new", 1, 101)], "opened: {opened}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_read_back_late_is_as_old_as_it_was() {
+        let mut s = store();
+        let spool = std::env::temp_dir().join(format!("as-links-late-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&spool);
+        apply(&mut s, &ev(Agent::Codex, "other", HookEvent::Start, 0));
+        // The first one makes its session, and the others came two minutes apart: no silence.
+        for minute in [1, 3, 5] {
+            let prompt = ev(Agent::ClaudeCode, "new", HookEvent::Prompt, minute);
+            crate::spool::write(&spool, &prompt).unwrap();
+        }
+        apply(&mut s, &ev(Agent::Codex, "other", HookEvent::Prompt, 4));
+        assert_eq!(s.drain_spool(&spool, at(30)).unwrap().done, 3);
+        let new = s.session(&s_id(&s, "new"), at(30)).unwrap();
+        assert_eq!((new.worked_at, new.word), (at(5), SessionWord::Quiet));
+        assert_eq!(kept(&s, "new"), "");
+        std::fs::remove_dir_all(&spool).unwrap();
+    }
+
+    #[test]
+    fn the_runs_of_a_script_are_no_stops_and_a_persons_return_to_them_is_one() {
+        let mut s = store();
+        let a = Agent::ClaudeCode;
+        apply(&mut s, &edit(Agent::Cursor, "real", "src/a.rs", 0));
+        apply(&mut s, &limit(Agent::Cursor, "real", 1));
+        apply(&mut s, &ev(Agent::Codex, "new", HookEvent::Prompt, 2));
+        apply(&mut s, &ev(Agent::Cursor, "real", HookEvent::Prompt, 3));
+        for minute in [10, 20, 30] {
+            for (i, kind) in [
+                HookEvent::Start,
+                HookEvent::Prompt,
+                HookEvent::TurnDone,
+                HookEvent::End,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut e = ev(a, "script", kind, minute + i as i64);
+                e.attended = Some(false);
+                apply(&mut s, &e);
+            }
+            let new = apply(
+                &mut s,
+                &ev(Agent::Codex, "new", HookEvent::Prompt, minute + 5),
+            );
+            let (_, came_from) = s.link_candidates(&new.id, at(minute + 5)).unwrap();
+            let back = came_from.iter().filter(|c| c.back_at.is_some());
+            assert_eq!(back.map(earlier).collect::<Vec<_>>(), [("real", 0, 3)]);
+        }
+        apply(&mut s, &ev(a, "script", HookEvent::Prompt, 40));
+        assert_eq!(kept(&s, "script"), "new");
+    }
+
+    #[test]
+    fn a_conversation_that_was_only_opened_has_no_stop() {
+        let a = Agent::ClaudeCode;
+        let ended = |id| ev(a, id, HookEvent::End, 2);
+        let mut prompt = ev(a, "prompt", HookEvent::Prompt, 1);
+        prompt.prompt = Some("Go on".into());
+        for (events, stops) in [
+            (vec![ev(a, "opened", HookEvent::Start, 1)], ""),
+            (
+                vec![ev(a, "closed", HookEvent::Start, 1), ended("closed")],
+                "",
+            ),
+            // Work that is the first thing rondun saw of it.
+            (vec![prompt, ended("prompt")], "new"),
+            (vec![edit(a, "edit", "src/a.rs", 1), ended("edit")], "new"),
+            (vec![limit(a, "limit", 1)], "new"),
+        ] {
+            let mut s = store();
+            let id = events[0].external_id.clone();
+            for e in &events {
+                apply(&mut s, e);
+            }
+            let new = apply(&mut s, &ev(Agent::Codex, "new", HookEvent::Prompt, 5));
+            apply(&mut s, &ev(a, &id, HookEvent::Prompt, 40));
+            assert_eq!(kept(&s, &id), stops, "{id}");
+            let (_, came_from) = s.link_candidates(&new.id, at(41)).unwrap();
+            assert_eq!(came_from.len(), usize::from(!stops.is_empty()), "{id}");
+        }
     }
 
     #[test]
