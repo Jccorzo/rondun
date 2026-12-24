@@ -94,15 +94,18 @@ as the secret of step 3. The steps below make a new one instead:
    `.github/workflows/release.yml` to commit SHAs (each carries a comment).
 4. Signing: an Apple Developer ID for the Mac files and an Authenticode certificate for the
    Windows `.exe` (plan 01, question 17). Their keys go into the `release` environment only.
-5. Release: bump `version` in the root `Cargo.toml`, commit, tag `v<version>`, push the tag,
-   approve the `release` environment.
+5. Release: bump `version` in the root `Cargo.toml`. When the store has a version that no release
+   has had (`VERSION` in `crates/store/src/schema.rs`), add it to `RELEASED` there in the same
+   commit: both ways of releasing refuse without it (`scripts/schema-released.sh`). Commit, tag
+   `v<version>`, push the tag, approve the `release` environment.
 
 That is the way through GitHub alone (`release.yml`). Until the signing keys of step 4 are in that
 environment, a release is built on the owner's Mac, in this order. Each step waits for the one
 before it:
 
-1. The commit with the new version is on main, and every job of `ci.yml` is green for exactly that
-   commit, the Windows jobs too. `hushrun ready` on a Mac doesn't run those.
+1. The commit with the new version, and with the store's version in `RELEASED` (step 5 above), is on
+   main, and every job of `ci.yml` is green for exactly that commit, the Windows jobs too.
+   `hushrun ready` on a Mac doesn't run those.
 2. Push the same commit as the branch `windows-beta-<version>`. `windows-beta.yml` builds and tests
    the command and the app for both Windows targets. When it is green, download its two artifacts
    (`windows-x64`, `windows-arm64`) into one folder; GitHub keeps them 3 days.

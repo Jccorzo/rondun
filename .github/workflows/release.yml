@@ -94,6 +94,8 @@ jobs:
           workspace=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
           [ "$version" = "$workspace" ] || { echo "tag $GITHUB_REF_NAME, but Cargo.toml says $workspace"; exit 1; }
           echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Check the store's version is written down as released
+        run: scripts/schema-released.sh
       # dist names archives after the package, `cli`; people download `rondun-<target>`.
       # Only the archives are published: dist's own .sha256 files and manifest are left out.
       - name: Name the files

@@ -7,6 +7,9 @@
 # then stops: it builds nothing, writes nothing and talks to no Apple service. It works with
 # or without the signing variables.
 #
+# Either way it refuses while the store's version isn't written down as released
+# (scripts/schema-released.sh).
+#
 # The version defaults to the workspace's (Cargo.toml). It builds, on an Apple silicon Mac:
 #   - rondun for aarch64-apple-darwin, and the desktop app as rondun.app, signed ad hoc by
 #     default. Set RONDUN_SIGN_IDENTITY and RONDUN_NOTARY_PROFILE together to sign
@@ -56,6 +59,7 @@ elif [ -z "$identity" ] || [ -z "$profile" ]; then
 fi
 
 case $version in ''|*[!0-9.]*|.*|*.|*..*) die "\"$version\" isn't a version such as 1.2.3" ;; esac
+"$root/scripts/schema-released.sh"
 
 windows=${RONDUN_WINDOWS_DIR:-}
 win_targets="x86_64-pc-windows-msvc aarch64-pc-windows-msvc"
