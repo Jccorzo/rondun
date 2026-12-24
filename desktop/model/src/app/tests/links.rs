@@ -495,37 +495,92 @@ fn a_core_that_goes_away_during_a_decision_leaves_nothing_waiting() {
         "/v0/local/links",
     );
     m.update(Msg::Disconnected { now: T0 });
-    let out = m.update(Msg::Connected {
-        core_version: "0.1.0".into(),
-        compatible: true,
-        now: T0,
-    });
+    let failed = |m: &AppModel| now(m).selected.unwrap().link.unwrap().failed;
+    assert!(failed(&m).is_some());
+    let out = connects(&mut m);
     for read in ["/sessions/summary", "/local/plans", "/local/stops"] {
         ask_for(&out, read);
     }
+    // What the core says now is what counts.
+    assert_eq!(failed(&m), None);
+}
+
+fn connects(m: &mut AppModel) -> Vec<Out> {
+    m.update(Msg::Connected {
+        core_version: "0.1.0".into(),
+        compatible: true,
+        now: T0,
+    })
 }
 
 #[test]
-fn linking_from_the_hand_over_panel_closes_it() {
+fn an_open_picker_is_read_again_when_the_core_comes_back() {
+    let mut m = linked(&[("stopped", "a")], links(json!([]), json!([])));
+    ask_for(
+        &press(&mut m, Action::OpenLinks("a".into())),
+        "/v0/local/sessions/a/links",
+    );
+    m.update(Msg::Disconnected { now: T0 });
+    assert!(m.link_picker_props(T0).unwrap().failed.is_some());
+    let read = ask_for(&connects(&mut m), "/v0/local/sessions/a/links");
+    answer(&mut m, &read, choices());
+    let p = m.link_picker_props(T0).unwrap();
+    assert_eq!((p.failed, p.lists.is_empty()), (None, false));
+}
+
+#[test]
+fn a_link_is_taken_back_only_while_the_core_can_do_it() {
     let mut m = linked(
         &[("stopped", "a"), ("working", "b")],
         links(json!([]), json!([suggestion("a", "b")])),
     );
-    open_work(&mut m, "a");
-    m.update(Msg::SetWorkTab(WorkTab::Handover));
-    let Screen::Work(w) = &m.screen else {
-        panic!("the session shows");
-    };
-    assert!(matches!(w.cont, Continue::Picking { .. }));
-    let q = m.work_props(w, T0).link.unwrap().ask.unwrap();
+    let q = select(&mut m, "a").link.unwrap().ask.unwrap();
     let out = press(&mut m, q.answers[0].action.clone());
     let sent = ask_for(&out, "/v0/local/links");
     let said = answered(links(json!([link("a", "b", true)]), json!([])));
     answer(&mut m, &sent, said);
-    let Screen::Work(w) = &m.screen else {
-        panic!("the session shows");
+    m.update(Msg::Disconnected { now: T0 });
+    assert!(asks(&m.update(Msg::Undo { now: T0 })).is_empty());
+    assert!(now(&m).undo.is_some(), "nothing was taken back yet");
+    connects(&mut m);
+    ask_for(&m.update(Msg::Undo { now: T0 }), "/v0/local/links");
+}
+
+#[test]
+fn linking_from_the_hand_over_panel_closes_it() {
+    // While the person picks a provider, and when the one they picked never started.
+    let launched = Continue::Launched {
+        tool: Agent::Codex,
+        script: "/home/ana/start.sh".into(),
+        launch: serde_json::from_value(json!("l1")).unwrap(),
+        folder: "/home/ana/shop".into(),
+        opened: true,
     };
-    assert_eq!((&w.cont, w.tab), (&Continue::Closed, WorkTab::Plan));
+    for waits in [None, Some(launched)] {
+        let mut m = linked(
+            &[("stopped", "a"), ("working", "b")],
+            links(json!([]), json!([suggestion("a", "b")])),
+        );
+        open_work(&mut m, "a");
+        m.update(Msg::SetWorkTab(WorkTab::Handover));
+        let Screen::Work(w) = &mut m.screen else {
+            panic!("the session shows");
+        };
+        assert!(matches!(w.cont, Continue::Picking { .. }));
+        if let Some(waits) = waits {
+            w.cont = waits;
+        }
+        let w = w.clone();
+        let q = m.work_props(&w, T0).link.unwrap().ask.unwrap();
+        let out = press(&mut m, q.answers[0].action.clone());
+        let sent = ask_for(&out, "/v0/local/links");
+        let said = answered(links(json!([link("a", "b", true)]), json!([])));
+        answer(&mut m, &sent, said);
+        let Screen::Work(w) = &m.screen else {
+            panic!("the session shows");
+        };
+        assert_eq!((&w.cont, w.tab), (&Continue::Closed, WorkTab::Plan));
+    }
 }
 
 #[test]
@@ -634,7 +689,13 @@ fn a_plan_keeps_its_author_first_and_a_link_asks_for_no_approval() {
             json!([turn("a", "claude-code", 1), turn("b", "codex", 2)]),
         ),
     );
-    // rondun handed it over: the plan still waits for an answer.
+    // rondun handed it over: the plan still waits for an answer, also when the person links
+    // other work to that session.
+    assert_eq!(m.needs_you_parts(), (1, 0));
+    summary(
+        &mut m,
+        Some(links(json!([link("d", "b", true)]), json!([]))),
+    );
     assert_eq!(m.needs_you_parts(), (1, 0));
     summary(
         &mut m,

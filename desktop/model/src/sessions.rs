@@ -424,10 +424,9 @@ impl AppModel {
             let plan = self.plan_view(&r.session).cloned();
             // The person already went on with a plan that came here by a link: another tool
             // can't be asked to approve it.
-            let linked_here = plan.as_ref().is_some_and(|p| {
-                let first = p.turns.first();
-                first.is_some_and(|t| t.session != r.session) && self.came_by_link(&r.session)
-            });
+            let linked_here = plan
+                .as_ref()
+                .is_some_and(|p| self.came_by_link(p, &r.session));
             let not_approved = !linked_here
                 && plan.as_ref().and_then(|p| plan_approval(p.approved))
                     == Some(PlanApproval::NotApproved);

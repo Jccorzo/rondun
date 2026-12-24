@@ -4,7 +4,9 @@
 //! `rules::session_link`'s; what may be linked is decided by the core.
 
 use api::SessionId;
-use api::local::{LinkChoice, LinkChoices, LinkDecision, LinkEnd, LinkSuggestion, SessionLinks};
+use api::local::{
+    LinkChoice, LinkChoices, LinkDecision, LinkEnd, LinkSuggestion, LocalPlanView, SessionLinks,
+};
 use api::requests::One;
 use hot_ui::HotValue;
 use rules::session::Agent;
@@ -206,10 +208,15 @@ impl AppModel {
         links.suggestions.iter().filter(move |s| &s.from == session)
     }
 
-    /// Whether the person said that this session went on with another one's work.
-    pub(crate) fn came_by_link(&self, session: &SessionId) -> bool {
-        self.session_links()
-            .is_some_and(|l| l.links.iter().any(|l| &l.to.session == session))
+    /// Whether the person said that the work on this plan went on in this session, which didn't
+    /// make the plan.
+    pub(crate) fn came_by_link(&self, plan: &LocalPlanView, session: &SessionId) -> bool {
+        let had_it = |id: &SessionId| plan.turns.iter().any(|t| &t.session == id);
+        plan.turns.first().is_some_and(|t| &t.session != session)
+            && self.session_links().is_some_and(|l| {
+                let mut links = l.links.iter();
+                links.any(|l| &l.to.session == session && had_it(&l.from.session))
+            })
     }
 
     /// The short question on the row of a session that has one.
@@ -349,7 +356,8 @@ impl AppModel {
         self.read_link_choices(out, now);
     }
 
-    fn read_link_choices(&mut self, out: &mut Vec<Out>, now: Millis) {
+    /// Reads what the open picker lists.
+    pub(crate) fn read_link_choices(&mut self, out: &mut Vec<Out>, now: Millis) {
         let Some(session) = self.link_picker.as_ref().map(|p| p.session.clone()) else {
             return;
         };
@@ -499,7 +507,8 @@ impl AppModel {
         if self.link_picker.as_ref().is_some_and(|p| p.session == on) {
             self.link_picker = None;
         }
-        // Nothing to hand over any more: a choice of a provider not yet made is over.
+        // Nothing to hand over any more: a choice of a provider not yet made is over, and so is
+        // the wait for one that never started.
         if let Screen::Work(w) = &self.screen
             && w.session == d.from
             && matches!(
@@ -508,6 +517,7 @@ impl AppModel {
                     | Continue::Picking { .. }
                     | Continue::Cancelled { .. }
                     | Continue::Failed { .. }
+                    | Continue::Launched { .. }
             )
         {
             self.move_continue(ContinueMove::Close);

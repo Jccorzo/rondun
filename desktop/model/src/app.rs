@@ -130,6 +130,13 @@ pub enum WorkspaceFilter {
     LocalOnly,
 }
 
+/// Which screen shows: its kind, its section, and the session of a session's own screen.
+type Place = (
+    std::mem::Discriminant<Screen>,
+    Option<Section>,
+    Option<SessionId>,
+);
+
 /// What the window shows. Screens with their own state carry it here, in one place.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
@@ -2466,6 +2473,7 @@ impl AppModel {
     pub fn update(&mut self, msg: Msg) -> Vec<Out> {
         let workspace = self.workspace_filter.clone();
         let linking_at = self.link_picker.is_some().then(|| self.place());
+        let failed_at = self.link_failed.is_some().then(|| self.looks_at());
         let mut out = self.update_one(msg);
         if workspace != self.workspace_filter {
             self.plans_search.clear();
@@ -2479,6 +2487,10 @@ impl AppModel {
         if linking_at.is_some_and(|at| at != self.place()) {
             self.link_picker = None;
         }
+        // Why a link failed is said until the person looks at something else.
+        if failed_at.is_some_and(|at| at != self.looks_at()) {
+            self.link_failed = None;
+        }
         if self.add_repo.open
             && let Some(project) = &self.add_repo.project
             && (self.screen != Screen::Section(Section::Files)
@@ -2490,14 +2502,14 @@ impl AppModel {
         out
     }
 
+    /// The place, and the session selected in Sessions.
+    fn looks_at(&self) -> (Place, Option<SessionId>) {
+        let selected = self.selected.as_ref().map(|w| w.session.clone());
+        (self.place(), selected)
+    }
+
     /// The kind of screen that shows, and the session of a session's own screen.
-    fn place(
-        &self,
-    ) -> (
-        std::mem::Discriminant<Screen>,
-        Option<Section>,
-        Option<SessionId>,
-    ) {
+    fn place(&self) -> Place {
         let (section, session) = match &self.screen {
             Screen::Section(s) => (Some(*s), None),
             Screen::Work(w) => (None, Some(w.session.clone())),
@@ -2538,6 +2550,12 @@ impl AppModel {
                 self.read_files_settings(&mut out, now);
                 self.read_transfers(&mut out, now);
                 self.read_stops(&mut out, now);
+                // What failed with the old connection says nothing about the links read now.
+                self.link_failed = None;
+                if let Some(p) = &mut self.link_picker {
+                    p.failed = None;
+                }
+                self.read_link_choices(&mut out, now);
                 // A list or history asked while the core was away was never answered.
                 let lists: Vec<ProjectId> = self.files.lists.keys().cloned().collect();
                 for p in lists {
@@ -3195,6 +3213,12 @@ impl AppModel {
             }
             Msg::Undo { now } => {
                 self.now = now;
+                // What the core did can't be taken back while it is away: the line stays, for as
+                // long as it would.
+                let done = matches!(self.undo, crate::undo::Undo::Done { .. });
+                if done && !self.connection.may_write() {
+                    return out;
+                }
                 self.step_undo(&mut out, crate::undo::UndoEvent::Undo, now);
             }
             Msg::SessionsKey { key, typing, now } => {
