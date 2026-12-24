@@ -11,10 +11,14 @@
 //! the server lists nothing for a session that is over. When both are of this machine, the new one
 //! gets it here; otherwise this machine passes it on by the team server ([`crate::sent`]), as its
 //! sender's machine may do too. `rules::message::message_key` says that all of these are one.
+//!
+//! A message that was handed on is a row of the new session that names the old one (`for_session`).
+//! Until a hook takes it, that is only where it is laid out: the hook asks once more who goes on
+//! with the work, because a person can take a link back.
 
 use crate::error::word;
 use crate::sent::{self, Heard, Lines};
-use crate::{Result, Store};
+use crate::{Result, Store, sessions};
 use api::MessageId;
 use api::delivery::{SHOWN_MAX, SessionMessages, SessionShown};
 use api::requests::Board;
@@ -26,6 +30,7 @@ use rules::message::{
 use rules::session::SessionState;
 use rules::{ClosedList, Millis};
 use rusqlite::{OptionalExtension, Transaction, params};
+use std::collections::HashSet;
 
 /// How long a message that was given and reported is remembered.
 const KEEP: Millis = Millis::days(30);
@@ -99,11 +104,22 @@ pub(crate) fn same_message(
     key: &str,
     now: Millis,
 ) -> Result<Vec<(String, DeliveryState)>> {
+    rows_of(tx, "session_id = ?1", session, key, now)
+}
+
+/// The rows that are the message with `key`, of those `whose` holds for.
+fn rows_of(
+    tx: &Transaction<'_>,
+    whose: &str,
+    session: &str,
+    key: &str,
+    now: Millis,
+) -> Result<Vec<(String, DeliveryState)>> {
     let rows: Vec<(String, String, Option<i64>, Option<String>)> = tx
-        .prepare_cached(
+        .prepare_cached(&format!(
             "SELECT message_id, state, giving_until, for_session FROM message_deliveries
-              WHERE session_id = ?1",
-        )?
+              WHERE {whose}"
+        ))?
         .query_map([session], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?
@@ -118,14 +134,16 @@ pub(crate) fn same_message(
     Ok(out)
 }
 
-/// Whether a hook gave the message with `key` to the agent of `session`, or is giving it now.
+/// Whether a hook gave the message with `key` to the agent of `session`, or is giving it now: also
+/// what it gave another session in its place, which stays heard when that one's link is taken back.
 pub(crate) fn was_given(
     tx: &Transaction<'_>,
     session: &str,
     key: &str,
     now: Millis,
 ) -> Result<bool> {
-    let rows = same_message(tx, session, key, now)?;
+    let whose = "session_id = ?1 OR for_session = ?1";
+    let rows = rows_of(tx, whose, session, key, now)?;
     Ok(rows.iter().any(|(_, s)| *s != DeliveryState::Waiting))
 }
 
@@ -248,15 +266,17 @@ fn list(
     Ok(())
 }
 
-/// Drops what was handed on, waits, and was answered or shown to another since.
+/// Drops what was handed on, or waits for a session that is over, and was answered or shown to
+/// another since: the server lists neither.
 fn drop_settled(tx: &Transaction<'_>, repository: &str, board: &Board, now: Millis) -> Result<()> {
     let handed: Vec<(String, String, String)> = tx
-        .prepare_cached(
+        .prepare_cached(&format!(
             "SELECT d.session_id, d.message_id, d.view FROM message_deliveries d
                JOIN sessions s ON s.id = d.session_id
-              WHERE s.repository_id = ?1 AND d.for_session IS NOT NULL
+              WHERE s.repository_id = ?1 AND (d.for_session IS NOT NULL OR s.state NOT IN ({}))
                 AND (d.state = 'waiting' OR (d.state = 'giving' AND d.giving_until <= ?2))",
-        )?
+            open_states()
+        ))?
         .query_map(params![repository, now.0], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?
@@ -291,12 +311,13 @@ struct Waits {
     /// The session it is for.
     to: String,
     message: MessageView,
-    /// Its row here, when this machine had listed it for a session that is over.
+    /// The session that has its row here: one that is over, or one it was handed on to.
     listed_for: Option<String>,
 }
 
 /// What waits for sessions of `repository`: what this machine had listed for those that are over,
-/// and what the board has. Messages this machine's person may not read are in neither.
+/// what it handed on, and what the board has. Messages this machine's person may not read are in
+/// none of them.
 fn waiting(
     tx: &Transaction<'_>,
     repository: &str,
@@ -307,7 +328,7 @@ fn waiting(
         .prepare_cached(&format!(
             "SELECT d.session_id, d.message_id, d.for_session, d.view FROM message_deliveries d
                JOIN sessions s ON s.id = d.session_id
-              WHERE s.repository_id = ?1 AND s.state NOT IN ({})
+              WHERE s.repository_id = ?1 AND (d.for_session IS NOT NULL OR s.state NOT IN ({}))
                 AND (d.state = 'waiting' OR (d.state = 'giving' AND d.giving_until <= ?2))
               ORDER BY d.sent_at, d.message_id",
             open_states()
@@ -351,10 +372,11 @@ fn waiting(
 }
 
 /// Sees to what waits for sessions of `repository` that are over and whose work another one goes on
-/// with. When both are of this machine, the new one gets it here. When one of them is, this machine
-/// passes it on by the team server ([`sent::take_up`]): the machine of the new session can't say
-/// for the old one that it was shown, and the machine of the old one is the only one that surely
-/// sees it. `copy_seq`: the feed number of `board`. Repeating it changes nothing.
+/// with, and to what was handed on to one that doesn't any more. When both are of this machine, the
+/// new one gets it here. When one of them is, this machine passes it on by the team server
+/// ([`sent::take_up`]): the machine of the new session can't say for the old one that it was shown,
+/// and the machine of the old one is the only one that surely sees it. `copy_seq`: the feed number
+/// of `board`. Repeating it changes nothing.
 pub(crate) fn hand_on(
     tx: &Transaction<'_>,
     repository: &str,
@@ -387,7 +409,11 @@ fn hand_on_one(
     let (m, to) = (&w.message, w.to.as_str());
     let way = lines.way(tx, to)?;
     let next = match way.reach {
-        Reach::Successor(next) => next,
+        // It waits there already.
+        Reach::Successor(next) | Reach::Linked(next) if w.listed_for.as_ref() == Some(&next) => {
+            return Ok(false);
+        }
+        Reach::Successor(next) | Reach::Linked(next) => next,
         Reach::Itself => return Ok(true),
         // Its conversation may be opened again, or another session take the work over: as long as
         // the message is news.
@@ -469,6 +495,32 @@ fn give(tx: &Transaction<'_>, m: &MessageView, to: &str, next: &str, now: Millis
     Ok(())
 }
 
+/// Of the sessions `handed` whose messages were handed on to `session`, those whose work goes on
+/// elsewhere by now, or whose link was taken back.
+fn no_longer_for<'a>(
+    tx: &Transaction<'_>,
+    session: &str,
+    handed: impl Iterator<Item = &'a str>,
+) -> Result<HashSet<String>> {
+    let handed: HashSet<&str> = handed.collect();
+    let mut out = HashSet::new();
+    if handed.is_empty() {
+        return Ok(out);
+    }
+    let repository = sessions::get(tx, session)?.repository_id;
+    let copy = sent::copy(tx, &repository)?;
+    let lines = Lines {
+        repository: &repository,
+        board: copy.as_ref().map(|(board, _)| board),
+    };
+    for to in handed {
+        if !lines.leads_to(tx, to, session)? {
+            out.insert(to.to_owned());
+        }
+    }
+    Ok(out)
+}
+
 impl Store {
     /// Takes the team server's answer about one session: the reports it dealt with, and what the
     /// session hasn't been shown.
@@ -516,8 +568,14 @@ impl Store {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                 })?
                 .collect::<rusqlite::Result<_>>()?;
+            let handed = rows.iter().filter_map(|(_, _, to)| to.as_deref());
+            let elsewhere = no_longer_for(tx, session, handed)?;
             let mut views = Vec::with_capacity(rows.len());
             for (id, view, for_session) in rows {
+                // The next round sees to it ([`hand_on`]).
+                if for_session.as_ref().is_some_and(|to| elsewhere.contains(to)) {
+                    continue;
+                }
                 // A message this version can't read, or one that is no news any more, isn't given.
                 match serde_json::from_str::<MessageView>(&view) {
                     Ok(m)

@@ -2257,6 +2257,7 @@ of a message is decided in one place, `rules::message::fate`, from who gets it
 |---|---|---|
 | Continued here, on another machine, or taken over by a teammate | the new session, or the one after it | that it goes there, once the team server has it |
 | The same conversation opened again after its end | the conversation's new session | that it goes there |
+| Ended, and a person linked it to another session of this machine | that one, or the one after it on this machine | that it goes there, when a session of this machine writes to it after that |
 | Ended, and not opened again within 15 minutes | nobody | that it didn't arrive |
 | Taken over, and which session did it isn't known here | nobody | the same, and to write to the item |
 | Gone quiet | itself, if it comes back | after a day, that a notice didn't arrive; a question is overdue |
@@ -2275,6 +2276,15 @@ machines that pass it on send one message, and the second one's refusal is no ne
 Otherwise the sender's machine passes it on, and so does the machine of either session: a sender in
 the web app, the connector or 0.2.19 follows nothing. The machine of the old session needs no open
 session for it.
+
+**A link** is the third thing that says where the work went, after a takeover and after the same
+conversation opened again (`store::sent::Lines::line`). It counts only for a session that is over:
+one that is paused, at its limit or quiet comes back and hears its own messages. The person can take
+a link back, so it is asked each time and never written down as a successor: when a message is sent,
+in each round, and once more when a hook takes what waits (`store::deliveries`). It stays on this
+machine. The linked session is given the message here, and nothing is sent to it. The team reads
+that the session it was sent to was shown it. When the work of the linked session goes on on another
+machine, the message isn't sent after it, and its sender is told that it didn't arrive.
 
 **Its sender is told, also later.** What it is to be told waits in the message's row until a hook
 gives it, not in the session's one line, where the next thing to say replaced it. When the sender
@@ -2313,6 +2323,12 @@ Left open, each with what the code does:
    isn't known. The sender is told to write to the item.
 6. **A machine that follows a message is off.** It passes the message on, or tells the sender,
    when it runs again. What a sender is to be told is forgotten after 30 days.
+7. **A sender on another machine, and a link.** It knows nothing of the link. When the linked
+   session hears the message later than 15 minutes after the other one's end, the sender has read
+   by then that it didn't arrive.
+8. **A session of another machine that was continued here, and that session was linked.** A message
+   to the first one doesn't follow the link, because this machine can't say for that one that it was
+   shown. Its sender is told that it didn't arrive. One to the session of this machine follows it.
 
 ## Links between sessions (2026-12-24)
 
@@ -2323,7 +2339,8 @@ words are `rules::session_link`; the rows are `session_links` in the store.
 LK1. **Decided: a link is not a takeover.** It writes no takeover, claim, item or stop move, and
     starts or stops nothing. The first session keeps its own state, and while the link is current
     (`rules::session_link::is_current`) the app shows it as continued. The link is history once
-    the first session works again or rondun continues it.
+    the first session works again or rondun continues it. When the first session is over, the
+    linked one hears what is for it ("A message to a session that is over").
 LK2. **Decided: rondun asks, only the person links.** A question needs something a hook saw in
     another attended session of the same repository after the stop: it wrote the same plan (or
     read it and then edited files), claimed the same item, or is the one the work came from. The
@@ -2372,13 +2389,16 @@ LK13. **Decided: no approval asked after a link.** A plan that waits for approva
 
 ## Links between sessions and one project for a repository, together (2026-12-24)
 
-The two sections above were made on two branches. What was decided where they meet:
+Links, one project for a repository, what waits for a person's yes and what becomes of a message were
+made on several branches. What was decided where they meet:
 
 1. **Decided: the store's number 28 belongs to the links.** Both branches had given it to their own
-   tables, and no release had it. The links stay 28, and one project for a repository is 29. A
-   store of 28 is compared with the tables a 28 has before it moves on (`store::schema::shape`). One
-   that a build of the other branch made isn't changed: every command says so
-   (`StoreError::OtherBuild`), and the person puts a copy from `backups` back or moves it away. The
+   tables, and no release had it. The links stay 28, and one project for a repository is 29. The
+   settings' words (6) are 30, the contents that wait for a yes 31, and the sessions that were
+   replaced 32: a step each, in this order, whatever number a branch had given them. A store of 28 is
+   compared with the tables a 28 has before it moves on (`store::schema::shape`). One that a build
+   of the other branch made isn't changed: every command says so (`StoreError::OtherBuild`), and the
+   person puts a copy from `backups` back or moves it away. The
    same holds, each time a store is opened, for every number that isn't in
    `store::schema::RELEASED`. The commit of a release adds its own there. A store has a mark of its
    tables beside its number, so a hook doesn't read them to compare.
@@ -2401,3 +2421,5 @@ The two sections above were made on two branches. What was decided where they me
    words. The test `a_store_that_every_release_opened_has_the_tables_of_a_new_one` finds the next
    one. **Open:** it knows the tables as 0.2.19 left them. A list that grows and is only in tables
    made after 0.2.19 is found once the sample is made again from a later release.
+7. **Decided: a link leads to messages, a takeover first.** "A message to a session that is over" has
+   the order. `store::session_links::same` says for both what one conversation is.

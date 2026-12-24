@@ -9,6 +9,12 @@
 //! work, or tells its sender that it didn't arrive. When both sessions are of this machine, the
 //! new one gets what waits for the old one without the team server ([`crate::deliveries`]).
 //!
+//! Who goes on with the work is known from three things, in this order: a takeover, the same
+//! conversation opened again, and a link that the person made ([`crate::session_links`]). The
+//! person can take a link back, so it is read each time and never kept as a successor. It is this
+//! machine's only: nothing is sent to the linked session by the team server, and what waits for the
+//! old one is given to it here.
+//!
 //! However many machines see to a message, it is heard once: it has one id for each session it is
 //! passed on to, whoever does it, and [`heard`] asks of every session on its way whether that one
 //! heard it.
@@ -21,7 +27,7 @@
 
 use crate::deliveries;
 use crate::error::word;
-use crate::{Result, Store, outbox};
+use crate::{Result, Store, outbox, session_links, sessions};
 use api::requests::{Board, MessagePut};
 use api::views::MessageView;
 use api::{MessageId, SessionId, Word};
@@ -56,8 +62,34 @@ pub(crate) struct Lines<'a> {
 
 impl Lines<'_> {
     /// The way of a message to `session`: through whom, and who gets it now.
+    ///
+    /// Only this machine knows of a link, and it gives nothing to a session of another one. So a
+    /// way with a link counts while each session on it is of this machine and its end is known;
+    /// otherwise the way is what it is without the links.
     pub fn way(&self, tx: &Transaction<'_>, session: &str) -> Result<Way<String>> {
-        way(&session.to_owned(), |s| self.line(tx, s))
+        let session = session.to_owned();
+        let mut linked = false;
+        let found = way(&session, |s| {
+            let line = self.line(tx, s, true)?;
+            linked |= matches!(line, Line::Linked(_));
+            Ok::<_, crate::StoreError>(line)
+        })?;
+        if linked {
+            let mut leaves = found.reach == Reach::Unknown;
+            for s in &found.through {
+                leaves = leaves || !self.here(tx, s)?;
+            }
+            if leaves {
+                return way(&session, |s| self.line(tx, s, false));
+            }
+        }
+        Ok(found)
+    }
+
+    /// Whether what waits for session `to` is given to `session`, of this machine, by what is
+    /// known now.
+    pub fn leads_to(&self, tx: &Transaction<'_>, to: &str, session: &str) -> Result<bool> {
+        Ok(self.way(tx, to)?.reach.goes_on().map(String::as_str) == Some(session))
     }
 
     /// Whether `session` is one of this machine, over or not.
@@ -70,8 +102,8 @@ impl Lines<'_> {
     }
 
     /// Only sessions of this repository follow each other here: whoever may write to one may
-    /// write to the other.
-    fn line(&self, tx: &Transaction<'_>, session: &str) -> Result<Line<String>> {
+    /// write to the other. `links`: whether the links the person made count.
+    fn line(&self, tx: &Transaction<'_>, session: &str, links: bool) -> Result<Line<String>> {
         let read: Option<String> = tx
             .prepare_cached(
                 "SELECT to_session FROM successors WHERE session_id = ?1 AND repository_id = ?2",
@@ -89,6 +121,7 @@ impl Lines<'_> {
                 Ok((r.get(0)?, r.get(1)?))
             })
             .optional()?;
+        let is_here = here.is_some();
         let over = match here {
             Some((state, ended)) => match word::<SessionState>(&state)? {
                 s if s.is_open() => return Ok(Line::Open),
@@ -122,16 +155,26 @@ impl Lines<'_> {
             return Ok(Line::Replaced(next));
         }
         let again: Option<String> = tx
-            .prepare_cached(
-                "SELECT n.id FROM sessions s JOIN sessions n
-                     ON n.repository_id = s.repository_id AND n.agent = s.agent
-                    AND n.machine_id = s.machine_id AND n.external_id = s.external_id
-                    AND n.generation > s.generation
+            .prepare_cached(&format!(
+                "SELECT n.id FROM sessions s JOIN sessions n ON {} AND n.generation > s.generation
                   WHERE s.id = ?1 ORDER BY n.generation LIMIT 1",
-            )?
+                session_links::same("n", "s")
+            ))?
             .query_row([session], |r| r.get(0))
             .optional()?;
-        Ok(again.map_or(over, Line::Replaced))
+        if let Some(again) = again {
+            return Ok(Line::Replaced(again));
+        }
+        // The person said where the work went on. Nobody took it over, and it is over: a session
+        // that is paused, at its limit or quiet comes back, and hears what is for it.
+        if links
+            && is_here
+            && matches!(over, Line::Over(_))
+            && let Some(link) = session_links::current(tx, &sessions::get(tx, session)?)?
+        {
+            return Ok(Line::Linked(link.to.id));
+        }
+        Ok(over)
     }
 }
 
@@ -409,8 +452,12 @@ impl SentRow {
             Fate::Waits => Next::Waits,
             Fate::Heard => Next::Heard,
             // Who sent it goes on with the work now, and knows it.
-            Fate::PassOn(to) if self.from_session.as_ref() == Some(&to) => Next::Heard,
+            Fate::PassOn(to) | Fate::HandOn(to) if self.from_session.as_ref() == Some(&to) => {
+                Next::Heard
+            }
             Fate::PassOn(to) => Next::PassOn(to),
+            // A hook of this machine gives it there ([`deliveries`]).
+            Fate::HandOn(_) => Next::Waits,
             Fate::NotArrived(why) => Next::GiveUp(why),
         })
     }
@@ -494,7 +541,7 @@ impl SentRow {
         let (Some(asker), Some(to)) = (self.asker(), &self.to) else {
             return Ok(None);
         };
-        if lines.way(tx, asker)?.reach == Reach::Successor(to.now.clone()) {
+        if lines.leads_to(tx, asker, &to.now)? {
             return Ok(None);
         }
         let (named, by) = (handle(&to.named), handle(&to.now));
@@ -759,7 +806,9 @@ pub(crate) fn take_lines(
     for u in untold(tx, repository)? {
         let line = match lines.way(tx, &u.from)?.reach {
             Reach::Itself if u.from == session => u.line.clone(),
-            Reach::Successor(s) if s == session => for_successor(&handle(&u.from), &u.line),
+            Reach::Successor(s) | Reach::Linked(s) if s == session => {
+                for_successor(&handle(&u.from), &u.line)
+            }
             _ => continue,
         };
         chars += line.chars().count();
@@ -839,7 +888,9 @@ impl Store {
                 let name = handle(to);
                 match lines.way(tx, to)?.reach {
                     Reach::Itself => {}
-                    Reach::Successor(s) if from.as_deref() == Some(s.as_str()) => {
+                    Reach::Successor(s) | Reach::Linked(s)
+                        if from.as_deref() == Some(s.as_str()) =>
+                    {
                         return Err(Refusal::with_message(
                             Code::WrongState,
                             format!("Not sent: you go on with the work of {name} yourself."),
@@ -852,6 +903,12 @@ impl Store {
                         let by = handle(&s);
                         instead = Some(passed_on_line(put.kind.0, &name, &by, &first_body));
                         put.to_session = Some(SessionId::new(s));
+                    }
+                    // The team gets it for the session it is to. Only its sender reads, here, where
+                    // it goes.
+                    Reach::Linked(s) => {
+                        let by = handle(&s);
+                        instead = Some(passed_on_line(put.kind.0, &name, &by, &first_body));
                     }
                     Reach::Unknown => return Err(NotArrived::Unknown.refusal(&name).into()),
                     Reach::Nobody(_) => return Err(NotArrived::Over.refusal(&name).into()),
@@ -1026,6 +1083,7 @@ mod tests {
     use crate::test_support::*;
     use rules::repository::HomeMove;
     use rules::session::HookEvent;
+    use rules::session_link::LinkState;
 
     const ELSEWHERE: &str = "0a0a0000-1234-4567-89ab-0123456789ab";
     const LATER: &str = "0b0b0000-1234-4567-89ab-0123456789ab";
@@ -1084,6 +1142,52 @@ mod tests {
         assert_eq!(sent.instead, None);
         let row = s.outbox_row(sent.seq, T0).unwrap();
         assert_eq!(row.body["body"]["to_session"], ELSEWHERE);
+    }
+
+    /// Only this machine knows of a link: it counts between its own sessions, and while the one that
+    /// goes on with the work is known.
+    #[test]
+    fn a_way_with_a_link_never_leaves_this_machine() {
+        let mut s = store();
+        let (r, old) = team(&mut s);
+        let mut seq = 10;
+        let mut does = |s: &mut Store, conversation: &str, what| {
+            seq += 1;
+            let mut e = event(what, seq);
+            e.external_id = conversation.into();
+            s.apply_event(&e, T0).unwrap().session.unwrap().id
+        };
+        let new = does(&mut s, "new", HookEvent::Prompt);
+        let way = |s: &mut Store, to: &str| {
+            let lines = Lines {
+                repository: &r,
+                board: None,
+            };
+            s.read(T0, |tx| Ok(lines.way(tx, to)?.reach)).unwrap()
+        };
+        let follows = |s: &mut Store, old: &str, new: &str| {
+            let pair = [(SessionId::new(old), SessionId::new(new))];
+            s.save_successors(&r, &pair, T0).unwrap();
+        };
+        let at = s.session(&old, T0).unwrap().worked_at;
+        s.decide_link(&old, &new, at, LinkState::Linked, None, T0)
+            .unwrap();
+        assert_eq!(way(&mut s, &old), Reach::Itself, "it isn't over");
+        does(&mut s, "conv-1", HookEvent::End);
+        assert_eq!(way(&mut s, &old), Reach::Linked(new.clone()));
+        // The one before it was on another machine.
+        follows(&mut s, ELSEWHERE, &old);
+        assert_eq!(way(&mut s, ELSEWHERE), Reach::Nobody(T0));
+        // The linked one is closed and opened again: another row of the same conversation.
+        does(&mut s, "new", HookEvent::End);
+        assert_eq!(way(&mut s, &old), Reach::Nobody(T0));
+        let again = does(&mut s, "new", HookEvent::Start);
+        assert_ne!(again, new);
+        assert_eq!(way(&mut s, &old), Reach::Linked(again.clone()));
+        // And its work goes on on another machine.
+        follows(&mut s, &again, LATER);
+        assert_eq!(way(&mut s, &again), Reach::Successor(LATER.into()));
+        assert_eq!(way(&mut s, &old), Reach::Nobody(T0));
     }
 
     #[test]
