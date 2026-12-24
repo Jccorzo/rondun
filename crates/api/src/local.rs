@@ -358,6 +358,8 @@ pub struct LinkSuggestion {
 /// `GET /v0/local/sessions/{session}/links`: the sessions the person may link this one to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LinkChoices {
+    /// The newest session of its conversation: the tool may have closed it and opened it again.
+    /// A link shows there.
     pub session: SessionId,
     /// Sessions that worked after this one's last work: it may have gone on there.
     pub went_on: Vec<LinkChoice>,

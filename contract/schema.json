@@ -6147,7 +6147,8 @@
           "$ref": "#/$defs/Time"
         },
         "session": {
-          "$ref": "#/$defs/SessionId"
+          "$ref": "#/$defs/SessionId",
+          "description": "The newest session of its conversation: the tool may have closed it and opened it again.\nA link shows there."
         },
         "went_on": {
           "description": "Sessions that worked after this one's last work: it may have gone on there.",
