@@ -267,6 +267,7 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<project::FolderState>(),
         info::<project::FolderChoice>(),
         info::<project::Follow>(),
+        info::<project::Sending>(),
         info::<project::PlacedBy>(),
         info::<project::ProjectLink>(),
         info::<project::FolderGone>(),
