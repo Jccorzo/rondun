@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 28;
+pub const VERSION: i64 = 29;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -55,7 +55,85 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (26, version_opencode),
     (27, version_message_deliveries),
     (28, version_session_links),
+    (29, version_links_everywhere),
 ];
+
+/// Links between two repositories, of stops of the past, and with other people and machines
+/// (`rules::session_link`):
+///
+/// - the machine setting `link_questions` (`rules::settings::LinkQuestions`);
+/// - `earlier_stops`: a stop the session worked past since, once for each session that worked
+///   meanwhile. The marks of a session are only its last ones, so this is written with the prompt
+///   that ends the stop;
+/// - `session_links.back_at`: a link of such a stop, and when its session worked again;
+/// - `session_links.sent`: what the team server was last told of a link;
+/// - `team_links`: the links with a session that is not this machine's;
+/// - `machine.person_id`: who is signed in here;
+/// - every copy of a team's board is read again: one saved before knew no links.
+fn version_links_everywhere() -> String {
+    use rules::session_link::LinkState;
+    use rules::settings::LinkQuestions;
+    format!(
+        r#"
+ALTER TABLE machine_settings ADD COLUMN link_questions TEXT NOT NULL DEFAULT '{asks}' {asking};
+
+CREATE TABLE earlier_stops (
+  session_id TEXT NOT NULL REFERENCES sessions ON DELETE CASCADE,
+  -- Its mark when it stopped, and the time of that work.
+  mark INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  -- The prompt that ended the stop.
+  back_mark INTEGER NOT NULL,
+  back_at INTEGER NOT NULL,
+  -- A session that worked meanwhile, with its mark when the prompt came, and the time of that.
+  other_session TEXT NOT NULL REFERENCES sessions ON DELETE CASCADE,
+  other_mark INTEGER NOT NULL,
+  other_at INTEGER NOT NULL,
+  PRIMARY KEY (session_id, mark, other_session),
+  CHECK (session_id <> other_session),
+  CHECK (mark < other_mark AND other_mark <= back_mark)
+) STRICT;
+CREATE INDEX earlier_stops_other ON earlier_stops (other_session);
+
+-- For a link of an earlier stop: when from_session worked again. Its to_mark is the other
+-- session's from before that, so the link is never current.
+ALTER TABLE session_links ADD COLUMN back_at INTEGER;
+-- The state last queued for the team server. NULL: it was told nothing of this link.
+ALTER TABLE session_links ADD COLUMN sent TEXT {sent};
+
+-- The links with an end that is not a session of this machine, as the team's boards list them,
+-- and those made here that wait to be sent. Times, not marks: two machines have two clocks.
+CREATE TABLE team_links (
+  -- The repository here whose team lists it.
+  repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
+  from_session TEXT NOT NULL,
+  to_session TEXT NOT NULL,
+  -- The last work of from_session, and of to_session when the person said it.
+  from_at INTEGER NOT NULL,
+  to_at INTEGER NOT NULL,
+  state TEXT NOT NULL {state},
+  -- When the person said it.
+  at INTEGER NOT NULL,
+  -- The link as the board shows it (`api::views::SessionLink`).
+  view TEXT NOT NULL CHECK (json_valid(view)),
+  -- As in session_links.
+  sent TEXT {sent},
+  PRIMARY KEY (repository_id, from_session, from_at, to_session)
+) STRICT;
+CREATE INDEX team_links_from ON team_links (from_session);
+
+-- The person signed in on this machine, as `GET /v0/me` named them: their sessions on other
+-- machines are theirs to link. NULL while nobody is.
+ALTER TABLE machine ADD COLUMN person_id TEXT;
+
+UPDATE team_copies SET last_seq = 0;
+"#,
+        asks = LinkQuestions::default().as_str(),
+        asking = check_in::<LinkQuestions>("link_questions"),
+        state = check_in::<LinkState>("state"),
+        sent = check_in_or_null::<LinkState>("sent"),
+    )
+}
 
 /// Links between sessions (`rules::session_link`):
 /// - a session's mark, its last event that shows work. Empty in a row from before: its last
@@ -2137,6 +2215,18 @@ UPDATE team_copies SET messages_seq = last_seq, messages_as_of = as_of;"#,
 INSERT INTO session_links VALUES
   ('sess-paused', 3, 1500, 'sess-working', 6, 'linked', 'file-away', 2100);"#,
         ),
+        (
+            29,
+            r#"UPDATE machine_settings SET link_questions = 'off';
+UPDATE machine SET person_id = 'user-ana';
+INSERT INTO earlier_stops VALUES
+  ('sess-working', 2, 1200, 4, 1700, 'sess-paused', 3, 1500);
+INSERT INTO session_links (from_session, from_mark, from_at, to_session, to_mark, state, at,
+    back_at, sent)
+  VALUES ('sess-working', 2, 1200, 'sess-paused', 3, 'linked', 2200, 1700, 'linked');
+INSERT INTO team_links VALUES ('repo-team', 'sess-working', 'sess-elsewhere', 1900, 2300,
+  'linked', 2400, '{}', NULL);"#,
+        ),
     ];
 
     #[test]
@@ -2340,6 +2430,15 @@ INSERT INTO session_links VALUES
                 } else {
                     rules::settings::NewRepositories::Cloud
                 }
+            );
+            let asks = store.settings(now).unwrap().link_questions;
+            assert_eq!(
+                asks.and_then(|w| w.known()),
+                Some(if at >= 29 {
+                    rules::settings::LinkQuestions::Off
+                } else {
+                    rules::settings::LinkQuestions::On
+                })
             );
             // Every card of today may be put aside, whatever version the store was made at.
             store
