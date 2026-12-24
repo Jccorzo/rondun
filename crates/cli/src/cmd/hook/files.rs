@@ -198,13 +198,9 @@ fn laptop_line(
     let project = local_core::files::named_project(store, folders, repository, now()).ok()??;
     let found = find(&project.id);
     if let Some(sid) = session {
-        let t = now();
-        if let Some(plan) = &found.plan {
-            let _ = store.record_session_access(sid, &project.id, plan, "read", store::BRIEFING, t);
-        }
-        for path in &found.mentions {
-            let _ = store.record_session_access(sid, &project.id, path, "read", store::BRIEFING, t);
-        }
+        let named = found.plan.iter().chain(&found.mentions);
+        let named: Vec<(&str, &str)> = named.map(|path| (&*project.id, &**path)).collect();
+        let _ = store.record_session_accesses(sid, &named, "read", store::BRIEFING, now());
     }
     let (folder, read_only) = if let Some(wm) = beside() {
         let ro: Vec<String> = wm.read_only.iter().map(|p| shown(p)).collect();
@@ -251,8 +247,8 @@ fn beside_top(repo: &Repo) -> ToolPath {
     root.join(&ToolPath::with_style(cloud::FILES_DIR, root.style))
 }
 
-/// Records the project files an agent's edit wrote: in the checkout's copy
-/// (`<repo>/.rondun/files/<project>/`) or in the project's own folder
+/// Records the project files an agent's edit wrote, in one write of the store: in the checkout's
+/// copy (`<repo>/.rondun/files/<project>/`) or in the project's own folder
 /// (`~/rondun/projects/<project>/`), which prompts and the app name to an agent. An agent that was
 /// told the folder of a project that became part of another writes for that one.
 fn record_workspace_file_touches(
@@ -269,33 +265,31 @@ fn record_workspace_file_touches(
         return;
     };
     let beside = beside_top(repo);
-    let t = now();
+    let all = ToolPath::new(&folders.projects().to_string_lossy());
+    // Most edits are in the repository: the old names are asked for only when they can matter.
+    let is_in_one = [&beside, &all]
+        .iter()
+        .any(|top| !ev.repo_paths(top).is_empty());
+    let mut wrote: Vec<(&str, String)> = Vec::new();
     for project in projects
         .iter()
         .filter(|p| !p.read_only && !p.folder.is_empty())
     {
         let own = local_core::files::folder_of(folders, project);
         let mut places = vec![(own, project.folder.clone())];
-        let old = store.joined_folders(&project.id).unwrap_or_default();
+        let old = is_in_one.then(|| store.joined_folders(&project.id).unwrap_or_default());
+        let old = old.unwrap_or_default();
         places.extend(old.into_iter().map(|f| (folders.projects().join(&f), f)));
         for (own, folder) in places {
             let own = ToolPath::new(&own.to_string_lossy());
             let copy = beside.join(&ToolPath::with_style(&folder, beside.style));
-            for path in [copy, own].iter().flat_map(|top| ev.repo_paths(top)) {
-                if path.starts_with('.') {
-                    continue;
-                }
-                let _ = store.record_session_access(
-                    session,
-                    &project.id,
-                    &path,
-                    "write",
-                    "Workspace file write",
-                    t,
-                );
-            }
+            let paths = [copy, own].into_iter().flat_map(|top| ev.repo_paths(&top));
+            let seen = paths.filter(|path| !path.starts_with('.'));
+            wrote.extend(seen.map(|path| (&*project.id, path)));
         }
     }
+    let wrote: Vec<(&str, &str)> = wrote.iter().map(|(p, path)| (*p, &**path)).collect();
+    let _ = store.record_session_accesses(session, &wrote, "write", "Workspace file write", now());
 }
 
 /// The files' part of one event. Calls `say` exactly once, as early as it can, with the line

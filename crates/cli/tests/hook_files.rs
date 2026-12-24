@@ -580,8 +580,6 @@ fn a_new_session_that_takes_an_item_is_told_of_the_plan_made_for_it_elsewhere() 
     assert!(!again.out.contains(LINE), "{}", again.out);
 }
 
-/// The nudge at a turn's end: plan-like Markdown changed in the repository and no project file
-/// saved; said once, at the next event that carries text, and never for the same change twice.
 /// A prompt and the app name a plan by its path in the project's own folder, so an agent edits it
 /// there and not in the checkout's copy.
 #[test]
@@ -617,8 +615,30 @@ fn a_project_file_edited_in_its_own_folder_is_the_sessions_write() {
     let mut all = written();
     all.sort();
     assert_eq!(all, ["plans/copy.md", "plans/rollout.md"]);
+
+    // The project becomes part of its team's, in another folder. An agent that was told the old
+    // names still writes for it.
+    {
+        let (mut store, _) = local(&w);
+        let repo = store.repositories(now()).unwrap().remove(0).id;
+        let mine = store.project_of(&repo).unwrap().unwrap().id;
+        store.create_project("p-team", "Shop", "shop-team").unwrap();
+        store.adopt_project(&mine, "p-team").unwrap();
+    }
+    edit(folders.projects().join("shop/plans/late.md"));
+    edit(w.files().join("shop/plans/late-copy.md"));
+    edit(w.files().join("shop-team/plans/new.md"));
+    let (mut store, _) = local(&w);
+    let rows = store.session_access(&session).unwrap();
+    assert!(rows.iter().all(|r| r.project_id == "p-team"), "{rows:?}");
+    let mut all = written();
+    all.sort();
+    let want = ["copy", "late-copy", "late", "new", "rollout"].map(|f| format!("plans/{f}.md"));
+    assert_eq!(all, want);
 }
 
+/// The nudge at a turn's end: plan-like Markdown changed in the repository and no project file
+/// saved; said once, at the next event that carries text, and never for the same change twice.
 #[test]
 fn a_turn_that_wrote_a_plan_in_the_repository_is_told_once_to_save_it() {
     const NUDGE: &str = "rondun: you wrote";
