@@ -1,6 +1,12 @@
 {
   "links": [
     {
+      "actions": [
+        {
+          "action": "remove_link",
+          "allowed": true
+        }
+      ],
       "current": true,
       "from": {
         "agent": "claude-code",
@@ -17,6 +23,13 @@
       }
     },
     {
+      "actions": [
+        {
+          "action": "remove_link",
+          "allowed": true
+        }
+      ],
+      "back_at": 1797151200000,
       "current": false,
       "from": {
         "agent": "codex",

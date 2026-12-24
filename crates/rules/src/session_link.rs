@@ -9,8 +9,12 @@
 //! with time and comes from one clock for every tool on the machine. A link and a dismissed
 //! suggestion belong to one mark of the session that stopped. So opening an old conversation
 //! just to read it changes neither, and working in it again ends both.
+//!
+//! The marks of two machines don't compare. Between them, and on the server, a mark is the time
+//! of that work in milliseconds, by the clock of the machine it happened on.
 
 use crate::session::{Agent, SessionMove, SessionState, SessionWord};
+use crate::words::fill;
 use crate::{ClosedList, Code, Millis, Refusal, closed_list};
 
 /// Work counts for a suggestion when it happened at most this long after the other session
@@ -43,6 +47,17 @@ closed_list! {
     }
 }
 
+/// How long the team's board lists what the person said about a pair. A link whose source is
+/// still open is listed as long as it is open. The machine it was said on keeps it with its
+/// sessions.
+pub const LISTED_FOR: Millis = Millis(30 * 24 * 60 * 60 * 1000);
+
+/// Whether what a person says now about a pair counts: they said nothing before, or not later
+/// than this. A decision may arrive late, from a machine that was offline.
+pub fn said_wins(kept: Option<Millis>, said: Millis) -> bool {
+    kept.is_none_or(|kept| !kept.is_after(said))
+}
+
 /// Whether a link still says where the work of its source is: no takeover continued the source
 /// (`taken_over`), and it did no work after the other session's (`to_mark`: that session's mark
 /// when the person linked them). An event of the source from before that, applied late, changes
@@ -53,11 +68,25 @@ pub fn is_current(taken_over: bool, source_mark: i64, to_mark: i64) -> bool {
     !taken_over && source_mark < to_mark
 }
 
-/// One end of a link, as the store has it in the write.
+/// Whether a prompt ends a stop the person may link later: the conversation had stopped in the
+/// middle of something, or was closed and is opened again (`reopened`). A turn that had ended is
+/// none, or every message to a session would end one.
+pub fn ends_a_stop(state: SessionState, word: SessionWord, reopened: bool) -> bool {
+    reopened || stopped_in_the_middle(state, word)
+}
+
+/// A limit, an error, a pause, or silence during a turn.
+fn stopped_in_the_middle(state: SessionState, word: SessionWord) -> bool {
+    matches!(state, SessionState::Paused | SessionState::Working)
+        && matches!(word, SessionWord::Stopped | SessionWord::Quiet)
+}
+
+/// One end of a link, as the write has it. The two may be in two repositories, and on two of the
+/// person's machines.
 #[derive(Clone, Copy, Debug)]
 pub struct End<'a> {
     pub session: &'a str,
-    pub repository: &'a str,
+    pub machine: &'a str,
     pub agent: Agent,
     /// The tool's own id of the conversation.
     pub conversation: &'a str,
@@ -69,11 +98,12 @@ pub struct End<'a> {
 /// Whether these two sessions could be linked at all, whatever happened in them.
 pub fn may_pair(from: &End<'_>, to: &End<'_>) -> Result<(), Refusal> {
     let refuse = |message| Err(Refusal::with_message(Code::BadInput, message));
-    if from.agent == to.agent && from.conversation == to.conversation {
+    if from.session == to.session
+        || (from.machine == to.machine
+            && from.agent == to.agent
+            && from.conversation == to.conversation)
+    {
         return refuse("This is the same conversation.");
-    }
-    if from.repository != to.repository {
-        return refuse("These sessions are in two repositories.");
     }
     if from.is_child || to.is_child {
         return refuse("A subagent's work belongs to the session that started it.");
@@ -106,15 +136,7 @@ pub fn may_link(
             "This session worked again since you looked. Nothing was linked.",
         ));
     }
-    if let Some(agent) = linked_to {
-        return Err(Refusal::with_message(
-            Code::WrongState,
-            format!(
-                "This session is already linked to one in {}. Remove that link first.",
-                agent.label()
-            ),
-        ));
-    }
+    not_linked_yet(linked_to)?;
     if to.mark <= from.mark {
         return Err(Refusal::with_message(
             Code::WrongState,
@@ -122,6 +144,30 @@ pub fn may_link(
         ));
     }
     Ok(())
+}
+
+/// Whether the person may link a stop that `from` has worked past since. Such a link is history
+/// from the start. `linked_to`: the tool that stop is linked to already.
+pub fn may_link_earlier(
+    from: &End<'_>,
+    to: &End<'_>,
+    linked_to: Option<Agent>,
+) -> Result<(), Refusal> {
+    may_pair(from, to)?;
+    not_linked_yet(linked_to)
+}
+
+fn not_linked_yet(linked_to: Option<Agent>) -> Result<(), Refusal> {
+    let Some(agent) = linked_to else {
+        return Ok(());
+    };
+    Err(Refusal::with_message(
+        Code::WrongState,
+        format!(
+            "This session is already linked to one in {}. Remove that link first.",
+            agent.label()
+        ),
+    ))
 }
 
 closed_list! {
@@ -160,8 +206,7 @@ pub fn may_ask(
     worked_at: Millis,
     now: Millis,
 ) -> bool {
-    matches!(state, SessionState::Paused | SessionState::Working)
-        && matches!(word, SessionWord::Stopped | SessionWord::Quiet)
+    stopped_in_the_middle(state, word)
         && !started_at.is_after(worked_at)
         && (worked_at + SUGGEST_UNTIL).is_after(now)
 }
@@ -172,7 +217,8 @@ pub fn may_ask(
 pub struct After {
     /// A person watches it.
     pub attended: bool,
-    /// Whether both work in the same checkout folder; `None` when one of them isn't known.
+    /// Whether both work in the same checkout folder; `None` when one of them isn't known, and
+    /// for two repositories of one project.
     pub same_folder: Option<bool>,
     /// A link says the source's work came from this session's conversation.
     pub came_from: bool,
@@ -349,18 +395,22 @@ pub const CHOOSE_ONE: &str = "Choose session";
 /// The button that puts a suggestion away: rondun doesn't ask about that pair again until the
 /// session works and stops once more.
 pub const DISMISS: &str = "Dismiss";
-/// The button that takes a link back, and undoes one just made.
-pub const REMOVE_LINK: &str = "Remove link";
 /// The question when several sessions fit; none is chosen for the person.
 pub const ASK_WHICH: &str = "Where did you continue?";
 /// What a link does, said where the person makes one.
 pub const WHAT_A_LINK_DOES: &str = "This links the history only. Nothing is started or stopped, and work ownership stays the same.";
 /// Said beside it for a team's repository.
+pub const TEAM_SEES_IT: &str = "Your team sees the link too, where it sees both sessions.";
+/// Said for a pair the team server doesn't get: one of the two sessions is only on this machine.
 pub const ONLY_HERE: &str =
-    "Only this computer shows the link. Your team still sees both sessions.";
-/// The headings of the picker's two lists.
+    "Only this computer shows this link: one of the two sessions is not in a team.";
+/// The headings of the picker's lists. The second one is for the stops the session has worked
+/// past since.
 pub const WENT_ON_IN: &str = "Continued in";
+pub const WENT_ON_BEFORE: &str = "Continued in, before you came back";
 pub const CAME_FROM: &str = "Continued from";
+/// Before the choice of the plan that goes with the link, when the session worked on several.
+pub const WHICH_PLAN: &str = "Plan";
 /// Under a source whose link is current, before the button that opens the other session.
 pub const OPEN_IT: &str = "Open that session";
 /// The picker with nothing to show.
@@ -368,30 +418,42 @@ pub const NOTHING_TO_LINK: &str = "There is no other session here to link yet.";
 /// The undo line after a link was made.
 pub const LINKED: &str = "Sessions linked.";
 
-/// The other end as a person reads it: the tool, or another conversation of the same tool.
-fn other(agent: Agent, this: Agent) -> String {
-    if agent == this {
-        format!("another {} conversation", agent.label())
-    } else {
-        agent.label().to_owned()
-    }
-}
+/// The sentences of [`continued_in`] and [`continued_from`]; the second of each is for another
+/// conversation of the same tool.
+pub const CONTINUED_IN: &str = "Continued in {tool}";
+pub const CONTINUED_IN_ANOTHER: &str = "Continued in another {tool} conversation";
+pub const CONTINUED_FROM: &str = "Continued from {tool}";
+pub const CONTINUED_FROM_ANOTHER: &str = "Continued from another {tool} conversation";
 
 /// `Continued in Codex`: the source's word while its link is current, and its line in history.
 pub fn continued_in(agent: Agent, this: Agent) -> String {
-    format!("Continued in {}", other(agent, this))
+    let text = if agent == this {
+        CONTINUED_IN_ANOTHER
+    } else {
+        CONTINUED_IN
+    };
+    fill(text, &[("tool", agent.label())])
 }
 
 /// `Continued from Claude Code`: the line on the session the work went to.
 pub fn continued_from(agent: Agent, this: Agent) -> String {
-    format!("Continued from {}", other(agent, this))
+    let text = if agent == this {
+        CONTINUED_FROM_ANOTHER
+    } else {
+        CONTINUED_FROM
+    };
+    fill(text, &[("tool", agent.label())])
 }
 
 /// The question on a session that stopped, when one other session fits.
 pub fn ask(agent: Agent, this: Agent, reason: Option<LinkReason>) -> String {
     match reason {
         Some(LinkReason::Returned) => format!("Did you go back to {}?", agent.label()),
-        _ => format!("Did you continue in {}?", other(agent, this)),
+        _ if agent == this => format!(
+            "Did you continue in another {} conversation?",
+            agent.label()
+        ),
+        _ => format!("Did you continue in {}?", agent.label()),
     }
 }
 
@@ -405,7 +467,7 @@ mod tests {
     fn end<'a>(session: &'a str, agent: Agent, mark: i64) -> End<'a> {
         End {
             session,
-            repository: "r",
+            machine: "m",
             agent,
             conversation: session,
             is_child: false,
@@ -468,11 +530,13 @@ mod tests {
         }
         for other in [
             End {
-                repository: "r2",
+                is_child: true,
                 ..to
             },
+            // The same session, whatever machine names it.
             End {
-                is_child: true,
+                session: from.session,
+                machine: "m2",
                 ..to
             },
             // The same conversation, opened again after it ended.
@@ -486,7 +550,48 @@ mod tests {
                 code(may_link(&from, &other, true, false, None)),
                 Code::BadInput
             );
+            assert_eq!(code(may_link_earlier(&from, &other, None)), Code::BadInput);
         }
+        // On another machine it is another conversation, whatever the tool calls it.
+        let elsewhere = End {
+            agent: from.agent,
+            conversation: from.conversation,
+            machine: "m2",
+            ..to
+        };
+        assert!(may_link(&from, &elsewhere, true, false, None).is_ok());
+    }
+
+    /// A stop the session worked past since is no news about where the work is now, so nothing
+    /// but the pair itself and another link of that stop refuses it.
+    #[test]
+    fn an_earlier_stop_may_be_linked_after_its_session_worked_again() {
+        let from = end("one", Agent::ClaudeCode, 50);
+        let to = end("two", Agent::Codex, 9);
+        assert!(may_link_earlier(&from, &to, None).is_ok());
+        let refused = may_link_earlier(&from, &to, Some(Agent::Codex)).unwrap_err();
+        assert_eq!(refused.code, Code::WrongState);
+        assert!(!is_current(false, from.mark, to.mark));
+    }
+
+    #[test]
+    fn a_prompt_after_a_finished_turn_ends_no_stop() {
+        use SessionState as S;
+        use SessionWord as W;
+        assert!(ends_a_stop(S::Paused, W::Stopped, false));
+        assert!(ends_a_stop(S::Working, W::Quiet, false));
+        assert!(!ends_a_stop(S::Idle, W::Quiet, false));
+        assert!(!ends_a_stop(S::Idle, W::Waiting, false));
+        assert!(!ends_a_stop(S::Working, W::Working, false));
+        assert!(ends_a_stop(S::Ended, W::Ended, true));
+    }
+
+    #[test]
+    fn what_was_said_last_wins_and_a_repeat_changes_nothing() {
+        assert!(said_wins(None, Millis(5)));
+        assert!(said_wins(Some(Millis(5)), Millis(6)));
+        assert!(said_wins(Some(Millis(5)), Millis(5)));
+        assert!(!said_wins(Some(Millis(6)), Millis(5)));
     }
 
     #[test]

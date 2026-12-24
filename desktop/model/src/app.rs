@@ -31,7 +31,7 @@ use rules::ClosedList;
 use rules::Millis;
 use rules::project::{FolderChoice, Follow};
 use rules::session::{Agent, PauseReason};
-use rules::settings::{ContinueWith, ShareCounts, TeamFeatures};
+use rules::settings::{ContinueWith, LinkQuestions, ShareCounts, TeamFeatures};
 use rules::setup::{ConnectionWord, SetupChange};
 use rules::stop::{StopKind, StopState, should_notify};
 use rules::takeover::TakeoverReason;
@@ -552,11 +552,16 @@ pub enum Msg {
         now: Millis,
     },
     CloseLinks,
-    /// A session chosen in the picker: the work went on there, or came from there.
-    PickLink {
-        went_on: bool,
-        other: SessionId,
+    /// What is typed in the picker's search.
+    SetLinkSearch(String),
+    /// A session chosen in the picker.
+    PickLink(crate::links::LinkPick),
+    /// An arrow key in the picker: the choice below the chosen one, or above it.
+    StepLink {
+        down: bool,
     },
+    /// The plan that goes with the link, chosen in the picker.
+    PickLinkPlan(api::ProjectFileId),
     /// [Link sessions] in the picker.
     SendLink,
     /// What the person said about a pair of sessions, on the session `on`.
@@ -593,6 +598,11 @@ pub enum Msg {
     /// Where new repositories go, once signed in (`PUT /v0/local/settings`).
     SetNewRepositories {
         choice: rules::settings::NewRepositories,
+        now: Millis,
+    },
+    /// Whether rondun asks where stopped work went on (`rules::settings::LinkQuestions`).
+    SetLinkQuestions {
+        on: bool,
         now: Millis,
     },
     /// "Move to a team": the one list of the repositories that can move.
@@ -1968,9 +1978,7 @@ impl AppModel {
     fn save_settings(
         &mut self,
         out: &mut Vec<Out>,
-        choice: ContinueWith,
-        share: Option<ShareCounts>,
-        new_repositories: Option<rules::settings::NewRepositories>,
+        change: impl FnOnce(&mut MachineSettingsChange),
     ) {
         if self.connection.may_write() && !self.settings_save_busy {
             let (seen_version, team_features, share_counts) = match self.machine_settings.data() {
@@ -1981,16 +1989,17 @@ impl AppModel {
                 ),
                 None => (0, TeamFeatures::Off, ShareCounts::Off),
             };
-            let share_counts = share.unwrap_or(share_counts);
             self.settings_save_busy = true;
             self.settings_save_error = None;
-            let body = MachineSettingsChange {
+            let mut body = MachineSettingsChange {
                 seen_version,
-                continue_with: choice.into(),
+                continue_with: self.continue_with_setting().into(),
                 team_features: team_features.into(),
                 share_counts: share_counts.into(),
-                new_repositories: new_repositories.map(Into::into),
+                new_repositories: None,
+                link_questions: None,
             };
+            change(&mut body);
             self.ask(
                 out,
                 Target::MachineSettingsChange,
@@ -2044,6 +2053,12 @@ impl AppModel {
             .data()
             .and_then(|s| s.continue_with.known())
             .unwrap_or(ContinueWith::Ask)
+    }
+
+    /// Whether rondun asks where stopped work went on; `None` from a core without the setting.
+    pub fn link_questions(&self) -> Option<bool> {
+        let word = self.machine_settings.data()?.link_questions.as_ref()?;
+        Some(word.known().unwrap_or_default().asks())
     }
 
     /// The open stop for `session`, if the core currently tracks one.
@@ -3075,20 +3090,19 @@ impl AppModel {
             }
             Msg::SetShareCounts { on, now } => {
                 self.now = now;
-                let Some(current) = self.machine_settings.data() else {
+                if self.machine_settings.data().is_none() {
                     return out;
-                };
-                let choice = current.continue_with.known().unwrap_or(ContinueWith::Ask);
+                }
                 let share = if on {
                     ShareCounts::On
                 } else {
                     ShareCounts::Off
                 };
-                self.save_settings(&mut out, choice, Some(share), None);
+                self.save_settings(&mut out, |s| s.share_counts = share.into());
             }
             Msg::SetContinueWith { choice, now } => {
                 self.now = now;
-                self.save_settings(&mut out, choice, None, None);
+                self.save_settings(&mut out, |s| s.continue_with = choice.into());
             }
             Msg::DismissStop { stop, now } => {
                 self.now = now;
@@ -3214,9 +3228,12 @@ impl AppModel {
                 self.open_links(&mut out, session, now);
             }
             Msg::CloseLinks => self.link_picker = None,
-            Msg::PickLink { went_on, other } => {
+            Msg::SetLinkSearch(text) => self.search_links(text),
+            Msg::PickLink(pick) => self.pick_link(pick),
+            Msg::StepLink { down } => self.step_link(down),
+            Msg::PickLinkPlan(file) => {
                 if let Some(p) = &mut self.link_picker {
-                    p.picked = Some((went_on, other));
+                    p.plan = Some(file);
                 }
             }
             Msg::SendLink => self.send_picked_link(&mut out),
@@ -3247,8 +3264,19 @@ impl AppModel {
             Msg::SetNewRepositories { choice, now } => {
                 self.now = now;
                 if self.account.signed_in().is_some() && self.machine_settings.data().is_some() {
-                    let current = self.continue_with_setting();
-                    self.save_settings(&mut out, current, None, Some(choice));
+                    self.save_settings(&mut out, |s| s.new_repositories = Some(choice.into()));
+                }
+            }
+            Msg::SetLinkQuestions { on, now } => {
+                self.now = now;
+                // An older core has no such setting and refuses a change that names it.
+                if self.link_questions().is_some() {
+                    let choice = if on {
+                        LinkQuestions::On
+                    } else {
+                        LinkQuestions::Off
+                    };
+                    self.save_settings(&mut out, |s| s.link_questions = Some(choice.into()));
                 }
             }
             Msg::OpenMoveList => {
@@ -4641,7 +4669,7 @@ impl AppModel {
         }
     }
 
-    fn repo_of(&self, session: &SessionId) -> Option<RepositoryId> {
+    pub(crate) fn repo_of(&self, session: &SessionId) -> Option<RepositoryId> {
         self.boards
             .iter()
             .find(|(_, l)| {
@@ -5586,6 +5614,7 @@ impl AppModel {
             }
             Target::MachineSettingsChange => {
                 self.settings_save_busy = false;
+                let asked = self.link_questions();
                 match parse::<MachineSettings>(result) {
                     Ok(saved) => {
                         self.settings_save_error = None;
@@ -5605,6 +5634,10 @@ impl AppModel {
                         }
                         self.settings_save_error = Some(f.message);
                     }
+                }
+                // The core sends its questions, or none, with the summary.
+                if self.link_questions() != asked && self.connection.may_write() {
+                    self.read_sessions_summary(out, now);
                 }
             }
             Target::ReviewStart(session) => {

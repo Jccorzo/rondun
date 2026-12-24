@@ -361,19 +361,13 @@ impl AppModel {
                 UndoEffect::TakeBack(Done::Aside { card, subject }) => {
                     self.bring_back(out, card, subject)
                 }
-                UndoEffect::TakeBack(Done::Linked {
-                    on,
-                    from,
-                    to,
-                    stopped_at,
-                }) => self.decide_link(
+                UndoEffect::TakeBack(Done::Linked { on, link }) => self.decide_link(
                     out,
                     on,
                     LinkDecision {
-                        from,
-                        to,
-                        stopped_at: stopped_at.into(),
                         decision: LinkState::Dismissed.into(),
+                        plan: None,
+                        ..link
                     },
                 ),
             }

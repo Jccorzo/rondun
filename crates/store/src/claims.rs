@@ -698,6 +698,25 @@ impl Store {
         })
     }
 
+    /// The item of the last claim the session held between two times, whatever it holds now.
+    pub fn item_held_between(
+        &mut self,
+        session: &str,
+        from: Millis,
+        until: Millis,
+    ) -> Result<Option<String>> {
+        self.read(Millis::ZERO, |tx| {
+            Ok(tx
+                .prepare_cached(
+                    "SELECT item_id FROM claims WHERE session_id = ?1 AND created_at < ?3
+                       AND (ended_at IS NULL OR ended_at >= ?2)
+                     ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                )?
+                .query_row(params![session, from.0, until.0], |r| r.get(0))
+                .optional()?)
+        })
+    }
+
     /// Declares the paths of the session's claim, whole, with the version it saw: two sessions
     /// can't both hold a path exclusively (`path_held`); an old version is `stale`. In a team
     /// repository the `claim_paths` request goes in the outbox in the same write, so the paths

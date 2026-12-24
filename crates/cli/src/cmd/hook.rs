@@ -74,7 +74,9 @@ pub fn run(cmd: Command) -> Exit {
     }
     let started = Instant::now();
     let Some(flag) = Agent::parse(&agent) else {
-        // A hook line this version doesn't know: say nothing.
+        // A hook line this version doesn't know: say nothing. The input is read all the same: a
+        // tool whose write fails may report the hook as broken.
+        let _ = input::read(READ_WAIT);
         return Exit::Done;
     };
     let dialect = Dialect::of(flag, &event);

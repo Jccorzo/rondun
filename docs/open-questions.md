@@ -2311,11 +2311,14 @@ when that machine is off. A sender whose notice was heard by then is told nothin
 conversation opened again (`store::sent::Lines::line`). It counts only for a session that is over:
 one that is paused, at its limit or quiet comes back and hears its own messages. The person can take
 a link back, so it is asked each time and never written down as a successor: when a message is sent,
-in each round, and once more when a hook takes what waits (`store::deliveries`). It stays on this
-machine. The linked session is given the message here, and nothing is sent to it. The team reads
+in each round, and once more when a hook takes what waits (`store::deliveries`). The team may know
+the link (LK5), and passes no message on by it. The linked session is given the message here, and
+nothing is sent to it. The team reads
 that the session it was sent to was shown it. When the work of the linked session goes on on another
 machine, the message isn't sent after it, and its sender is told that it didn't arrive. A link that
-the person makes later leads on what was given up before it.
+the person makes later leads on what was given up before it. It leads only to a session of the same
+repository, and never to another machine ("Links between sessions and one project for a repository,
+together", 7).
 
 **Its sender is told, also later.** What it is to be told waits in the message's row until a hook
 gives it, not in the session's one line, where the next thing to say replaced it. When the sender
@@ -2370,9 +2373,9 @@ Left open, each with what the code does:
    message on in the write that knows whether it was shown, and lists it for one session only.
 8. **The server doesn't know that two sessions are one conversation.** To do: the link in the API,
    so every machine, the web app and the server follow the same way.
-9. **A sender on another machine, and a link.** It knows nothing of the link. When the linked
-   session hears the message later than 15 minutes after the other one's end, the sender has read
-   by then that it wasn't heard yet, and reads after that that it was, but not by whom.
+9. **A sender on another machine, and a link.** It follows no link of another one's session. When
+   the linked session hears the message later than 15 minutes after the other one's end, the sender
+   has read by then that it wasn't heard yet, and reads after that that it was, but not by whom.
 10. **A session of another machine on the way to a linked one.** This machine can't say for that one
     that it was shown, so it doesn't lead a message past it and over the link. The sender on this
     machine is told that it didn't arrive, and one from the web app is heard by nobody. A question
@@ -2382,8 +2385,10 @@ Left open, each with what the code does:
 ## Links between sessions (2026-12-24)
 
 A person stops in one tool and goes on in another one that rondun didn't start. They can say so:
-a link from the first session to the second, on this machine. The states, the reasons and the
-words are `rules::session_link`; the rows are `session_links` in the store.
+a link from the first session to the second. The states, the reasons and the words are
+`rules::session_link`; the store keeps them in `session_links`, and in `team_links` when one of
+the two sessions is on another machine. In a team the server keeps them too, and the boards list
+them.
 
 LK1. **Decided: a link is not a takeover.** It writes no takeover, claim, item or stop move, and
     starts or stops nothing. The first session keeps its own state, and while the link is current
@@ -2391,27 +2396,37 @@ LK1. **Decided: a link is not a takeover.** It writes no takeover, claim, item o
     the first session works again or rondun continues it. When the first session is over, the
     linked one hears what is for it ("A message to a session that is over").
 LK2. **Decided: rondun asks, only the person links.** A question needs something a hook saw in
-    another attended session of the same repository after the stop: it wrote the same plan (or
+    another attended session of the same project after the stop: it wrote the same plan (or
     read it and then edited files), claimed the same item, or is the one the work came from. The
     same folder or a near time alone asks nothing. It asks only when work stopped in the middle:
     a limit, an error, a pause, or silence during a turn. A session whose turn had ended, or
-    that was opened again only to read it, is linked by hand.
+    that was opened again only to read it, is linked by hand. So is one on another machine:
+    rondun asks only about what the hooks of this machine saw.
 LK3. **Open: the two windows.** `SUGGEST_WITHIN` (24 hours after the stop) and `SUGGEST_UNTIL`
     (7 days) are guesses. No real use has been measured yet.
-LK4. **Open: a switch for the questions.** There is none. If they turn out to be wrong often, a
-    machine setting is the next step; linking by hand would stay.
-LK5. **Open: teams and other machines.** A link stays on this machine. A teammate, the web app
-    and the person's other machine still see both sessions as before. Showing it there needs a
-    server table, a sync kind and a rule for who may link whose session. The picker says "Only
-    this computer shows the link" for a team's repository.
+LK4. **Decided: a switch for the questions.** A machine setting
+    (`rules::settings::LinkQuestions`), on by default. Off, rondun asks nothing; linking by hand
+    stays, and the picker still says what it saw.
+LK5. **Decided: a team sees the links.** Only the person of both sessions makes a link or takes it
+    back. A reader sees one when they see both sessions, so a link with a private session stays
+    its person's own. What the person said last stands, by the time they said it, also when a
+    machine was offline. An older server gets no links, and they wait until it knows them. A
+    board lists a link for `LISTED_FOR` (30 days) after it was said, or while its first session is
+    open. **Open:** a machine that was offline for longer than that never learns that a link it
+    made was taken back on another one, unless the board lists a later link of the same stop.
 LK6. **Decided: a link is between conversations.** A conversation closed and opened again has a
     new session row; the link, its question and its place in Plans are on the newest one. One
-    that rondun continued elsewhere is the end of its own: opened again, it starts anew. **Open:**
-    a conversation used in two repositories has a session in each. Each is linked on its own, and
-    sessions of two repositories can't be linked.
-LK7. **Open: work that stopped before the session's last work.** A link starts at the last work
-    of the first session. If the person came back to it before linking, the earlier stop can't be
-    linked any more.
+    that rondun continued elsewhere is the end of its own: opened again, it starts anew. Two
+    repositories can be linked; rondun asks only when they are in one project. A conversation used
+    in two repositories still has a session in each, and those two can't be linked with each other.
+LK7. **Decided: an earlier stop can be linked.** When a prompt comes to a session that had stopped
+    in the middle, or was opened again, the store keeps which other sessions worked meanwhile
+    (`earlier_stops`, at most 20 for a stop). The picker lists them as "Continued in, before you
+    came back". Such a link is history from the start. It moves no plan and hides no stop. A
+    pause between two turns that ended normally is not kept, and stops from before this version
+    aren't either. Neither are the runs of an unattended script, or a conversation that was only
+    opened. A conversation whose only work is one event without a prompt's text or an edited file
+    counts as only opened until it works again.
 LK8. **Open: edit warnings.** Files the first session edited still warn others while it counts
     as open, linked or not. The link says nothing about who may edit.
 LK9. **Open: a stop the app forgets.** A session stopped at a limit reads as quiet once its lease
@@ -2428,43 +2443,58 @@ LK11. **Not proven: what each tool really sends.** The tests replay the recorded
     OpenCode sends no text of a prompt and no title, so a prompt that names the plan can't lead
     to a question there. A plan it writes, or opens through rondun before it edits files, the
     same item, or going back to it can.
-LK12. **Open: the plan of a linked session.** The second session shows the plan that came with
+LK12. **Decided: the plan goes with the link.** The second session shows the plan that came with
     the link, even after it opens or writes another one, until the person takes the link back.
-    A person can't choose the plan in the picker.
+    When the first session worked on two or more plans, the picker lets the person choose which
+    one goes along. For an earlier stop these are the plans it had by then, and with none no plan
+    goes along. **Open:** to a session on another machine no plan goes in Plans; only the
+    server's history of the plan has it. A plan that was moved to another project after the person
+    came back isn't offered for the earlier stop: its file there starts with the move.
 LK13. **Decided: no approval asked after a link.** A plan that waits for approval has a card in the
     session that has it now, also after rondun handed it over. After a link it has none: the
     person already went on with it in another tool. Plans still says "Not approved". The session
     that made the plan asks again when the work comes back to it.
+LK14. **Decided: the weekly count.** `LedgerWeek.links` counts the links the person made on this
+    machine that week and didn't take back, from the rows when it is read. **Open:** no screen of
+    the desktop app shows this machine's weekly counts, so the number shows only in a team's weekly
+    report on the web. A machine that joined the pilot before this version sends it too, and the
+    text its person read then didn't have it. A link taken back and made again on another machine
+    may count on both.
+LK15. **Open: one bad event in the spool stops every later hook.** `Store::drain_spool` leaves the
+    file and gives up on an error other than a refused or busy one, and each hook reads the spool
+    before its own event. The one such error known, from the earlier stops, was fixed before any
+    release. Another would stop the hooks of that machine again, and they fail without a word.
 
 ## Links between sessions and one project for a repository, together (2026-12-24)
 
 Links, one project for a repository, what waits for a person's yes and what becomes of a message were
 made on several branches. What was decided where they meet:
 
-1. **Decided: the store's number 28 belongs to the links.** Both branches had given it to their own
-   tables, and no release had it. The links stay 28, and one project for a repository is 29. The
-   settings' words (6) are 30, the contents that wait for a yes 31, the sessions that were replaced
-   32, and the messages that are followed further 33: a step each, in this order, whatever number a
-   branch had given them. A store of 28 is
-   compared with the tables a 28 has before it moves on (`store::schema::shape`). One that a build
-   of the other branch made isn't changed: every command says so (`StoreError::OtherBuild`), and the
-   person puts a copy from `backups` back or moves it away. The
-   same holds, each time a store is opened, for every number that isn't in
+1. **Decided: the store's numbers 28 and 29 belong to the links.** Several branches had given them to
+   their own tables, and no release had them. The links stay 28, and the links with other
+   repositories, people and machines 29. One project for a repository is 30, the settings' words (6)
+   31, the contents that wait for a yes 32, the sessions that were replaced 33, and the messages that
+   are followed further 34: a step each, in this order, whatever number a branch had given them. A
+   store of 28 or later is compared with the tables of its number before it moves on
+   (`store::schema::shape`). One that a build of another branch made isn't changed: every command
+   says so (`StoreError::OtherBuild`), and the person puts a copy from `backups` back or moves it
+   away. The same holds, each time a store is opened, for every number that isn't in
    `store::schema::RELEASED`. The commit of a release adds its own there. A store has a mark of its
    tables beside its number, so a hook doesn't read them to compare.
 2. **Decided: a link's plan follows its file.** When this machine's project becomes part of the
-   team's and both have the plan, the team's file stays, and the link names that one. What
-   sessions opened and wrote in the two projects is put together: the first time of one, the last
-   time of the other.
+   team's and both have the plan, the team's file stays, and the link names that one, here and to
+   the team (8). What sessions opened and wrote in the two projects is put together: the first time
+   of one, the last time of the other.
 3. **Decided: what is written in the folder of a project that became part of another counts for
    that one.** So work on a plan there still leads to a question.
-4. **Open: a repository that gets an address.** Its earlier sessions stay under the old key ("One
-   repository, one project", 1). A link is between two sessions of one repository, so one from
-   before can't be linked to one from after.
+4. **Decided: a repository that gets an address.** Its earlier sessions stay under the old key ("One
+   repository, one project", 1). The two are in one project, so one from before is linked to one
+   from after as between two repositories of a project, and rondun asks about it. **Open:** such a
+   link leads no message (7).
 5. **Open: an edit that went to the spool** says nothing about project files: the spooled event has
    no files ("Known and left for after 0.2.20", 10). A plan written by that edit alone leads to no
    question.
-6. **Decided: version 30 makes the table of this machine's settings again.** SQLite can't change a
+6. **Decided: version 31 makes the table of this machine's settings again.** SQLite can't change a
    CHECK in place, so a table keeps the words of the release that made it. A store from 0.1.11 to
    0.2.16 refused "Continue with OpenCode". The stores of all 34 releases were compared with a new
    one, each release's own and one that every release opened in turn: no other table lists fewer
@@ -2472,9 +2502,21 @@ made on several branches. What was decided where they meet:
    one. **Open:** it knows the tables as 0.2.19 left them. A list that grows and is only in tables
    made after 0.2.19 is found once the sample is made again from a later release.
 7. **Decided: a link leads to messages, a takeover first.** "A message to a session that is over" has
-   the order. `store::session_links::same` says for both what one conversation is.
+   the order. `store::session_links::same` says for both what one conversation is. It does so only
+   between two sessions of this machine and of one repository, also when the link comes with the
+   team's board (`store::session_links::went_on_here`): not everybody who may write to one
+   repository may write to another. **Open:** a link to a session on another machine leads no message there,
+   though the team knows of it. Its sender hears that the message didn't arrive.
 8. **Decided: what rondun makes of a plan that waits for a yes waits too.** A session's plan goes on
    in a new file when the person edited it, when the work went on in a linked session, or when the
    conversation was closed and opened again. Before, that file was sent to the team without the yes.
    A linked session that changes the plan's own file changes a file that waits, and it goes on
-   waiting. A file that session makes itself is new, and is sent.
+   waiting. A file that session makes itself is new, and is sent. A link names its plan to the team
+   only once the team has that file (`store::team_links::queue`): the link itself goes at once, and
+   the plan's id after the file was sent, or after it got another one. **Open:** for a link with an
+   end on another machine the id is looked at only when the link is made. A plan that waits then is
+   never named to the team with it; it shows on this machine as before.
+9. **Decided: a repository that leaves its team is named in no link that still waits.** Not in one
+   from its own sessions, nor in one that another repository's session has to one of its. The
+   person's word stays here, and is told once both are in a team again. That a link the team has was
+   taken back is told all the same.

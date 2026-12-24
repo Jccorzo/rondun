@@ -56,8 +56,11 @@ fn failed(e: store::StoreError) -> Exit {
 /// What one send looks like for `pilot`: this week's numbers, all zero.
 pub fn example(pilot: &str, now: rules::Millis) -> String {
     let w = rules::ledger::week_of(now);
+    let mut counts = serde_json::json!(week(&store::LedgerFacts::default(), &w));
+    // Left out when it is zero, and the person sees every count before they agree.
+    counts["links"] = 0.into();
     let counts = serde_json::json!({
-        "counts": week(&store::LedgerFacts::default(), &w),
+        "counts": counts,
         "minutes": [],
         "restated": { "right": 0, "partly": 0, "wrong": 0 },
     });
@@ -156,6 +159,7 @@ mod tests {
         let keys: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
         assert_eq!(keys, ["counts", "minutes", "pilot", "restated", "sent_at"]);
         assert_eq!(v["counts"]["stops_by_kind"]["limit"], 0);
+        assert_eq!(v["counts"]["links"], 0);
         assert_eq!(
             v["counts"]["median_minutes_to_work"],
             serde_json::Value::Null

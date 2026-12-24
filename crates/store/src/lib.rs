@@ -43,6 +43,7 @@ mod takeovers;
 mod tallies;
 mod team;
 mod team_cache;
+mod team_links;
 mod tool_events;
 mod tool_process;
 
@@ -66,13 +67,14 @@ pub use projects::{ProjectRow, ShortcutRow};
 pub use repositories::{RepositoryRow, RepositorySpec};
 pub use save_nudge::SaveNudgeFacts;
 pub use sent::{QueuedMessage, ReadMessages};
-pub use session_links::{LinkRow, WorkAfter};
+pub use session_links::{LinkCandidate, LinkRow, LinkSaid, LinkedPlan, Near, WorkAfter};
 pub use sessions::{Event, EventAnswer, EventOutcome, SessionRow};
 pub use setup::SetupChangeRow;
 pub use takeovers::{PendingOldStop, Restated, TakeoverRow};
 pub use tallies::{LedgerFacts, StopFact};
 pub use team::TeamCopy;
 pub use team_cache::{BRIEFING, SessionAccessRow, TeamCacheRow};
+pub use team_links::{RemoteCandidate, RemoteSession, TeamLinkRow};
 pub use tool_process::{RunBy, ToolProcess};
 
 use rules::Millis;

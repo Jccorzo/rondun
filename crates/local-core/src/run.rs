@@ -311,7 +311,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
     /// token the server refused counts as none.
     ///
     /// A sign-out (no sign-in stored) or a sign-in with another token empties what this machine
-    /// keeps of the person: the list of their teams (`Local::forget_person`).
+    /// keeps of the person: who they are and the list of their teams (`Local::forget_person`).
     ///
     /// The read is on a thread of its own. While it hasn't ended, and when it had no answer (the
     /// person refused it, it failed), the server stays what it was: only a read that found no

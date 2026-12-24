@@ -23,7 +23,7 @@ use api::local::{
     SetupPreviewRequest, SetupPreviewView,
 };
 use api::requests::{One, ToolsAnswer};
-use api::views::{RepositoryRef, TeamView, ToolView};
+use api::views::{TeamView, ToolView};
 use api::{Current, ErrorBody, RepositoryId};
 use rules::actions::Surface;
 use rules::item::ItemStatus;
@@ -107,8 +107,8 @@ pub trait MachineFacts: Send + Sync {
     /// Cache one team in the local store so project views show real names instead of UUIDs.
     fn cache_team(&self, _team: &TeamView) {}
 
-    /// Replace cached teams in the local store from `GET /v0/me`.
-    fn cache_teams(&self, _teams: &[TeamView]) {}
+    /// Keep what `GET /v0/me` said: who is signed in, and their teams.
+    fn keep_me(&self, _me: &api::requests::MeAnswer) {}
 
     /// The team server freed space in `project` at the person's word, asked through this
     /// socket: the project's `quota_full` stop is over, and this machine forgets what the server
@@ -226,12 +226,7 @@ fn repo_facts(
         refused,
         moving_to: s.moving_to(&r.id, now)?.map(api::TeamId::new),
         team_copy: r.team_copy.clone().filter(|_| r.team_copy_answer.is_none()),
-        repository: RepositoryRef {
-            id: RepositoryId::new(r.id),
-            name: r.name,
-            home: r.home.into(),
-            team: r.team_id.map(api::TeamId::new),
-        },
+        repository: crate::files::views::repository_ref(r),
     })
 }
 
@@ -646,7 +641,8 @@ impl MachineFacts for StoreLocal {
         // Each says what it needs from the store, and reads the files once that is let go.
         let answer = match matched.route.name {
             "local_sessions_summary" => {
-                let read = self.with(|s, now| views::sessions_summary(s, &folders, now));
+                let surface = call.surface;
+                let read = self.with(|s, now| views::sessions_summary(s, &folders, surface, now));
                 read.map(|read| serde_json::to_value(read(&folders)))
             }
             "local_plans" => {
@@ -1003,14 +999,8 @@ impl MachineFacts for StoreLocal {
         });
     }
 
-    fn cache_teams(&self, teams: &[TeamView]) {
-        self.with(|s, now| {
-            let rows: Vec<store::TeamCacheRow> = teams
-                .iter()
-                .map(|t| store::TeamCacheRow::of_view(t, now))
-                .collect();
-            let _ = s.save_teams(&rows, now);
-        });
+    fn keep_me(&self, me: &api::requests::MeAnswer) {
+        let _ = crate::local::Local::cache_me(self, me);
     }
 }
 

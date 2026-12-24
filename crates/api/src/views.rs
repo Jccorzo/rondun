@@ -16,6 +16,7 @@ use rules::note::NoteWord;
 use rules::people::{CloudKeyStatus, InvitationStatus, MachineState, Role};
 use rules::repository::{CheckpointSetting, Home, Overlap, ShareStatus};
 use rules::session::{Agent, PauseReason, SessionState, SessionWord};
+use rules::session_link::LinkState;
 use rules::setup::ConnectionWord;
 use rules::takeover::{TakeoverReason, TakeoverStatus};
 use schemars::JsonSchema;
@@ -142,6 +143,67 @@ pub struct SessionView {
     /// read as none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<PlanProgress>,
+    /// The session's last work (`rules::session_link::moves_mark`), by its machine's clock. The
+    /// server sends it only for a session the reader may link: their own, the newest of its
+    /// conversation, and not a subagent's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worked_at: Option<Time>,
+}
+
+/// One end of a link between two sessions. It carries what a line needs, for a session that is
+/// on no board any more.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkEnd {
+    pub session: SessionId,
+    pub agent: OpenWord<Agent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Always on the server's answers. From the local core only for a session of another
+    /// machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineRef>,
+    /// Whose session it is, as `machine`. From the local core only for a teammate's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<PersonRef>,
+    /// Always on the server's answers. From the local core only when the two ends are in two
+    /// repositories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<RepositoryRef>,
+}
+
+/// A link between two sessions (`rules::session_link`): the work of `from` went on in `to`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionLink {
+    pub from: LinkEnd,
+    pub to: LinkEnd,
+    /// The last work of `from` when the person linked it: with the two sessions, the link's key.
+    pub stopped_at: Time,
+    /// The person linked a stop that `from` had worked past already, from this time on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_at: Option<Time>,
+    /// The work is still there (`rules::session_link::is_current`): `from` asks for nothing.
+    /// `false`: `from` worked again since, or rondun continued it. The link is history.
+    pub current: bool,
+    /// Why `from` stopped, while the link is current.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_reason: Option<OpenWord<PauseReason>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_resets_at: Option<Time>,
+    /// `rules::actions::session_link_actions`, for this reader.
+    #[serde(default)]
+    pub actions: Vec<ActionView>,
+}
+
+/// A link on the team's board, for a reader who sees both sessions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TeamLink {
+    pub link: SessionLink,
+    /// `dismissed` ones are listed only to the person who said so, so that their other machines
+    /// learn that a link was taken back. Nobody shows them.
+    pub state: OpenWord<LinkState>,
+    /// The last work of `to` when the person said it.
+    pub to_worked_at: Time,
+    pub said_at: Time,
 }
 
 /// A session's plan in short: its steps done and all of them (dropped ones aside), and whether
@@ -602,6 +664,10 @@ pub struct ContinueCounts {
     pub opencode: u32,
 }
 
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LedgerWeek {
@@ -612,6 +678,11 @@ pub struct LedgerWeek {
     pub kept_uncommitted: u32,
     pub warnings: u32,
     pub loops_paused: u32,
+    /// Links between sessions the person made that week and didn't take back
+    /// (`rules::session_link`). Left out when none, so a server older than this field still takes
+    /// the week. Missing: none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub links: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

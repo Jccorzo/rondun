@@ -3203,8 +3203,8 @@ pub fn render_shell(
     pal: &Palette,
     slots: &mut UiSlots,
     on_action: UiCallback<Action>,
-    _window: &mut Window,
-    _cx: &mut App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     let screen = slots.try_take("screen").unwrap_or_else(parts::nothing);
     let main_pane = v_flex()
@@ -3301,7 +3301,7 @@ pub fn render_shell(
             el.child(move_list_modal(m, pal, &on_action))
         })
         .when_some(props.link_picker.as_ref(), |el, p| {
-            el.child(crate::links::picker(p, pal, &on_action))
+            el.child(crate::links::picker(p, pal, slots, &on_action, window, cx))
         })
         .into_any_element()
 }

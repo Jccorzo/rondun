@@ -95,6 +95,116 @@
       "version": 3
     }
   ],
+  "links": [
+    {
+      "link": {
+        "actions": [
+          {
+            "action": "remove_link",
+            "allowed": true
+          }
+        ],
+        "current": true,
+        "from": {
+          "agent": "claude-code",
+          "machine": {
+            "id": "3ac40000-0000-4000-8000-000000000001",
+            "name": "Ana's MacBook"
+          },
+          "person": {
+            "id": "a0a00000-0000-4000-8000-000000000001",
+            "name": "Ana"
+          },
+          "repository": {
+            "home": "team",
+            "id": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60",
+            "name": "shop",
+            "team": "7ea40000-0000-4000-8000-000000000001"
+          },
+          "session": "5e55a1c0-0000-4000-8000-000000000001",
+          "title": "Build the login page"
+        },
+        "limit_resets_at": 1797168600000,
+        "pause_reason": "rate_limit",
+        "stopped_at": 1797160800000,
+        "to": {
+          "agent": "codex",
+          "machine": {
+            "id": "3ac40000-0000-4000-8000-000000000001",
+            "name": "Ana's MacBook"
+          },
+          "person": {
+            "id": "a0a00000-0000-4000-8000-000000000001",
+            "name": "Ana"
+          },
+          "repository": {
+            "home": "team",
+            "id": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60",
+            "name": "shop",
+            "team": "7ea40000-0000-4000-8000-000000000001"
+          },
+          "session": "5e55a1c0-0000-4000-8000-000000000002",
+          "title": "Go on with the login page"
+        }
+      },
+      "said_at": 1797162600000,
+      "state": "linked",
+      "to_worked_at": 1797162480000
+    },
+    {
+      "link": {
+        "actions": [
+          {
+            "action": "remove_link",
+            "allowed": true
+          }
+        ],
+        "current": false,
+        "from": {
+          "agent": "opencode",
+          "machine": {
+            "id": "3ac40000-0000-4000-8000-000000000001",
+            "name": "Ana's MacBook"
+          },
+          "person": {
+            "id": "a0a00000-0000-4000-8000-000000000001",
+            "name": "Ana"
+          },
+          "repository": {
+            "home": "team",
+            "id": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60",
+            "name": "shop",
+            "team": "7ea40000-0000-4000-8000-000000000001"
+          },
+          "session": "5e55a1c0-0000-4000-8000-000000000004",
+          "title": "Try a login page"
+        },
+        "stopped_at": 1797127200000,
+        "to": {
+          "agent": "codex",
+          "machine": {
+            "id": "3ac40000-0000-4000-8000-000000000001",
+            "name": "Ana's MacBook"
+          },
+          "person": {
+            "id": "a0a00000-0000-4000-8000-000000000001",
+            "name": "Ana"
+          },
+          "repository": {
+            "home": "team",
+            "id": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60",
+            "name": "shop",
+            "team": "7ea40000-0000-4000-8000-000000000001"
+          },
+          "session": "5e55a1c0-0000-4000-8000-000000000002",
+          "title": "Go on with the login page"
+        }
+      },
+      "said_at": 1797133200000,
+      "state": "dismissed",
+      "to_worked_at": 1797127800000
+    }
+  ],
   "notes": [
     {
       "actions": [
@@ -224,7 +334,8 @@
           "path": "src/checkout/cart.rs"
         }
       ],
-      "word": "working"
+      "word": "working",
+      "worked_at": 1797163020000
     },
     {
       "actions": [
@@ -260,7 +371,8 @@
           "path": "src/checkout/cart.rs"
         }
       ],
-      "word": "stopped"
+      "word": "stopped",
+      "worked_at": 1797163020000
     }
   ]
 }

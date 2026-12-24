@@ -37,6 +37,8 @@ pub fn document() -> Value {
         Board,
         Briefing,
         ClaimRequest,
+        SessionLinkPut,
+        SessionLinkAnswer,
         ClaimAnswer,
         ReleaseRequest,
         PathsRequest,

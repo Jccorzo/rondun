@@ -567,6 +567,22 @@ impl Place {
         plan.unwrap().map(|p| p.file)
     }
 
+    /// The person moves a file to a new project, "Docs".
+    fn moves_to_docs(&self, file: &str) {
+        let docs = self
+            .local
+            .with(|s, _| s.create_project("p-docs", "Docs", "docs"))
+            .unwrap()
+            .id;
+        let (status, body) = self.ask_as(
+            Surface::App,
+            "local_project_file_move",
+            &[&self.project, file],
+            Some(json!({"target_project": docs})),
+        );
+        assert_eq!(status, 200, "{body}");
+    }
+
     /// The first step of the plan a session shows.
     fn step(&self, session: &str) -> String {
         let (_, plan) = self.ask_as(Surface::App, "local_session_plan", &[session], None);
@@ -779,18 +795,7 @@ fn a_linked_session_shows_the_plan_until_the_link_is_removed() {
     assert_eq!(p.plan().session.unwrap().as_str(), codex.id);
 
     // The plan moves to another project, and it is still theirs.
-    let docs = p
-        .local
-        .with(|s, _| s.create_project("p-docs", "Docs", "docs"))
-        .unwrap()
-        .id;
-    let (status, body) = p.ask_as(
-        Surface::App,
-        "local_project_file_move",
-        &[&p.project, p.plan().file.as_str()],
-        Some(json!({"target_project": docs})),
-    );
-    assert_eq!(status, 200, "{body}");
+    p.moves_to_docs(p.plan().file.as_str());
     assert_eq!(p.shown_plan(&codex.id), PLAN);
     let moved = p.plan();
     assert_eq!(moved.project.name, "Docs");
@@ -914,4 +919,638 @@ fn the_other_side_offers_the_sessions_its_work_may_come_from() {
     // What a decision about that pair sends is the other session's last work.
     assert_eq!(first.stopped_at, claude.worked_at.into());
     assert_eq!(p.decide(&claude, &codex.id, "linked").0, 200);
+}
+
+impl Place {
+    /// A prompt in a session of another repository, `name`.
+    fn says_in(&self, name: &str, agent: Agent, id: &str, minute: i64) -> store::SessionRow {
+        self.does(agent, id, HookEvent::Prompt, minute, |e| {
+            e.root_key = format!("path:/work/{name}");
+            e.repository_name = name.into();
+            e.folder = Some(format!("/work/{name}"));
+            e.title = Some(id.into());
+        })
+    }
+
+    /// Puts a session's repository in the first one's project.
+    fn in_the_project(&self, session: &store::SessionRow) {
+        self.local
+            .with(|s, _| s.set_repository_project(&session.repository_id, &self.project, None))
+            .unwrap();
+    }
+
+    fn opens(&self, session: &store::SessionRow, path: &str, access: &str, minute: i64) {
+        NOW.with(|n| n.store(at(minute).0, Ordering::Relaxed));
+        self.local.with(|s, now| {
+            s.record_session_access(&session.id, &self.project, path, access, "MCP", now)
+                .unwrap()
+        });
+    }
+
+    /// What the person says about a choice of the picker.
+    fn chooses(
+        &self,
+        (from, to): (&store::SessionRow, &store::SessionRow),
+        stopped_at: api::Time,
+        more: Value,
+    ) -> (u16, Value) {
+        let mut body = json!({
+            "from": from.id, "to": to.id, "stopped_at": stopped_at, "decision": "linked"
+        });
+        let more = more.as_object().unwrap().clone();
+        body.as_object_mut().unwrap().extend(more);
+        self.ask_as(Surface::App, "local_link_decide", &[], Some(body))
+    }
+}
+
+fn others(list: &[api::local::LinkChoice]) -> Vec<&str> {
+    list.iter()
+        .map(|c| c.other.title.as_deref().unwrap_or_default())
+        .collect()
+}
+
+#[test]
+fn work_that_goes_on_in_another_repository_of_the_project_is_asked_about() {
+    let p = Place::new();
+    let claude = p.claude_stops_on_the_plan();
+    // `web` is in the project, `blog` in one of its own. Both sessions write the plan.
+    let codex = p.says_in("web", Agent::Codex, "codex", 10);
+    p.in_the_project(&codex);
+    let cursor = p.says_in("blog", Agent::Cursor, "cursor", 11);
+    assert!(p.asked().is_empty());
+    p.opens(&codex, PLAN, "write", 12);
+    p.opens(&cursor, PLAN, "write", 13);
+    let ask = [(claude.id.clone(), Agent::Codex, LinkReason::SamePlan)];
+    assert_eq!(p.asked(), ask);
+    let name = |end: &api::views::LinkEnd| end.repository.as_ref().map(|r| r.name.clone());
+    assert_eq!(name(&p.links().suggestions[0].to).as_deref(), Some("web"));
+
+    // The person may choose any of them. rondun has a reason for one.
+    let here = p.says(Agent::OpenCode, "opencode", "Fix the colours", 9);
+    p.says(Agent::Antigravity, "antigravity", "Fix the door", 8);
+    let choices: LinkChoices = p.read("local_session_links", &[&claude.id]);
+    assert_eq!(
+        others(&choices.went_on),
+        ["codex", "Fix the colours", "Fix the door", "cursor"]
+    );
+    let reasons = choices.went_on.iter().map(|c| c.reason.is_some());
+    assert_eq!(reasons.collect::<Vec<_>>(), [true, false, false, false]);
+    let names: Vec<_> = choices.went_on.iter().map(|c| name(&c.other)).collect();
+    assert_eq!(names, [Some("web".into()), None, None, Some("blog".into())]);
+
+    // A link names both repositories when they are two, and shows the plan there.
+    assert_eq!(p.decide(&claude, &cursor.id, "linked").0, 200);
+    let link = &p.links().links[0];
+    assert_eq!(name(&link.from).as_deref(), Some("shop"));
+    assert_eq!(name(&link.to).as_deref(), Some("blog"));
+    assert_eq!(p.plan().session.unwrap().as_str(), cursor.id);
+    assert_eq!(p.decide(&claude, &cursor.id, "dismissed").0, 200);
+    assert_eq!(p.decide(&claude, &here.id, "linked").0, 200);
+    let link = &p.links().links[0];
+    assert_eq!((name(&link.from), name(&link.to)), (None, None));
+}
+
+#[test]
+fn a_plan_named_from_its_projects_top_is_the_one_of_the_sessions_own_project() {
+    let p = Place::new();
+    let path = "plans/colours.md";
+    p.says(Agent::ClaudeCode, "claude", "Plan the colours", 1);
+    p.writes_file("claude", path, "# Colours\n\n- [ ] Choose them\n");
+    let ask = |name: &str, id: &str, minute| {
+        p.does(Agent::Codex, id, HookEvent::Prompt, minute, |e| {
+            e.root_key = format!("path:/work/{name}");
+            e.repository_name = name.into();
+            e.prompt = Some(format!("Go on with {path}"));
+        })
+    };
+    let (web, blog) = (ask("web", "in-web", 10), ask("blog", "in-blog", 11));
+    p.in_the_project(&web);
+    assert_eq!(p.shown_plan(&web.id), path);
+    assert_eq!(p.shown_plan(&blog.id), Value::Null);
+}
+
+#[test]
+fn the_person_chooses_which_plan_goes_with_a_link() {
+    let p = Place::new();
+    let other = "personal/plans/colours.md";
+    p.says(Agent::ClaudeCode, "claude", &format!("Build {PLAN}"), 0);
+    p.writes_file("claude", other, "# Colours\n\n- [ ] Choose them\n");
+    p.edits(Agent::ClaudeCode, "claude", "src/login.rs", 1);
+    let claude = p.hits_limit(Agent::ClaudeCode, "claude", 2);
+    let codex = p.says(Agent::Codex, "codex", "Go on where we were", 10);
+
+    // The first one is what a link takes by itself: the plan it wrote, before the one it was
+    // given.
+    let choices: LinkChoices = p.read("local_session_links", &[&claude.id]);
+    let offered: Vec<_> = choices.plans.iter().map(|x| x.path.as_str()).collect();
+    assert_eq!(offered, [other, PLAN]);
+    let titles: Vec<_> = choices.plans.iter().map(|x| x.title.as_str()).collect();
+    assert_eq!(titles, ["Colours", "Login"]);
+    assert_eq!(choices.plans[0].project.as_str(), p.project);
+    assert!(
+        choices.went_on[0].plans.is_empty(),
+        "the source is this one"
+    );
+    let from_there: LinkChoices = p.read("local_session_links", &[&codex.id]);
+    let from = &from_there.came_from[0];
+    assert_eq!(from.other.session.as_str(), claude.id);
+    assert_eq!(from.plans, choices.plans);
+    assert!(from_there.plans.is_empty());
+
+    let pair = (&claude, &codex);
+    let at = claude.worked_at.into();
+    let plan = |i: usize| json!({"plan": choices.plans[i].file});
+    let (status, body) = p.chooses(pair, at, json!({"plan": "no-such-file"}));
+    assert_eq!((status, &body["error"]["code"]), (409, &json!("stale")));
+    assert_eq!(p.shown_plan(&codex.id), Value::Null, "nothing was linked");
+    assert_eq!(p.chooses(pair, at, plan(1)).0, 200);
+    assert_eq!(p.shown_plan(&codex.id), PLAN);
+    // Sent again without one, it stays. Another one takes its place.
+    assert_eq!(p.chooses(pair, at, json!({})).0, 200);
+    assert_eq!(p.shown_plan(&codex.id), PLAN);
+    assert_eq!(p.chooses(pair, at, plan(0)).0, 200);
+    assert_eq!(p.shown_plan(&codex.id), other);
+    assert_eq!(p.links().links.len(), 1);
+}
+
+#[test]
+fn a_stop_the_person_came_back_from_is_linked_later_as_history() {
+    let p = Place::new();
+    p.says(Agent::ClaudeCode, "claude", "Fix the colours", 0);
+    let session = p.id("claude");
+    let session = p.local.with(|s, now| s.session(&session, now)).unwrap();
+    let plan = p.saves_plan(&session, "Choose them").expect("a new plan");
+    let stopped = p.hits_limit(Agent::ClaudeCode, "claude", 2);
+    p.says(Agent::Codex, "codex", "Go on where we were", 10);
+    let codex = p.edits(Agent::Codex, "codex", "src/colours.rs", 12);
+    // Back in Claude Code before anything was linked.
+    p.says(Agent::ClaudeCode, "claude", "Go on", 200);
+    let claude = p.hits_limit(Agent::ClaudeCode, "claude", 210);
+
+    let choices: LinkChoices = p.read("local_session_links", &[&claude.id]);
+    assert_eq!(choices.went_on.len(), 1);
+    let before = &choices.went_on[0];
+    assert_eq!(before.other.session.as_str(), codex.id);
+    assert_eq!(before.stopped_at, stopped.worked_at.into());
+    assert_eq!(before.back_at, Some(at(200).into()));
+    assert!(before.reason.is_none());
+    let from_there: LinkChoices = p.read("local_session_links", &[&codex.id]);
+    let from = from_there.came_from.last().unwrap();
+    assert_eq!(from.other.session.as_str(), claude.id);
+    assert_eq!(
+        (from.stopped_at, from.back_at),
+        (before.stopped_at, before.back_at)
+    );
+    assert_eq!(from.plans.len(), 1);
+
+    let link = |back_at: Option<api::Time>| {
+        p.chooses(
+            (&claude, &codex),
+            before.stopped_at,
+            json!({"back_at": back_at}),
+        )
+    };
+    assert_eq!(link(None).0, 409, "it worked again since");
+    assert_eq!(link(Some(at(199).into())).0, 409, "no such stop");
+    let (status, body) = link(before.back_at);
+    assert_eq!(status, 200, "{body}");
+    let links = p.links();
+    assert_eq!(links.links.len(), 1);
+    let made = &links.links[0];
+    assert_eq!((made.current, made.back_at), (false, before.back_at));
+    assert_eq!(
+        (made.pause_reason.as_ref(), made.limit_resets_at),
+        (None, None)
+    );
+    p.local.with(|s, now| {
+        let stop = s.open_stops(now).unwrap().remove(0);
+        assert_eq!(
+            (stop.session.as_str(), stop.notified_at),
+            (&*claude.id, None)
+        );
+    });
+
+    // The work went there and came back, and Claude Code has the plan.
+    let shown = |p: &Place| {
+        let plans: LocalPlans = p.read("local_plans", &[]);
+        let mut all = plans.plans.into_iter();
+        all.find(|x| x.file.as_str() == plan).unwrap()
+    };
+    let turns: Vec<_> = shown(&p)
+        .turns
+        .iter()
+        .map(|t| (t.agent.known().unwrap(), (t.at.0 - T0) / MIN))
+        .collect();
+    assert_eq!(
+        turns,
+        [
+            (Agent::ClaudeCode, 0),
+            (Agent::Codex, 0),
+            (Agent::ClaudeCode, 200)
+        ]
+    );
+    assert_eq!(shown(&p).session.unwrap().as_str(), claude.id);
+    assert_eq!(p.step(&codex.id), "Choose them", "it has no other plan");
+    // Codex works on, on something else: the plan stays where it is.
+    p.says(Agent::Codex, "codex", "Now the door", 220);
+    assert_eq!(shown(&p).session.unwrap().as_str(), claude.id);
+    let door = p.saves_plan(&codex, "Paint the door").expect("a new plan");
+    assert_ne!(door, plan);
+    assert_eq!(p.step(&codex.id), "Paint the door");
+    // And Claude Code changes its plan in place, as nothing took it away.
+    assert_eq!(p.saves_plan(&claude, "Choose two"), Some(plan.clone()));
+}
+
+impl Place {
+    /// `(agent, minute)` of every turn of a plan.
+    fn turns_of(&self, file: &str) -> Vec<(Agent, i64)> {
+        let plans: LocalPlans = self.read("local_plans", &[]);
+        let plan = plans.plans.into_iter().find(|p| p.file.as_str() == file);
+        let turns = plan.expect("a plan").turns.into_iter();
+        turns
+            .map(|t| (t.agent.known().unwrap(), (t.at.0 - T0) / MIN))
+            .collect()
+    }
+
+    fn file_at(&self, path: &str) -> String {
+        let file = self.local.with(|s, _| s.file_at(&self.project, path));
+        file.unwrap().expect("a file").id
+    }
+
+    /// The plans Claude Code may hand on: for a link of its present stop, and for one of the
+    /// earlier stop that ended at minute 200, while Codex worked. Both ends offer the same.
+    fn plans_of_claude(&self) -> (Vec<String>, Vec<String>) {
+        let files = |plans: &[api::local::LinkPlan]| -> Vec<String> {
+            plans.iter().map(|x| x.file.to_string()).collect()
+        };
+        let (claude, codex) = (self.id("claude"), self.id("codex"));
+        let here: LinkChoices = self.read("local_session_links", &[&claude]);
+        let there: LinkChoices = self.read("local_session_links", &[&codex]);
+        let at_stop = |list: &[api::local::LinkChoice], other: &str| {
+            let mut list = list.iter();
+            let back_at = Some(at(200).into());
+            let c = list.find(|c| c.back_at == back_at && c.other.session.as_str() == other);
+            files(&c.expect("the earlier stop").plans)
+        };
+        let then = at_stop(&here.went_on, &codex);
+        assert_eq!(at_stop(&there.came_from, &claude), then);
+        (files(&here.plans), then)
+    }
+}
+
+/// Claude Code plans the colours and stops at minute 2. Codex goes on with them. The person comes
+/// back to Claude Code at minute 200 and plans the door there.
+#[test]
+fn a_link_of_an_earlier_stop_takes_the_plan_of_that_stop() {
+    for saves in [false, true] {
+        let p = Place::new();
+        let plans = |name: &str, minute: i64| {
+            let claude = p.says(Agent::ClaudeCode, "claude", &format!("Plan {name}"), minute);
+            if saves {
+                return p.saves_plan(&claude, name).expect("a new plan");
+            }
+            let path = format!("personal/plans/{name}.md");
+            p.writes_file("claude", &path, &format!("# {name}\n\n- [ ] One\n"));
+            p.file_at(&path)
+        };
+        let colours = plans("colours", 0);
+        let stopped = p.hits_limit(Agent::ClaudeCode, "claude", 2);
+        p.says(Agent::Codex, "codex", "Go on where we were", 10);
+        let path = p.local.with(|s, _| s.file(&colours)).unwrap().path;
+        p.writes_file("codex", &path, "# colours\n\n- [x] One\n");
+        let codex = p.edits(Agent::Codex, "codex", "src/colours.rs", 12);
+        let claude = p.says(Agent::ClaudeCode, "claude", "Now the door", 200);
+        let door = plans("door", 201);
+        assert_ne!(door, colours);
+
+        let (now, then) = p.plans_of_claude();
+        assert_eq!(now[0], door, "saves: {saves}");
+        assert_eq!(then, [&*colours], "saves: {saves}");
+
+        let link = |plan: Value| {
+            let more = json!({"back_at": at(200).0, "plan": plan});
+            p.chooses((&claude, &codex), stopped.worked_at.into(), more)
+        };
+        let (status, body) = link(json!(door));
+        assert_eq!((status, &body["error"]["code"]), (409, &json!("stale")));
+        assert_eq!(link(Value::Null).0, 200);
+        let there_and_back = [
+            (Agent::ClaudeCode, 0),
+            (Agent::Codex, 0),
+            (Agent::ClaudeCode, 200),
+        ];
+        assert_eq!(p.turns_of(&colours), there_and_back, "saves: {saves}");
+        assert_eq!(p.turns_of(&door), [], "saves: {saves}");
+    }
+}
+
+#[test]
+fn a_link_of_a_stop_with_no_plan_takes_none_also_when_both_work_on_one_later() {
+    let p = Place::new();
+    let door = "personal/plans/door.md";
+    p.says(Agent::ClaudeCode, "claude", "Fix the login", 0);
+    let stopped = p.hits_limit(Agent::ClaudeCode, "claude", 2);
+    let codex = p.says(Agent::Codex, "codex", "Go on where we were", 10);
+    let claude = p.says(Agent::ClaudeCode, "claude", "Now the door", 200);
+    p.writes_file("claude", door, "# Door\n\n- [ ] Paint it\n");
+    let file = p.file_at(door);
+    assert_eq!(p.plans_of_claude(), (vec![file.clone()], vec![]));
+    let (status, body) = p.chooses(
+        (&claude, &codex),
+        stopped.worked_at.into(),
+        json!({"back_at": at(200).0}),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(p.shown_plan(&codex.id), Value::Null);
+    p.says(Agent::Codex, "codex", &format!("Read {door}"), 300);
+    assert_eq!(p.shown_plan(&codex.id), door);
+    assert_eq!(p.turns_of(&file), [], "this plan never moved");
+}
+
+/// Every other way a session gets a plan, once before the stop and once after it ended.
+#[test]
+fn the_plans_of_an_earlier_stop_are_those_named_opened_or_linked_by_then() {
+    let door = "personal/plans/door.md";
+    type Gets = fn(&Place, &str, i64);
+    let ways: [(&str, Gets); 3] = [
+        ("named", |p, path, minute| {
+            p.says(
+                Agent::ClaudeCode,
+                "claude",
+                &format!("Build {path}"),
+                minute,
+            );
+        }),
+        ("opened", |p, path, minute| {
+            let claude = p.says(Agent::ClaudeCode, "claude", "Look at the plan", minute);
+            p.opens(&claude, path, "read", minute);
+        }),
+        // Cursor's work comes to it: the second time while Claude Code is stopped.
+        ("linked", |p, path, minute| {
+            let id = format!("cursor-{minute}");
+            let worked = if minute > 2 { 100 } else { minute - 1 };
+            p.says(Agent::Cursor, &id, &format!("Build {path}"), worked);
+            let cursor = p.hits_limit(Agent::Cursor, &id, worked);
+            let claude = p.says(Agent::ClaudeCode, "claude", "Go on here", minute);
+            assert_eq!(p.decide(&cursor, &claude.id, "linked").0, 200);
+        }),
+    ];
+    for (way, gets) in ways {
+        let p = Place::new();
+        p.says(Agent::OpenCode, "planner", "Plan the door", -5);
+        p.writes_file("planner", door, "# Door\n\n- [ ] Paint it\n");
+        let (login, door_file) = (p.file_at(PLAN), p.file_at(door));
+        gets(&p, PLAN, 1);
+        p.hits_limit(Agent::ClaudeCode, "claude", 2);
+        p.says(Agent::Codex, "codex", "Go on where we were", 10);
+        p.says(Agent::ClaudeCode, "claude", "I am back", 200);
+        gets(&p, door, 201);
+        let (now, then) = p.plans_of_claude();
+        assert_eq!(now, [&*door_file, &*login], "{way}");
+        assert_eq!(then, [&*login], "{way}");
+    }
+}
+
+#[test]
+fn the_plans_of_an_earlier_stop_come_in_the_order_they_had_then() {
+    let door = "personal/plans/door.md";
+    // Those it wrote are its work item's too.
+    for access in ["read", "write"] {
+        let p = Place::new();
+        p.says(Agent::OpenCode, "planner", "Plan the door", -5);
+        p.writes_file("planner", door, "# Door\n\n- [ ] Paint it\n");
+        let opens = |path: &str, minute: i64| {
+            let claude = p.says(Agent::ClaudeCode, "claude", "Go on", minute);
+            if access == "write" {
+                // The file is kept a moment after its hook.
+                NOW.with(|n| n.fetch_add(1000, Ordering::Relaxed));
+                p.writes_file("claude", path, &format!("# Changed at {minute}\n"));
+            } else {
+                p.opens(&claude, path, access, minute);
+            }
+        };
+        opens(door, 0);
+        opens(PLAN, 1);
+        p.hits_limit(Agent::ClaudeCode, "claude", 2);
+        p.says(Agent::Codex, "codex", "Go on where we were", 10);
+        p.says(Agent::ClaudeCode, "claude", "I am back", 200);
+        opens(door, 201);
+        let (login, door) = (p.file_at(PLAN), p.file_at(door));
+        let (now, then) = p.plans_of_claude();
+        assert_eq!(now, [&*door, &*login], "{access}");
+        assert_eq!(then, [&*login, &*door], "{access}");
+    }
+}
+
+/// Another session writes the plans of the item: the claim is all that ties them to this one.
+#[test]
+fn a_plan_of_its_work_item_counts_for_an_earlier_stop_when_it_had_both_by_then() {
+    // It holds the item all the time, loses it while it is stopped, or takes it afterwards.
+    for (which, had) in [("holds", true), ("lost", true), ("takes later", false)] {
+        let p = Place::new();
+        p.says(Agent::OpenCode, "planner", "Fix the login", -5);
+        let planner = p.edits(Agent::OpenCode, "planner", "src/login.rs", -4);
+        let item = p.local.with(|s, now| {
+            let claim = s.held_claim(&planner.id, now)?.expect("an item");
+            s.release(&planner.id, Surface::App, now)?;
+            s.item(&claim.item_id, now)
+        });
+        let item = item.unwrap();
+        let plans_it = |name: &str, minute: i64| {
+            p.says(Agent::OpenCode, "planner", "Plan it", minute);
+            let path = format!("personal/plans/{name}.md");
+            let line = format!("Session s_1, OpenCode. Item \"{}\". It is new.", item.title);
+            p.writes_file("planner", &path, &format!("# Plan\n\n{line}\n"));
+            p.file_at(&path)
+        };
+        let claude = p.says(Agent::ClaudeCode, "claude", "Go on", 0);
+        let takes = || {
+            p.local.with(|s, now| {
+                s.release(&claude.id, Surface::App, now).unwrap();
+                s.claim(&item.id, &claude.id, None, Surface::App, now)
+                    .unwrap();
+            })
+        };
+        if had {
+            takes();
+        }
+        let before = plans_it("login-1", 1);
+        p.edits(Agent::ClaudeCode, "claude", "src/login.rs", 2);
+        p.hits_limit(Agent::ClaudeCode, "claude", 2);
+        p.says(Agent::Codex, "codex", "Go on where we were", 10);
+        p.says(Agent::ClaudeCode, "claude", "I am back", 200);
+        if which != "holds" {
+            takes();
+        }
+        let after = plans_it("login-2", 201);
+        let (now, then) = p.plans_of_claude();
+        assert_eq!(now, [&*after, &*before], "{which}");
+        let expected = if had { vec![before] } else { Vec::new() };
+        assert_eq!(then, expected, "{which}");
+    }
+}
+
+/// Claude Code stops at minute 2, with or without a plan of its own. Codex takes its work item at
+/// minute 30 and plans it anew.
+#[test]
+fn a_plan_made_for_its_work_item_during_an_earlier_stop_is_the_other_sessions() {
+    for had_one in [false, true] {
+        let p = Place::new();
+        let path = "personal/plans/colours.md";
+        let first = p.says(Agent::ClaudeCode, "claude", "Fix the colours", 0);
+        let stopped = p.edits(Agent::ClaudeCode, "claude", "src/colours.rs", 1);
+        p.hits_limit(Agent::ClaudeCode, "claude", 2);
+        if had_one {
+            // The tool's last change, kept after the hook told of it.
+            p.writes_file("claude", path, "# Colours\n\n- [ ] Choose them\n");
+        }
+        let codex = p.says(Agent::Codex, "codex", "Take the item", 30);
+        p.local.with(|s, now| {
+            let item = s.held_claim(&first.id, now).unwrap().map(|c| c.item_id);
+            let item = item.or(s.item_held_between(&first.id, at(0), at(2)).unwrap());
+            s.claim(&item.unwrap(), &codex.id, None, Surface::Agent, now)
+                .unwrap();
+        });
+        let made = p.saves_plan(&codex, "Paint them red").expect("a new plan");
+        if had_one {
+            // It changes the first one too: that is still the plan the stop was in.
+            p.writes_file("codex", path, "# Colours\n\n- [x] Choose them\n");
+        }
+        p.edits(Agent::Codex, "codex", "src/colours.rs", 32);
+        let claude = p.says(Agent::ClaudeCode, "claude", "I am back", 200);
+        let colours: Vec<String> = had_one.then(|| p.file_at(path)).into_iter().collect();
+        assert_eq!(p.plans_of_claude().1, colours);
+
+        let more = json!({"back_at": at(200).0});
+        let (status, body) = p.chooses((&claude, &codex), stopped.worked_at.into(), more);
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(p.turns_of(&made), [], "had one: {had_one}");
+        for file in &colours {
+            let there_and_back = [
+                (Agent::ClaudeCode, 0),
+                (Agent::Codex, 1),
+                (Agent::ClaudeCode, 200),
+            ];
+            assert_eq!(p.turns_of(file), there_and_back);
+        }
+    }
+}
+
+#[test]
+fn a_saved_plan_moved_during_an_earlier_stop_is_still_the_one_of_that_stop() {
+    let p = Place::new();
+    let claude = p.says(Agent::ClaudeCode, "claude", "Fix the colours", 0);
+    let saved = p.saves_plan(&claude, "Choose them").expect("a new plan");
+    p.hits_limit(Agent::ClaudeCode, "claude", 2);
+    p.edits(Agent::Codex, "codex", "src/colours.rs", 20);
+    p.moves_to_docs(&saved);
+    p.says(Agent::ClaudeCode, "claude", "I am back", 200);
+    let (now, then) = p.plans_of_claude();
+    assert_eq!(now.len(), 1);
+    assert_eq!(then, now);
+}
+
+#[test]
+fn a_deleted_plan_isnt_offered_and_goes_with_no_link() {
+    let p = Place::new();
+    let claude = p.says(Agent::ClaudeCode, "claude", "Fix the colours", 0);
+    let saved = p.saves_plan(&claude, "Choose them").expect("a new plan");
+    p.says(Agent::ClaudeCode, "claude", &format!("No, build {PLAN}"), 1);
+    let seen = p.local.with(|s, _| s.file(&saved)).unwrap().disk_sha256;
+    let (status, body) = p.ask_as(
+        Surface::App,
+        "local_project_files_delete",
+        &[&p.project],
+        Some(json!({"files": [{"file": saved, "seen": seen}]})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["results"][0]["error"], Value::Null, "{body}");
+    let claude = p.hits_limit(Agent::ClaudeCode, "claude", 2);
+    let codex = p.says(Agent::Codex, "codex", "Go on where we were", 10);
+    let choices: LinkChoices = p.read("local_session_links", &[&claude.id]);
+    let offered: Vec<_> = choices.plans.iter().map(|x| x.path.as_str()).collect();
+    assert_eq!(offered, [PLAN]);
+    assert_eq!(p.decide(&claude, &codex.id, "linked").0, 200);
+    assert_eq!(p.shown_plan(&codex.id), PLAN);
+}
+
+#[test]
+fn the_questions_may_be_turned_off_and_the_person_still_links() {
+    let p = Place::new();
+    let claude = p.claude_stops_on_the_plan();
+    p.says(Agent::Codex, "codex", &format!("Go on with {PLAN}"), 10);
+    let codex = p.edits(Agent::Codex, "codex", "tests/login.rs", 12);
+    assert_eq!(p.asked().len(), 1);
+    let set = |questions: &str| {
+        let settings: Value = p.read("local_settings", &[]);
+        let mut change = json!({"seen_version": settings["version"], "link_questions": questions});
+        for name in ["continue_with", "team_features", "share_counts"] {
+            change[name] = settings[name].clone();
+        }
+        let answer = p.ask_as(Surface::App, "local_settings_change", &[], Some(change));
+        assert_eq!(answer.0, 200, "{}", answer.1);
+        assert_eq!(answer.1["link_questions"], questions);
+    };
+    set("off");
+    assert!(p.asked().is_empty());
+    let choices: LinkChoices = p.read("local_session_links", &[&claude.id]);
+    let reason = choices.went_on[0].reason.as_ref();
+    assert_eq!(reason.and_then(|r| r.known()), Some(LinkReason::SamePlan));
+    set("on");
+    assert_eq!(p.asked().len(), 1);
+    set("off");
+    assert_eq!(p.decide(&claude, &codex.id, "linked").0, 200);
+    assert!(p.links().links[0].current);
+}
+
+#[test]
+fn a_link_says_who_may_remove_it() {
+    let p = Place::new();
+    let claude = p.claude_stops_on_the_plan();
+    let codex = p.says(Agent::Codex, "codex", "Go on", 10);
+    assert_eq!(p.decide(&claude, &codex.id, "linked").0, 200);
+    for (surface, allowed) in [(Surface::App, true), (Surface::Agent, false)] {
+        let (_, body) = p.ask_as(surface, "local_sessions_summary", &[], None);
+        let actions = &body["links"]["links"][0]["actions"];
+        assert_eq!(actions[0]["action"], "remove_link", "{actions}");
+        assert_eq!(actions[0]["allowed"], allowed, "{actions}");
+    }
+}
+
+/// The team server knows the sessions of a team's repository but the ones its join left behind.
+#[test]
+fn the_picker_says_which_pairs_the_team_gets() {
+    let p = Place::new();
+    p.says(Agent::OpenCode, "left", "Something old", 1);
+    let left = p.does(Agent::OpenCode, "left", HookEvent::End, 1, |e| e.seq += 1);
+    let r = p.repository.clone();
+    p.local.with(|s, now| {
+        let history = rules::moves::MoveHistory::FromNow;
+        let seq = s.start_join_with(&r, "acme", &[], history, now).unwrap();
+        let answer = api::requests::JoinAnswer {
+            server_time: now.into(),
+            repository: api::RepositoryId::new(&r),
+            items: vec![],
+            skipped: vec![],
+        };
+        s.join_answered(seq, &answer, now).unwrap();
+    });
+    p.says(Agent::Cursor, "cursor", "Go on", 2);
+    let web = p.says_in("web", Agent::Codex, "codex", 3);
+    let claude = p.hits_limit(Agent::ClaudeCode, "claude", 5);
+    let gets = |session: &str| -> Vec<(String, bool)> {
+        let choices: LinkChoices = p.read("local_session_links", &[session]);
+        let mut all: Vec<_> = choices.went_on.iter().chain(&choices.came_from).collect();
+        all.sort_by_key(|c| c.other.title.clone());
+        all.iter()
+            .map(|c| (c.other.title.clone().unwrap_or_default(), c.in_team))
+            .collect()
+    };
+    let known = gets(&claude.id);
+    let in_team = |title: &str| known.iter().find(|(t, _)| t == title).unwrap().1;
+    assert!(in_team("Go on"));
+    assert!(!in_team("Something old"), "the join left it behind");
+    assert!(!in_team("codex"), "its repository is only here");
+    assert!(gets(&web.id).iter().all(|(_, in_team)| !in_team));
+    assert!(gets(&left.id).iter().all(|(_, in_team)| !in_team));
 }

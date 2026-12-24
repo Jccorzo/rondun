@@ -232,7 +232,7 @@ pub enum Line<S> {
     /// It is over, and this session goes on with its work: it took the work over, or it is the
     /// same conversation, opened again.
     Replaced(S),
-    /// It is over, and a person said on this machine that its work went on in this session
+    /// It is over, and a person said that its work went on in this session of this machine
     /// (`session_link::is_current`). The person can take that back: it is asked each time.
     Linked(S),
     /// Another session took its work over; which one isn't known here.
@@ -253,8 +253,8 @@ pub enum Reach<S> {
     /// machine: the message goes there all the same, because only that machine knows whether the
     /// conversation was opened again, and then gives it the message.
     Successor(S),
-    /// The session that goes on with its work now, and only this machine knows it, by what a
-    /// person said ([`Line::Linked`]). The team server and other machines aren't told.
+    /// The session that goes on with its work now, by what a person said ([`Line::Linked`]). Only
+    /// this machine gives it the message: the team server and other machines pass none on for that.
     Linked(S),
     /// The session itself, over since then on another machine: if its conversation was opened
     /// again, that machine gives it the message.

@@ -493,6 +493,7 @@ pub fn session_change(
             reason: reason.map(Word),
             title,
             limit_resets_at: None,
+            child: false,
         },
     }
 }

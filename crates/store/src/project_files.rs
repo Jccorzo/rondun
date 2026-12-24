@@ -957,8 +957,7 @@ fn rename_file(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
         "UPDATE project_files SET conflict_of = ?2 WHERE conflict_of = ?1",
         params![from, to],
     )?;
-    crate::session_links::plan_is_now(tx, from, to)?;
-    Ok(())
+    crate::session_links::move_plan(tx, from, to)
 }
 
 fn settle_write(
@@ -1659,7 +1658,7 @@ pub(crate) fn yield_twins(tx: &Transaction<'_>, from: &str, to: &str) -> Result<
              WHERE id = ?1",
             params![stays, plan_of],
         )?;
-        crate::session_links::plan_is_now(tx, &twin, &stays)?;
+        crate::session_links::move_plan(tx, &twin, &stays)?;
     }
     Ok(())
 }

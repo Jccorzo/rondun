@@ -15,6 +15,7 @@ use rules::message::MessageKind;
 use rules::people::{InvitedRole, Role};
 use rules::repository::{CheckpointSetting, Overlap};
 use rules::session::{Agent, HookEvent, PauseReason};
+use rules::session_link::LinkState;
 use rules::takeover::TakeoverReason;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -222,6 +223,9 @@ pub enum ChangeBody {
         /// Only the time is sent, never the tool's words. Older servers ignore it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit_resets_at: Option<Time>,
+        /// A subagent's session, which the person can't link. Older servers ignore it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        child: bool,
     },
     /// Paths the session really edited (`touches`), never confused with what it claimed.
     Touched {
@@ -268,6 +272,11 @@ pub struct Board {
     pub notices: Vec<MessageView>,
     pub notes: Vec<NoteView>,
     pub counts: Counts,
+    /// The links between sessions with an end in this repository, newest first
+    /// (`rules::session_link::LISTED_FOR`). `None` from a server that doesn't take links yet:
+    /// send it none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<TeamLink>>,
     /// For a team repository answered from the core's copy: when the copy was last updated.
     /// `None` when the answer is fresh from its home.
     pub as_of: Option<Time>,
@@ -294,6 +303,42 @@ pub struct Briefing {
 
 /// Claude Code's limit on a hook's added context.
 pub const BRIEFING_MAX_CHARS: usize = 10_000;
+
+// ---- Links between sessions ----
+
+/// `PUT /sessions/{session}/links/{to}`: what the person said about where the work of `session`
+/// went on (`rules::session_link`). `{repository}` is that session's. Only the person of both
+/// sessions says it. It is history only: no process, claim or takeover changes. What was said
+/// last wins (`rules::session_link::said_wins`), so a retry, or one that arrives late, answers
+/// `200` with the state that stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionLinkPut {
+    /// The last work of `session` when it stopped, by its machine's clock: with the two
+    /// sessions, the link's key.
+    pub stopped_at: Time,
+    /// The last work of `to` when the person said it, or when `session` worked again, for an
+    /// earlier stop.
+    pub to_worked_at: Time,
+    /// When `session` worked again, for an earlier stop, or when it had before this was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_at: Option<Time>,
+    pub state: Word<LinkState>,
+    /// The plan that went along, when the server knows the file. No answer shows it: only the
+    /// history of that plan reads it, for a reader who may see the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<ProjectFileId>,
+    /// When the person said it, on a machine that sends it later. Left out: now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_at: Option<Time>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionLinkAnswer {
+    pub server_time: Time,
+    /// The state that stands.
+    pub state: OpenWord<LinkState>,
+}
 
 // ---- Claims ----
 
@@ -798,12 +843,14 @@ mod compat_tests {
         }))
         .unwrap();
         assert_eq!(settings.new_repositories, None);
+        assert_eq!(settings.link_questions, None);
         let change: MachineSettingsChange = serde_json::from_value(json!({
             "seen_version": 1, "continue_with": "ask", "team_features": "on",
             "share_counts": "off"
         }))
         .unwrap();
         assert_eq!(change.new_repositories, None);
+        assert_eq!(change.link_questions, None);
         let local: LocalRepository = serde_json::from_value(json!({
             "repository": {"id": "r", "name": "shop", "home": "machine"},
             "folder": "/code/shop"
@@ -829,6 +876,52 @@ mod compat_tests {
         }))
         .unwrap();
         assert_eq!(members.actions.len(), 1);
+        // A board from before links between sessions, an event from a machine before subagents
+        // were named, and the counts of a week from before links were counted.
+        let mut board = serde_json::to_value(crate::examples::board()).unwrap();
+        board.as_object_mut().unwrap().remove("links");
+        for s in board["sessions"].as_array_mut().unwrap() {
+            s.as_object_mut().unwrap().remove("worked_at");
+        }
+        let board: Board = serde_json::from_value(board).unwrap();
+        assert_eq!(board.links, None);
+        assert_eq!(board.sessions[0].worked_at, None);
+        let event: ChangeBody = serde_json::from_value(json!({
+            "kind": "session_event", "session": "s", "agent": "codex", "external_id": "x",
+            "generation": 1, "attended": true, "event": "prompt"
+        }))
+        .unwrap();
+        assert!(matches!(
+            event,
+            ChangeBody::SessionEvent { child: false, .. }
+        ));
+        // An older server reads a week with no links: it isn't sent a field it doesn't know.
+        let week = serde_json::to_value(LedgerWeek::default()).unwrap();
+        assert_eq!(week.get("links"), None);
+        let week: LedgerWeek = serde_json::from_value(week).unwrap();
+        assert_eq!(week.links, 0);
+    }
+
+    /// Only a subagent's session says so, so what every other session sends stays the same.
+    #[test]
+    fn an_event_names_only_a_subagent() {
+        let event = |child| {
+            serde_json::to_value(ChangeBody::SessionEvent {
+                session: SessionId::new("s"),
+                agent: Word(Agent::ClaudeCode),
+                external_id: "x".into(),
+                generation: 1,
+                attended: true,
+                event: Word(HookEvent::Prompt),
+                reason: None,
+                title: None,
+                limit_resets_at: None,
+                child,
+            })
+            .unwrap()
+        };
+        assert_eq!(event(false).get("child"), None);
+        assert_eq!(event(true)["child"], json!(true));
     }
 
     #[test]

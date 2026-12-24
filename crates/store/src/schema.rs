@@ -25,7 +25,7 @@ use rules::sql::{
 use rusqlite::Connection;
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 33;
+pub const VERSION: i64 = 34;
 
 /// The versions the releases of rondun have made, the oldest first: the newest is 0.2.19's. The
 /// commit of a release adds [`VERSION`] (docs/owner-steps.md, "Releases"; without it
@@ -40,7 +40,7 @@ pub const RELEASED: &[i64] = &[7, 8, 9, 10, 11, 14, 21, 24, 25, 26, 27];
 /// The [`mark`] of [`VERSION`] and its tables. A store has its own beside its number, in
 /// `PRAGMA application_id`, so one that is up to date is told without reading its tables, which
 /// every hook would wait for. The test `the_mark_is_of_the_newest_tables` says the new one.
-const MARK: i32 = 1_006_735_586;
+const MARK: i32 = 1_411_475_442;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -74,19 +74,23 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (26, version_opencode),
     (27, version_message_deliveries),
     (28, version_session_links),
-    (29, version_one_project),
-    (30, version_settings_words),
-    (31, version_waiting_contents),
-    (32, version_replaced_sessions),
-    (33, version_followed_further),
+    (29, version_links_everywhere),
+    (30, version_one_project),
+    (31, version_settings_words),
+    (32, version_waiting_contents),
+    (33, version_replaced_sessions),
+    (34, version_followed_further),
 ];
 
 /// What waits for a person's yes as `not_shared` (`rules::project_file::HeldBack`), by its content,
 /// so that it waits under every name. An empty file isn't in it: it tells nobody anything, and any
 /// new file is empty at first.
 ///
-/// A store of version 29 or 30 can have files that wait already. What was saved in them, and never
+/// A store of version 30 or 31 can have files that wait already. What was saved in them, and never
 /// sent, waits from now on.
+///
+/// And `session_links.sent_plan`: a link names its plan to the team once the team has the file, so
+/// one that waits is named later (`team_links::queue`).
 fn version_waiting_contents() -> String {
     "
 CREATE TABLE waiting_contents (
@@ -105,6 +109,8 @@ INSERT INTO waiting_contents (project_id, size, sha256)
   UNION
   SELECT project_id, disk_size, disk_sha256 FROM project_files
    WHERE held = 'not_shared' AND disk = 'present' AND disk_size > 0;
+-- The plan last queued for the team server with the link. NULL: none.
+ALTER TABLE session_links ADD COLUMN sent_plan TEXT;
 "
     .to_owned()
 }
@@ -190,17 +196,17 @@ ALTER TABLE message_deliveries ADD COLUMN for_session TEXT
 /// what a followed one has. And a machine that finds a message with a later session on its way than
 /// the one it follows it from follows it from there too (`since`).
 ///
-/// A row of version 32 that was given up has no text any more, so it can't be followed further: it
+/// A row of version 33 that was given up has no text any more, so it can't be followed further: it
 /// becomes `refused`, and what its sender is still to be told stays.
 ///
 /// And `successors` made again with when this machine learned of each
-/// (`rules::message::others_may_pass_on`). Those of version 32 count as known for long.
+/// (`rules::message::others_may_pass_on`). Those of version 33 count as known for long.
 fn version_followed_further() -> String {
     let columns = "id, key, repository_id, why, kind, from_session, from_whom, named, first_to, \
         under_id, to_session, body, sent_at, taken_seq, done_at, line";
     format!(
         r#"
-CREATE TABLE sent_messages_33 (
+CREATE TABLE sent_messages_34 (
   row INTEGER PRIMARY KEY,
   -- As its sender sent it.
   id TEXT NOT NULL,
@@ -249,18 +255,18 @@ CREATE TABLE sent_messages_33 (
   CHECK (state <> 'not_arrived' OR line IS NOT NULL OR why = 'found' OR from_session IS NULL),
   CHECK (state <> 'told' OR (line IS NULL AND why = 'sent' AND from_session IS NOT NULL))
 ) STRICT;
-INSERT INTO sent_messages_33 (state, since, {columns})
+INSERT INTO sent_messages_34 (state, since, {columns})
   SELECT CASE WHEN state IN ({given_up}) THEN '{refused}' ELSE state END, first_to, {columns}
     FROM sent_messages ORDER BY rowid;
 DROP TABLE sent_messages;
-ALTER TABLE sent_messages_33 RENAME TO sent_messages;
+ALTER TABLE sent_messages_34 RENAME TO sent_messages;
 -- Followed once from each session.
 CREATE UNIQUE INDEX sent_messages_once ON sent_messages (key, ifnull(since, ''));
 CREATE INDEX sent_messages_under ON sent_messages (under_id);
 CREATE INDEX sent_messages_followed ON sent_messages (repository_id) WHERE body IS NOT NULL;
 -- Looked at by every hook event.
 CREATE INDEX sent_messages_to_tell ON sent_messages (repository_id) WHERE line IS NOT NULL;
-CREATE TABLE successors_33 (
+CREATE TABLE successors_34 (
   -- Any of the team's sessions, so none of them need be in `sessions`.
   session_id TEXT PRIMARY KEY,
   repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
@@ -269,10 +275,10 @@ CREATE TABLE successors_33 (
   known_at INTEGER NOT NULL,
   CHECK (to_session <> session_id)
 ) STRICT;
-INSERT INTO successors_33 (session_id, repository_id, to_session, known_at)
+INSERT INTO successors_34 (session_id, repository_id, to_session, known_at)
   SELECT session_id, repository_id, to_session, 0 FROM successors;
 DROP TABLE successors;
-ALTER TABLE successors_33 RENAME TO successors;
+ALTER TABLE successors_34 RENAME TO successors;
 "#,
         why = check_in::<rules::message::Followed>("why"),
         kind = check_in::<rules::message::MessageKind>("kind"),
@@ -284,16 +290,18 @@ ALTER TABLE successors_33 RENAME TO successors;
     )
 }
 
-/// `machine_settings` made again as it is since version 21, for its CHECKs to list the words of
+/// `machine_settings` made again as it is since version 29, for its CHECKs to list the words of
 /// today. One from before OpenCode could be chosen (releases 0.1.11 to 0.2.16) kept the words of its
 /// day, and refused "Continue with OpenCode".
 fn version_settings_words() -> String {
-    use rules::settings::{ContinueWith, NewRepositories, PilotPhase, ShareCounts, TeamFeatures};
+    use rules::settings::{
+        ContinueWith, LinkQuestions, NewRepositories, PilotPhase, ShareCounts, TeamFeatures,
+    };
     let columns = "id, continue_with, team_features, share_counts, pilot_phase, version, \
-        pilot_id, new_repositories";
+        pilot_id, new_repositories, link_questions";
     format!(
         r#"
-CREATE TABLE machine_settings_30 (
+CREATE TABLE machine_settings_31 (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   continue_with TEXT NOT NULL {tool},
   team_features TEXT NOT NULL {team},
@@ -302,11 +310,12 @@ CREATE TABLE machine_settings_30 (
   version INTEGER NOT NULL CHECK (version >= 0),
   pilot_id TEXT CHECK (pilot_id IS NULL OR length(pilot_id) = 36),
   new_repositories TEXT NOT NULL DEFAULT '{default}' {new},
+  link_questions TEXT NOT NULL DEFAULT '{asks}' {asking},
   CHECK (pilot_id IS NOT NULL OR (share_counts = 'off' AND pilot_phase = 'none'))
 ) STRICT;
-INSERT INTO machine_settings_30 ({columns}) SELECT {columns} FROM machine_settings;
+INSERT INTO machine_settings_31 ({columns}) SELECT {columns} FROM machine_settings;
 DROP TABLE machine_settings;
-ALTER TABLE machine_settings_30 RENAME TO machine_settings;
+ALTER TABLE machine_settings_31 RENAME TO machine_settings;
 "#,
         tool = check_in::<ContinueWith>("continue_with"),
         team = check_in::<TeamFeatures>("team_features"),
@@ -314,6 +323,8 @@ ALTER TABLE machine_settings_30 RENAME TO machine_settings;
         phase = check_in::<PilotPhase>("pilot_phase"),
         default = NewRepositories::default(),
         new = check_in::<NewRepositories>("new_repositories"),
+        asks = LinkQuestions::default(),
+        asking = check_in::<LinkQuestions>("link_questions"),
     )
 }
 
@@ -370,7 +381,81 @@ CREATE INDEX repositories_became ON repositories (became) WHERE became IS NOT NU
         how = check_in::<FolderGone>("how"),
         joined = FolderGone::Joined,
         cleared = FolderGone::Cleared,
-        files = project_files_again("project_files_29"),
+        files = project_files_again("project_files_30"),
+    )
+}
+
+/// Links between two repositories, of stops of the past, and with other people and machines
+/// (`rules::session_link`):
+///
+/// - the machine setting `link_questions` (`rules::settings::LinkQuestions`);
+/// - `earlier_stops`: a stop the session worked past since, once for each session that worked
+///   meanwhile. The marks of a session are only its last ones, so this is written with the prompt
+///   that ends the stop;
+/// - `session_links.back_at`: a link of such a stop, and when its session worked again;
+/// - `session_links.sent`: what the team server was last told of a link;
+/// - `team_links`: the links with a session that is not this machine's;
+/// - `machine.person_id`: who is signed in here.
+fn version_links_everywhere() -> String {
+    use rules::session_link::LinkState;
+    use rules::settings::LinkQuestions;
+    format!(
+        r#"
+ALTER TABLE machine_settings ADD COLUMN link_questions TEXT NOT NULL DEFAULT '{asks}' {asking};
+
+CREATE TABLE earlier_stops (
+  session_id TEXT NOT NULL REFERENCES sessions ON DELETE CASCADE,
+  -- Its mark when it stopped, and the time of that work.
+  mark INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  -- The prompt that ended the stop.
+  back_mark INTEGER NOT NULL,
+  back_at INTEGER NOT NULL,
+  -- A session that worked meanwhile, with its mark when the prompt came, and the time of that.
+  other_session TEXT NOT NULL REFERENCES sessions ON DELETE CASCADE,
+  other_mark INTEGER NOT NULL,
+  other_at INTEGER NOT NULL,
+  PRIMARY KEY (session_id, mark, other_session),
+  CHECK (session_id <> other_session),
+  CHECK (mark < other_mark AND other_mark <= back_mark)
+) STRICT;
+CREATE INDEX earlier_stops_other ON earlier_stops (other_session);
+
+-- For a link of an earlier stop: when from_session worked again. Its to_mark is the other
+-- session's from before that, so the link is never current.
+ALTER TABLE session_links ADD COLUMN back_at INTEGER;
+-- The state last queued for the team server. NULL: it was told nothing of this link.
+ALTER TABLE session_links ADD COLUMN sent TEXT {sent};
+
+-- The links with an end that is not a session of this machine, as the team's boards list them,
+-- and those made here that wait to be sent. Times, not marks: two machines have two clocks.
+CREATE TABLE team_links (
+  -- The repository here whose team lists it.
+  repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
+  from_session TEXT NOT NULL,
+  to_session TEXT NOT NULL,
+  -- The last work of from_session, and of to_session when the person said it.
+  from_at INTEGER NOT NULL,
+  to_at INTEGER NOT NULL,
+  state TEXT NOT NULL {state},
+  -- When the person said it.
+  at INTEGER NOT NULL,
+  -- The link as the board shows it (`api::views::SessionLink`).
+  view TEXT NOT NULL CHECK (json_valid(view)),
+  -- As in session_links.
+  sent TEXT {sent},
+  PRIMARY KEY (repository_id, from_session, from_at, to_session)
+) STRICT;
+CREATE INDEX team_links_from ON team_links (from_session);
+
+-- The person signed in on this machine, as `GET /v0/me` named them: their sessions on other
+-- machines are theirs to link. NULL while nobody is.
+ALTER TABLE machine ADD COLUMN person_id TEXT;
+"#,
+        asks = LinkQuestions::default().as_str(),
+        asking = check_in::<LinkQuestions>("link_questions"),
+        state = check_in::<LinkState>("state"),
+        sent = check_in_or_null::<LinkState>("sent"),
     )
 }
 
@@ -2543,6 +2628,18 @@ INSERT INTO session_links VALUES
         ),
         (
             29,
+            r#"UPDATE machine_settings SET link_questions = 'off';
+UPDATE machine SET person_id = 'user-ana';
+INSERT INTO earlier_stops VALUES
+  ('sess-working', 2, 1200, 4, 1700, 'sess-paused', 3, 1500);
+INSERT INTO session_links (from_session, from_mark, from_at, to_session, to_mark, state, at,
+    back_at, sent)
+  VALUES ('sess-working', 2, 1200, 'sess-paused', 3, 'linked', 2200, 1700, 'linked');
+INSERT INTO team_links VALUES ('repo-team', 'sess-working', 'sess-elsewhere', 1900, 2300,
+  'linked', 2400, '{}', NULL);"#,
+        ),
+        (
+            30,
             "UPDATE project_repositories SET placed_by = 'rondun', placed_at = 700
   WHERE repository_id = 'repo-team';
 INSERT INTO left_projects (repository_id, project_id) VALUES ('repo-team', 'proj-here');
@@ -2557,16 +2654,17 @@ INSERT INTO project_files (id, project_id, path, path_key, personal, disk, disk_
 UPDATE repositories SET became = 'repo-team' WHERE id = 'repo-here';",
         ),
         (
-            30,
+            31,
             "UPDATE machine_settings SET continue_with = 'opencode', version = version + 1;",
         ),
         (
-            31,
+            32,
             "INSERT INTO waiting_contents (project_id, size) VALUES ('proj-team', 80000000);
-INSERT INTO waiting_contents (project_id, size, sha256) VALUES ('proj-team', 3, 'aa');",
+INSERT INTO waiting_contents (project_id, size, sha256) VALUES ('proj-team', 3, 'aa');
+UPDATE session_links SET sent = 'linked', sent_plan = 'file-away' WHERE plan_file = 'file-away';",
         ),
         (
-            32,
+            33,
             r#"INSERT INTO successors (session_id, repository_id, to_session)
   VALUES ('sess-elsewhere', 'repo-team', 'sess-working');
 INSERT INTO sent_messages (id, key, repository_id, why, kind, from_session, from_whom, named,
@@ -2599,7 +2697,7 @@ INSERT INTO message_deliveries (session_id, message_id, state, view, sent_at, fo
   VALUES ('sess-working', 'message-8', 'waiting', '{}', 2003, 'sess-elsewhere');"#,
         ),
         (
-            33,
+            34,
             r#"INSERT INTO successors (session_id, repository_id, to_session, known_at)
   VALUES ('sess-further', 'repo-team', 'sess-elsewhere', 2700);
 INSERT INTO sent_messages (id, key, repository_id, why, kind, from_session, named, first_to,
@@ -2690,13 +2788,13 @@ INSERT INTO sent_messages (id, key, repository_id, why, kind, from_whom, named, 
         assert_eq!(row("s-real"), ("warned".into(), Some(2)));
     }
 
-    /// A store of version 30, in which only the row said that a file waits for a person's yes. What
+    /// A store of version 31, in which only the row said that a file waits for a person's yes. What
     /// was saved in it waits from now on; what the team has, and what doesn't wait, isn't listed.
     #[test]
-    fn version_31_lists_what_waits_already() {
+    fn version_32_lists_what_waits_already() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
-        for (_, step) in MIGRATIONS.iter().take(30) {
+        for (_, step) in MIGRATIONS.iter().take(31) {
             conn.execute_batch(&step()).unwrap();
         }
         conn.execute_batch(
@@ -2713,7 +2811,7 @@ INSERT INTO sent_messages (id, key, repository_id, why, kind, from_whom, named, 
                       ('waits',3,'write','a2',5,1,'folder',NULL),
                       ('empty',1,'write','b1',0,1,'folder',NULL),
                       ('secret',1,'write','d1',6,1,'folder',NULL);
-             PRAGMA user_version=30;",
+             PRAGMA user_version=31;",
         )
         .unwrap();
         let db = Store::setup(conn).unwrap();
@@ -2730,13 +2828,13 @@ INSERT INTO sent_messages (id, key, repository_id, why, kind, from_whom, named, 
         assert_eq!(listed, want);
     }
 
-    /// A store of version 32, where a message that was given up kept no text. It isn't followed
+    /// A store of version 33, where a message that was given up kept no text. It isn't followed
     /// further, and its sender is still told what waited; the others are followed as before.
     #[test]
-    fn version_33_keeps_what_was_followed_and_told() {
+    fn version_34_keeps_what_was_followed_and_told() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
-        for (_, step) in MIGRATIONS.iter().take(32) {
+        for (_, step) in MIGRATIONS.iter().take(33) {
             conn.execute_batch(&step()).unwrap();
         }
         conn.execute_batch(
@@ -2751,7 +2849,7 @@ INSERT INTO sent_messages (id, key, repository_id, why, kind, from_whom, named, 
                       ('f','f','r','found','notice',NULL,'a','a','not_arrived','f','a',NULL,NULL,NULL,7,NULL),
                       ('t','t','r','sent','notice','s','a','a','told','t','a',NULL,NULL,NULL,7,NULL),
                       ('i','i','r','sent','question','s',NULL,NULL,'under_way','i',NULL,'Q',5,6,NULL,NULL);
-             PRAGMA user_version=32;",
+             PRAGMA user_version=33;",
         )
         .unwrap();
         let db = Store::setup(conn).unwrap();
@@ -2811,12 +2909,12 @@ INSERT INTO sent_messages (id, key, repository_id, why, kind, from_whom, named, 
         assert_eq!(MARK, now, "the newest tables are others: MARK is {now} now");
     }
 
-    /// The steps up to 32 are fixed. A store that an earlier build made with them opens only while
-    /// they make the tables that it has.
+    /// The steps up to 29 are fixed: builds of `main` made stores with them. Such a store opens only
+    /// while they make the tables that it has.
     #[test]
-    fn the_tables_of_version_32_stay_as_they_were() {
-        let then = mark(32, &shape_at(MIGRATIONS, 32).unwrap());
-        assert_eq!(then, 2_004_961_015);
+    fn the_tables_of_version_29_stay_as_they_were() {
+        let then = mark(29, &shape_at(MIGRATIONS, 29).unwrap());
+        assert_eq!(then, 2_030_146_146);
     }
 
     /// While no release has had the newest number, its tables are looked at too. A store that has
@@ -2954,7 +3052,7 @@ INSERT INTO sent_messages (id, key, repository_id, why, kind, from_whom, named, 
                     } else {
                         sql
                     };
-                    let sql = if *step < 29 {
+                    let sql = if *step < 30 {
                         sql.replace(",'not_shared'", "")
                     } else {
                         sql
@@ -3050,7 +3148,7 @@ INSERT INTO sent_messages (id, key, repository_id, why, kind, from_whom, named, 
             let sharing = if at >= 14 { On } else { Off };
             let chosen = match at {
                 ..10 => (ContinueWith::Ask, TeamFeatures::Off, sharing, 0),
-                10..30 => (ContinueWith::Codex, TeamFeatures::On, sharing, 3),
+                10..31 => (ContinueWith::Codex, TeamFeatures::On, sharing, 3),
                 _ => (ContinueWith::OpenCode, TeamFeatures::On, sharing, 4),
             };
             assert_eq!(was, chosen, "from {at}");
@@ -3061,12 +3159,24 @@ INSERT INTO sent_messages (id, key, repository_id, why, kind, from_whom, named, 
                     team_features: was.1.into(),
                     share_counts: was.2.into(),
                     new_repositories: None,
+                    link_questions: None,
                 };
                 let saved = store
                     .change_settings(&change, now)
                     .unwrap_or_else(|e| panic!("from {at}: {tool}: {e}"));
                 assert_eq!(saved.unwrap().continue_with.known(), Some(*tool));
             }
+            // And whether rondun asks where work went on, in the table that version 31 makes again.
+            let asks = store.settings(now).unwrap().link_questions;
+            assert_eq!(
+                asks.and_then(|w| w.known()),
+                Some(if at >= 29 {
+                    rules::settings::LinkQuestions::Off
+                } else {
+                    rules::settings::LinkQuestions::On
+                }),
+                "from {at}"
+            );
             // Every card of today may be put aside, whatever version the store was made at.
             store
                 .put_aside(

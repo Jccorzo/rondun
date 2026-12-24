@@ -259,6 +259,7 @@ pub(crate) fn settle(
         }
         _ => false,
     };
+    crate::team_links::answered(tx, seq)?;
     if to == UploadState::Refused {
         if let (false, Some((session, line))) = (told, &refused) {
             crate::sessions::warn(tx, session, line)?;

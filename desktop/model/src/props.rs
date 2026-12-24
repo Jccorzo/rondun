@@ -79,6 +79,8 @@ pub enum Action {
     SetContinueWith(String),
     /// Turn "Share counts with rondun's owner" on or off (pilot only).
     SetShareCounts(bool),
+    /// Turn the questions about where stopped work went on, on or off.
+    SetLinkQuestions(bool),
     /// The answer to the restatement question: the takeover and the grade's word.
     GradeRestatement(String, String),
     /// "Report this to rondun's owner" (pilot only).
@@ -165,11 +167,21 @@ pub enum Action {
     /// The picker that links a session, by its id, to another one.
     OpenLinks(String),
     CloseLinks,
-    /// A session chosen in the picker: the work went on there, or came from there.
+    /// What is typed in the picker's search.
+    SetLinkSearch(String),
+    /// A session chosen in the picker: the work went on there, or came from there, after this
+    /// stop.
     PickLink {
         went_on: bool,
         other: String,
+        stopped_at: i64,
     },
+    /// An arrow key in the picker: the choice below the chosen one, or above it.
+    StepLink {
+        down: bool,
+    },
+    /// The plan that goes with the link: its file's id.
+    PickLinkPlan(String),
     /// [Link sessions] in the picker.
     SendLink,
     /// What the person said about a pair of sessions (`rules::session_link::LinkState`'s word),
@@ -179,6 +191,8 @@ pub enum Action {
         from: String,
         to: String,
         stopped_at: i64,
+        /// Set for an earlier stop, which the session worked past.
+        back_at: Option<i64>,
         decision: String,
     },
     /// [Dismiss] on the question where a session's work went on.
@@ -438,6 +452,7 @@ impl Action {
                 now,
             },
             Action::SetShareCounts(on) => Msg::SetShareCounts { on, now },
+            Action::SetLinkQuestions(on) => Msg::SetLinkQuestions { on, now },
             Action::GradeRestatement(takeover, grade) => Msg::GradeRestatement {
                 takeover: api::TakeoverId::new(takeover),
                 grade: grade.parse().ok()?,
@@ -547,16 +562,25 @@ impl Action {
                 now,
             },
             Action::CloseLinks => Msg::CloseLinks,
-            Action::PickLink { went_on, other } => Msg::PickLink {
+            Action::SetLinkSearch(text) => Msg::SetLinkSearch(text),
+            Action::PickLink {
+                went_on,
+                other,
+                stopped_at,
+            } => Msg::PickLink(crate::links::LinkPick {
                 went_on,
                 other: api::SessionId::new(other),
-            },
+                stopped_at: api::Time(stopped_at),
+            }),
+            Action::StepLink { down } => Msg::StepLink { down },
+            Action::PickLinkPlan(file) => Msg::PickLinkPlan(api::ProjectFileId::new(file)),
             Action::SendLink => Msg::SendLink,
             Action::DecideLink {
                 on,
                 from,
                 to,
                 stopped_at,
+                back_at,
                 decision,
             } => Msg::DecideLink {
                 on: api::SessionId::new(on),
@@ -564,7 +588,9 @@ impl Action {
                     from: api::SessionId::new(from),
                     to: api::SessionId::new(to),
                     stopped_at: api::Time(stopped_at),
+                    back_at: back_at.map(api::Time),
                     decision: rules::session_link::LinkState::parse(&decision)?.into(),
+                    plan: None,
                 },
             },
             Action::DismissLinks(s) => Msg::DismissLinks(api::SessionId::new(s)),
@@ -1423,9 +1449,12 @@ pub struct SettingsProps {
     /// Machine-level default handover provider (`ask`, `claude-code`, `antigravity`, `codex`, `cursor`).
     pub continue_with: String,
     pub continue_with_busy: bool,
+    /// Why the last change of any setting of this machine wasn't saved.
     pub continue_with_error: Option<String>,
     /// "Share counts with rondun's owner": `Some(on)` only while this machine is in the pilot.
     pub share_counts: Option<bool>,
+    /// Whether rondun asks where stopped work went on; `None` hides the switch.
+    pub link_questions: Option<bool>,
     /// What notifications do here, or why there are none.
     pub notifications: String,
     /// The person won't get notifications: the line shows as a warning.
@@ -2854,6 +2883,7 @@ impl AppModel {
                 (s.pilot_phase.known() != Some(rules::settings::PilotPhase::None))
                     .then(|| s.share_counts.known() == Some(rules::settings::ShareCounts::On))
             }),
+            link_questions: self.link_questions(),
             notifications: self.notification_access.line().into(),
             notifications_off: self.notification_access.off(),
             fetch_up_to: self.files.media.settings_props(self.connection.may_write()),

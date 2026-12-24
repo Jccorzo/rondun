@@ -48,6 +48,8 @@ closed_list! {
         Reopen = "reopen", "Allow taking again",
         Close = "close", "Close",
         Revoke = "revoke", "Stop this session",
+        /// Take back a link between two sessions (`crate::session_link`).
+        RemoveLink = "remove_link", "Remove link",
         Answer = "answer", "Answer",
         Withdraw = "withdraw", "Withdraw",
         AcceptNote = "accept_note", "Accept",
@@ -250,6 +252,22 @@ pub fn session_actions(session: SessionStatus, actor: &Actor) -> Vec<Allowed> {
         yes(Action::Revoke)
     } else {
         no(Action::Revoke, "Only its person or an admin stops it.")
+    };
+    vec![verdict]
+}
+
+/// The actions on a link between two sessions (`crate::session_link`). Both are one person's, and
+/// `is_holders_person` says the reader is that person: an owner or an admin can't say where
+/// someone else's work went on.
+pub fn session_link_actions(actor: &Actor) -> Vec<Allowed> {
+    let verdict = if actor.role.is_none() {
+        no(Action::RemoveLink, NOT_MEMBER)
+    } else if !actor.surface.is_person() {
+        no(Action::RemoveLink, NOT_FOR_AGENTS)
+    } else if !actor.is_holders_person {
+        no(Action::RemoveLink, "Only the person of the sessions does.")
+    } else {
+        yes(Action::RemoveLink)
     };
     vec![verdict]
 }

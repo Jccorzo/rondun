@@ -509,6 +509,10 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
         .title
         .as_deref()
         .filter(|t| rules::item::check_title(t).is_ok());
+    if e.event.0 == HookEvent::Prompt {
+        // The session's mark is still the one it stopped with.
+        crate::session_links::keep_ended_stop(tx, &before, repo.lease, (e.seq, Millis(e.at)))?;
+    }
     let changed = tx.execute(
         "UPDATE sessions SET state = ?1, pause_reason = ?2, ended_at = ?3,
            last_event_at = max(last_event_at, ?4), last_event_seq = ?5, fresh_until = ?6,
@@ -611,6 +615,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
             reason: e.reason,
             title: title.map(str::to_owned),
             limit_resets_at: limit_resets_at.map(api::Time),
+            child: before.is_child || e.parent_id.is_some(),
         };
         outbox::enqueue_change(tx, &repo.id, &id, body, e.seq, Millis(e.at))?;
     }
@@ -725,6 +730,7 @@ pub(crate) fn queue_end(tx: &Transaction<'_>, id: &str, now: Millis) -> Result<(
         reason: None,
         title: None,
         limit_resets_at: None,
+        child: s.is_child,
     };
     let seq = s.last_event_seq.saturating_add(1);
     outbox::enqueue_change(tx, &s.repository_id, id, body, seq, now)?;

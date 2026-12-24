@@ -220,6 +220,7 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<settings::ShareCounts>(),
         info::<settings::PilotPhase>(),
         info::<settings::NewRepositories>(),
+        info::<settings::LinkQuestions>(),
         info::<moves::MoveHistory>(),
         info::<moves::PastKind>(),
         info::<moves::JoinAllOutcome>(),
