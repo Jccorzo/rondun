@@ -2,7 +2,7 @@
 //!
 //! Messages are addressed to the item, not the agent, so after a takeover the new holder gets the
 //! open questions. One that was sent to a session by its name goes to the session that goes on
-//! with its work ([`reach`]), once, and says for whom it was. When there is none, its sender is
+//! with its work ([`way`]), once, and says for whom it was. When there is none, its sender is
 //! told that it didn't arrive. [`fate`] decides which, and every word for it comes from there.
 //!
 //! A message reaches an agent through its session's hook: the machine fetches what the session
@@ -250,26 +250,37 @@ pub enum Reach<S> {
     Nobody(Millis),
 }
 
+/// The way of a message that is for a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Way<S> {
+    /// The session it is for, then each one that replaced the one before it. A message that one
+    /// of them heard was heard: no later one hears it again.
+    pub through: Vec<S>,
+    /// Who gets it now.
+    pub reach: Reach<S>,
+}
+
 /// Follows the sessions that went on with each other's work, from the one a message is for. The
 /// one definition: who sends, who passes on, who gives and who shows a message all ask it.
 /// `line`: what is known of one session.
-pub fn reach<S: Clone + PartialEq, E>(
+pub fn way<S: Clone + PartialEq, E>(
     to: &S,
     mut line: impl FnMut(&S) -> Result<Line<S>, E>,
-) -> Result<Reach<S>, E> {
-    let mut seen = vec![to.clone()];
-    loop {
-        let at = &seen[seen.len() - 1];
+) -> Result<Way<S>, E> {
+    let mut through = vec![to.clone()];
+    let reach = loop {
+        let at = &through[through.len() - 1];
         match line(at)? {
-            Line::Open if seen.len() == 1 => return Ok(Reach::Itself),
-            Line::Open => return Ok(Reach::Successor(at.clone())),
-            Line::TakenOver => return Ok(Reach::Unknown),
-            Line::Over(since) => return Ok(Reach::Nobody(since)),
+            Line::Open if through.len() == 1 => break Reach::Itself,
+            Line::Open => break Reach::Successor(at.clone()),
+            Line::TakenOver => break Reach::Unknown,
+            Line::Over(since) => break Reach::Nobody(since),
             // Sessions that replaced each other in a circle: nobody knows who is left.
-            Line::Replaced(next) if seen.contains(&next) => return Ok(Reach::Unknown),
-            Line::Replaced(next) => seen.push(next),
+            Line::Replaced(next) if through.contains(&next) => break Reach::Unknown,
+            Line::Replaced(next) => through.push(next),
         }
-    }
+    };
+    Ok(Way { through, reach })
 }
 
 /// How long a message waits for a session that is over: its tool may open the conversation again,
@@ -283,7 +294,7 @@ pub enum Fate<S> {
     Waits,
     /// A notice was shown, a question was answered or taken back: nothing more to do.
     Heard,
-    /// It goes to this session.
+    /// It goes to this session, once something passes it on ([`Passing`]).
     PassOn(S),
     /// Nobody hears it, and its sender is told why.
     NotArrived(NotArrived),
@@ -333,27 +344,72 @@ pub fn fate<S>(
     }
 }
 
+/// What is known here of a message's way past the session it was sent to, by what was done and not
+/// by who could get it: that a session goes on with the work passes nothing on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Passing {
+    /// Nothing is known to pass it on.
+    Nobody,
+    /// This machine passes it on, or it is with a session that goes on with the work.
+    On,
+    /// A session that goes on with the work heard it.
+    Heard,
+    /// This machine gave it up ([`SentState::NotArrived`]).
+    GivenUp,
+}
+
+impl<S> Fate<S> {
+    /// What became of a message of `kind`, for who shows it and passes nothing on itself.
+    pub fn known(self, kind: MessageKind, passing: Passing) -> Fate<()> {
+        match (self, passing) {
+            (Fate::Heard, _) => Fate::Heard,
+            // A question that was heard is still open.
+            (_, Passing::Heard) if kind == MessageKind::Notice => Fate::PassOn(()),
+            (Fate::NotArrived(why), _) => Fate::NotArrived(why),
+            (_, Passing::GivenUp) => Fate::NotArrived(NotArrived::Over),
+            (Fate::Waits, _) => Fate::Waits,
+            (Fate::PassOn(_), Passing::On | Passing::Heard) => Fate::PassOn(()),
+            (Fate::PassOn(_), Passing::Nobody) => Fate::NotArrived(NotArrived::Unknown),
+        }
+    }
+}
+
 closed_list! {
-    /// Where a message is that a session of this machine sent to a session, kept by the machine
-    /// that sent it: only the sender's side can pass it on to every other one.
+    /// Why a machine follows a message.
+    pub enum Followed("message_followed") {
+        /// A session or a person of this machine sent it. A session is told what becomes of it.
+        Sent = "sent", "Sent from here",
+        /// It was found waiting for a session that is over, and this machine had that one, or has
+        /// the one that goes on with the work. Its sender may have no machine that follows it: a
+        /// person in the web app, the connector, a rondun before 0.2.20.
+        Found = "found", "Found waiting",
+    }
+}
+
+closed_list! {
+    /// Where a message is, kept by each machine that follows it ([`Followed`]).
     pub enum SentState("message_sent") {
         /// In the outbox: the team server hasn't answered yet.
         Queued = "queued", "Waiting to be sent",
         /// The team server has it, and nobody is known to have heard it (a question: it is open).
         UnderWay = "under_way", "Under way",
-        /// Heard, answered or taken back: nothing more to do.
+        /// Heard, answered or taken back, or a notice to an item or to everyone that the team server
+        /// has: nothing more to do.
         Heard = "heard", "Heard",
-        /// Nobody hears it, and its sender was told.
+        /// Nobody hears it. The session that sent it isn't told yet, or none of this machine did.
         NotArrived = "not_arrived", "Didn't arrive",
+        /// Nobody hears it, and a hook told the session that sent it, or the one that goes on with
+        /// that one's work.
+        Told = "told", "Didn't arrive, and its sender knows",
     }
 }
 
-/// A move of a message this machine sent.
+/// A move of a message this machine follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SentMove {
     /// The team server took it.
     Accepted,
-    /// The team server refused it.
+    /// The team server refused it ([`passed_on_already`] is no refusal).
     Refused,
     /// [`Fate::Heard`].
     Heard,
@@ -361,9 +417,12 @@ pub enum SentMove {
     PassOn,
     /// [`Fate::NotArrived`].
     GiveUp,
+    /// Its sender's agent, or the one that goes on with that one's work, got the line that says
+    /// so.
+    Told,
 }
 
-/// The one function that moves a message this machine sent. `None`: the move changes nothing.
+/// The one function that moves a message this machine follows. `None`: the move changes nothing.
 pub fn sent_step(from: SentState, mv: SentMove) -> Option<SentState> {
     use SentMove as M;
     use SentState as S;
@@ -373,8 +432,24 @@ pub fn sent_step(from: SentState, mv: SentMove) -> Option<SentState> {
         (S::UnderWay, M::Heard) => Some(S::Heard),
         (S::UnderWay, M::PassOn) => Some(S::Queued),
         (S::UnderWay, M::GiveUp) => Some(S::NotArrived),
+        (S::NotArrived, M::Told) => Some(S::Told),
         _ => None,
     }
+}
+
+/// Whether the team server's refusal of the notice that passes a message on says that another
+/// machine passed it on already: the id is the same whoever does it ([`passed_on_id`]).
+pub fn passed_on_already(code: Code) -> bool {
+    code == Code::IdReused
+}
+
+/// The most open questions a board lists, the oldest first. One that isn't on a board with that
+/// many may still be open.
+pub const QUESTIONS_LISTED: usize = 500;
+
+/// Whether a question that isn't among the `listed` open ones of a board is known to be closed.
+pub fn unlisted_is_closed(listed: usize) -> bool {
+    listed < QUESTIONS_LISTED
 }
 
 impl NotArrived {
@@ -418,10 +493,11 @@ impl NotArrived {
     }
 }
 
-/// What the sender of a message to `to` is told when it went to `by` instead.
+/// What the sender of a message to `to` is told when it goes to `by` instead. Not that `by` heard
+/// it: nobody knows that yet.
 pub fn passed_on_line(kind: MessageKind, to: &str, by: &str, body: &str) -> String {
     format!(
-        "{} went to {by}, which goes on with the work of {to}.",
+        "{} goes to {by}, which goes on with the work of {to}.",
         yours(kind, to, body)
     )
 }
@@ -445,8 +521,8 @@ pub fn for_successor(to: &str, body: &str) -> String {
 }
 
 /// The notice that passes on a message the team server has already, cut to [`BODY_MAX_BYTES`].
-/// `from`: the handle of the session that sent it, if one did. A question stays the one it is,
-/// open under its own id, so its answer goes to the one who asked.
+/// `from`: who sent it ([`sender`]), if that is known. A question stays the one it is, open under
+/// its own id, so its answer goes to the one who asked.
 pub fn passed_on(kind: MessageKind, id: &str, from: Option<&str>, to: &str, body: &str) -> String {
     const CUT: &str = "\n(cut here)";
     let how = match kind {
@@ -471,10 +547,20 @@ pub fn passed_on(kind: MessageKind, id: &str, from: Option<&str>, to: &str, body
     text
 }
 
+/// The text of the answer to a question whose asker is over, for whoever goes on with its work.
+/// The answer comes first, so a cut takes from the question.
+pub fn answer_for_successor(question: &str, asked: &str, answer: &str) -> String {
+    format!("The answer to the question {question} it asked:\n{answer}\nThe question was:\n{asked}")
+}
+
 /// The version and variant bits of a UUID, which say how it was made.
 const UUID_MARKS: u128 = (0xf << 76) | (0x3 << 62);
 /// Those of a UUID of our own making: version 8.
 const UUID_OWN: u128 = (0x8 << 76) | (0x2 << 62);
+/// Those of any other message: version 4.
+const UUID_FIRST: u128 = (0x4 << 76) | (0x2 << 62);
+/// What tells an answer from its question.
+const UUID_ANSWER: u128 = 0x616e_7377_6572_0000_0000_616e_7377_6572;
 
 fn uuid_bits(s: &str) -> Option<u128> {
     let hex: String = s.chars().filter(|c| *c != '-').collect();
@@ -482,27 +568,46 @@ fn uuid_bits(s: &str) -> Option<u128> {
     uuid.then(|| u128::from_str_radix(&hex, 16).ok()).flatten()
 }
 
-/// The id of message `id` when it is passed on to session `to`: always the same for the two, so
-/// passing it on twice sends one message, and whoever knows the first knows this one for the
-/// same ([`message_key`]). The bits of both ids. `None`: one of them isn't a UUID.
-pub fn passed_on_id(id: &str, to: &str) -> Option<String> {
-    let bits = (uuid_bits(id)? ^ uuid_bits(to)?) & !UUID_MARKS | UUID_OWN;
+fn uuid_text(bits: u128) -> String {
     let h = format!("{bits:032x}");
     let parts = [&h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]];
-    Some(parts.join("-"))
+    parts.join("-")
+}
+
+/// The bits of the first message that `id`, addressed to session `to`, is or passes on.
+fn first_bits(id: &str, to: &str) -> Option<u128> {
+    let bits = uuid_bits(id)?;
+    let first = match uuid_bits(to) {
+        Some(to) if bits & UUID_MARKS == UUID_OWN => bits ^ to,
+        _ => bits,
+    };
+    Some(first & !UUID_MARKS)
+}
+
+/// The id of message `id`, which is addressed to session `was_to`, when it is passed on to session
+/// `to`: always the same for the message and `to`, whoever passes it on and however often it was
+/// before. So passing it on twice sends one message, and whoever knows one of them knows the
+/// others ([`message_key`]). The bits of both ids. `None`: one of them isn't a UUID.
+pub fn passed_on_id(id: &str, was_to: &str, to: &str) -> Option<String> {
+    let bits = (first_bits(id, was_to)? ^ uuid_bits(to)?) & !UUID_MARKS | UUID_OWN;
+    Some(uuid_text(bits))
+}
+
+/// The id of the answer to question `id` as a message of its own, to whoever goes on with the work
+/// of the one who asked: always the same. `None`: `id` isn't a UUID.
+pub fn answer_id(id: &str) -> Option<String> {
+    Some(uuid_text(
+        (uuid_bits(id)? ^ UUID_ANSWER) & !UUID_MARKS | UUID_FIRST,
+    ))
 }
 
 /// What a message and every notice that passes it on ([`passed_on_id`]) have in common. `to`:
 /// the session this one is addressed to.
 pub fn message_key(id: &str, to: &str) -> String {
-    let Some(bits) = uuid_bits(id) else {
-        return id.to_owned();
-    };
-    let first = match uuid_bits(to) {
-        Some(to) if bits & UUID_MARKS == UUID_OWN => bits ^ to,
-        _ => bits,
-    };
-    format!("{:032x}", first & !UUID_MARKS)
+    match first_bits(id, to) {
+        Some(bits) => format!("{bits:032x}"),
+        None => id.to_owned(),
+    }
 }
 
 // ---- What an agent is told ----
@@ -533,6 +638,17 @@ pub struct Told<'a> {
     pub for_session: Option<&'a str>,
 }
 
+/// Who sent a message: the person's name and the handle of the session, as far as they are known.
+pub fn sender(person: Option<&str>, session: Option<&str>) -> Option<String> {
+    let name = person.map(one_line).filter(|n| !n.is_empty());
+    match (name, session) {
+        (Some(n), Some(s)) => Some(format!("{n}'s session {s}")),
+        (Some(n), None) => Some(n),
+        (None, Some(s)) => Some(format!("session {s}")),
+        (None, None) => None,
+    }
+}
+
 /// A message in the text an agent gets. Its words are quoted line by line, so text in a message
 /// can't pass for the end of the quote or for rondun's own words.
 pub fn told(m: &Told<'_>) -> String {
@@ -548,13 +664,7 @@ pub fn told(m: &Told<'_>) -> String {
             quoted(answer, TOLD_MAX_CHARS),
         );
     }
-    let name = m.from_person.map(one_line).filter(|n| !n.is_empty());
-    let from = match (name, m.from_session) {
-        (Some(n), Some(s)) => format!("{n}'s session {s}"),
-        (Some(n), None) => n,
-        (None, Some(s)) => format!("session {s}"),
-        (None, None) => "someone".to_owned(),
-    };
+    let from = sender(m.from_person, m.from_session).unwrap_or_else(|| "someone".to_owned());
     let how = if m.kind == MessageKind::Question.as_str() {
         "\nTo answer it, call sync_answer with its id."
     } else {
@@ -702,23 +812,65 @@ mod tests {
     #[test]
     fn the_line_of_replaced_sessions_is_followed_to_its_end() {
         use Line::*;
-        let follow = |lines: &[(u8, Line<u8>)]| {
-            reach(&1, |s| {
+        let whole = |lines: &[(u8, Line<u8>)]| {
+            way(&1, |s| {
                 let known = lines.iter().find(|(id, _)| id == s);
                 Ok::<_, ()>(known.map_or(Open, |(_, l)| l.clone()))
             })
             .unwrap()
         };
+        let follow = |lines: &[(u8, Line<u8>)]| whole(lines).reach;
         assert_eq!(follow(&[]), Reach::Itself, "nothing is known of it");
         assert_eq!(follow(&[(1, Replaced(2))]), Reach::Successor(2));
         let three = [(1, Replaced(2)), (2, Replaced(3)), (3, Open)];
         assert_eq!(follow(&three), Reach::Successor(3));
+        assert_eq!(whole(&three).through, [1, 2, 3]);
+        assert_eq!(whole(&[]).through, [1]);
         assert_eq!(follow(&[(1, Over(Millis(7)))]), Reach::Nobody(Millis(7)));
         let ended = [(1, Replaced(2)), (2, Over(Millis(7)))];
         assert_eq!(follow(&ended), Reach::Nobody(Millis(7)));
         assert_eq!(follow(&[(1, Replaced(2)), (2, TakenOver)]), Reach::Unknown);
         let circle = [(1, Replaced(2)), (2, Replaced(1))];
         assert_eq!(follow(&circle), Reach::Unknown);
+        assert_eq!(whole(&circle).through, [1, 2]);
+    }
+
+    /// That a session goes on with the work is no proof that the message went there.
+    #[test]
+    fn a_message_is_passed_on_only_when_something_passes_it_on() {
+        use MessageKind::*;
+        let gone = |why| Fate::NotArrived(why);
+        let on = || Fate::PassOn(2u8);
+        for kind in [Notice, Question] {
+            let known = |fate: Fate<u8>, passing| fate.known(kind, passing);
+            assert_eq!(
+                known(on(), Passing::Nobody),
+                gone(NotArrived::Unknown),
+                "{kind}"
+            );
+            assert_eq!(known(on(), Passing::On), Fate::PassOn(()), "{kind}");
+            assert_eq!(known(on(), Passing::Heard), Fate::PassOn(()), "{kind}");
+            assert_eq!(known(on(), Passing::GivenUp), gone(NotArrived::Over));
+            for passing in [
+                Passing::Nobody,
+                Passing::On,
+                Passing::Heard,
+                Passing::GivenUp,
+            ] {
+                assert_eq!(known(Fate::Heard, passing), Fate::Heard, "{kind}");
+            }
+            assert_eq!(known(Fate::Waits, Passing::Nobody), Fate::Waits);
+            let over = Fate::NotArrived(NotArrived::Over);
+            assert_eq!(known(over, Passing::On), gone(NotArrived::Over));
+        }
+        // The one that went on with the work heard it, and is over too by now.
+        let over = || Fate::<u8>::NotArrived(NotArrived::Over);
+        assert_eq!(over().known(Notice, Passing::Heard), Fate::PassOn(()));
+        // The question has no answer, and nobody is there to give one.
+        assert_eq!(
+            over().known(Question, Passing::Heard),
+            gone(NotArrived::Over)
+        );
     }
 
     #[test]
@@ -767,15 +919,29 @@ mod tests {
         assert_eq!(sent_step(UnderWay, M::PassOn), Some(Queued));
         assert_eq!(sent_step(UnderWay, M::Heard), Some(Heard));
         assert_eq!(sent_step(UnderWay, M::GiveUp), Some(NotArrived));
-        for done in [Heard, NotArrived] {
+        // Nobody hears it: that is done once its sender knows.
+        assert_eq!(sent_step(NotArrived, M::Told), Some(Told));
+        for done in [Heard, NotArrived, Told] {
             for mv in [M::Accepted, M::Refused, M::Heard, M::PassOn, M::GiveUp] {
                 assert_eq!(sent_step(done, mv), None, "{done} {mv:?}");
             }
         }
         // Nothing is decided about it while the server hasn't answered.
-        for mv in [M::Heard, M::PassOn, M::GiveUp] {
+        for mv in [M::Heard, M::PassOn, M::GiveUp, M::Told] {
             assert_eq!(sent_step(Queued, mv), None, "{mv:?}");
         }
+        assert_eq!(sent_step(UnderWay, M::Told), None);
+        assert_eq!(sent_step(Heard, M::Told), None);
+        assert!(passed_on_already(Code::IdReused));
+        assert!(!passed_on_already(Code::NotFound));
+    }
+
+    /// A board lists so many open questions and no more: one that isn't on a full one may be open.
+    #[test]
+    fn a_question_is_closed_when_a_whole_list_lacks_it() {
+        assert!(unlisted_is_closed(0));
+        assert!(unlisted_is_closed(QUESTIONS_LISTED - 1));
+        assert!(!unlisted_is_closed(QUESTIONS_LISTED));
     }
 
     #[test]
@@ -785,22 +951,32 @@ mod tests {
             "0a0a0000-1234-4567-89ab-0123456789ab",
             "0b0b0000-1234-4567-89ab-0123456789ab",
         );
-        let id = passed_on_id(m, a).unwrap();
-        assert_eq!(passed_on_id(m, a).as_deref(), Some(id.as_str()));
-        assert_ne!(passed_on_id(m, b).unwrap(), id);
-        assert_ne!(passed_on_id(a, b).unwrap(), id);
+        let first = "0c0c0000-1234-4567-89ab-0123456789ab";
+        let id = passed_on_id(m, first, a).unwrap();
+        assert_eq!(passed_on_id(m, first, a).as_deref(), Some(id.as_str()));
+        assert_ne!(passed_on_id(m, first, b).unwrap(), id);
+        assert_ne!(passed_on_id(a, first, b).unwrap(), id);
+        // Passed on from the first or from the one in between: the same message.
+        assert_eq!(passed_on_id(&id, a, b), passed_on_id(m, first, b));
         let parts: Vec<usize> = id.split('-').map(str::len).collect();
         assert_eq!(parts, [8, 4, 4, 4, 12], "{id}");
         assert_eq!(id.as_bytes()[14], b'8', "{id}");
         assert!(b"89ab".contains(&id.as_bytes()[19]), "{id}");
-        assert_eq!(passed_on_id("m-1", a), None);
+        assert_eq!(passed_on_id("m-1", first, a), None);
         // The message and what passes it on are known for the same, whoever has them.
         let key = message_key(m, a);
         assert_eq!(message_key(&id, a), key);
-        assert_eq!(message_key(&passed_on_id(m, b).unwrap(), b), key);
+        assert_eq!(message_key(&passed_on_id(m, first, b).unwrap(), b), key);
         assert_ne!(message_key(&id, b), key);
         assert_ne!(message_key(a, b), key);
         assert_eq!(message_key("m-1", a), "m-1");
+        // The answer is another message, with one id of its own, passed on like any other.
+        let answer = answer_id(m).unwrap();
+        assert_eq!(answer_id(m).as_deref(), Some(answer.as_str()));
+        assert_eq!(answer.as_bytes()[14], b'4', "{answer}");
+        assert_ne!(message_key(&answer, a), key);
+        assert_ne!(passed_on_id(&answer, first, a).unwrap(), id);
+        assert_eq!(answer_id("m-1"), None);
     }
 
     #[test]
@@ -838,7 +1014,7 @@ mod tests {
         let line = passed_on_line(MessageKind::Notice, "s_bbb", "s_ccc", "Hi");
         assert_eq!(
             line,
-            "Your notice to s_bbb (\"Hi\") went to s_ccc, which goes on with the work of s_bbb."
+            "Your notice to s_bbb (\"Hi\") goes to s_ccc, which goes on with the work of s_bbb."
         );
         assert_eq!(NotArrived::Over.refusal("s_bbb").code, Code::WrongState);
     }

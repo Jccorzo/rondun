@@ -17333,6 +17333,20 @@
       ]
     },
     {
+      "list": "message_followed",
+      "type": "MessageFollowed",
+      "words": [
+        {
+          "label": "Sent from here",
+          "word": "sent"
+        },
+        {
+          "label": "Found waiting",
+          "word": "found"
+        }
+      ]
+    },
+    {
       "list": "message_sent",
       "type": "MessageSent",
       "words": [
@@ -17351,6 +17365,10 @@
         {
           "label": "Didn't arrive",
           "word": "not_arrived"
+        },
+        {
+          "label": "Didn't arrive, and its sender knows",
+          "word": "told"
         }
       ]
     },

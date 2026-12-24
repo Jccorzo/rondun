@@ -10,7 +10,7 @@ use crate::OpenWord;
 use crate::common::*;
 use crate::views::MessageView;
 use rules::message::{
-    MessageKind, MessageState, MessageWord, Reach, TOLD_FIRST, Told, fate, message_word,
+    MessageKind, MessageState, MessageWord, Passing, Reach, TOLD_FIRST, Told, fate, message_word,
 };
 use rules::{ClosedList, Millis};
 use schemars::JsonSchema;
@@ -109,8 +109,14 @@ impl MessageView {
     }
 
     /// Its word at `now`, for a reader who knows that `reach` gets it (`None`: it isn't to a
-    /// session): the one definition ([`rules::message::fate`]) on what the team server said.
-    pub fn word_now<S>(&self, reach: Option<Reach<S>>, now: Millis) -> OpenWord<MessageWord> {
+    /// session) and what passes it on (`passing`): the one definition ([`rules::message::fate`],
+    /// [`rules::message::Fate::known`]) on what the team server said.
+    pub fn word_now<S>(
+        &self,
+        reach: Option<Reach<S>>,
+        passing: Passing,
+        now: Millis,
+    ) -> OpenWord<MessageWord> {
         let (Some(kind), Some(said)) = (self.kind.known(), self.word.known()) else {
             return self.word.clone();
         };
@@ -128,7 +134,7 @@ impl MessageView {
             MessageKind::Notice => self.shown_at.is_some(),
             MessageKind::Question => state != MessageState::Open,
         };
-        let fate = fate(kind, settled, reach, self.created_at.into(), now);
+        let fate = fate(kind, settled, reach, self.created_at.into(), now).known(kind, passing);
         message_word(kind, state, self.due_at.map(Into::into), &fate, now).into()
     }
 
@@ -170,14 +176,21 @@ mod tests {
         };
         let sent = example("message.sent");
         let at = Millis::from(sent.created_at);
-        let word = |m: &MessageView, reach: Option<Reach<u8>>, now: Millis| {
-            m.word_now(reach, now).as_str().to_owned()
+        let on = |m: &MessageView, reach: Option<Reach<u8>>, passing: Passing, now: Millis| {
+            m.word_now(reach, passing, now).as_str().to_owned()
         };
+        let word =
+            |m: &MessageView, reach: Option<Reach<u8>>, now: Millis| on(m, reach, Passing::On, now);
         let day = at + rules::message::NEWS_FOR;
         assert_eq!(word(&sent, Some(Reach::Itself), at), "sent");
         assert_eq!(word(&sent, Some(Reach::Itself), day), "undeliverable");
         assert_eq!(word(&sent, None, day), "sent", "not to a session");
         assert_eq!(word(&sent, Some(Reach::Successor(2)), at), "passed_on");
+        // Another session goes on with the work, but nothing takes the message there.
+        assert_eq!(
+            on(&sent, Some(Reach::Successor(2)), Passing::Nobody, at),
+            "undeliverable"
+        );
         assert_eq!(
             word(&sent, Some(Reach::Nobody(Millis::ZERO)), at),
             "undeliverable"
