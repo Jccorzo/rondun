@@ -569,6 +569,12 @@ impl World {
             kind,
             ..template.clone()
         };
+        // Another live file took the path while this one was deleted: the content is a conflict
+        // copy of that one, as for a create on a taken path.
+        let (outcome, compared) = match (outcome, self.live_at(project, owner.as_ref(), path)) {
+            (WriteOutcome::Restored, Some(taker)) => (WriteOutcome::ConflictCopy, Some(taker)),
+            _ => (outcome, compared),
+        };
         match outcome {
             WriteOutcome::Same => unreachable!("handled above"),
             WriteOutcome::Unchanged => {
