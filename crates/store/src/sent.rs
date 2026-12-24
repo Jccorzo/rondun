@@ -48,6 +48,7 @@ use rules::message::{
 use rules::session::{SessionState, SessionWord, handle};
 use rules::{ClosedList, Code, Millis, Refusal};
 use rusqlite::{OptionalExtension, Transaction, params};
+use std::collections::HashSet;
 
 /// How long a message is remembered after it was heard, refused or given up, and how long what its
 /// sender is to be told waits for that one's conversation to be opened again.
@@ -326,6 +327,46 @@ fn under(id: &str, first_to: &str, session: &str) -> Option<String> {
         return Some(id.to_owned());
     }
     passed_on_id(id, first_to, session)
+}
+
+/// What a conversation sent itself, in any of its sessions: its agent has these words. The team
+/// server lists a message for every session but the one that sent it. So it lists them for the
+/// conversation's next session, and for every session when they were sent through the connector,
+/// which names none ([`Store::sent_through_connector`]).
+pub(crate) struct Own {
+    sessions: HashSet<String>,
+    messages: HashSet<String>,
+}
+
+impl Own {
+    pub(crate) fn of(tx: &Transaction<'_>, session: &str) -> Result<Own> {
+        let same = session_links::same("s", "n");
+        let read = |sql: &str| -> Result<HashSet<String>> {
+            Ok(tx
+                .prepare_cached(sql)?
+                .query_map([session], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        Ok(Own {
+            sessions: read(&format!(
+                "SELECT s.id FROM sessions n JOIN sessions s ON {same} WHERE n.id = ?1"
+            ))?,
+            messages: read(&format!(
+                "SELECT m.id FROM sessions n JOIN sessions s ON {same}
+                   JOIN sent_messages m ON m.from_session = s.id
+                  WHERE n.id = ?1 AND m.why = '{}'",
+                Followed::Sent
+            ))?,
+        })
+    }
+
+    /// Whether `m` is one of them. The answer to an own question isn't.
+    pub(crate) fn has(&self, m: &MessageView) -> bool {
+        let by_session = m.from_session.as_ref();
+        m.answer.is_none()
+            && (by_session.is_some_and(|s| self.sessions.contains(s.as_str()))
+                || self.messages.contains(m.id.as_str()))
+    }
 }
 
 /// Where the message with `key` is, when this machine follows it.
@@ -1132,6 +1173,42 @@ impl Store {
                 .follow(tx)?;
             }
             Ok(QueuedMessage { seq, instead })
+        })
+    }
+
+    /// The agent of `session` sent these notices to everyone through the connector, as its hook saw.
+    /// The team server took them, so nothing more is to be done ([`SentState::Heard`]). It says that
+    /// they are from the person alone, so only this row knows whose they are ([`Own`]).
+    pub fn sent_through_connector(
+        &mut self,
+        session: &str,
+        notices: &[MessageId],
+        now: Millis,
+    ) -> Result<()> {
+        self.write(now, |tx| {
+            for m in notices {
+                tx.execute(
+                    "INSERT INTO sent_messages
+                       (id, key, repository_id, why, kind, from_session, from_whom, state,
+                        under_id, done_at)
+                     SELECT ?2, ?3, repository_id, ?4, ?5, id, ?6, ?7, ?2, ?8
+                       FROM sessions WHERE id = ?1
+                     ON CONFLICT DO NOTHING",
+                    params![
+                        session,
+                        m.as_str(),
+                        message_key(m.as_str(), ""),
+                        Followed::Sent.as_str(),
+                        MessageKind::Notice.as_str(),
+                        handle(session),
+                        SentState::Heard.as_str(),
+                        now.0,
+                    ],
+                )?;
+                // Listed before the hook saw who sent it.
+                deliveries::forget_waiting(tx, session, m.as_str())?;
+            }
+            Ok(())
         })
     }
 

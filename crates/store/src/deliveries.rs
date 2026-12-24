@@ -7,6 +7,12 @@
 //! twice, however often the server lists it. A list replaces what waits: a question that was
 //! answered or withdrawn meanwhile is no longer given.
 //!
+//! An agent hears a message, not a session. A tool that closes a conversation and opens it again
+//! gets a new session, and the server, which knows only sessions, lists for it everything of the
+//! last day: also what the conversation was given before ([`given_before`]) and what it sent itself
+//! ([`sent::Own`]). Neither is given to it (again). A cloud session is closed and opened each time
+//! its sandbox sleeps.
+//!
 //! What waits for a session that is over goes to the one that goes on with its work ([`hand_on`]):
 //! the server lists nothing for a session that is over. When both are of this machine, the new one
 //! gets it here; otherwise this machine passes it on by the team server ([`crate::sent`]), as its
@@ -105,6 +111,27 @@ pub(crate) fn same_message(
     now: Millis,
 ) -> Result<Vec<(String, DeliveryState)>> {
     rows_of(tx, "session_id = ?1", session, key, now)
+}
+
+/// The messages, by `rules::message::message_key`, that the agent of `session` was given in an
+/// earlier session of the same conversation: closed and opened again, the agent still has them.
+/// Only what a hook printed counts. What one took and hadn't printed when the conversation was
+/// closed may never have reached the agent, so it is given again.
+fn given_before(tx: &Transaction<'_>, session: &str) -> Result<HashSet<String>> {
+    let rows: Vec<(String, String, Option<String>)> = tx
+        .prepare_cached(&format!(
+            "SELECT d.session_id, d.message_id, d.for_session FROM sessions n
+               JOIN sessions s ON {} AND s.generation < n.generation
+               JOIN message_deliveries d ON d.session_id = s.id
+              WHERE n.id = ?1 AND d.state IN ('given', 'reported')",
+            crate::session_links::same("s", "n")
+        ))?
+        .query_map([session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let key = |(earlier, id, to): &(String, String, Option<String>)| {
+        message_key(id, to.as_deref().unwrap_or(earlier))
+    };
+    Ok(rows.iter().map(key).collect())
 }
 
 /// The rows that are the message with `key`, of those `whose` holds for.
@@ -243,6 +270,9 @@ fn list(
     if !known {
         return Ok(());
     }
+    let own = sent::Own::of(tx, session)?;
+    let listed: Vec<&MessageView> = listed.iter().filter(|m| !own.has(m)).collect();
+    let before = given_before(tx, session)?;
     // What waits and isn't listed any more: answered or withdrawn, or shown by another report.
     let mut waiting: Vec<String> = tx
         .prepare_cached(
@@ -265,8 +295,8 @@ fn list(
         match (from, delivery_step(from, DeliveryMove::Listed)) {
             (None, Some(to)) => {
                 // Its sender passes on what this machine handed on: one message.
-                let mut has_it = false;
                 let key = message_key(m.id.as_str(), session);
+                let mut has_it = before.contains(&key);
                 for (id, state) in same_message(tx, session, &key, now)? {
                     if state == DeliveryState::Waiting {
                         tx.execute(
@@ -342,6 +372,16 @@ fn drop_settled(tx: &Transaction<'_>, repository: &str, board: &Board, now: Mill
             drop_row(tx, &session, &id)?;
         }
     }
+    Ok(())
+}
+
+/// `message` isn't for `session` after all: it no longer waits for it.
+pub(crate) fn forget_waiting(tx: &Transaction<'_>, session: &str, message: &str) -> Result<()> {
+    tx.execute(
+        "DELETE FROM message_deliveries
+          WHERE session_id = ?1 AND message_id = ?2 AND state = 'waiting'",
+        params![session, message],
+    )?;
     Ok(())
 }
 
@@ -1097,5 +1137,101 @@ mod tests {
         all.extend(next.messages);
         assert_eq!(all.len(), 41, "{given} at first");
         assert_eq!(all.iter().collect::<HashSet<_>>().len(), 41);
+    }
+
+    /// Closes `conv`'s session and opens the conversation again: a new session.
+    fn open_again(s: &mut Store, conv: &str, seq: i64) -> String {
+        let mut e = event(HookEvent::End, seq);
+        e.external_id = conv.into();
+        s.apply_event(&e, T0).unwrap();
+        session(s, conv, seq + 1)
+    }
+
+    #[test]
+    fn a_conversation_that_opens_again_gets_only_what_it_was_not_given() {
+        let mut s = store();
+        let me = session(&mut s, "conv-1", 1);
+        let now = after(3_600_000);
+        s.save_messages(&me, &notices(3), &[], now).unwrap();
+        let given = s.take_messages(&me, 10_000, now).unwrap().unwrap();
+        s.messages_printed(&me, &given.messages, now).unwrap();
+        // Two more come: a hook took one of them, and was stopped before it printed it.
+        s.save_messages(&me, &notices(4), &given.messages, now)
+            .unwrap();
+        s.take_messages(&me, 10_000, now).unwrap().unwrap();
+
+        let again = open_again(&mut s, "conv-1", 10);
+        assert_ne!(again, me);
+        s.save_messages(&again, &notices(5), &[], now).unwrap();
+        let taken = s.take_messages(&again, 10_000, now).unwrap().unwrap();
+        assert_eq!(taken.messages, ids(&["m-004", "m-003"]));
+        // The team server hears that the new session has the others: it lists them no more.
+        let mut due = s.reports_due(&again, now).unwrap();
+        due.sort();
+        assert_eq!(due, ids(&["m-000", "m-001", "m-002"]));
+        s.messages_printed(&again, &taken.messages, now).unwrap();
+
+        // Another conversation gets everything, and a third opening of this one nothing.
+        let other = session(&mut s, "conv-2", 20);
+        s.save_messages(&other, &notices(5), &[], now).unwrap();
+        assert_eq!(pages(&mut s, &other, now).concat().len(), 5);
+        let third = open_again(&mut s, "conv-1", 30);
+        s.save_messages(&third, &notices(5), &[], now).unwrap();
+        assert_eq!(s.take_messages(&third, 10_000, now).unwrap(), None);
+    }
+
+    /// The team server says of a message that another session of the person was shown it.
+    #[test]
+    fn what_another_session_was_shown_is_given_all_the_same() {
+        let mut s = store();
+        let (me, other) = (session(&mut s, "conv-1", 1), session(&mut s, "conv-2", 2));
+        let seen = MessageView {
+            shown_at: Some(api::Time(T0.0 + 9_000)),
+            word: MessageWord::Shown.into(),
+            ..notices(1).remove(0)
+        };
+        for session in [&other, &me] {
+            s.save_messages(session, &[seen.clone()], &[], after(60_000))
+                .unwrap();
+            assert_eq!(
+                pages(&mut s, session, after(60_000)).concat(),
+                ids(&["m-000"])
+            );
+        }
+    }
+
+    #[test]
+    fn a_conversation_never_gets_its_own_words_back() {
+        let mut s = store();
+        let me = session(&mut s, "conv-1", 1);
+        let other = session(&mut s, "conv-2", 2);
+        let now = after(3_600_000);
+        // Sent through the connector: the server doesn't say by which session. One was listed
+        // before the hook saw who sent it.
+        s.save_messages(&me, &notices(1), &[], now).unwrap();
+        s.sent_through_connector(&me, &ids(&["m-000", "m-001"]), now)
+            .unwrap();
+        // And one that names it.
+        let mut listed = notices(4);
+        listed[2].from_session = Some(api::SessionId::new(&me));
+        s.save_messages(&me, &listed, &[], now).unwrap();
+        assert_eq!(pages(&mut s, &me, now).concat(), ids(&["m-003"]));
+        assert_eq!(s.reports_due(&me, now).unwrap(), ids(&["m-003"]));
+        // Everyone else gets them; this conversation doesn't after it opens again either.
+        s.save_messages(&other, &listed, &[], now).unwrap();
+        assert_eq!(pages(&mut s, &other, now).concat().len(), 4);
+        let again = open_again(&mut s, "conv-1", 10);
+        s.save_messages(&again, &listed, &[], now).unwrap();
+        assert_eq!(s.take_messages(&again, 10_000, now).unwrap(), None);
+        assert_eq!(s.reports_due(&again, now).unwrap(), ids(&["m-003"]));
+        // The answer to its own question is no own word.
+        let answered = MessageView {
+            from_session: Some(api::SessionId::new(&again)),
+            answer: Some("8080".into()),
+            answered_at: Some(api::Time(T0.0)),
+            ..message("m-004", "Which port?")
+        };
+        s.save_messages(&again, &[answered], &[], now).unwrap();
+        assert_eq!(pages(&mut s, &again, now).concat(), ids(&["m-004"]));
     }
 }
