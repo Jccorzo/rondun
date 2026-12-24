@@ -596,6 +596,42 @@ mod tests {
         s.conn().query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
+    /// The person links two sessions with the plan in the project of this machine. The team has
+    /// the repository in a project of its own, with the same plan, and the two become one: the
+    /// team's file is the one that stays. The link kept the other, whose file is gone, so the
+    /// second session showed no plan.
+    #[test]
+    fn the_plan_of_a_link_is_the_file_that_stays_when_two_projects_become_one() {
+        let mut s = store();
+        let (old, new) = stopped_and_gone_on(&mut s, Agent::ClaudeCode, Agent::Codex);
+        for project in ["p-mine", "p-team"] {
+            s.create_project(project, project, project).unwrap();
+            let plan = crate::DiskChange {
+                project: project.into(),
+                path: "plans/login.md".into(),
+                new_id: format!("{project}-plan"),
+                content: Some(crate::DiskStat {
+                    sha256: Some("aa".into()),
+                    size: 3,
+                    mtime_ns: 1,
+                    executable: false,
+                }),
+                seen: None,
+                made_by: rules::project_file::VersionSource::Folder,
+                session: None,
+            };
+            s.record_change(&plan, T0).unwrap();
+        }
+        let plan = Some("p-mine-plan");
+        let (mark, linked) = (old.worked_at, LinkState::Linked);
+        s.decide_link(&old.id, &new.id, mark, linked, plan, at(11))
+            .unwrap();
+        s.adopt_project("p-mine", "p-team").unwrap();
+        let plan = s.linked_plan(&new.id).unwrap().unwrap();
+        assert_eq!(plan, "p-team-plan");
+        assert!(s.file(&plan).unwrap().on_disk);
+    }
+
     #[test]
     fn every_pair_of_tools_links_hides_the_stop_and_shows_it_again_when_taken_back() {
         for &a in Agent::ALL {

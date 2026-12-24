@@ -5,7 +5,7 @@ use crate::error::word;
 use crate::{Result, Store};
 use rules::people::Role;
 use rules::{ClosedList, Millis};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 /// The source of an access row for a file that rondun itself named to the session when it
 /// started. The session may never have opened it.
@@ -54,6 +54,61 @@ pub struct SessionAccessRow {
     /// The last time, and the first one.
     pub at: Millis,
     pub first_at: Millis,
+}
+
+/// What is left of two rows of one session, file and kind of access: the stored one, and `excluded`.
+const ACCESS_MEETS: &str = "ON CONFLICT (session_id, project_id, path, access) DO UPDATE
+   -- What a briefing named counts from when the session opened it by itself.
+   SET first_at = CASE WHEN session_project_access.source = ?1
+                       THEN excluded.first_at
+                       ELSE min(coalesce(session_project_access.first_at,
+                                         session_project_access.at),
+                                coalesce(excluded.first_at, excluded.at)) END,
+       source = excluded.source,
+       at = max(session_project_access.at, excluded.at)
+   -- A file the session opened by itself stays so when a briefing names it again.
+   WHERE excluded.source <> ?1 OR session_project_access.source = ?1";
+
+fn record_access(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    project_id: &str,
+    path: &str,
+    access: &str,
+    source: &str,
+    now: Millis,
+) -> Result<()> {
+    // Nothing for a session or a project that isn't in this store, such as a teammate's session.
+    tx.prepare_cached(&format!(
+        "INSERT INTO session_project_access
+           (session_id, project_id, path, access, source, at, first_at)
+         SELECT s.id, p.id, ?4, ?5, ?6, ?7, ?7 FROM sessions s, projects p
+          WHERE s.id = ?2 AND p.id = ?3
+         {ACCESS_MEETS}"
+    ))?
+    .execute(params![
+        BRIEFING, session_id, project_id, path, access, source, now.0
+    ])?;
+    Ok(())
+}
+
+/// What sessions read and wrote in `from` is of `to` from now on.
+pub(crate) fn move_access(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
+    tx.execute(
+        &format!(
+            "INSERT INTO session_project_access
+               (session_id, project_id, path, access, source, at, first_at)
+             SELECT session_id, ?3, path, access, source, at, first_at
+               FROM session_project_access WHERE project_id = ?2
+             {ACCESS_MEETS}"
+        ),
+        params![BRIEFING, from, to],
+    )?;
+    tx.execute(
+        "DELETE FROM session_project_access WHERE project_id = ?1",
+        [from],
+    )?;
+    Ok(())
 }
 
 impl Store {
@@ -151,39 +206,26 @@ impl Store {
         source: &str,
         now: Millis,
     ) -> Result<()> {
-        if !matches!(access, "read" | "write") || path.is_empty() || source.is_empty() {
+        self.record_session_accesses(session_id, &[(project_id, path)], access, source, now)
+    }
+
+    /// The same for all the files of one event, each with its project, in one write.
+    pub fn record_session_accesses(
+        &mut self,
+        session_id: &str,
+        files: &[(&str, &str)],
+        access: &str,
+        source: &str,
+        now: Millis,
+    ) -> Result<()> {
+        let files: Vec<_> = files.iter().filter(|(_, path)| !path.is_empty()).collect();
+        if !matches!(access, "read" | "write") || files.is_empty() || source.is_empty() {
             return Ok(());
         }
         self.write(now, |tx| {
-            // Silently ignore if the session or project row does not exist locally (e.g. a remote
-            // teammate's session).
-            let exists: i64 = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)
-                    AND EXISTS(SELECT 1 FROM projects WHERE id = ?2)",
-                params![session_id, project_id],
-                |r| r.get(0),
-            )?;
-            if exists == 0 {
-                return Ok(());
+            for (project_id, path) in files {
+                record_access(tx, session_id, project_id, path, access, source, now)?;
             }
-            tx.execute(
-                "INSERT INTO session_project_access
-                   (session_id, project_id, path, access, source, at, first_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
-                 ON CONFLICT (session_id, project_id, path, access) DO UPDATE
-                   -- What a briefing named counts from when the session opened it by itself.
-                   SET first_at = CASE WHEN session_project_access.source = ?7
-                                       THEN excluded.first_at
-                                       ELSE coalesce(session_project_access.first_at,
-                                                     session_project_access.at) END,
-                       source = excluded.source,
-                       at = max(session_project_access.at, excluded.at)
-                   -- A file the session opened by itself stays so when a briefing names it again.
-                   WHERE excluded.source <> ?7 OR session_project_access.source = ?7",
-                params![
-                    session_id, project_id, path, access, source, now.0, BRIEFING
-                ],
-            )?;
             Ok(())
         })
     }

@@ -1413,7 +1413,8 @@ pub(crate) fn forget_server(tx: &Transaction<'_>, project: &str) -> Result<()> {
 
 /// Files of `from` that `to` has too, with the same name and content, are gone from `from`: `to`'s
 /// is the one that stays when the two become one project. Their history stays, and a session's
-/// saved plan is `to`'s file from now on. A yes for one of them is one for that content: `to`'s doesn't wait for its own
+/// saved plan is `to`'s file from now on, as is the plan that went along with a link between
+/// sessions. A yes for one of them is one for that content: `to`'s doesn't wait for its own
 /// ([`HeldBack::NotShared`]).
 pub(crate) fn yield_twins(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
     let twins: Vec<(String, String, Option<String>)> = {
@@ -1445,6 +1446,7 @@ pub(crate) fn yield_twins(tx: &Transaction<'_>, from: &str, to: &str) -> Result<
              WHERE id = ?1",
             params![stays, plan_of],
         )?;
+        crate::session_links::plan_is_now(tx, &twin, &stays)?;
     }
     Ok(())
 }

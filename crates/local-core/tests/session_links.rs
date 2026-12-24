@@ -745,6 +745,47 @@ fn a_linked_session_shows_the_plan_until_the_link_is_removed() {
         .with(|s, now| assert_eq!(s.open_stops(now).unwrap().len(), 1));
 }
 
+/// The team has the repository in a project of its own, with the same plan, and this machine's
+/// project becomes part of it. The link, its plan and its turns are of the team's file from then
+/// on, and an agent that was told the plan in the old folder still leads to a question.
+#[test]
+fn the_plan_goes_on_when_this_machines_project_becomes_the_teams() {
+    let mut p = Place::new();
+    let claude = p.claude_stops_on_the_plan();
+    let codex = p.says(Agent::Codex, "codex", "Go on where we were", 10);
+    assert_eq!(p.decide(&claude, &codex.id, "linked").0, 200);
+    assert_eq!(p.shown_plan(&codex.id), PLAN);
+    let mine = p.plan();
+
+    let (was, old) = (p.project.clone(), p.folders.projects().join("shop"));
+    let text = std::fs::read_to_string(old.join(PLAN)).unwrap();
+    let team = p
+        .local
+        .with(|s, _| s.create_project("p-team", "Shop", "shop-team"));
+    p.project = team.unwrap().id;
+    p.writes_file("codex", PLAN, &text);
+    p.local
+        .with(|s, _| s.adopt_project(&was, "p-team"))
+        .unwrap();
+
+    let plan = p.plan();
+    assert_eq!(
+        (plan.project.id.as_str(), plan.path.as_str()),
+        ("p-team", PLAN)
+    );
+    assert_ne!(plan.file, mine.file);
+    assert_eq!(plan.session.unwrap().as_str(), codex.id);
+    assert_eq!(p.shown_plan(&codex.id), PLAN);
+    assert_eq!(p.shown_plan(&claude.id), PLAN);
+
+    p.hits_limit(Agent::Codex, "codex", 20);
+    let codex = p.local.with(|s, now| s.session(&codex.id, now)).unwrap();
+    let told = format!("Go on with {}", old.join(PLAN).display());
+    p.says(Agent::Cursor, "grok", &told, 30);
+    p.edits(Agent::Cursor, "grok", "src/login.rs", 31);
+    assert_eq!(p.asked(), [(codex.id, Agent::Cursor, LinkReason::SamePlan)]);
+}
+
 #[test]
 fn only_a_person_links_and_a_wrong_request_is_refused() {
     let p = Place::new();

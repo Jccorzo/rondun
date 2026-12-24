@@ -268,12 +268,7 @@ fn merge_into(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
         "UPDATE project_repositories SET project_id = ?2 WHERE project_id = ?1",
         params![from, to],
     )?;
-    // What sessions read and wrote moves too. A row `to` already has stays as it is, and the
-    // delete below takes the one left on `from`.
-    tx.execute(
-        "UPDATE OR IGNORE session_project_access SET project_id = ?2 WHERE project_id = ?1",
-        params![from, to],
-    )?;
+    crate::team_cache::move_access(tx, from, to)?;
     move_shortcuts(tx, from, to)?;
     // A shortcut shows another project, never the repository's own.
     tx.execute(
@@ -1453,25 +1448,33 @@ mod tests {
         );
         assert_eq!(s.shortcuts(&web.id).unwrap()[0].source_project_id, "p-team");
 
-        // A project with the next id is already here: this one goes into it.
+        // A project with the next id is already here: this one goes into it. A file of both is one
+        // from then on: read first in the one, last in the other.
+        let later = |ms| rules::Millis(T0.0 + ms);
         s.create_project("p-next", "next", "next").unwrap();
-        s.record_session_access(&session.id, "p-next", "a.md", "read", "tool", T0)
+        s.record_session_access(&session.id, "p-next", "a.md", "read", "tool", later(10))
+            .unwrap();
+        // One that was only named to it here, and that it opened there.
+        s.record_session_access(&session.id, "p-next", "c.md", "read", crate::BRIEFING, T0)
+            .unwrap();
+        s.record_session_access(&session.id, "p-team", "c.md", "read", "tool", later(5))
             .unwrap();
         s.record_session_access(&session.id, "p-team", "b.md", "write", "tool", T0)
             .unwrap();
         s.adopt_project("p-team", "p-next").unwrap();
-        let mut read: Vec<(String, String)> = s
-            .session_access(&session.id)
-            .unwrap()
-            .into_iter()
-            .map(|a| (a.project_id, a.path))
+        let mut read = s.session_access(&session.id).unwrap();
+        assert!(read.iter().all(|a| a.project_id == "p-next"));
+        read.sort_by(|a, b| a.path.cmp(&b.path));
+        let read: Vec<_> = read
+            .iter()
+            .map(|a| (&*a.path, &*a.source, a.first_at.0 - T0.0, a.at.0 - T0.0))
             .collect();
-        read.sort();
         assert_eq!(
             read,
             [
-                ("p-next".to_owned(), "a.md".to_owned()),
-                ("p-next".to_owned(), "b.md".to_owned())
+                ("a.md", "tool", 0, 10),
+                ("b.md", "tool", 0, 0),
+                ("c.md", "tool", 5, 5)
             ]
         );
         assert_eq!(s.shortcuts(&web.id).unwrap()[0].source_project_id, "p-next");
