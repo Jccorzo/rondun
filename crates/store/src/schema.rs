@@ -25,7 +25,7 @@ use rules::sql::{
 use rusqlite::Connection;
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 35;
+pub const VERSION: i64 = 36;
 
 /// The versions the releases of rondun have made, the oldest first: the newest is 0.2.19's. The
 /// commit of a release adds [`VERSION`] (docs/owner-steps.md, "Releases"; without it
@@ -40,7 +40,7 @@ pub const RELEASED: &[i64] = &[7, 8, 9, 10, 11, 14, 21, 24, 25, 26, 27, 35];
 /// The [`mark`] of [`VERSION`] and its tables. A store has its own beside its number, in
 /// `PRAGMA application_id`, so one that is up to date is told without reading its tables, which
 /// every hook would wait for. The test `the_mark_is_of_the_newest_tables` says the new one.
-const MARK: i32 = -1_227_043_425;
+const MARK: i32 = -1_210_265_806;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -81,7 +81,20 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (33, version_replaced_sessions),
     (34, version_followed_further),
     (35, version_project_sending),
+    (36, version_files_listed_again),
 ];
+
+/// Reads the files of the team's projects from the first change on, once. When two machines had
+/// made a file with one path, the second kept an id of its own for it, and its cursor passed each
+/// version the team had of the file: it read as up to date with an old text. Now such a file takes
+/// the team's id when its change is read (`project_files`), and those changes are behind the
+/// cursor. A file that is up to date stays as it is.
+fn version_files_listed_again() -> String {
+    format!(
+        "UPDATE projects SET cursor = 0 WHERE home = '{}';",
+        Home::Team
+    )
+}
 
 /// Whether what is new in a project goes to its team by itself ([`Sending`]). The projects of an
 /// older store do what they did: nothing there says that a repository left its team, and one that a
@@ -2744,6 +2757,10 @@ INSERT INTO sent_messages (id, key, repository_id, why, kind, from_whom, named, 
             35,
             "UPDATE projects SET sending = 'asks_first' WHERE id = 'proj-team';",
         ),
+        (
+            36,
+            "UPDATE projects SET cursor = 9 WHERE id = 'proj-team';",
+        ),
     ];
 
     #[test]
@@ -2981,6 +2998,57 @@ INSERT INTO sent_messages (id, key, repository_id, why, kind, from_whom, named, 
             let claimed = db.claim_write(file, &format!("w-{file}")).unwrap();
             assert_eq!(claimed.is_some(), goes, "{file}");
         }
+    }
+
+    /// A store of version 35 whose plan has an id of its own, while the team is at version 4 and the
+    /// cursor passed that. The plan is up to date after the next reading, and only the projects of
+    /// a team are read again.
+    #[test]
+    fn version_36_reads_the_files_of_the_teams_projects_again() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        for (_, step) in MIGRATIONS.iter().take(35) {
+            conn.execute_batch(&step()).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO projects(id,name,folder,home,team_id,cursor)
+               VALUES ('p','shop','shop','team','t',92), ('goes','notes','notes','joining','t',7),
+                      ('mine','mine','mine','machine',NULL,3);
+             INSERT INTO project_files(id,project_id,path,path_key,personal,disk,disk_sha256,
+                 disk_size,base_version,base_sha256,head_version,head_sha256,sync,conflict_of,
+                 changed_at)
+               VALUES ('own','p','plan.md','plan.md',0,'present','a1',3,1,'a1',1,'a1','synced',NULL,1),
+                      ('copy','p','plan (conflict).md','plan (conflict).md',0,'present','b1',3,1,
+                        'b1',1,'b1','synced','own',1),
+                      ('ok','p','b.md','b.md',0,'present','c1',3,2,'c1',2,'c1','synced',NULL,1);
+             INSERT INTO project_file_versions(file_id,n,kind,sha256,size,at,made_by,server_version)
+               VALUES ('own',1,'write','b1',3,1,'folder',NULL), ('own',2,'write','a1',3,2,'team',1),
+                      ('copy',1,'write','b1',3,2,'team',1), ('ok',1,'write','c1',3,1,'team',2);
+             PRAGMA user_version=35;",
+        )
+        .unwrap();
+        let mut db = Store::setup(conn).unwrap();
+        for (project, cursor) in [("p", 0), ("goes", 7), ("mine", 3)] {
+            assert_eq!(db.project(project).unwrap().cursor, cursor, "{project}");
+        }
+        use crate::HeadSeen::{Current, Fetch};
+        use crate::project_files::tests::view;
+        let mut read = |v: api::project::ProjectFileView| db.record_head("p", &v, false).unwrap();
+        assert!(matches!(
+            read(view("ok", "b.md", 2, Some("c1"))),
+            Current(_)
+        ));
+        let mut copy = view("copy", "plan (conflict).md", 1, Some("b1"));
+        copy.conflict_of = Some(api::project::ConflictOf {
+            file: api::ProjectFileId::new("team"),
+            path: "plan.md".into(),
+            base_version: 0,
+        });
+        assert!(matches!(read(copy), Current(_)));
+        let plan = read(view("team", "plan.md", 4, Some("d1")));
+        assert!(matches!(plan, Fetch(ref r) if (r.id.as_str(), r.base_version) == ("team", 1)));
+        let its = db.file("copy").unwrap().conflict_of;
+        assert_eq!(its.as_deref(), Some("team"));
     }
 
     /// The outbox keeps what was answered. What still waits is found without reading that.

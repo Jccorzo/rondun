@@ -2007,7 +2007,8 @@ impl Pass<'_> {
 
     /// Records one change of the team's. A file of this machine, never sent, at the same path
     /// is moved aside first if it is held back (a rename loses no bytes). Returns whether the
-    /// change is recorded.
+    /// change is recorded: one whose path the team's deleted file still has here is not, and is
+    /// seen again by the next pass, after this one removed that file.
     fn record_head(
         &mut self,
         p: &ProjectRow,
@@ -2032,6 +2033,10 @@ impl Pass<'_> {
                     self.store.record_head(&p.id, view, self.options.sandbox)?,
                     HeadSeen::PathTaken(_)
                 ))
+            }
+            HeadSeen::PathLeaves(_) => {
+                self.report.left += 1;
+                Ok(false)
             }
             _ => Ok(true),
         }

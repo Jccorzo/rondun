@@ -171,6 +171,9 @@ pub enum HeadSeen {
     /// the local one aside ([`Store::move_aside`]), or take the team's id for it
     /// ([`Store::reissue_file`]), then see the change again.
     PathTaken(FileRow),
+    /// The file here at this path is one the team deleted, and it is still to be removed. The
+    /// team's file is another one, not recorded: see the change again once the path is free.
+    PathLeaves(FileRow),
     /// The team's file has a path `rules::project_file::check_path` refuses (a server with
     /// older rules, or one that isn't ours): it is not recorded, and never written here.
     BadPath,
@@ -1000,7 +1003,36 @@ fn rename_file(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
         "UPDATE project_files SET conflict_of = ?2 WHERE conflict_of = ?1",
         params![from, to],
     )?;
+    tx.execute(
+        "UPDATE file_transfers SET file_id = ?2 WHERE file_id = ?1",
+        params![from, to],
+    )?;
     crate::session_links::move_plan(tx, from, to)
+}
+
+/// The team has another file at the path of `r`, and `r` is that one from now on (`now`, as the
+/// server has it). What `r` knew of the team was of its own id: each file counts its versions
+/// apart. A row that has the team's id already keeps it, and `r` stays as it is.
+fn become_file(tx: &Transaction<'_>, r: FileRow, now: &ProjectFileView) -> Result<FileRow> {
+    let id = now.id.as_str();
+    if id == r.id || find(tx, id)?.is_some() {
+        return Ok(r);
+    }
+    rename_file(tx, &r.id, id)?;
+    let (head, deleted, sha) = head_of(now);
+    tx.execute(
+        "UPDATE project_files SET base_version = 0, base_sha256 = NULL, base_deleted = 0,
+           head_version = ?2, head_deleted = ?3, head_sha256 = ?4,
+           fetch_failed = NULL, fetch_failed_version = NULL
+         WHERE id = ?1",
+        params![id, head, i64::from(deleted), sha],
+    )?;
+    tx.execute(
+        "UPDATE project_file_versions SET server_version = NULL WHERE file_id = ?1",
+        [id],
+    )?;
+    crate::big_files::note_stored(tx, id, now)?;
+    get(tx, id)
 }
 
 fn settle_write(
@@ -1338,7 +1370,25 @@ fn record_head(
     if let Some(local) = at_path(tx, project, &v.path)?
         && local.on_disk
     {
-        return Ok(HeadSeen::PathTaken(local));
+        if deleted || local.base_version == 0 || local.write_id.is_some() {
+            return Ok(HeadSeen::PathTaken(local));
+        }
+        if local.head_deleted {
+            return Ok(match clean(&local) {
+                true => HeadSeen::PathLeaves(local),
+                false => HeadSeen::PathTaken(local),
+            });
+        }
+        // The team has one live file at a path, so a file here that it has not deleted is this one,
+        // under an id the team never had: a conflict's original kept its own before 0.2.20. Its
+        // base is a version of this file.
+        let is_it = local.base_version < version
+            || (local.base_version, &local.base_sha256) == (version, &sha);
+        if !is_it {
+            return Ok(HeadSeen::PathTaken(local));
+        }
+        rename_file(tx, &local.id, v.id.as_str())?;
+        return record_head(tx, project, v, sandbox);
     }
     let (sync, held) = if p.read_only {
         (FileSync::HeldBack, Some(HeldBack::ReadOnly))
@@ -1466,12 +1516,17 @@ fn conflict_placed(
     disk_is_what_was_sent: bool,
     big: Option<BigPlaced>,
 ) -> Result<FileRow> {
-    let r = get(tx, id)?;
+    let placed = find(tx, copy.id.as_str())?;
+    // Placed before, and the file has the team's id since: the copy says which.
+    let renamed = || placed.as_ref().and_then(|c| c.conflict_of.as_deref());
+    let r = match find(tx, id)? {
+        Some(r) => r,
+        None => get(tx, renamed().unwrap_or(id))?,
+    };
     if r.sync != FileSync::Conflict {
-        return if find(tx, copy.id.as_str())?.is_some() {
-            Ok(r)
-        } else {
-            Err(Refusal::new(Code::WrongState).into())
+        return match placed {
+            Some(_) => Ok(r),
+            None => Err(Refusal::new(Code::WrongState).into()),
         };
     }
     let body: ErrorBody = serde_json::from_str(r.answer.as_deref().unwrap_or("null"))?;
@@ -1525,7 +1580,10 @@ fn conflict_placed(
         crate::big_files::note_stored(tx, copy.id.as_str(), copy)?;
         crate::big_files::settle_presence(tx, copy.id.as_str(), false)?;
     }
-    // 2. or 3. The original.
+    // 2. or 3. The original: the file that the team has at the path, also when this machine made
+    // its own before it saw that one.
+    let r = become_file(tx, r, &now.file)?;
+    let id = r.id.as_str();
     let (head, deleted, head_sha) = head_of(&now.file);
     let unchanged = r.on_disk && r.disk_sha256.as_deref() == Some(sent.as_str());
     if disk_is_what_was_sent && big.is_some_and(|b| b.original_away) {
@@ -3194,6 +3252,161 @@ pub(crate) mod tests {
         assert_eq!(s.file("f-copy").unwrap().disk_sha256.as_deref(), Some("aa"));
         // Again: the same answer.
         assert_eq!(s.conflict_placed(&f.id, &copy, true).unwrap(), placed);
+    }
+
+    /// A write of the file at `path` that met `now`, the team's file there, and its copy.
+    fn met(s: &mut Store, p: &str, path: &str, now: &ProjectFileView) -> ProjectFileView {
+        let f = s.file_at(p, path).unwrap().unwrap();
+        s.claim_write(&f.id, "w-1").unwrap().unwrap();
+        let sent = f.disk_sha256.as_deref();
+        let copy = view("f-copy", "a (conflict).md", 1, sent);
+        let body = ErrorBody {
+            error: api::error::ErrorDetail {
+                code: Code::Stale.into(),
+                message: "Someone changed it.".into(),
+            },
+            current: Some(Current::ProjectFile(Box::new(
+                api::project::ProjectFileNow {
+                    file: now.clone(),
+                    conflict_copy: Some(copy.clone()),
+                },
+            ))),
+            team_copy: None,
+            retry_after_ms: None,
+        };
+        s.settle_write("w-1", SyncMove::Stale, &WriteAnswer::Refused(body))
+            .unwrap();
+        copy
+    }
+
+    /// The team had a file at the path of one made here. From then on it is that file, by its id.
+    #[test]
+    fn a_new_file_whose_path_the_team_has_becomes_the_teams_file() {
+        for edited_again in [false, true] {
+            let mut s = store();
+            let p = team_project(&mut s);
+            let mine = s
+                .record_change(&change(&p, "a.md", None, Some("aa")), T0)
+                .unwrap();
+            let copy = met(&mut s, &p, "a.md", &view("f-team", "a.md", 3, Some("tt")));
+            if edited_again {
+                s.record_change(&change(&p, "a.md", Some("aa"), Some("ab")), T0)
+                    .unwrap();
+            }
+            let placed = s.conflict_placed(&mine.id, &copy, !edited_again).unwrap();
+            assert_eq!((placed.id.as_str(), placed.head_version), ("f-team", 3));
+            let now = (placed.sync, placed.base_version);
+            let want = match edited_again {
+                true => (FileSync::Pending, 0),
+                false => (FileSync::Synced, 3),
+            };
+            assert_eq!(now, want);
+            assert!(s.file(&mine.id).is_err(), "one row");
+            let its = s.file("f-copy").unwrap().conflict_of;
+            assert_eq!(its.as_deref(), Some("f-team"));
+            // Again, by the id it had: the same answer.
+            let again = s.conflict_placed(&mine.id, &copy, !edited_again);
+            assert_eq!(again.unwrap(), placed);
+            // What the team saves next is heard of.
+            let seen = s.record_head(&p, &view("f-team", "a.md", 4, Some("uu")), false);
+            let seen = seen.unwrap();
+            assert_eq!(matches!(seen, HeadSeen::Fetch(_)), !edited_again);
+            assert_eq!(s.file("f-team").unwrap().head_version, 4);
+        }
+    }
+
+    /// The team deleted the file and made another at its path, while an edit of the old one was on
+    /// its way. Each file counts its versions apart: the fifth of the old one is none of the new.
+    #[test]
+    fn a_file_that_becomes_another_one_forgets_the_versions_it_had() {
+        let mut s = store();
+        let p = team_project(&mut s);
+        s.record_head(&p, &view("f-old", "a.md", 5, Some("aa")), false)
+            .unwrap();
+        s.pulled("f-old", 5, Some("aa"), Some(&stat("aa")), None, T0)
+            .unwrap();
+        s.record_change(&change(&p, "a.md", Some("aa"), Some("ab")), T0)
+            .unwrap();
+        let copy = met(&mut s, &p, "a.md", &view("f-new", "a.md", 1, Some("nn")));
+        let placed = s.conflict_placed("f-old", &copy, true).unwrap();
+        assert_eq!(placed.id, "f-new");
+        assert_eq!((placed.base_version, placed.head_version), (1, 1));
+        assert_eq!(placed.disk_sha256.as_deref(), Some("nn"));
+        let seen = s
+            .record_head(&p, &view("f-new", "a.md", 2, Some("mm")), false)
+            .unwrap();
+        assert!(matches!(seen, HeadSeen::Fetch(_)), "{seen:?}");
+    }
+
+    /// Before 0.2.20 a conflict's original kept the id it had here. The team's next change of the
+    /// file gives it the team's, whatever is saved here.
+    #[test]
+    fn a_file_settled_under_an_id_of_its_own_takes_the_teams() {
+        for edited in [false, true] {
+            let mut s = store();
+            let p = team_project(&mut s);
+            s.record_head(&p, &view("f-own", "a.md", 2, Some("aa")), false)
+                .unwrap();
+            s.pulled("f-own", 2, Some("aa"), Some(&stat("aa")), None, T0)
+                .unwrap();
+            if edited {
+                s.record_change(&change(&p, "a.md", Some("aa"), Some("ab")), T0)
+                    .unwrap();
+            }
+            // A deleted file of the team's at the path says nothing about this one.
+            let gone = s.record_head(&p, &view("f-gone", "a.md", 7, None), false);
+            assert!(matches!(gone.unwrap(), HeadSeen::PathTaken(_)));
+            // The same version with another content is another file.
+            let other = s.record_head(&p, &view("f-team", "a.md", 2, Some("zz")), false);
+            assert!(matches!(other.unwrap(), HeadSeen::PathTaken(_)));
+            assert_eq!(s.file_at(&p, "a.md").unwrap().unwrap().id, "f-own");
+
+            let seen = s
+                .record_head(&p, &view("f-team", "a.md", 4, Some("bb")), false)
+                .unwrap();
+            let r = s.file_at(&p, "a.md").unwrap().unwrap();
+            assert_eq!((r.id.as_str(), r.base_version), ("f-team", 2));
+            assert_eq!(r.head_version, 4);
+            assert_eq!(matches!(seen, HeadSeen::Fetch(_)), !edited, "{seen:?}");
+            assert_eq!(matches!(seen, HeadSeen::Later(_)), edited, "{seen:?}");
+        }
+    }
+
+    /// A write on its way names the file by the id it has here: its answer says what becomes of it.
+    #[test]
+    fn a_file_whose_write_is_on_its_way_keeps_its_id() {
+        let mut s = store();
+        let p = team_project(&mut s);
+        s.record_head(&p, &view("f-own", "a.md", 2, Some("aa")), false)
+            .unwrap();
+        s.pulled("f-own", 2, Some("aa"), Some(&stat("aa")), None, T0)
+            .unwrap();
+        s.record_change(&change(&p, "a.md", Some("aa"), Some("ab")), T0)
+            .unwrap();
+        s.claim_write("f-own", "w-1").unwrap().unwrap();
+        let seen = s
+            .record_head(&p, &view("f-team", "a.md", 4, Some("bb")), false)
+            .unwrap();
+        assert!(matches!(seen, HeadSeen::PathTaken(ref r) if r.id == "f-own"));
+    }
+
+    /// The team deleted the file that is here and made another one at its path.
+    #[test]
+    fn another_file_of_the_team_waits_for_the_deleted_one_to_go() {
+        let mut s = store();
+        let p = team_project(&mut s);
+        s.record_head(&p, &view("f-old", "a.md", 1, Some("aa")), false)
+            .unwrap();
+        s.pulled("f-old", 1, Some("aa"), Some(&stat("aa")), None, T0)
+            .unwrap();
+        s.record_head(&p, &view("f-old", "a.md", 2, None), false)
+            .unwrap();
+        let new = view("f-new", "a.md", 3, Some("nn"));
+        let seen = s.record_head(&p, &new, false).unwrap();
+        assert!(matches!(seen, HeadSeen::PathLeaves(ref r) if r.id == "f-old"));
+        s.pulled("f-old", 2, None, None, None, T0).unwrap();
+        let seen = s.record_head(&p, &new, false).unwrap();
+        assert!(matches!(seen, HeadSeen::Fetch(ref r) if r.id == "f-new"));
     }
 
     #[test]
