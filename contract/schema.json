@@ -22752,7 +22752,7 @@
     },
     {
       "answer": "FileWritten",
-      "description": "Create or replace one project file with text. To replace a file, pass the `seen` value from your last read of it. Paths under personal/ are only for your person; other paths are shared with the team. Use it for every plan, proposal, notes or other document for a person that does not belong in git, before you say you are done. Save plans as personal/plans/<name>.md.",
+      "description": "Create or replace one project file with text. To replace a file, pass the `seen` value from your last read of it. Paths under personal/ are only for your person; other paths are shared with the team. Use it for every plan, proposal, notes or other document for a person that does not belong in git, before you say you are done. Save plans as personal/plans/<name>.md. A line `Waits for: <path of a plan>` under a plan's title says that nothing in it can begin before that plan is done; the answer says how it was read.",
       "input": "FileWriteInput",
       "name": "sync_file_write"
     },

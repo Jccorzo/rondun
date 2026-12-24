@@ -34,14 +34,35 @@ pub mod instructions {
         };
     }
 
+    /// The lines about order in a plan's text; a macro so [`LOCAL`] is a constant. A line that
+    /// begins with a backtick shows one form: a test reads each as `rules::plan_lines` does.
+    macro_rules! order {
+        () => {
+            "Order between plans stands under a plan's title, before the next heading, one line each:
+`Waits for: personal/plans/stock.md`: a plan, by its path in sync_files_list.
+`Waits for: the owner: buy a lamp`: your person, in a private plan.
+`Waits for: @ana: send the chosen font`: anybody else by first name; in a shared plan also your person.
+`Waits for: @ana: a private plan`: all a shared plan may say of anybody's plan under personal/.
+`Waits for: the permit`: if no plan fits. Never guess a path.
+`Part of: plans/shop.md`: it belongs to that plan.
+`Done: 2026-12-24`: the day you finished a plan without a checklist.
+Write no wait if some of the plan can begin now. When a wait is over, delete its line; if none is left, write `Waits for: nothing`. A wait for a person ends when a person says so. Keep these lines when you rewrite a plan."
+        };
+    }
+
     /// When and where to save, the same on both servers.
     pub const SAVE: &str = save!();
+
+    /// What a plan waits for, whose part it is, and that it is done.
+    pub const ORDER: &str = order!();
 
     /// `rondun mcp`, on a machine. The repository's project is found by the server (made the
     /// first time if the repository has none), so the tools take no project.
     pub const LOCAL: &str = concat!(
         "Coordinate with other agents and people on this repository. Pass your session handle from the briefing to every tool. Project files are plans and documents kept outside git, in this repository's project: sync_files_list, sync_file_read, sync_files_search. ",
-        save!()
+        save!(),
+        "\n",
+        order!()
     );
 
     /// The team server's connector ([`crate::connector::REMOTE_TOOLS`]). Its tools name the
@@ -134,7 +155,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sync_file_write",
-        description: "Create or replace one project file with text. To replace a file, pass the `seen` value from your last read of it. Paths under personal/ are only for your person; other paths are shared with the team. Use it for every plan, proposal, notes or other document for a person that does not belong in git, before you say you are done. Save plans as personal/plans/<name>.md.",
+        description: "Create or replace one project file with text. To replace a file, pass the `seen` value from your last read of it. Paths under personal/ are only for your person; other paths are shared with the team. Use it for every plan, proposal, notes or other document for a person that does not belong in git, before you say you are done. Save plans as personal/plans/<name>.md. A line `Waits for: <path of a plan>` under a plan's title says that nothing in it can begin before that plan is done; the answer says how it was read.",
         input: "FileWriteInput",
         answer: "FileWritten",
     },
@@ -337,6 +358,8 @@ pub fn input_schema(tool: &str) -> Option<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rules::plan_lines::{PlanLines, lines, read};
+    use rules::plan_order::{On, PlanFacts, plan_order};
 
     #[test]
     fn both_instructions_say_when_where_and_how_to_save() {
@@ -369,6 +392,80 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn every_text_is_short_enough_for_the_tools_that_read_it() {
+        // Claude Code cuts a longer one, in versions before 2.1.296.
+        let short = |name: &str, text: &str| {
+            let long = text.chars().count();
+            assert!(long < 2048, "{name}: {long} characters");
+        };
+        short("the local instructions", instructions::LOCAL);
+        short("the connector's instructions", instructions::REMOTE);
+        for tool in TOOLS.iter().chain(crate::connector::REMOTE_TOOLS) {
+            short(tool.name, tool.description);
+        }
+    }
+
+    #[test]
+    fn the_lines_about_order_are_read_as_an_agent_is_told() {
+        assert!(instructions::LOCAL.ends_with(instructions::ORDER));
+        // The first text in backticks of each line that begins with one.
+        let shown = instructions::ORDER
+            .lines()
+            .filter_map(|l| Some(l.strip_prefix('`')?.split_once('`')?.0));
+        let (done, shown): (Vec<&str>, Vec<&str>) = shown.partition(|l| l.starts_with("Done"));
+        let said = |shown: &[&str]| {
+            read(&lines(&format!(
+                "# Open the shop\n\n{}\n",
+                shown.join("\n")
+            )))
+        };
+
+        let (plan, other) = (said(&shown), PlanLines::default());
+        let one = |path, lines| PlanFacts {
+            project: "shop",
+            project_name: "Shop",
+            path,
+            title: path,
+            done: 0,
+            doing: 0,
+            left: 1,
+            lines,
+        };
+        let plans = [
+            one("personal/plans/open.md", &plan),
+            one("personal/plans/stock.md", &other),
+            one("plans/shop.md", &other),
+        ];
+        let order = plan_order(&plans, Some("Camilo"));
+        let waits: Vec<On> = order.placed[0].waits.iter().map(|w| w.on.clone()).collect();
+        let ana = || "@ana".to_owned();
+        assert_eq!(
+            waits,
+            [
+                On::Plan(1),
+                On::You("buy a lamp".into()),
+                On::Person {
+                    who: ana(),
+                    what: "send the chosen font".into()
+                },
+                On::Private {
+                    who: Some(ana()),
+                    mine: false
+                },
+                On::Words("the permit".into()),
+            ]
+        );
+        assert_eq!(order.placed[0].whole, Some(2));
+        assert_eq!(said(&done).done.as_deref(), Some("2026-12-24"));
+
+        let over = "Waits for: nothing";
+        assert!(instructions::ORDER.contains(&format!("write `{over}`")));
+        assert!(said(&[over]).nothing);
+        let write = TOOLS.iter().find(|t| t.name == "sync_file_write").unwrap();
+        assert!(write.description.contains("`Waits for: <path of a plan>`"));
     }
 
     #[test]
