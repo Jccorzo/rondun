@@ -1410,6 +1410,7 @@ fn local_project(folder: rules::project::FolderState) -> LocalProjectView {
         },
         last_sync_at: Some(at(-1)),
         stopped: None,
+        sending: Some(rules::project::Sending::ByItself.into()),
         share_to: None,
         repository_now_in: None,
         share_refused: None,
@@ -1689,6 +1690,7 @@ fn project_examples(out: &mut Vec<Example>) {
             rules::project::FolderState::Ok,
             &reader(),
         ));
+        offer.sending = None;
         offer.share_to = Some(crate::project::TeamRef {
             id: TeamId::new(TEAM),
             name: "Acme".into(),

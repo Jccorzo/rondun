@@ -1287,7 +1287,40 @@ fn leave(env: &mut Env<'_>) -> Outcome {
         "Left. {} is at home on this machine again; your own records stay.",
         repo.name
     );
+    if let Some(files) = local
+        .with(|s, _| files_left_behind(s, env.folders, &repo.id))
+        .map_err(unexpected)?
+    {
+        let _ = writeln!(env.out, "{files}");
+    }
     Ok(Exit::Done)
+}
+
+/// What becomes of the files of a repository that just left its team: its project is a team's
+/// still, and what is new in it may wait for the person.
+fn files_left_behind(
+    store: &mut Store,
+    folders: &Folders,
+    repository: &str,
+) -> store::Result<Option<String>> {
+    let Some(project) = store.project_of(repository)? else {
+        return Ok(None);
+    };
+    let surface = rules::actions::Surface::Command;
+    // The repository left, whether or not its project's folder can be looked at.
+    let Ok(view) = local_core::files::views::project_view(store, folders, &project, surface) else {
+        return Ok(None);
+    };
+    let Some(line) = view.files_of_a_left_one() else {
+        return Ok(None);
+    };
+    Ok(Some(match view.waits_for_a_yes() {
+        Some((team, _)) => {
+            let command = super::files::share_command(&view, &team);
+            format!("{line}\nTo share it again: {command}")
+        }
+        None => line,
+    }))
 }
 
 #[cfg(test)]

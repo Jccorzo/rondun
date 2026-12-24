@@ -420,7 +420,7 @@ fn hold_for(
     if row.on_disk && name_is_taken(tx, &row.project_id, &row.path_key, Some(&row.id))? {
         return Ok(Some(HeldBack::BadName));
     }
-    if row_waits(tx, row)? {
+    if row_waits(tx, row)? || asks_first(tx, row)? {
         return Ok(Some(HeldBack::NotShared));
     }
     if row.on_disk {
@@ -531,6 +531,42 @@ fn row_waits(tx: &Transaction<'_>, row: &FileRow) -> Result<bool> {
     Ok(row.on_disk
         && !is_its_base(row, sha256)
         && content_waits(tx, &row.project_id, row.disk_size, sha256)?)
+}
+
+/// Whether the project of this file asks first ([`rules::project::Sending::AsksFirst`]), and the
+/// file is not on disk as the team has it, whatever is in it: a new name, a content that the team
+/// has elsewhere, and a delete wait too.
+fn asks_first(tx: &Transaction<'_>, row: &FileRow) -> Result<bool> {
+    let is_news = if row.on_disk {
+        !is_put_back(tx, row)?
+    } else {
+        row.base_version > 0 && !row.head_deleted
+    };
+    Ok(is_news && crate::sending::asks_first(&crate::projects::get(tx, &row.project_id)?))
+}
+
+/// This file waits for a person's yes, and what is in it does under every name.
+fn hold_unshared(tx: &Transaction<'_>, row: &FileRow) -> Result<()> {
+    if row.on_disk {
+        let (size, sha256) = (row.disk_size.unwrap_or(0), row.disk_sha256.as_deref());
+        wait_for_a_yes_to(tx, &row.project_id, size, sha256)?;
+    }
+    hold_row(tx, row, HeldBack::NotShared)
+}
+
+/// `project` asks first from now on: what was saved or deleted in it and is not on its way to the
+/// team yet waits. A write that was claimed is finished: the team may have it already.
+pub(crate) fn hold_what_is_new(tx: &Transaction<'_>, project: &str) -> Result<()> {
+    for row in query(
+        tx,
+        "f.project_id = ?1 AND f.sync = 'pending' AND f.write_id IS NULL",
+        [project],
+    )? {
+        if asks_first(tx, &row)? {
+            hold_unshared(tx, &row)?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether what takes the place of this file's content waits for a person's yes as that does:
@@ -710,6 +746,10 @@ fn record_change(tx: &Transaction<'_>, c: &DiskChange, now: Millis) -> Result<Fi
             "AND disk_sha256 IS ?3",
             &[&now.0, &c.seen],
         )?;
+        let r = get(tx, &r.id)?;
+        if r.sync == FileSync::Pending && r.write_id.is_none() && asks_first(tx, &r)? {
+            hold_unshared(tx, &r)?;
+        }
         return get(tx, &r.id);
     };
     // A file over the top is never read; a big one is read (its bytes are not kept).
@@ -777,7 +817,9 @@ fn record_change(tx: &Transaction<'_>, c: &DiskChange, now: Millis) -> Result<Fi
             let key = path_key(&c.path);
             let first_hold = if name_is_taken(tx, &c.project, &key, None)? {
                 Some(HeldBack::BadName)
-            } else if content_waits(tx, &c.project, Some(stat.size), sha.as_deref())? {
+            } else if crate::sending::asks_first(&project)
+                || content_waits(tx, &c.project, Some(stat.size), sha.as_deref())?
+            {
                 Some(HeldBack::NotShared)
             } else if over_top {
                 Some(HeldBack::OverTop)
@@ -826,10 +868,10 @@ fn record_change(tx: &Transaction<'_>, c: &DiskChange, now: Millis) -> Result<Fi
             },
         )?;
     }
-    if in_place_of_one {
+    let r = get(tx, &id)?;
+    if in_place_of_one || asks_first(tx, &r)? {
         wait_for_a_yes_to(tx, &c.project, stat.size, sha.as_deref())?;
     }
-    let r = get(tx, &id)?;
     let still = row
         .and_then(|r| r.held)
         .filter(|h| in_place_of_one && h.outlives_a_change());
@@ -900,12 +942,13 @@ fn claim_write(tx: &Transaction<'_>, id: &str, new_write_id: &str) -> Result<Opt
         return Ok(None);
     }
     let project = crate::projects::get(tx, &r.project_id)?;
-    // What waits for a yes can have come into this file while another write of it was on its way.
-    let why = if row_waits(tx, &r)? {
-        Some(HeldBack::NotShared)
-    } else {
-        hold_for(tx, &r, false, project.bucket)?.filter(|w| size_hold(*w))
-    };
+    // What waits for a yes can have come into this file while another write of it was on its way, or
+    // the project asks first since then.
+    if row_waits(tx, &r)? || asks_first(tx, &r)? {
+        hold_unshared(tx, &r)?;
+        return Ok(None);
+    }
+    let why = hold_for(tx, &r, false, project.bucket)?.filter(|w| size_hold(*w));
     if let Some(why) = why {
         hold_row(tx, &r, why)?;
         return Ok(None);
@@ -1281,6 +1324,11 @@ fn record_head(
         }
         crate::big_files::note_stored(tx, &r.id, v)?;
         crate::big_files::settle_presence(tx, &r.id, sandbox)?;
+        let r = get(tx, &r.id)?;
+        // Its delete here waited for a yes, and the team deleted it too: nothing waits any more.
+        if r.held == Some(HeldBack::NotShared) && !r.on_disk && r.head_deleted {
+            let_go(tx, &r, &p)?;
+        }
         return Ok(todo_for(get(tx, &r.id)?));
     }
     // The path becomes a file name on this machine: only a path the rules allow.
@@ -1762,10 +1810,14 @@ impl Store {
         })
     }
 
-    /// A person shares what waits for their yes in `project`, a project of a team
-    /// ([`HeldBack::NotShared`]). Returns how many files waited.
+    /// A person shares `project`, a project of a team: what waits for their yes in it
+    /// ([`HeldBack::NotShared`]) goes, and what is new in it goes by itself from now on
+    /// ([`rules::project::Sending::ByItself`]). Returns how many files waited.
     pub fn share_waiting(&mut self, project: &str) -> Result<usize> {
-        self.write(Millis::ZERO, |tx| share_waiting(tx, project))
+        self.write(Millis::ZERO, |tx| {
+            crate::sending::shared(tx, project)?;
+            share_waiting(tx, project)
+        })
     }
 
     /// rondun itself is about to give `contents` (size and SHA-256; none for one that wasn't read)
@@ -2225,7 +2277,7 @@ impl Store {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::test_support::{T0, repo, store};
     use rules::project_file::{FileSync, HeldBack};
@@ -2272,7 +2324,7 @@ mod tests {
     }
 
     /// The contract's example of a live file, as the server would answer.
-    fn view(id: &str, path: &str, version: i64, sha: Option<&str>) -> ProjectFileView {
+    pub(crate) fn view(id: &str, path: &str, version: i64, sha: Option<&str>) -> ProjectFileView {
         let json = api::examples::all()
             .into_iter()
             .find(|e| e.name == "project_file.live")
@@ -2295,7 +2347,7 @@ mod tests {
         v
     }
 
-    fn accepted(s: &mut Store, write: &str, view: &ProjectFileView) -> Result<FileRow> {
+    pub(crate) fn accepted(s: &mut Store, write: &str, view: &ProjectFileView) -> Result<FileRow> {
         s.settle_write(
             write,
             SyncMove::Accepted {

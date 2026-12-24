@@ -245,7 +245,7 @@ fn project_facts(
             name: there.name,
         });
     }
-    // The team has the project, and files in it were saved while it was only here.
+    // The team has the project, and something in it waits for the person's yes.
     if p.home == Home::Team
         && files
             .iter()
@@ -285,6 +285,7 @@ fn project_facts(
         counts,
         last_sync_at: p.last_sync_at.map(|m| Time(m.0)),
         stopped,
+        sending: p.sending.map(Into::into),
         share_to,
         repository_now_in,
         share_refused: if p.home == Home::Machine {
@@ -665,7 +666,7 @@ pub fn share(
     let is_its = p.home == Home::Team && p.team_id.as_deref() == Some(body.team.as_str());
     let p = if is_its {
         store.share_waiting(project)?;
-        p
+        store.project(project)?
     } else {
         store.project_home(
             project,

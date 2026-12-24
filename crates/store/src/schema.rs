@@ -15,7 +15,7 @@ use rules::ClosedList;
 use rules::claim::{ClaimState, PathMode};
 use rules::item::{Intake, PullRequestState, Source, TrackerState};
 use rules::message::SentState;
-use rules::project::{FolderGone, PlacedBy};
+use rules::project::{FolderGone, PlacedBy, Sending};
 use rules::repository::{Home, Overlap, UploadState, Watching};
 use rules::session::{Agent, PauseReason, SessionState};
 use rules::sql::{
@@ -25,7 +25,7 @@ use rules::sql::{
 use rusqlite::Connection;
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 34;
+pub const VERSION: i64 = 35;
 
 /// The versions the releases of rondun have made, the oldest first: the newest is 0.2.19's. The
 /// commit of a release adds [`VERSION`] (docs/owner-steps.md, "Releases"; without it
@@ -40,7 +40,7 @@ pub const RELEASED: &[i64] = &[7, 8, 9, 10, 11, 14, 21, 24, 25, 26, 27];
 /// The [`mark`] of [`VERSION`] and its tables. A store has its own beside its number, in
 /// `PRAGMA application_id`, so one that is up to date is told without reading its tables, which
 /// every hook would wait for. The test `the_mark_is_of_the_newest_tables` says the new one.
-const MARK: i32 = 1_411_475_442;
+const MARK: i32 = -1_227_043_425;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -80,7 +80,24 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (32, version_waiting_contents),
     (33, version_replaced_sessions),
     (34, version_followed_further),
+    (35, version_project_sending),
 ];
+
+/// Whether what is new in a project goes to its team by itself ([`Sending`]). The projects of an
+/// older store do what they did: nothing there says that a repository left its team, and one that a
+/// person shared without its repository goes on.
+///
+/// And an index of what still waits in the outbox, which is asked for every few seconds: the rows
+/// that were answered stay, and are most of the table.
+fn version_project_sending() -> String {
+    format!(
+        "
+ALTER TABLE projects ADD COLUMN sending TEXT NOT NULL DEFAULT '{by_itself}' {sending};
+CREATE INDEX outbox_waiting ON outbox (repository_id, seq) WHERE upload = 'pending';",
+        by_itself = Sending::ByItself,
+        sending = check_in::<Sending>("sending"),
+    )
+}
 
 /// What waits for a person's yes as `not_shared` (`rules::project_file::HeldBack`), by its content,
 /// so that it waits under every name. An empty file isn't in it: it tells nobody anything, and any
@@ -2723,6 +2740,10 @@ INSERT INTO sent_messages (id, key, repository_id, why, kind, from_whom, named, 
     ('message-15', 'message-15', 'repo-team', 'found', 'notice', 'Ana', 'sess-elsewhere',
     'sess-elsewhere', 'sess-other', 'under_way', 'message-16', 'sess-other', 'Hi', 2700, 8);"#,
         ),
+        (
+            35,
+            "UPDATE projects SET sending = 'asks_first' WHERE id = 'proj-team';",
+        ),
     ];
 
     #[test]
@@ -2915,6 +2936,70 @@ INSERT INTO sent_messages (id, key, repository_id, why, kind, from_whom, named, 
     fn the_tables_of_version_29_stay_as_they_were() {
         let then = mark(29, &shape_at(MIGRATIONS, 29).unwrap());
         assert_eq!(then, 2_030_146_146);
+    }
+
+    /// The projects of a store of version 34 do what they did: one of a team sends, also one whose
+    /// repository is on this machine only, because a person shared it. From then on the repository
+    /// that leaves its team makes its project ask.
+    #[test]
+    fn version_35_projects_go_on_as_they_did() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        for (_, step) in MIGRATIONS.iter().take(34) {
+            conn.execute_batch(&step()).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO repositories(id,root_key,name,home,team_id,team_repository_id)
+               VALUES ('in','github:1','shop','team','t','tr'),
+                      ('here','path:/notes','notes','machine',NULL,NULL);
+             INSERT INTO projects(id,name,folder,home,team_id)
+               VALUES ('p','shop','shop','team','t'), ('shared','notes','notes','team','t'),
+                      ('mine','mine','mine','machine',NULL);
+             INSERT INTO project_repositories(repository_id,project_id)
+               VALUES ('in','p'), ('here','shared');
+             INSERT INTO project_files(id,project_id,path,path_key,personal,disk,disk_sha256,
+                 disk_size,sync,held,changed_at)
+               VALUES ('goes','p','a.md','a.md',0,'present','a1',4,'pending',NULL,1),
+                      ('waits','p','b.md','b.md',0,'present','b1',4,'held_back','not_shared',1),
+                      ('goes-too','shared','c.md','c.md',0,'present','c1',4,'pending',NULL,1);
+             INSERT INTO outbox(repository_id,change_id,kind,entity,body,at,upload)
+               VALUES ('in','c1','request','e1','{}',1,'accepted'),
+                      ('in','c2','request','e2','{}',2,'pending');
+             PRAGMA user_version=34;",
+        )
+        .unwrap();
+        let mut db = Store::setup(conn).unwrap();
+        let goes = Some(Sending::ByItself);
+        for (project, sending) in [("p", goes), ("shared", goes), ("mine", None)] {
+            assert_eq!(db.project(project).unwrap().sending, sending, "{project}");
+        }
+        let now = rules::Millis(5);
+        assert_eq!(db.pending("in", 9, now).unwrap().len(), 1);
+        db.leave("in", now).unwrap();
+        assert_eq!(db.project("p").unwrap().sending, Some(Sending::AsksFirst));
+        for (file, goes) in [("goes", false), ("waits", false), ("goes-too", true)] {
+            let claimed = db.claim_write(file, &format!("w-{file}")).unwrap();
+            assert_eq!(claimed.is_some(), goes, "{file}");
+        }
+    }
+
+    /// The outbox keeps what was answered. What still waits is found without reading that.
+    #[test]
+    fn what_waits_in_the_outbox_is_found_by_its_index() {
+        let db = Store::open_in_memory().unwrap();
+        let how: String = db
+            .conn()
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT * FROM outbox
+                  WHERE repository_id = ?1 AND upload = 'pending' ORDER BY seq LIMIT ?2",
+                rusqlite::params!["r", 9],
+                |r| r.get(3),
+            )
+            .unwrap();
+        assert_eq!(
+            how,
+            "SEARCH outbox USING INDEX outbox_waiting (repository_id=?)"
+        );
     }
 
     /// While no release has had the newest number, its tables are looked at too. A store that has

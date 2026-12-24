@@ -7435,6 +7435,17 @@
           ],
           "description": "For a project of this machine whose repository is in another project now, mostly one of\nits team: that project. The files here aren't in it. They stay here until a person shares\nthem, and then go there."
         },
+        "sending": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectSendingOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a project of a team: whether what is saved or deleted in it here goes there by itself\n(`rules::project::sending`). `None` for one that is only on this machine, and from an older\ncore."
+        },
         "share_refused": {
           "anyOf": [
             {
@@ -7455,7 +7466,7 @@
               "type": "null"
             }
           ],
-          "description": "For a project of this machine one of whose repositories is in a team: the team a share\nwould go to."
+          "description": "For a project of this machine one of whose repositories is in a team, and for one of a team\nin which something waits for a person's yes: the team a share would go to."
         },
         "shortcuts": {
           "items": {
@@ -7577,6 +7588,17 @@
           ],
           "description": "For a project of this machine whose repository is in another project now, mostly one of\nits team: that project. The files here aren't in it. They stay here until a person shares\nthem, and then go there."
         },
+        "sending": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectSendingOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a project of a team: whether what is saved or deleted in it here goes there by itself\n(`rules::project::sending`). `None` for one that is only on this machine, and from an older\ncore."
+        },
         "server_time": {
           "$ref": "#/$defs/Time"
         },
@@ -7600,7 +7622,7 @@
               "type": "null"
             }
           ],
-          "description": "For a project of this machine one of whose repositories is in a team: the team a share\nwould go to."
+          "description": "For a project of this machine one of whose repositories is in a team, and for one of a team\nin which something waits for a person's yes: the team a share would go to."
         },
         "shortcuts": {
           "items": {
@@ -10915,7 +10937,7 @@
       "x-labels": {
         "ask_to_send": "A big file in a cloud sandbox: rondun files put sends it",
         "bad_name": "Its name can't be used on every system",
-        "not_shared": "It was saved while the project was only on this machine",
+        "not_shared": "It waits for a person's yes",
         "over_top": "It is over 5 GiB",
         "read_only": "From another project: read only",
         "secret": "It holds a secret",
@@ -12480,6 +12502,28 @@
         "is_git"
       ],
       "type": "object"
+    },
+    "ProjectSending": {
+      "enum": [
+        "by_itself",
+        "asks_first"
+      ],
+      "type": "string",
+      "x-labels": {
+        "asks_first": "Sends only with your yes",
+        "by_itself": "Sends by itself"
+      }
+    },
+    "ProjectSendingOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectSending"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
     "ProjectShare": {
       "description": "`POST /v0/local/projects/{project}/share`.",
@@ -18895,6 +18939,20 @@
       ]
     },
     {
+      "list": "project_sending",
+      "type": "ProjectSending",
+      "words": [
+        {
+          "label": "Sends by itself",
+          "word": "by_itself"
+        },
+        {
+          "label": "Sends only with your yes",
+          "word": "asks_first"
+        }
+      ]
+    },
+    {
       "list": "placed_by",
       "type": "PlacedBy",
       "words": [
@@ -19137,7 +19195,7 @@
           "word": "ask_to_send"
         },
         {
-          "label": "It was saved while the project was only on this machine",
+          "label": "It waits for a person's yes",
           "word": "not_shared"
         }
       ]

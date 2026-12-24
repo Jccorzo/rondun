@@ -15,7 +15,7 @@ use crate::views::{ActionView, RepositoryRef};
 use crate::word::{OpenWord, Word};
 use rules::actions::Surface;
 use rules::project::{
-    FolderChoice, FolderState, Follow, ProjectLink, ProjectState, ShortcutStatus,
+    FolderChoice, FolderState, Follow, ProjectLink, ProjectState, Sending, ShortcutStatus,
 };
 use rules::project_file::{
     CopyAnswer, CopyVerdict, FileStatus, FileWord, HeldBack, ResolveAction, VersionKind,
@@ -462,8 +462,13 @@ pub struct LocalProjectView {
     pub last_sync_at: Option<Time>,
     /// Why sending stopped for the whole project, if it did.
     pub stopped: Option<ErrorDetail>,
-    /// For a project of this machine one of whose repositories is in a team: the team a share
-    /// would go to.
+    /// For a project of a team: whether what is saved or deleted in it here goes there by itself
+    /// (`rules::project::sending`). `None` for one that is only on this machine, and from an older
+    /// core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sending: Option<OpenWord<Sending>>,
+    /// For a project of this machine one of whose repositories is in a team, and for one of a team
+    /// in which something waits for a person's yes: the team a share would go to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_to: Option<TeamRef>,
     /// For a project of this machine whose repository is in another project now, mostly one of
@@ -486,6 +491,46 @@ impl LocalProjectView {
             .iter()
             .filter_map(|r| r.link.as_ref())
             .any(|link| link.known() == Some(ProjectLink::LookedUp))
+    }
+
+    /// For a project of a team: what the person reads of a repository in it that is on this
+    /// machine only (`rules::project::files_of_a_left_one`).
+    pub fn files_of_a_left_one(&self) -> Option<String> {
+        let sending = self.sending.as_ref()?.known()?;
+        let team = self.team.as_ref()?;
+        let in_the_team: Vec<&str> = self
+            .repositories
+            .iter()
+            .filter(|r| matches!(r.home.known(), Some(Home::Joining | Home::Team)))
+            .filter(|r| r.team.as_ref() == Some(team))
+            .map(|r| r.name.as_str())
+            .collect();
+        Some(rules::project::files_of_a_left_one(
+            &self.project.name,
+            self.team_name.as_deref().unwrap_or(team.as_str()),
+            sending,
+            &in_the_team,
+        ))
+    }
+
+    /// For a project of a team in which something waits for the person's yes, or that asks first:
+    /// the team it would go to, and what the person reads (`rules::project::waits_for_a_yes`).
+    pub fn waits_for_a_yes(&self) -> Option<(TeamRef, String)> {
+        let sending = self.sending.as_ref()?.known()?;
+        let team = match (&self.share_to, sending) {
+            (Some(team), _) => team.clone(),
+            (None, Sending::ByItself) => return None,
+            (None, Sending::AsksFirst) => {
+                let id = self.team.clone()?;
+                let name = self.team_name.clone();
+                TeamRef {
+                    name: name.unwrap_or_else(|| id.as_str().to_owned()),
+                    id,
+                }
+            }
+        };
+        let line = rules::project::waits_for_a_yes(&self.project.name, &team.name, sending);
+        Some((team, line))
     }
 }
 

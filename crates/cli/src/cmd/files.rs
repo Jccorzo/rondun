@@ -815,25 +815,21 @@ fn not_in_the_others(
 }
 
 /// What a person runs to share the files of `p` with `team`.
-fn share_command(p: &api::project::LocalProjectView, team: &api::project::TeamRef) -> String {
+pub(super) fn share_command(
+    p: &api::project::LocalProjectView,
+    team: &api::project::TeamRef,
+) -> String {
     let name = std::path::Path::new(&p.folder)
         .file_name()
         .map_or(p.project.name.clone().into(), |n| n.to_string_lossy());
     format!("rondun files share {name} --team \"{}\"", team.name)
 }
 
-/// What `status` says of a project of a team in which files wait for a person's yes
-/// (`rules::project_file::HeldBack::NotShared`).
+/// What `status` says of a project of a team in which something waits for a person's yes, or that
+/// asks first.
 fn waits_for_a_yes(p: &api::project::LocalProjectView) -> Option<String> {
-    let team = p.share_to.as_ref()?;
-    (p.home.known() == Some(rules::repository::Home::Team)).then(|| {
-        format!(
-            "  Some files were saved while this project was only on this computer. Team {} \
-             doesn't have them.\n  Send them: {}",
-            team.name,
-            share_command(p, team)
-        )
-    })
+    let (team, line) = p.waits_for_a_yes()?;
+    Some(format!("  {line}\n  Share: {}", share_command(p, &team)))
 }
 
 fn status(c: &mut Ctx) -> Result<(), Stop> {
