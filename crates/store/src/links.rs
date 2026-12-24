@@ -93,9 +93,10 @@ pub struct WorkAfter {
     pub prompts: Vec<(Millis, String)>,
 }
 
-fn quoted(states: &[TakeoverState]) -> String {
-    let words: Vec<String> = states.iter().map(|s| format!("'{}'", s.as_str())).collect();
-    words.join(",")
+/// The states of a takeover that continued its session, for an SQL `IN`.
+fn continued_by() -> String {
+    let words = [TakeoverState::Accepted, TakeoverState::Confirmed];
+    words.map(|s| format!("'{}'", s.as_str())).join(",")
 }
 
 /// Two rows of one conversation. A tool that closes a conversation and opens it again gets a new
@@ -110,23 +111,43 @@ pub(crate) fn same(a: &str, b: &str) -> String {
 /// Two rows of one conversation that rondun didn't continue in another session between them: the
 /// work before that is no longer this conversation's.
 pub(crate) fn same_run(a: &str, b: &str) -> String {
+    same_until(a, b, &is_taken_over("o"))
+}
+
+/// Two rows of one conversation, with none between them, `o`, that is `continued`.
+fn same_until(a: &str, b: &str, continued: &str) -> String {
     format!(
         "{} AND NOT EXISTS (SELECT 1 FROM sessions o
             WHERE {} AND o.generation >= min({a}.generation, {b}.generation)
-              AND o.generation < max({a}.generation, {b}.generation) AND {})",
+              AND o.generation < max({a}.generation, {b}.generation) AND {continued})",
         same(a, b),
         same("o", b),
-        is_taken_over("o")
     )
 }
 
 /// The rows of the run of the session in the parameter `id`, with `id` itself: a session of
 /// another machine has no row here.
 pub(crate) fn run_of(id: &str) -> String {
+    rows_like(id, &same_run("t", "s"))
+}
+
+/// [`run_of`], as the team's server has it: nobody tells it of a takeover made only on this
+/// machine, so there the conversation goes on after one.
+pub(crate) fn run_there(id: &str) -> String {
+    let known_there = format!(
+        "{} AND NOT EXISTS (SELECT 1 FROM takeovers k
+            WHERE k.from_session = o.id AND k.on_server = 0 AND k.state IN ({}))",
+        is_taken_over("o"),
+        continued_by()
+    );
+    rows_like(id, &same_until("t", "s", &known_there))
+}
+
+/// The session in the parameter `id`, and each `t` that is `alike` it, `s`.
+fn rows_like(id: &str, alike: &str) -> String {
     format!(
         "(SELECT {id} UNION ALL
-          SELECT t.id FROM sessions s JOIN sessions t ON {} WHERE s.id = {id})",
-        same_run("t", "s")
+          SELECT t.id FROM sessions s JOIN sessions t ON {alike} WHERE s.id = {id})"
     )
 }
 
@@ -191,7 +212,7 @@ fn is_taken_over(s: &str) -> String {
         "({s}.state = '{}' OR EXISTS (SELECT 1 FROM takeovers k
             WHERE k.from_session = {s}.id AND k.state IN ({})))",
         SessionState::TakenOver.as_str(),
-        quoted(&[TakeoverState::Accepted, TakeoverState::Confirmed])
+        continued_by()
     )
 }
 
@@ -901,7 +922,7 @@ impl Store {
             let mut stmt = tx.prepare_cached(&format!(
                 "SELECT from_session, to_session, coalesce(accepted_at, offered_at) FROM takeovers
                  WHERE state IN ({}) AND from_session IN (SELECT id FROM sessions)",
-                quoted(&[TakeoverState::Accepted, TakeoverState::Confirmed])
+                continued_by()
             ))?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, Millis(r.get(2)?))))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)

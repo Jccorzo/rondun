@@ -4,7 +4,8 @@
 //! no common event numbers, so here a mark is the time of the work.
 
 use crate::links::{
-    LinkSaid, Near, end, hide_stop, link_at, near_of, newest, newest_here, run_of, taken_over,
+    LinkSaid, Near, end, hide_stop, link_at, near_of, newest, newest_here, run_of, run_there,
+    taken_over,
 };
 use crate::outbox::{self, OutboxKind};
 use crate::{Result, SessionRow, Store, links, machine, new_id, sessions};
@@ -300,10 +301,9 @@ fn drop_unlisted(
             continue;
         }
         let of_the_stop = format!(
-            "repository_id = ?1 AND rowid <> ?2 AND from_at = ?3
-             AND (from_session IN {} OR to_session IN {})",
-            run_of("?4"),
-            run_of("?5")
+            "repository_id = ?1 AND rowid <> ?2 AND from_at = ?3 AND {} AND {}",
+            may_be("from_session", "?4"),
+            may_be("to_session", "?5")
         );
         let its = params![repository, row, stopped_at, from, to];
         let is_named_anew: bool = tx
@@ -329,6 +329,16 @@ fn drop_unlisted(
     Ok(())
 }
 
+/// Whether the session in the column `named` may be what the server calls the conversation of the
+/// one in the parameter `id` now. This machine knows the conversations of its own sessions; one of
+/// another machine may be any that isn't here.
+fn may_be(named: &str, id: &str) -> String {
+    format!(
+        "({named} IN {} OR NOT EXISTS (SELECT 1 FROM sessions WHERE id IN ({named}, {id})))",
+        run_there(id)
+    )
+}
+
 /// The server answered a row of the outbox about a link: this machine reads its board again, also
 /// when nothing else changed there. A link that was refused, or that a later word had already
 /// overruled, moves no feed.
@@ -351,7 +361,10 @@ fn take_own(tx: &Transaction<'_>, l: &TeamLink, state: LinkState) -> Result<bool
             "SELECT rowid, from_session, from_mark, to_session, at, sent IS NOT state
              FROM session_links
              WHERE from_at = ?3 AND from_session IN {} AND to_session IN {}
-             ORDER BY at DESC LIMIT 1",
+             -- One of the run comes before one from before a takeover the server doesn't know.
+             ORDER BY from_session IN {} AND to_session IN {} DESC, at DESC LIMIT 1",
+            run_there("?1"),
+            run_there("?2"),
             run_of("?1"),
             run_of("?2")
         ))?
@@ -1790,6 +1803,39 @@ mod tests {
     }
 
     #[test]
+    fn a_link_that_the_server_cant_list_yet_outlives_an_earlier_one_of_its_stop() {
+        // The earlier one was to another session here, or to one of a third machine.
+        for is_here in [true, false] {
+            let mut s = store();
+            let (app, api) = (shared(&mut s, "app"), shared(&mut s, "api"));
+            s.set_person(Some("ana"), T0).unwrap();
+            let sessions = || vec![elsewhere("desk-0", "ana", Some(0))];
+            shows(&mut s, &app, Some(vec![]), sessions());
+            let mut other = "tablet-1".to_owned();
+            if is_here {
+                other = works(&mut s, "app", "other", 5).id;
+                for (state, minute) in [(LinkState::Linked, 6), (LinkState::Dismissed, 7)] {
+                    say(&mut s, ("desk-0", &other), at(0), state, minute).unwrap();
+                }
+            }
+            let here = works(&mut s, "api", "here", 8);
+            say(&mut s, ("desk-0", &here.id), at(0), LinkState::Linked, 9).unwrap();
+            accept_all(&mut s, &app);
+            // The server hears of `here` later, from the other repository's outbox.
+            let back = || listed("desk-0", &other, LinkState::Dismissed, (0, 5, 7));
+            shows(&mut s, &app, Some(vec![back()]), sessions());
+            let made = [("desk-0".into(), here.id.clone())];
+            assert_eq!(shown(&mut s), made, "{is_here}");
+            accept_all(&mut s, &api);
+            let there = listed("desk-0", &here.id, LinkState::Linked, (0, 8, 9));
+            shows(&mut s, &app, Some(vec![there, back()]), sessions());
+            assert_eq!(shown(&mut s), made, "{is_here}");
+            // It stays the one the person made here.
+            assert_eq!(s.ledger_facts(T0, "", None, T0).unwrap().links, [at(9)]);
+        }
+    }
+
+    #[test]
     fn a_pair_here_that_another_machine_spoke_of_is_linked_and_taken_back_here() {
         let mut s = store();
         let r = shared(&mut s, "app");
@@ -1984,6 +2030,56 @@ mod tests {
         )
         .unwrap();
         assert_eq!(links(&mut s), [old.id.as_str()]);
+    }
+
+    /// `old` stops and is linked to `new`, which rondun then continues in a third session. `new`
+    /// opens again after that.
+    #[test]
+    fn a_link_to_a_session_continued_here_is_one_when_the_server_doesnt_know_of_that() {
+        // Whether the team's server made the takeover.
+        for is_known in [false, true] {
+            let mut s = store();
+            let r = shared(&mut s, "app");
+            works(&mut s, "app", "old", 1);
+            let old = stops(&mut s, "app", "old", 2);
+            let mut edit = ev("app", "new", HookEvent::AfterTools, 10);
+            edit.paths = vec!["src/a.rs".into()];
+            let new = s.apply_event(&edit, at(10)).unwrap().session.unwrap();
+            say(&mut s, (&old.id, &new.id), at(1), LinkState::Linked, 11).unwrap();
+            let third = works(&mut s, "app", "third", 12);
+            let item = s.held_claim(&new.id, at(12)).unwrap().unwrap().item_id;
+            let limit = rules::takeover::TakeoverReason::Limit;
+            let offer = if is_known {
+                s.record_team_offer("t-1", &item, &new.id, limit, at(20), at(12))
+            } else {
+                s.offer_takeover(&item, &new.id, limit, at(12))
+            };
+            s.accept_takeover(&offer.unwrap().id, &third.id, None, at(13))
+                .unwrap();
+            let again = opens(&mut s, "new", 14);
+            assert_eq!(again.generation, 2);
+            accept_all(&mut s, &r);
+            let links = |s: &mut Store| -> Vec<(String, String)> {
+                let own = s.session_links(at(20)).unwrap().into_iter();
+                let own = own.map(|l| (l.from.id, l.to.id)).collect::<Vec<_>>();
+                own.into_iter().chain(shown(s)).collect()
+            };
+            let made = (old.id.clone(), new.id.clone());
+            let to_again = |state, said| listed(&old.id, &again.id, state, (1, 10, said));
+            // Who knows of the takeover says that this is another link, made at another machine.
+            let expected = match is_known {
+                true => vec![made.clone(), (old.id.clone(), again.id.clone())],
+                false => vec![made.clone()],
+            };
+            let board = vec![to_again(LinkState::Linked, 11)];
+            shows(&mut s, &r, Some(board), vec![]);
+            assert_eq!(links(&mut s), expected, "{is_known}");
+            // It is taken back at the other machine.
+            let board = vec![to_again(LinkState::Dismissed, 15)];
+            shows(&mut s, &r, Some(board), vec![]);
+            let expected = if is_known { vec![made] } else { vec![] };
+            assert_eq!(links(&mut s), expected, "{is_known}");
+        }
     }
 
     #[test]
