@@ -77,11 +77,15 @@ fn known(s: &str) -> String {
            (SELECT j.carried FROM join_sessions j WHERE j.session_id = {s}.id),
            EXISTS (SELECT 1 FROM outbox o
              WHERE o.entity = {s}.id AND o.kind = 'change' AND o.upload <> 'refused'
-               AND o.seq > coalesce((SELECT max(j.seq) FROM outbox j
-                 WHERE j.repository_id = {s}.repository_id AND j.kind = 'join'), 0))))",
+               AND {TO_THIS_TEAM})))",
         in_team(s)
     )
 }
+
+/// Whether the row `o` of the outbox is for the team that its repository is in now, and not from
+/// before its last join.
+const TO_THIS_TEAM: &str = "o.seq > coalesce((SELECT max(j.seq) FROM outbox j
+    WHERE j.repository_id = o.repository_id AND j.kind = 'join'), 0)";
 
 fn in_team(s: &str) -> String {
     format!(
@@ -546,14 +550,15 @@ pub(crate) fn clear(tx: &Transaction<'_>, repository: &str) -> Result<()> {
     Ok(())
 }
 
-/// What waited of a link won't be sent: it is as told as by the last row about it that the server
-/// has answered.
+/// What waited of a link won't be sent: it is as told as by the last row about it that this team
+/// took.
 fn is_unsent(tx: &Transaction<'_>, entity: &str) -> Result<()> {
     tx.execute(
         &format!(
             "UPDATE session_links SET sent_plan = NULL, sent =
                (SELECT json_extract(o.body, '$.body.state') FROM outbox o
-                 WHERE o.entity = ?1 AND o.upload = 'accepted' ORDER BY o.seq DESC LIMIT 1)
+                 WHERE o.entity = ?1 AND o.upload = 'accepted' AND {TO_THIS_TEAM}
+                 ORDER BY o.seq DESC LIMIT 1)
              WHERE {ENTITY} = ?1"
         ),
         [entity],
@@ -2179,6 +2184,36 @@ mod tests {
         let sent = puts(&mut s, &app);
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].1.state.0, LinkState::Dismissed);
+    }
+
+    /// The team that `app` was in before had the link. The one it is in now isn't told while `api`
+    /// is in no team, and is once `api` is back.
+    #[test]
+    fn a_link_that_another_team_had_is_told_to_this_one() {
+        let mut s = store();
+        let (app, api) = (shared(&mut s, "app"), shared(&mut s, "api"));
+        works(&mut s, "app", "old", 1);
+        let end = ev("app", "old", HookEvent::End, 2);
+        let old = s.apply_event(&end, at(2)).unwrap().session.unwrap();
+        let new = works(&mut s, "api", "new", 10);
+        let pair = (old.id.as_str(), new.id.as_str());
+        say(&mut s, pair, at(1), LinkState::Linked, 11).unwrap();
+        accept_all(&mut s, &app);
+        accept_all(&mut s, &api);
+        s.leave(&app.id, at(12)).unwrap();
+        joins(&mut s, &app, 13);
+        // The person chose to share its past too.
+        let all = "UPDATE join_sessions SET carried = 1 WHERE session_id = ?1";
+        assert_eq!(s.conn().execute(all, [&old.id]).unwrap(), 1);
+        shows(&mut s, &app, Some(vec![]), vec![]);
+        s.queue_links(at(14)).unwrap();
+        assert_eq!(puts(&mut s, &app).len(), 1);
+        s.leave(&api.id, at(15)).unwrap();
+        assert_eq!(puts(&mut s, &app).len(), 0);
+        joins(&mut s, &api, 16);
+        works(&mut s, "api", "new", 17);
+        assert!(s.queue_links(at(18)).unwrap(), "this team has no link");
+        assert_eq!(puts(&mut s, &app).len(), 1);
     }
 
     /// Two sessions of this machine that the person linked in the web app. What waits for the one

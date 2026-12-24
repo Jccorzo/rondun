@@ -1619,6 +1619,7 @@ async fn a_takeover_counts_before_a_link() {
         let all = taker.listens("third").await;
         assert_eq!(times(&all, "The tests moved."), 1, "{elsewhere} {all}");
         assert_eq!(w.ana.refused(), 0, "{elsewhere}");
+        assert_eq!(w.fake.linked().len(), 1, "{elsewhere}: the team has it as history");
         // The person's word stands beside it, as history.
         let links = w.ana.local.with(|s, now| s.session_links(now)).unwrap();
         assert_eq!(links.len(), 1);

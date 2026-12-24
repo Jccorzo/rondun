@@ -906,6 +906,79 @@ async fn signing_out_and_leaving_the_team_forget_what_was_the_teams() {
     assert_eq!(laptop.waiting("shop"), 0);
 }
 
+/// The person is removed from the team of one repository while a link waits, which another
+/// repository's team is to be told of. It isn't sent, and nothing stops the rest. The person's word
+/// stays here. It goes once they have the session's repository in a team again.
+#[tokio::test]
+async fn a_link_that_waits_when_its_person_is_removed_goes_when_they_are_back() {
+    let w = World::new().await;
+    let laptop = Machine::new(&w.fake, &w.ana, "laptop");
+    let other_team = w.fake.add_team(&w.ana);
+    laptop.shares("shop", &w.team).await;
+    laptop.shares("site", &other_team).await;
+    w.minutes(1);
+    laptop.works("site", Agent::ClaudeCode, "old");
+    let old = laptop.stops("site", Agent::ClaudeCode, "old");
+    w.minutes(8);
+    let new = laptop.works("shop", Agent::Codex, "new");
+    laptop.round().await;
+    laptop.links_pair(&old, &new);
+    laptop.local.tidy(&laptop.root.join("spool"));
+    assert_eq!(laptop.waiting("site"), 1);
+    w.fake.remove_member(&w.team, &w.ana);
+    // The core hears of it before it sends the link.
+    let shop = laptop.repository("shop");
+    laptop.local.with(|s, now| s.leave(&shop, now)).unwrap();
+    assert_eq!(laptop.waiting("site"), 0);
+    let links = laptop.links();
+    assert_eq!(ends(&links[0]), (old.id.as_str(), new.id.as_str()));
+    assert!(links[0].current && may_remove(&links[0]));
+    // What else `site` has still goes.
+    w.minutes(1);
+    let note = laptop.works("site", Agent::OpenCode, "note");
+    laptop.round().await;
+    assert!(w.fake.any_body_holds(note.id.as_bytes()));
+
+    w.fake.add_member(&w.team, &w.ana, Role::Member);
+    laptop.shares("shop", &w.team).await;
+    w.minutes(1);
+    laptop.works("shop", Agent::Codex, "new");
+    for _ in 0..2 {
+        laptop.round().await;
+    }
+    assert_eq!(w.linked(), [(old.id.clone(), new.id.clone())]);
+    assert_eq!(laptop.waiting("site"), 0);
+}
+
+/// The same person, whose links wait in the outbox of the repository they were removed from.
+#[tokio::test]
+async fn a_removed_persons_links_wait_for_nobody() {
+    let w = World::new().await;
+    let laptop = Machine::new(&w.fake, &w.ana, "laptop");
+    laptop.shares("shop", &w.team).await;
+    w.minutes(1);
+    laptop.works("shop", Agent::ClaudeCode, "old");
+    let old = laptop.stops("shop", Agent::ClaudeCode, "old");
+    w.minutes(8);
+    let new = laptop.works("shop", Agent::Codex, "new");
+    laptop.round().await;
+    w.fake.remove_member(&w.team, &w.ana);
+    laptop.links_pair(&old, &new);
+    laptop.round().await;
+    let shop = laptop.repository("shop");
+    let row = laptop
+        .local
+        .with(|s, now| s.repository(&shop, now))
+        .unwrap();
+    assert_ne!(row.team_id.as_deref(), Some(w.team.as_str()));
+    assert_eq!(w.linked(), []);
+    let links = laptop.links();
+    assert_eq!(links.len(), 1);
+    assert!(links[0].current && may_remove(&links[0]));
+    assert_eq!(laptop.takes_back(&links[0]).0, 200);
+    assert!(laptop.links().is_empty());
+}
+
 /// A link, as a list shows it: its ends, its stop, and whether it is current.
 type Listed = (String, String, i64, bool);
 
