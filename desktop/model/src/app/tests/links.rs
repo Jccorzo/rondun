@@ -965,7 +965,7 @@ fn the_person_chooses_the_plan_when_there_are_several() {
             "Refunds · personal/plans/f2.md"
         ]
     );
-    // The first one goes by itself: the core is told only about another one.
+    // The one that shows as chosen is the one the core is told about, also when it is the first.
     let choose = |m: &mut AppModel, n: usize| {
         let action = shown(m).plan.unwrap().choices[n].1.clone();
         press(m, action);
@@ -974,7 +974,7 @@ fn the_person_chooses_the_plan_when_there_are_several() {
     assert_eq!(shown(&m).plan.unwrap().title, "Refunds");
     choose(&mut m, 0);
     let sent = send(&mut m);
-    assert_eq!(sent.body.as_ref().unwrap().get("plan"), None);
+    assert_eq!(sent.body.as_ref().unwrap()["plan"], "f1");
 
     // Stale: it reads the sessions again and says why. The plan is no longer one of them.
     choose(&mut m, 1);

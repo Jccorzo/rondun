@@ -605,7 +605,9 @@ impl AppModel {
         let Some((went_on, c)) = p.picked_choice() else {
             return;
         };
-        let plan = p.chosen_plan().filter(|x| p.plans().first() != Some(x));
+        // Also when it is the first one: the core reads the plans again, and another one may be
+        // the first by then.
+        let plan = p.chosen_plan().map(|x| x.file.clone());
         let other = c.other.session.clone();
         let (from, to) = if went_on {
             (on.clone(), other)
@@ -618,8 +620,7 @@ impl AppModel {
             stopped_at: c.stopped_at,
             back_at: c.back_at,
             decision: LinkState::Linked.into(),
-            // The core takes the first one by itself.
-            plan: plan.map(|x| x.file.clone()),
+            plan,
         };
         self.decide_link(out, on, decision);
     }
