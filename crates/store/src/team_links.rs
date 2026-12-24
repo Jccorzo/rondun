@@ -255,11 +255,47 @@ pub(crate) fn take_from_board(tx: &Transaction<'_>, repository: &str, board: &Bo
         let Some(state) = l.state.known() else {
             continue;
         };
+        if state == LinkState::Linked {
+            end_earlier(tx, l)?;
+        }
         if !take_own(tx, l, state)? {
             keep(tx, repository, l, state)?;
         }
     }
     drop_unlisted(tx, repository, board.server_time.into(), listed)
+}
+
+/// One stop has one link, so this listed one ends those of its stop that were made here before it.
+/// The board may not say so itself: it lists none with a session the server doesn't know yet, and
+/// none said too long ago.
+fn end_earlier(tx: &Transaction<'_>, l: &TeamLink) -> Result<()> {
+    let its = params![
+        l.link.from.session.as_str(),
+        l.link.to.session.as_str(),
+        l.link.stopped_at.0,
+        l.said_at.0
+    ];
+    let earlier = format!(
+        "state = 'linked' AND from_at = ?3 AND at < ?4 AND to_session NOT IN {}
+         AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.entity = {ENTITY} AND o.upload = 'pending')",
+        run_there("?2")
+    );
+    tx.execute(
+        &format!(
+            "DELETE FROM team_links WHERE sent = 'linked' AND {earlier} AND {}",
+            may_be("from_session", "?1")
+        ),
+        its,
+    )?;
+    tx.execute(
+        &format!(
+            "UPDATE session_links SET state = 'dismissed', at = ?4, sent = 'dismissed'
+             WHERE {earlier} AND from_session IN {}",
+            run_there("?1")
+        ),
+        its,
+    )?;
+    Ok(())
 }
 
 /// Drops the links made here that the server was told of and doesn't list. It names a link by the
@@ -402,24 +438,15 @@ fn take_own(tx: &Transaction<'_>, l: &TeamLink, state: LinkState) -> Result<bool
         return Ok(true);
     }
     if state == LinkState::Linked {
-        // One link stands for each stop. The other one was dismissed on the server too, unless
-        // the person made it here since.
-        let other: Option<(i64, String, i64)> = tx
+        // One link stands for each stop. The person made another one here since the listed one.
+        let stands: bool = tx
             .prepare_cached(
-                "SELECT rowid, to_session, at FROM session_links
-                 WHERE from_session = ?1 AND from_mark = ?2 AND state = 'linked' AND rowid <> ?3",
+                "SELECT EXISTS (SELECT 1 FROM session_links
+                 WHERE from_session = ?1 AND from_mark = ?2 AND state = 'linked' AND rowid <> ?3)",
             )?
-            .query_row(params![from, mark, row], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })
-            .optional()?;
-        if let Some((other, to, at)) = other {
-            if !link::said_wins(Some(Millis(at)), Millis(said_at))
-                || is_waiting(tx, &entity(&from, &to, stopped_at))?
-            {
-                return Ok(true);
-            }
-            set_own(tx, other, LinkState::Dismissed, said_at)?;
+            .query_row(params![from, mark, row], |r| r.get(0))?;
+        if stands {
+            return Ok(true);
         }
     }
     set_own(tx, row, state, said_at)?;
@@ -1837,6 +1864,50 @@ mod tests {
             let later = at(9) + link::LISTED_FOR;
             shows_at(&mut s, &app, Some(vec![back]), sessions(), later);
             assert_eq!(shown(&mut s), made, "{is_here}");
+        }
+    }
+
+    #[test]
+    fn a_later_link_of_the_stop_ends_one_the_server_doesnt_list() {
+        // The stop is one of the desk or of this machine. The server doesn't list the link made
+        // here: it doesn't know `here` yet, or that was said too long ago for a board.
+        for (stopped_here, too_old) in [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let case = format!("stopped here: {stopped_here}, too old: {too_old}");
+            let mut s = store();
+            let (app, api) = (shared(&mut s, "app"), shared(&mut s, "api"));
+            s.set_person(Some("ana"), T0).unwrap();
+            shows(&mut s, &api, Some(vec![]), vec![]);
+            let mut old = "desk-0".to_owned();
+            if stopped_here {
+                old = works(&mut s, "app", "old", 0).id;
+                stops(&mut s, "app", "old", 0);
+            }
+            let sessions = || vec![elsewhere("desk-0", "ana", Some(0))];
+            shows(&mut s, &app, Some(vec![]), sessions());
+            let here = works(&mut s, "api", "here", 8);
+            say(&mut s, (&old, &here.id), at(0), LinkState::Linked, 9).unwrap();
+            accept_all(&mut s, &app);
+            let mut links = |minute, now| {
+                let there = listed(&old, "tablet-1", LinkState::Linked, (0, 5, minute));
+                shows_at(&mut s, &app, Some(vec![there]), sessions(), now);
+                let own = s.session_links(at(100)).unwrap().len();
+                (
+                    own,
+                    shown(&mut s),
+                    s.ledger_facts(T0, "", None, T0).unwrap().links.len(),
+                )
+            };
+            let there = [(old.clone(), "tablet-1".to_owned())];
+            if too_old {
+                let now = at(9) + link::LISTED_FOR;
+                assert_eq!(links(1000, now), (0, there.to_vec(), 0), "{case}");
+            } else {
+                // One said before it, on a board from before it: the one made here stands.
+                let (own, shown, made) = links(7, T0);
+                assert_eq!((own + shown.len(), made), (2, 1), "{case}");
+                assert_eq!(links(10, T0), (0, there.to_vec(), 0), "{case}");
+            }
         }
     }
 
