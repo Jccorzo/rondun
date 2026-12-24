@@ -1,14 +1,37 @@
 {
   "came_from": [
     {
+      "in_team": false,
       "other": {
         "agent": "opencode",
         "session": "5e55a1c0-0000-4000-8000-000000000004",
         "title": "Try a login page"
       },
+      "plans": [
+        {
+          "file": "f11e0000-0000-4000-8000-000000000009",
+          "path": "sessions/login.md",
+          "project": "9a0e0000-0000-4000-8000-000000000001",
+          "title": "Try a login page"
+        }
+      ],
       "stopped_at": 1797127200000,
       "word": "ended",
       "worked_at": 1797127200000
+    }
+  ],
+  "plans": [
+    {
+      "file": "f11e0000-0000-4000-8000-000000000007",
+      "path": "personal/plans/login.md",
+      "project": "9a0e0000-0000-4000-8000-000000000001",
+      "title": "The login page"
+    },
+    {
+      "file": "f11e0000-0000-4000-8000-000000000008",
+      "path": "personal/plans/sign-out.md",
+      "project": "9a0e0000-0000-4000-8000-000000000001",
+      "title": "Signing out"
     }
   ],
   "server_time": 1797163200000,
@@ -16,6 +39,7 @@
   "went_on": [
     {
       "folder": "/Users/ana/code/app",
+      "in_team": true,
       "other": {
         "agent": "codex",
         "session": "5e55a1c0-0000-4000-8000-000000000002",
@@ -23,6 +47,32 @@
       },
       "reason": "same_plan",
       "stopped_at": 1797161400000,
+      "word": "working",
+      "worked_at": 1797163080000
+    },
+    {
+      "back_at": 1797151200000,
+      "in_team": true,
+      "other": {
+        "agent": "codex",
+        "machine": {
+          "id": "3ac40000-0000-4000-8000-000000000001",
+          "name": "Ana's MacBook"
+        },
+        "person": {
+          "id": "a0a00000-0000-4000-8000-000000000001",
+          "name": "Ana"
+        },
+        "repository": {
+          "home": "team",
+          "id": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60",
+          "name": "shop",
+          "team": "7ea40000-0000-4000-8000-000000000001"
+        },
+        "session": "5e55a1c0-0000-4000-8000-000000000002",
+        "title": "Go on with the login page"
+      },
+      "stopped_at": 1797139200000,
       "word": "working",
       "worked_at": 1797163080000
     }

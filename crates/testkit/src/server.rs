@@ -845,6 +845,7 @@ impl World {
             // The real server fills these; the fake one doesn't keep them.
             limit_resets_at: None,
             plan: None,
+            worked_at: None,
         }
     }
 
@@ -1020,6 +1021,7 @@ impl World {
             questions,
             notices: self.notices(repo, now),
             notes: Vec::new(),
+            links: None,
             as_of: None,
         }
     }

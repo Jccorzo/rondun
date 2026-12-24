@@ -936,6 +936,7 @@ mod tests {
             team_features: TeamFeatures::On.into(),
             share_counts: ShareCounts::Off.into(),
             new_repositories: None,
+            link_questions: None,
         })
         .unwrap();
         let put_s = routes

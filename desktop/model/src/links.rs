@@ -167,7 +167,9 @@ fn ask_one(
         from: s.from.clone(),
         to: s.to.session.clone(),
         stopped_at: s.stopped_at,
+        back_at: None,
         decision: LinkState::Linked.into(),
+        plan: None,
     };
     LinkAskProps {
         question: match (other, this) {
@@ -262,7 +264,7 @@ impl AppModel {
             ),
             remove: button(
                 format!("link-{id}-remove-{}", end.session.0),
-                words::REMOVE_LINK,
+                rules::actions::Action::RemoveLink.label(),
                 false,
                 decide(
                     on,
@@ -270,7 +272,9 @@ impl AppModel {
                         from: l.from.session.clone(),
                         to: l.to.session.clone(),
                         stopped_at: l.stopped_at,
+                        back_at: None,
                         decision: LinkState::Dismissed.into(),
+                        plan: None,
                     },
                 ),
                 enabled,
@@ -417,7 +421,9 @@ impl AppModel {
             from,
             to,
             stopped_at: c.stopped_at,
+            back_at: None,
             decision: LinkState::Linked.into(),
+            plan: None,
         };
         self.decide_link(out, on, decision);
     }
@@ -432,7 +438,9 @@ impl AppModel {
                 from: s.from.clone(),
                 to: s.to.session.clone(),
                 stopped_at: s.stopped_at,
+                back_at: None,
                 decision: LinkState::Dismissed.into(),
+                plan: None,
             })
             .collect();
         for d in all {

@@ -1945,6 +1945,7 @@ impl AppModel {
                 team_features: team_features.into(),
                 share_counts: share_counts.into(),
                 new_repositories: new_repositories.map(Into::into),
+                link_questions: None,
             };
             self.ask(
                 out,

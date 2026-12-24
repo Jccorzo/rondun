@@ -15,6 +15,7 @@ fn read(tx: &Transaction<'_>) -> Result<MachineSettings> {
         share_counts: r.get::<_, String>(3)?.parse::<ShareCounts>()?.into(),
         pilot_phase: r.get::<_, String>(4)?.parse::<PilotPhase>()?.into(),
         new_repositories: Some(r.get::<_, String>(5)?.parse::<NewRepositories>()?.into()),
+        link_questions: None,
     })
 }
 
@@ -88,6 +89,7 @@ mod tests {
             team_features: TeamFeatures::Off.into(),
             share_counts: ShareCounts::Off.into(),
             new_repositories: None,
+            link_questions: None,
         };
         let saved = s.change_settings(&change, T0).unwrap().unwrap();
         change.share_counts = ShareCounts::On.into();
@@ -114,6 +116,7 @@ mod tests {
             team_features: TeamFeatures::Off.into(),
             share_counts: ShareCounts::Off.into(),
             new_repositories: Some(NewRepositories::Machine.into()),
+            link_questions: None,
         };
         let saved = s.change_settings(&change, T0).unwrap().unwrap();
         assert_eq!(s.new_repositories(T0).unwrap(), NewRepositories::Machine);

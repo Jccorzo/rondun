@@ -142,6 +142,9 @@ fn end(
         session: SessionId::new(&session.id),
         agent: session.agent.into(),
         title: shown_title(store, folders, session, now),
+        machine: None,
+        person: None,
+        repository: None,
     }
 }
 
@@ -162,9 +165,11 @@ pub fn session_links(
             from: end(store, folders, &l.from, now),
             to: end(store, folders, &l.to, now),
             stopped_at: l.from_at.into(),
+            back_at: None,
             current: l.current,
             pause_reason: l.from.pause_reason.filter(|_| l.current).map(Into::into),
             limit_resets_at: limit.filter(|_| l.current),
+            actions: Vec::new(),
         });
     }
     let mut suggestions = Vec::new();
@@ -254,6 +259,7 @@ pub fn choices(
         session: SessionId::new(&this.id),
         went_on: after,
         came_from: before,
+        plans: Vec::new(),
     })
 }
 
@@ -268,10 +274,13 @@ fn choice(
     Ok(LinkChoice {
         other: end(store, folders, &other, now),
         stopped_at: stopped_at.into(),
+        back_at: None,
         word: other.word.into(),
         worked_at: other.worked_at.into(),
         folder: store.session_folder(&other)?,
         reason: reason.map(|(r, _)| r.into()),
+        in_team: false,
+        plans: Vec::new(),
     })
 }
 

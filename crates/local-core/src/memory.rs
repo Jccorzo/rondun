@@ -507,6 +507,7 @@ impl MemoryLocal {
                 reason: None,
                 title: None,
                 limit_resets_at: None,
+                child: false,
             },
             at,
         );

@@ -373,7 +373,9 @@ impl AppModel {
                         from,
                         to,
                         stopped_at: stopped_at.into(),
+                        back_at: None,
                         decision: LinkState::Dismissed.into(),
+                        plan: None,
                     },
                 ),
             }

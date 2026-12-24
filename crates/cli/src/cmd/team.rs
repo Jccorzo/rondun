@@ -1199,6 +1199,7 @@ fn new_repositories(env: &mut Env<'_>, to: Option<&str>) -> Outcome {
                 team_features: seen.team_features.known().unwrap_or_default().into(),
                 share_counts: seen.share_counts.known().unwrap_or_default().into(),
                 new_repositories: Some(to.into()),
+                link_questions: None,
             },
             now,
         )

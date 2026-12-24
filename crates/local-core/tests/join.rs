@@ -50,6 +50,7 @@ fn session_event(session: &SessionId, event: HookEvent) -> ChangeBody {
         reason: None,
         title: None,
         limit_resets_at: None,
+        child: false,
     }
 }
 

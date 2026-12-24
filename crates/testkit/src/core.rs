@@ -242,6 +242,7 @@ fn demo_board(now: Time) -> Board {
             in_progress: 4,
             open_questions: 0,
         },
+        links: None,
         as_of: None,
     }
 }
@@ -300,6 +301,7 @@ impl FakeCore {
                     share_counts: rules::settings::ShareCounts::Off.into(),
                     pilot_phase: rules::settings::PilotPhase::None.into(),
                     new_repositories: Some(rules::settings::NewRepositories::Cloud.into()),
+                    link_questions: Some(rules::settings::LinkQuestions::On.into()),
                 },
                 hold: false,
                 held: Vec::new(),

@@ -198,7 +198,7 @@ fn candidates(
 fn end(s: &SessionRow) -> link::End<'_> {
     link::End {
         session: &s.id,
-        repository: &s.repository_id,
+        machine: &s.machine_id,
         agent: s.agent,
         conversation: &s.external_id,
         is_child: s.is_child,

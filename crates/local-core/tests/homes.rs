@@ -227,6 +227,7 @@ async fn signed_out_or_set_to_this_machine_a_new_repository_stays() {
                     team_features: seen.team_features.known().unwrap().into(),
                     share_counts: seen.share_counts.known().unwrap().into(),
                     new_repositories: Some(NewRepositories::Machine.into()),
+                    link_questions: None,
                 },
                 now,
             )

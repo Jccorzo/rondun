@@ -719,6 +719,7 @@ mod tests {
             notes: vec![],
             counts: Default::default(),
             as_of: None,
+            links: None,
         }
     }
 
@@ -1173,6 +1174,7 @@ mod tests {
             actions: vec![],
             limit_resets_at: None,
             plan: None,
+            worked_at: None,
         };
         // Still working on the server: nothing changes here.
         let mut b = board(&r, 1);

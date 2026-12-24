@@ -69,6 +69,7 @@ fn session_view(
             .flatten()
             .map(Into::into),
         plan: None,
+        worked_at: None,
     }
 }
 
@@ -244,6 +245,7 @@ impl Store {
                 notices: vec![],
                 notes: vec![],
                 counts,
+                links: None,
                 as_of: None,
             })
         })

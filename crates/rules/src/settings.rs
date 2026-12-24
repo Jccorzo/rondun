@@ -80,6 +80,27 @@ closed_list! {
 /// The heading before the two labels of [`NewRepositories`], at first run and in the settings.
 pub const NEW_REPOSITORIES_HEADING: &str = "New repositories";
 
+closed_list! {
+    /// Whether rondun asks where stopped work went on (`session_link::suggest`). Off, the person
+    /// still links sessions by hand, and links made before stay. A machine setting.
+    #[derive(Default)]
+    pub enum LinkQuestions("link_questions") {
+        #[default]
+        On = "on", "On",
+        Off = "off", "Off",
+    }
+}
+
+impl LinkQuestions {
+    pub fn asks(self) -> bool {
+        self == LinkQuestions::On
+    }
+}
+
+/// The label of the switch for [`LinkQuestions`], and what it says below.
+pub const LINK_QUESTIONS_LABEL: &str = "Ask where stopped work went on";
+pub const LINK_QUESTIONS_NOTE: &str = "When work stops and another session you started yourself goes on with it, rondun asks whether to link the two. You can always link sessions by hand.";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +113,7 @@ mod tests {
         assert_eq!(ShareCounts::default(), ShareCounts::Off);
         assert_eq!(PilotPhase::default(), PilotPhase::None);
         assert_eq!(NewRepositories::default(), NewRepositories::Cloud);
+        assert!(LinkQuestions::default().asks() && !LinkQuestions::Off.asks());
         assert_eq!(NewRepositories::Machine.label(), "This machine only");
         assert_eq!(NEW_REPOSITORIES_HEADING, "New repositories");
         assert!(!PilotPhase::Baseline.offers_continue());

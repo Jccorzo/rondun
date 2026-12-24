@@ -561,6 +561,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
             reason: e.reason,
             title: title.map(str::to_owned),
             limit_resets_at: limit_resets_at.map(api::Time),
+            child: before.is_child || e.parent_id.is_some(),
         };
         outbox::enqueue_change(tx, &repo.id, &id, body, e.seq, Millis(e.at))?;
     }
@@ -675,6 +676,7 @@ pub(crate) fn queue_end(tx: &Transaction<'_>, id: &str, now: Millis) -> Result<(
         reason: None,
         title: None,
         limit_resets_at: None,
+        child: s.is_child,
     };
     let seq = s.last_event_seq.saturating_add(1);
     outbox::enqueue_change(tx, &s.repository_id, id, body, seq, now)?;
