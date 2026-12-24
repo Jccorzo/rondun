@@ -139,9 +139,27 @@ fn progress(s: &PlanSummary) -> Option<PlanProgressProps> {
     })
 }
 
+/// The tools of a plan, in order. Once its work moved from one session to another, the core
+/// says each turn: the first one made the plan, the last one has it now, and a tool the person
+/// went back to is named again. Else, the tools that wrote or carried its file.
+fn tools_of(p: &LocalPlanView) -> Vec<&api::OpenWord<Agent>> {
+    let mut tools: Vec<&api::OpenWord<Agent>> = if p.turns.is_empty() {
+        p.agents.iter().collect()
+    } else {
+        p.turns.iter().map(|t| &t.agent).collect()
+    };
+    tools.dedup();
+    tools
+}
+
+/// Whether the plan went through more than one tool: then its line of tools is worth saying.
+pub(crate) fn changed_tools(p: &LocalPlanView) -> bool {
+    tools_of(p).len() > 1
+}
+
 /// "Claude Code", "Claude Code, then Antigravity"; "Written by hand" when no session wrote it.
 pub(crate) fn by_line(p: &LocalPlanView) -> String {
-    let names: Vec<String> = p.agents.iter().map(label).collect();
+    let names: Vec<String> = tools_of(p).into_iter().map(label).collect();
     if names.is_empty() {
         "Written by hand".to_owned()
     } else {
@@ -216,7 +234,8 @@ impl AppModel {
         // Start is for a plan nobody works on: no session on the boards, or one that ended or
         // went quiet. A stopped session offers Continue instead, which keeps its work.
         let idle = on_board.is_none_or(|r| matches!(r.group, Group::Quiet | Group::Ended));
-        let start_with = (stage != PlanStage::Done && !can_continue && idle)
+        let went_on = on_board.is_some_and(|r| r.continued.is_some());
+        let start_with = (stage != PlanStage::Done && !can_continue && idle && !went_on)
             .then(|| self.default_plan_provider());
         PlanRowProps {
             project_id: p.project.id.as_str().to_owned(),
@@ -229,7 +248,15 @@ impl AppModel {
             } else {
                 String::new()
             },
-            agents: p.agents.iter().map(|a| a.as_str().to_owned()).collect(),
+            agents: {
+                let mut agents: Vec<String> = Vec::new();
+                for a in tools_of(p) {
+                    if !agents.iter().any(|x| x == a.as_str()) {
+                        agents.push(a.as_str().to_owned());
+                    }
+                }
+                agents
+            },
             by,
             progress,
             stage,

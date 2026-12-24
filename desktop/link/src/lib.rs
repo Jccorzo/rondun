@@ -254,6 +254,28 @@ mod tests {
     }
 
     #[test]
+    fn sessions_are_linked_on_the_local_paths() {
+        for (name, method, values, path) in [
+            (
+                "local_session_links",
+                api::Method::Get,
+                &["s1"][..],
+                "/v0/local/sessions/s1/links",
+            ),
+            (
+                "local_link_decide",
+                api::Method::Post,
+                &[][..],
+                "/v0/local/links",
+            ),
+        ] {
+            let r = api::routes::route(name).expect("a route");
+            assert_eq!(r.method, method, "{name}");
+            assert_eq!(api::routes::fill(r.path, values), path);
+        }
+    }
+
+    #[test]
     fn cards_are_put_aside_and_brought_back_on_the_local_paths() {
         for (name, path) in [
             ("local_card_aside", "/v0/local/cards/aside"),

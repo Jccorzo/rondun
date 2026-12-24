@@ -162,6 +162,27 @@ pub enum Action {
     },
     /// "Show" or "Hide" the cards put aside.
     ShowAside(bool),
+    /// The picker that links a session, by its id, to another one.
+    OpenLinks(String),
+    CloseLinks,
+    /// A session chosen in the picker: the work went on there, or came from there.
+    PickLink {
+        went_on: bool,
+        other: String,
+    },
+    /// [Link sessions] in the picker.
+    SendLink,
+    /// What the person said about a pair of sessions (`rules::session_link::LinkState`'s word),
+    /// on the session `on`.
+    DecideLink {
+        on: String,
+        from: String,
+        to: String,
+        stopped_at: i64,
+        decision: String,
+    },
+    /// [Dismiss] on the question where a session's work went on.
+    DismissLinks(String),
     /// [Undo] on the line at the bottom of Sessions.
     Undo,
     /// A key on Sessions; `typing`: a text field has the focus.
@@ -520,6 +541,32 @@ impl Action {
                 now,
             },
             Action::ShowAside(on) => Msg::ShowAside(on),
+            Action::OpenLinks(s) => Msg::OpenLinks {
+                session: api::SessionId::new(s),
+                now,
+            },
+            Action::CloseLinks => Msg::CloseLinks,
+            Action::PickLink { went_on, other } => Msg::PickLink {
+                went_on,
+                other: api::SessionId::new(other),
+            },
+            Action::SendLink => Msg::SendLink,
+            Action::DecideLink {
+                on,
+                from,
+                to,
+                stopped_at,
+                decision,
+            } => Msg::DecideLink {
+                on: api::SessionId::new(on),
+                decision: api::local::LinkDecision {
+                    from: api::SessionId::new(from),
+                    to: api::SessionId::new(to),
+                    stopped_at: api::Time(stopped_at),
+                    decision: rules::session_link::LinkState::parse(&decision)?.into(),
+                },
+            },
+            Action::DismissLinks(s) => Msg::DismissLinks(api::SessionId::new(s)),
             Action::Undo => Msg::Undo { now },
             Action::SessionsKey { key, typing } => Msg::SessionsKey { key, typing, now },
             Action::SetFollow(p, on) => Msg::SetFollow {
@@ -990,6 +1037,8 @@ pub struct ShellProps {
     pub new_project: Option<NewProjectModalProps>,
     /// The one list that moves repositories to a team.
     pub move_list: Option<crate::moves::MoveListProps>,
+    /// The picker that links two sessions.
+    pub link_picker: Option<crate::links::LinkPickerProps>,
 }
 
 /// "Invite people…" in the team menu.
@@ -1635,6 +1684,8 @@ pub struct WorkProps {
     pub plan: Option<(String, String)>,
     pub plan_detail: SessionPlanProps,
     pub workspace_detail: SessionWorkspaceProps,
+    /// Where its work went on or came from, and the question about it.
+    pub link: Option<crate::links::LinkProps>,
 }
 
 /// Guided 3-step Onboarding props.
@@ -1914,6 +1965,7 @@ impl AppModel {
             new_project: (self.new_project.open && !self.add_repo.open)
                 .then(|| self.new_project_modal_props()),
             move_list: self.move_list_props(self.now),
+            link_picker: self.link_picker_props(self.now),
         }
     }
 
@@ -2963,7 +3015,10 @@ impl AppModel {
                 Some(rules::words::SessionWord::Ended | rules::words::SessionWord::TakenOver)
             )
         });
+        let continued = row.filter(|r| r.continued.is_some());
         let (allowed, refused) = match take_over {
+            // The person said where the work went on: the link comes off first.
+            _ if let Some(r) = continued => (false, r.style.word.clone()),
             Some(a) if a.allowed => (true, String::new()),
             Some(a) => (false, a.reason.clone().unwrap_or_default()),
             None if row.is_some() && !is_ended => (true, String::new()),
@@ -2971,14 +3026,15 @@ impl AppModel {
             None => (false, "This session is no longer on the board.".into()),
         };
         let picked = cont.tool();
-        let resume = picked.is_some()
+        let resume = continued.is_none()
+            && picked.is_some()
             && picked == row.and_then(|r| r.session_view.agent.known())
             && current.is_none();
         let suggested_tool = self
             .default_continue_tool(current)
             .map(|a| (a.as_str().to_owned(), a.label().to_owned()));
         let is_stopped = row.is_some_and(|r| r.group == Group::NeedsYou);
-        let stop_headline = row.and_then(|r| match r.session_view.word.known() {
+        let stopped = row.and_then(|r| match r.session_view.word.known() {
             Some(rules::words::SessionWord::Stopped) => Some(
                 match r.session_view.pause_reason.as_ref().and_then(|p| p.known()) {
                     Some(rules::session::PauseReason::RateLimit) => {
@@ -3001,6 +3057,21 @@ impl AppModel {
             }
             _ => None,
         });
+        // Why it stopped no longer asks for anything once its work went on: a fact like others.
+        let stop_headline = match continued {
+            Some(r) => {
+                if let Some(what) = stopped {
+                    let reset = r
+                        .session_view
+                        .limit_resets_at
+                        .map(|at| rules::stop::limit_reset_line(at.into(), now, self.offset.0));
+                    let what = reset.map_or(what.clone(), |line| format!("{what}. {line}"));
+                    facts.push(("Stopped".into(), what));
+                }
+                None
+            }
+            None => stopped,
+        };
         let tools = self
             .tool_views()
             .iter()
@@ -3110,7 +3181,7 @@ impl AppModel {
                         _ => entry.session.as_ref() == Some(session),
                     },
                 )
-                .filter(|entry| entry.agents.len() > 1)
+                .filter(|entry| crate::plans::changed_tools(entry))
                 .map(crate::plans::by_line)
         });
         let workspace_detail = match work.workspace.data() {
@@ -3268,7 +3339,9 @@ impl AppModel {
                 | ContinuePhase::Cancelling
         );
         let can_continue = (allowed
-            || row.is_some_and(|r| r.session_view.agent.known().is_some() && current.is_none()))
+            || row.is_some_and(|r| {
+                continued.is_none() && r.session_view.agent.known().is_some() && current.is_none()
+            }))
             && self.connection.may_write()
             && self.offers_continue();
         let back_label = match work.return_to {
@@ -3314,6 +3387,7 @@ impl AppModel {
             plan,
             plan_detail,
             workspace_detail,
+            link: row.and_then(|r| self.link_props(r, now)),
         }
     }
 }

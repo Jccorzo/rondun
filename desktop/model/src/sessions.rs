@@ -229,6 +229,8 @@ pub struct LineProps {
     pub short_time: String,
     pub spoken: String,
     pub loop_warning: Option<LoopWarningProps>,
+    /// "Where did you continue?", on a session rondun has that question about.
+    pub asks: Option<String>,
 }
 
 /// One group of the Sessions screen with its count.
@@ -315,6 +317,8 @@ pub struct SelectedProps {
     pub review: Vec<AnswerProps>,
     /// Why the last review asked for did not start.
     pub review_note: Option<String>,
+    /// Where its work went on or came from, and the question about it.
+    pub link: Option<crate::links::LinkProps>,
 }
 
 /// One session in the list of agents of the left panel.
@@ -418,8 +422,15 @@ impl AppModel {
         let mut out: Vec<Entry> = Vec::new();
         for r in rows.iter().filter(|r| r.group != Group::Ended) {
             let plan = self.plan_view(&r.session).cloned();
-            let not_approved = plan.as_ref().and_then(|p| plan_approval(p.approved))
-                == Some(PlanApproval::NotApproved);
+            // A plan is approved where it was made: not in the session its work went on in.
+            let made_here = plan.as_ref().is_some_and(|p| {
+                p.turns
+                    .first()
+                    .is_none_or(|first| first.session == r.session)
+            });
+            let not_approved = made_here
+                && plan.as_ref().and_then(|p| plan_approval(p.approved))
+                    == Some(PlanApproval::NotApproved);
             let mine = r.person.is_none();
             let card = match r.group {
                 Group::NeedsYou if mine => Some(Card::Stopped),
@@ -518,6 +529,7 @@ impl AppModel {
             };
             let stopped = r.session_view.word.known() == Some(SessionWord::Stopped);
             if r.person.is_some()
+                || r.continued.is_some()
                 || !stopped
                 || at.is_after(now)
                 || now - at > LIMIT_NOTICE_WITHIN
@@ -1158,6 +1170,7 @@ impl AppModel {
 
     fn line_props(&self, e: &Entry, r: &Row, teams: bool, now: Millis) -> LineProps {
         let status = self.status(e, r);
+        let asks = self.link_mark(r);
         LineProps {
             session: r.session.0.clone(),
             agent_word: r.session_view.agent.as_str().to_owned(),
@@ -1166,7 +1179,10 @@ impl AppModel {
             is_fallback_title: r.is_fallback_title,
             who: Self::who(r, teams),
             meta: Self::meta(r, None),
-            spoken: format!("{status}, {}, {}", r.title, r.tool),
+            spoken: match &asks {
+                Some(asks) => format!("{status}, {}, {}, {asks}", r.title, r.tool),
+                None => format!("{status}, {}, {}", r.title, r.tool),
+            },
             status,
             tone: dot_tone(e.dot()),
             pulse: r.style.mark == crate::style::Mark::Pulse && !self.reduce_motion,
@@ -1176,6 +1192,7 @@ impl AppModel {
                 .is_some_and(|w| w.session == r.session),
             short_time: r.short_since(now),
             loop_warning: self.loop_warning_of(r),
+            asks,
         }
     }
 
@@ -1436,6 +1453,7 @@ impl AppModel {
             hand_over_note,
             review,
             review_note: self.review_error_of(&r.session),
+            link: work.link.clone(),
         })
     }
 

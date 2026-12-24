@@ -1,0 +1,579 @@
+//! Links between sessions: a linked session leaves the list and asks for nothing, the question
+//! about one that stopped, the picker, the undo, and what the plans and an old notification do.
+
+use super::*;
+use crate::now::Group;
+use crate::props::{Action, NowProps};
+use crate::sessions::{AnswerProps, LineProps, SelectedProps};
+use crate::style::{Mark, Tone};
+use serde_json::{Value, json};
+
+const HERE: &str = "3ac40000-0000-4000-8000-000000000001";
+
+fn now(m: &AppModel) -> NowProps {
+    m.now_props(m.now)
+}
+
+fn press(m: &mut AppModel, action: Action) -> Vec<Out> {
+    let msg = action.msg(m.now, String::new).expect("a message");
+    m.update(msg)
+}
+
+fn end(session: &str, agent: &str) -> Value {
+    json!({"session": session, "agent": agent, "title": format!("Work of {session}")})
+}
+
+fn link(from: &str, to: &str, current: bool) -> Value {
+    json!({
+        "from": end(from, "claude-code"),
+        "to": end(to, "codex"),
+        "stopped_at": T0.0 - 1_000,
+        "current": current,
+    })
+}
+
+fn suggestion(from: &str, to: &str) -> Value {
+    json!({
+        "from": from,
+        "stopped_at": T0.0 - 1_000,
+        "to": end(to, "codex"),
+        "reason": "same_plan",
+        "at": T0.0,
+    })
+}
+
+fn links(links: Value, suggestions: Value) -> Value {
+    json!({"machine": HERE, "links": links, "suggestions": suggestions})
+}
+
+/// What both routes of links answer.
+fn answered(l: Value) -> Value {
+    let mut l = l;
+    l["server_time"] = T0.0.into();
+    l
+}
+
+/// The core's summary, with `l` as this machine's links.
+fn summary(m: &mut AppModel, l: Option<Value>) {
+    let mut s = json!({"server_time": T0.0, "sessions": []});
+    if let Some(l) = l {
+        s["links"] = l;
+    }
+    let g = m.next_generation;
+    m.next_generation += 1;
+    m.sessions_summary = std::mem::take(&mut m.sessions_summary)
+        .request(g, T0)
+        .answer(g, Ok(serde_json::from_value(s).expect("a summary")), T0);
+}
+
+/// [`connected`], with this machine's links; the first session in the list is selected.
+fn linked(words: &[(&str, &str)], l: Value) -> AppModel {
+    let mut m = connected(words);
+    summary(&mut m, Some(l));
+    m
+}
+
+fn select(m: &mut AppModel, id: &str) -> SelectedProps {
+    m.update(Msg::SelectSession(SessionId::new(id)));
+    let s = now(m).selected.expect("a session is selected");
+    assert_eq!(s.session, id);
+    s
+}
+
+fn lines(m: &AppModel) -> Vec<LineProps> {
+    now(m).groups.into_iter().flat_map(|g| g.lines).collect()
+}
+
+fn labels(answers: &[AnswerProps]) -> Vec<&str> {
+    answers.iter().map(|a| a.label.as_str()).collect()
+}
+
+fn ids(m: &AppModel) -> Vec<String> {
+    now(m)
+        .groups
+        .into_iter()
+        .flat_map(|g| {
+            g.cards
+                .into_iter()
+                .map(|c| c.id)
+                .chain(g.lines.into_iter().map(|l| l.session))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn open_work(m: &mut AppModel, id: &str) -> crate::props::WorkProps {
+    m.update(Msg::OpenWork {
+        session: SessionId::new(id),
+    });
+    let Screen::Work(w) = &m.screen else {
+        panic!("the session's screen: {:?}", m.screen);
+    };
+    m.work_props(w, m.now)
+}
+
+#[test]
+fn a_linked_session_asks_for_nothing_and_goes_to_history() {
+    let mut m = connected(&[("stopped", "a"), ("working", "b")]);
+    let repo = m.boards.keys().next().unwrap().clone();
+    let board = m.boards.get_mut(&repo).unwrap().data_mut().unwrap();
+    for s in board.sessions.iter_mut().filter(|s| s.id.0 == "b") {
+        s.agent = Agent::Codex.into();
+    }
+    assert_eq!(m.shell_props().needs_you, 1);
+    summary(
+        &mut m,
+        Some(links(json!([link("a", "b", true)]), json!([]))),
+    );
+    assert_eq!(ids(&m), ["b"]);
+    assert_eq!(m.shell_props().needs_you, 0);
+    let row = m.rows().into_iter().find(|r| r.session.0 == "a").unwrap();
+    assert_eq!(row.group, Group::Ended);
+    assert_eq!(row.style.word, "Continued in Codex");
+    assert_eq!((row.style.mark, row.style.tone), (Mark::Joint, Tone::Ink));
+    assert!(!row.can_continue() && !row.may_take_over());
+    let history = m.history_props(T0);
+    let shown = &history.days[0].rows[0];
+    assert_eq!((shown.id.as_str(), shown.can_continue), ("a", false));
+
+    // On its own screen: where the work went on, and nothing to hand over.
+    let w = open_work(&mut m, "a");
+    assert!(!w.is_stopped && !w.can_continue && !w.cont.allowed);
+    assert_eq!(w.stop_headline, None);
+    assert_eq!(w.cont.refused, "Continued in Codex");
+    let why = w.facts.iter().find(|(k, _)| k == "Stopped").unwrap();
+    assert!(why.1.contains("usage limit"), "{why:?}");
+    let l = w.link.expect("the link");
+    assert_eq!(l.lines[0].text, "Continued in Codex");
+    assert!(l.lines[0].detail.starts_with("Work of b · "));
+    assert_eq!(l.lines[0].open.action, Action::OpenWork("b".into()));
+    assert!(l.ask.is_none());
+
+    // The other session says where the work came from.
+    let w = open_work(&mut m, "b");
+    assert_eq!(w.link.unwrap().lines[0].text, "Continued from Claude Code");
+
+    // The link of the past: the session asks again, the other one still says so.
+    summary(
+        &mut m,
+        Some(links(json!([link("a", "b", false)]), json!([]))),
+    );
+    assert_eq!(m.shell_props().needs_you, 1);
+    let w = open_work(&mut m, "a");
+    assert!(w.is_stopped && w.can_continue);
+    assert!(w.link.unwrap().lines.is_empty());
+    let w = open_work(&mut m, "b");
+    assert_eq!(w.link.unwrap().lines[0].text, "Continued from Claude Code");
+}
+
+#[test]
+fn links_are_offered_only_for_the_persons_own_sessions_on_this_machine() {
+    // An older core says nothing about links.
+    let mut m = connected(&[("stopped", "a")]);
+    assert!(select(&mut m, "a").link.is_none());
+    assert!(open_work(&mut m, "a").link.is_none());
+    m.update(Msg::OpenLinks {
+        session: SessionId::new("a"),
+        now: T0,
+    });
+    assert!(m.link_picker.is_none());
+    summary(&mut m, Some(links(json!([]), json!([]))));
+    let offer = open_work(&mut m, "a").link.unwrap().offer.unwrap();
+    assert_eq!(offer.label, "Link existing session");
+    assert!(offer.enabled);
+    // The person's own session on another machine.
+    let mut other = links(json!([]), json!([]));
+    other["machine"] = "another".into();
+    summary(&mut m, Some(other));
+    assert!(open_work(&mut m, "a").link.is_none());
+}
+
+#[test]
+fn one_question_links_the_two_sessions_and_undo_takes_it_back() {
+    let ask = links(json!([]), json!([suggestion("a", "b")]));
+    let mut m = linked(&[("stopped", "a"), ("working", "b")], ask.clone());
+    let l = select(&mut m, "a").link.unwrap();
+    let q = l.ask.expect("the question");
+    assert_eq!(q.question, "Did you continue in Codex?");
+    assert_eq!(
+        q.reason,
+        "Codex worked on the same plan after this session stopped."
+    );
+    assert!(q.detail.starts_with("Work of b · "), "{}", q.detail);
+    assert_eq!(
+        labels(&q.answers),
+        ["Link sessions", "Choose another session", "Dismiss"]
+    );
+    assert!(l.offer.is_none(), "the question has its own button");
+
+    let out = press(&mut m, q.answers[0].action.clone());
+    let sent = ask_for(&out, "/v0/local/links");
+    assert_eq!(
+        sent.body,
+        Some(json!({"from": "a", "to": "b", "stopped_at": T0.0 - 1_000, "decision": "linked"}))
+    );
+    // Not before the core said so, and not twice.
+    assert_eq!(ids(&m), ["a", "b"]);
+    assert!(now(&m).undo.is_none());
+    let waiting = now(&m).selected.unwrap().link.unwrap().ask.unwrap();
+    assert!(waiting.answers.iter().all(|a| !a.enabled));
+    assert!(asks(&press(&mut m, q.answers[0].action.clone())).is_empty());
+
+    let out = answer(
+        &mut m,
+        &sent,
+        answered(links(json!([link("a", "b", true)]), json!([]))),
+    );
+    for read in ["/sessions/summary", "/local/plans", "/local/stops"] {
+        ask_for(&out, read);
+    }
+    // The selection follows the work.
+    assert_eq!(ids(&m), ["b"]);
+    assert_eq!(now(&m).selected.unwrap().session, "b");
+    assert_eq!(now(&m).undo.unwrap().text, "Sessions linked.");
+
+    let out = m.update(Msg::Undo { now: T0 });
+    let back = ask_for(&out, "/v0/local/links");
+    assert_eq!(
+        back.body,
+        Some(json!({"from": "a", "to": "b", "stopped_at": T0.0 - 1_000, "decision": "dismissed"}))
+    );
+    answer(&mut m, &back, answered(links(json!([]), json!([]))));
+    assert_eq!(ids(&m), ["a", "b"]);
+    assert!(now(&m).undo.is_none());
+}
+
+#[test]
+fn an_older_read_of_the_links_does_not_bring_a_session_back() {
+    let mut m = linked(
+        &[("stopped", "a"), ("working", "b")],
+        links(json!([]), json!([suggestion("a", "b")])),
+    );
+    let mut out = Vec::new();
+    m.read_sessions_summary(&mut out, T0);
+    let old = ask_for(&out, "/sessions/summary");
+    let q = select(&mut m, "a").link.unwrap().ask.unwrap();
+    let sent = ask_for(
+        &press(&mut m, q.answers[0].action.clone()),
+        "/v0/local/links",
+    );
+    answer(
+        &mut m,
+        &sent,
+        answered(links(json!([link("a", "b", true)]), json!([]))),
+    );
+    answer(
+        &mut m,
+        &old,
+        json!({"server_time": T0.0, "sessions": [], "links": links(json!([]), json!([suggestion("a", "b")]))}),
+    );
+    assert_eq!(ids(&m), ["b"]);
+}
+
+#[test]
+fn several_sessions_ask_which_and_none_is_chosen() {
+    let mut m = linked(
+        &[("stopped", "a"), ("working", "b"), ("waiting", "c")],
+        links(
+            json!([]),
+            json!([suggestion("a", "b"), suggestion("a", "c")]),
+        ),
+    );
+    let q = select(&mut m, "a").link.unwrap().ask.unwrap();
+    assert_eq!(q.question, "Where did you continue?");
+    assert_eq!((q.reason.as_str(), q.detail.as_str()), ("", ""));
+    assert_eq!(labels(&q.answers), ["Choose session", "Dismiss"]);
+    let out = press(&mut m, q.answers[1].action.clone());
+    let sent: Vec<Value> = asks(&out)
+        .into_iter()
+        .filter(|a| a.path.ends_with("/v0/local/links"))
+        .map(|a| a.body.unwrap())
+        .collect();
+    assert_eq!(sent.len(), 2);
+    for (body, to) in sent.iter().zip(["b", "c"]) {
+        assert_eq!(
+            (&body["to"], &body["decision"]),
+            (&json!(to), &json!("dismissed"))
+        );
+    }
+}
+
+#[test]
+fn a_quiet_row_has_a_short_question() {
+    let mut m = connected(&[("quiet", "q"), ("working", "b")]);
+    // An old chat: it holds no work, so it is a row and not a card.
+    let repo = m.boards.keys().next().unwrap().clone();
+    let board = m.boards.get_mut(&repo).unwrap().data_mut().unwrap();
+    board.items.clear();
+    for s in &mut board.sessions {
+        s.item = None;
+    }
+    let l = links(json!([]), json!([suggestion("q", "b")]));
+    summary(&mut m, Some(l));
+    let line = |id: &str| lines(&m).into_iter().find(|l| l.session == id).unwrap();
+    assert_eq!(line("q").asks.as_deref(), Some("Where did you continue?"));
+    assert!(line("q").spoken.ends_with("Where did you continue?"));
+    assert_eq!(line("b").asks, None);
+}
+
+fn choices() -> Value {
+    json!({
+        "server_time": T0.0,
+        "session": "a",
+        "went_on": [
+            {"other": end("b", "codex"), "stopped_at": T0.0 - 1_000, "word": "working",
+             "worked_at": T0.0, "folder": "/Users/ana/shop", "reason": "same_plan"},
+            {"other": end("c", "claude-code"), "stopped_at": T0.0 - 1_000, "word": "ended",
+             "worked_at": T0.0},
+        ],
+        "came_from": [
+            {"other": end("d", "opencode"), "stopped_at": T0.0 - 9_000, "word": "ended",
+             "worked_at": T0.0 - 9_000},
+        ],
+    })
+}
+
+#[test]
+fn the_picker_links_the_session_the_person_chose() {
+    let mut m = linked(
+        &[("stopped", "a"), ("working", "b")],
+        links(json!([]), json!([])),
+    );
+    let offer = select(&mut m, "a").link.unwrap().offer.unwrap();
+    let out = press(&mut m, offer.action);
+    let read = ask_for(&out, "/v0/local/sessions/a/links");
+    let p = m.link_picker_props(T0).unwrap();
+    assert!(p.loading && !p.can_send && p.empty.is_none());
+    answer(&mut m, &read, choices());
+
+    let p = m.link_picker_props(T0).unwrap();
+    assert_eq!(p.title, "Link existing session");
+    let shown: Vec<(&str, Vec<&str>)> = p
+        .lists
+        .iter()
+        .map(|l| {
+            let rows = l.rows.iter().map(|r| r.session.as_str()).collect();
+            (l.heading.as_str(), rows)
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("Continued in", vec!["b", "c"]),
+            ("Continued from", vec!["d"])
+        ]
+    );
+    let first = &p.lists[0].rows[0];
+    assert!(first.meta.starts_with("Codex · Working · last work "));
+    assert!(first.meta.ends_with(" · /Users/ana/shop"));
+    assert_eq!(first.reason.as_deref(), Some("Worked on the same plan"));
+    // Nothing is chosen for the person, even with a reason to ask.
+    assert!(!p.can_send && p.lists.iter().all(|l| l.rows.iter().all(|r| !r.picked)));
+    assert!(asks(&press(&mut m, Action::SendLink)).is_empty());
+
+    // The work came from the third one: it is the link's source.
+    let action = p.lists[1].rows[0].action.clone();
+    press(&mut m, action);
+    let p = m.link_picker_props(T0).unwrap();
+    assert!(p.can_send && p.lists[1].rows[0].picked);
+    let out = press(&mut m, Action::SendLink);
+    let sent = ask_for(&out, "/v0/local/links");
+    assert_eq!(
+        sent.body,
+        Some(json!({"from": "d", "to": "a", "stopped_at": T0.0 - 9_000, "decision": "linked"}))
+    );
+    assert!(m.link_picker_props(T0).unwrap().busy);
+
+    // Refused: the picker stays, says why, and reads the sessions again.
+    let out = m.update(Msg::Answer {
+        id: sent.id,
+        status: 409,
+        body: json!({"error": {"code": "stale", "message": "This session worked again since you looked. Nothing was linked."}}),
+        now: T0,
+    });
+    ask_for(&out, "/v0/local/sessions/a/links");
+    let p = m.link_picker_props(T0).unwrap();
+    assert_eq!(
+        p.failed.as_deref(),
+        Some("This session worked again since you looked. Nothing was linked.")
+    );
+    assert!(!p.busy && now(&m).undo.is_none());
+
+    // Linked: it closes.
+    let out = press(&mut m, Action::SendLink);
+    let sent = ask_for(&out, "/v0/local/links");
+    assert_eq!(m.link_picker_props(T0).unwrap().failed, None);
+    answer(
+        &mut m,
+        &sent,
+        answered(links(json!([link("d", "a", true)]), json!([]))),
+    );
+    assert!(m.link_picker.is_none());
+    assert_eq!(now(&m).undo.unwrap().text, "Sessions linked.");
+    // The person is still on the session the work came to.
+    assert_eq!(now(&m).selected.unwrap().session, "a");
+}
+
+#[test]
+fn the_picker_says_when_there_is_nothing_and_escape_closes_it() {
+    let mut m = linked(&[("stopped", "a")], links(json!([]), json!([])));
+    let out = press(&mut m, Action::OpenLinks("a".into()));
+    let read = ask_for(&out, "/v0/local/sessions/a/links");
+    answer(
+        &mut m,
+        &read,
+        json!({"server_time": T0.0, "session": "a", "went_on": [], "came_from": []}),
+    );
+    let p = m.link_picker_props(T0).unwrap();
+    assert_eq!(
+        p.empty.as_deref(),
+        Some("rondun hasn't seen work in another conversation here yet.")
+    );
+    // The keys of Sessions wait while it is open.
+    let out = m.update(Msg::SessionsKey {
+        key: crate::sessions::SessionsKey::Number(1),
+        typing: false,
+        now: T0,
+    });
+    assert!(asks(&out).is_empty() && m.screen == Screen::Section(Section::Now));
+    m.update(Msg::DismissOverlay);
+    assert!(m.link_picker_props(T0).is_none());
+}
+
+#[test]
+fn a_refused_answer_is_said_on_its_own_session() {
+    let mut m = linked(
+        &[("stopped", "a"), ("working", "b")],
+        links(json!([]), json!([suggestion("a", "b")])),
+    );
+    let q = select(&mut m, "a").link.unwrap().ask.unwrap();
+    let out = press(&mut m, q.answers[0].action.clone());
+    let sent = ask_for(&out, "/v0/local/links");
+    m.update(Msg::Answer {
+        id: sent.id,
+        status: 409,
+        body: json!({"error": {"code": "stale", "message": "It worked again."}}),
+        now: T0,
+    });
+    let l = now(&m).selected.unwrap().link.unwrap();
+    assert_eq!(l.failed.as_deref(), Some("It worked again."));
+    assert!(l.ask.unwrap().answers.iter().all(|a| a.enabled));
+    assert_eq!(select(&mut m, "b").link.unwrap().failed, None);
+}
+
+#[test]
+fn an_old_notification_starts_nothing_for_a_linked_session() {
+    let mut m = linked(
+        &[("stopped", "a"), ("working", "b")],
+        links(json!([link("a", "b", true)]), json!([])),
+    );
+    let out = m.update(Msg::QuickContinue {
+        session: SessionId::new("a"),
+        tool: Some(Agent::Antigravity),
+        now: T0,
+    });
+    assert_eq!(asks_ending(&out, "/continue/start"), 0);
+    let Screen::Work(w) = &m.screen else {
+        panic!("the session shows");
+    };
+    assert_eq!(w.cont, Continue::Closed);
+    m.update(Msg::OpenWorkHandover {
+        session: SessionId::new("a"),
+    });
+    let Screen::Work(w) = &m.screen else {
+        panic!("the session shows");
+    };
+    assert_eq!(w.cont, Continue::Closed);
+    // Nor from its own screen.
+    m.update(Msg::SetWorkTab(WorkTab::Handover));
+    m.update(Msg::PickTool(Agent::Antigravity));
+    let out = m.update(Msg::StartLocalContinue { now: T0 });
+    assert_eq!(asks_ending(&out, "/continue/start"), 0);
+}
+
+#[test]
+fn a_linked_session_is_not_told_that_its_limit_reset() {
+    let reset = T0.0 + 60_000;
+    let notes = |l: Option<Value>| {
+        let mut m = connected(&[("stopped", "a"), ("working", "b")]);
+        let repo = m.boards.keys().next().unwrap().clone();
+        let board = m.boards.get_mut(&repo).unwrap().data_mut().unwrap();
+        for s in board.sessions.iter_mut().filter(|s| s.id.0 == "a") {
+            s.limit_resets_at = Some(api::Time(reset));
+        }
+        summary(&mut m, l);
+        let out = m.update(Msg::Tick {
+            now: Millis(reset + 1_000),
+        });
+        out.iter()
+            .filter(|o| matches!(o, Out::Notify { title, .. } if title.contains("limit has reset")))
+            .count()
+    };
+    assert_eq!(notes(None), 1);
+    assert_eq!(
+        notes(Some(links(json!([link("a", "b", true)]), json!([])))),
+        0
+    );
+}
+
+#[test]
+fn a_plan_keeps_its_author_first_and_asks_for_approval_only_there() {
+    let mut m = linked(
+        &[("working", "a"), ("working", "b")],
+        links(json!([]), json!([])),
+    );
+    let plan = |session: &str, turns: Value| {
+        json!({"server_time": T0.0, "plans": [{
+            "project": {"id": "p1", "name": "shop"},
+            "file": "f1",
+            "path": "personal/plans/checkout.md",
+            "title": "Checkout",
+            "visibility": "personal",
+            "approved": false,
+            "summary": {"done": 1, "in_progress": 1, "pending": 2, "dropped": 0, "current_step": null},
+            "session": session,
+            // The tool that wrote the file last is not its author.
+            "agents": ["codex"],
+            "changed_at": T0.0,
+            "turns": turns,
+        }]})
+    };
+    let read = |m: &mut AppModel, list: Value| {
+        m.plans = Load::Idle.request(1, T0).answer(
+            1,
+            Ok(serde_json::from_value(list).expect("plans")),
+            T0,
+        );
+    };
+    let turn = |s: &str, agent: &str, at: i64| json!({"session": s, "agent": agent, "at": at});
+    read(
+        &mut m,
+        plan(
+            "b",
+            json!([turn("a", "claude-code", 1), turn("b", "codex", 2)]),
+        ),
+    );
+    m.update(Msg::SetPlansOrder(crate::plans::PlansOrder::ByProvider));
+    let p = m.plans_props(T0);
+    assert_eq!(p.groups[0].title, "Claude Code");
+    assert_eq!(p.groups[0].rows[0].by, "Claude Code, then Codex");
+    assert_eq!(p.groups[0].rows[0].agents, ["claude-code", "codex"]);
+    // Codex goes on with a plan made in Claude Code: there is nothing to approve in Codex.
+    assert_eq!(m.needs_you_parts(), (0, 0));
+    // The person went back: every turn is named, and the icons once.
+    read(
+        &mut m,
+        plan(
+            "a",
+            json!([
+                turn("a", "claude-code", 1),
+                turn("b", "codex", 2),
+                turn("a", "claude-code", 3)
+            ]),
+        ),
+    );
+    let row = m.plans_props(T0).groups[0].rows[0].clone();
+    assert_eq!(row.by, "Claude Code, then Codex, then Claude Code");
+    assert_eq!(row.agents, ["claude-code", "codex"]);
+    assert_eq!(m.needs_you_parts().0, 1, "its own plan waits for an answer");
+}

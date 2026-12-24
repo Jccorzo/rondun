@@ -241,6 +241,10 @@ pub enum Target {
     ReviewStart(SessionId),
     /// A card put aside or brought back (`local_card_aside`, `local_card_back`).
     CardAside,
+    /// The sessions a session may be linked to (`local_session_links`).
+    LinkChoices(SessionId),
+    /// What the person said about a pair of sessions (`local_link_decide`).
+    LinkDecide,
     /// The answer to a team's copy of a repository (`local_repository_team_copy`).
     TeamCopy(RepositoryId),
     /// The one list's move (`local_repositories_join_all`).
@@ -519,6 +523,26 @@ pub enum Msg {
     },
     /// "N put aside · Show": the cards put aside, shown (`true`) or not.
     ShowAside(bool),
+    /// The picker that links a session to another one.
+    OpenLinks {
+        session: SessionId,
+        now: Millis,
+    },
+    CloseLinks,
+    /// A session chosen in the picker: the work went on there, or came from there.
+    PickLink {
+        went_on: bool,
+        other: SessionId,
+    },
+    /// [Link sessions] in the picker.
+    SendLink,
+    /// What the person said about a pair of sessions, on the session `on`.
+    DecideLink {
+        on: SessionId,
+        decision: api::local::LinkDecision,
+    },
+    /// [Dismiss] on the question where a session's work went on.
+    DismissLinks(SessionId),
     /// [Share with <team>], on a card of Sessions or on Projects: held, and sent when the time
     /// to undo it is over.
     HoldShare {
@@ -1070,6 +1094,12 @@ pub struct AppModel {
     pub team_copy_said: BTreeMap<RepositoryId, String>,
     /// The one list that moves repositories to a team.
     pub move_list: crate::moves::MoveList,
+    /// The picker that links two sessions, while it is open.
+    pub link_picker: Option<crate::links::LinkPicker>,
+    /// What the person said about pairs of sessions, sent and not answered yet, by generation.
+    pub link_sent: BTreeMap<u64, crate::links::LinkSent>,
+    /// The session where the last decision that didn't happen was given, and why.
+    pub link_failed: Option<(SessionId, String)>,
     pub tray: Tray,
     pub reduce_motion: bool,
     /// Whether the system lets the app notify; asked once per run ([`AppModel::ask_notifications`]).
@@ -1193,6 +1223,9 @@ impl AppModel {
             team_copy_busy: BTreeSet::new(),
             team_copy_said: BTreeMap::new(),
             move_list: crate::moves::MoveList::default(),
+            link_picker: None,
+            link_sent: BTreeMap::new(),
+            link_failed: None,
             tray: Tray::default(),
             reduce_motion: false,
             notification_access: Default::default(),
@@ -1261,7 +1294,17 @@ impl AppModel {
             self.offset,
             &self.project_names(),
             self.account.signed_in().map(|me| me.person.name.as_str()),
+            self.session_links(),
         )
+    }
+
+    /// The person said this session's work went on in another one: nothing is started for it.
+    fn went_on_elsewhere(&self, session: &SessionId) -> bool {
+        self.session_links().is_some_and(|l| {
+            l.links
+                .iter()
+                .any(|l| l.current && &l.from.session == session)
+        })
     }
 
     /// The team id of a repository, whether tracked locally or discovered from a signed-in team.
@@ -1831,7 +1874,7 @@ impl AppModel {
         );
     }
 
-    fn read_sessions_summary(&mut self, out: &mut Vec<Out>, now: Millis) {
+    pub(crate) fn read_sessions_summary(&mut self, out: &mut Vec<Out>, now: Millis) {
         let g = self.ask(
             out,
             Target::SessionsSummary,
@@ -1850,12 +1893,12 @@ impl AppModel {
         })
     }
 
-    fn read_plans(&mut self, out: &mut Vec<Out>, now: Millis) {
+    pub(crate) fn read_plans(&mut self, out: &mut Vec<Out>, now: Millis) {
         let g = self.ask(out, Target::Plans, "local_plans", &[], None);
         self.plans = std::mem::take(&mut self.plans).request(g, now);
     }
 
-    fn read_stops(&mut self, out: &mut Vec<Out>, now: Millis) {
+    pub(crate) fn read_stops(&mut self, out: &mut Vec<Out>, now: Millis) {
         let g = self.ask(out, Target::Stops, "local_stops", &[], None);
         self.stops = std::mem::take(&mut self.stops).request(g, now);
         if !self.ledger.is_waiting() {
@@ -2048,7 +2091,7 @@ impl AppModel {
 
     /// Reads the open session's plan and workspace again: both change while the session works.
     /// A read that is on its way isn't asked twice.
-    fn read_open_work(&mut self, out: &mut Vec<Out>, now: Millis) {
+    pub(crate) fn read_open_work(&mut self, out: &mut Vec<Out>, now: Millis) {
         let mut open: Vec<(SessionId, bool, bool)> = Vec::new();
         if let Screen::Work(w) = &self.screen {
             open.push((
@@ -2780,6 +2823,13 @@ impl AppModel {
                 self.read_session_plan(&mut out, &sid, now);
                 self.read_session_workspace(&mut out, &sid, now);
             }
+            // The person linked it to the session its work went on in: an old notification only
+            // shows it.
+            Msg::OpenWorkHandover { session } | Msg::QuickContinue { session, .. }
+                if self.went_on_elsewhere(&session) =>
+            {
+                return self.update_one(Msg::OpenWork { session });
+            }
             Msg::OpenWorkHandover { session } => {
                 let return_to = self.work_return();
                 let current = self
@@ -3065,6 +3115,19 @@ impl AppModel {
                 self.bring_back(&mut out, card, subject);
             }
             Msg::ShowAside(on) => self.show_aside = on,
+            Msg::OpenLinks { session, now } => {
+                self.now = now;
+                self.open_links(&mut out, session, now);
+            }
+            Msg::CloseLinks => self.link_picker = None,
+            Msg::PickLink { went_on, other } => {
+                if let Some(p) = &mut self.link_picker {
+                    p.picked = Some((went_on, other));
+                }
+            }
+            Msg::SendLink => self.send_picked_link(&mut out),
+            Msg::DecideLink { on, decision } => self.decide_link(&mut out, on, decision),
+            Msg::DismissLinks(session) => self.dismiss_links(&mut out, &session),
             Msg::HoldShare { project, team, now } => {
                 self.now = now;
                 self.hold_share(&mut out, project, team, now);
@@ -3853,6 +3916,8 @@ impl AppModel {
             Msg::DismissOverlay => {
                 if self.team_menu_open {
                     self.team_menu_open = false;
+                } else if self.link_picker.is_some() {
+                    self.link_picker = None;
                 } else if self.add_repo.open {
                     self.add_repo.open = false;
                 } else if self.new_project.open {
@@ -4590,6 +4655,9 @@ impl AppModel {
             return;
         };
         let session = w.session.clone();
+        if self.went_on_elsewhere(&session) {
+            return;
+        }
         let choice = self.launch_choice(tool);
         let (model, effort) = (choice.model, choice.effort.map(api::Word));
         let req = match self.open_stop_for(&session) {
@@ -5349,6 +5417,14 @@ impl AppModel {
                 if let Ok(list) = parse::<api::local::LocalAsides>(result) {
                     self.listed_asides(id, &list.asides);
                 }
+            }
+            Target::LinkChoices(session) => {
+                let r = parse::<One<api::local::LinkChoices>>(result).map_err(|(f, _)| f);
+                self.link_choices_answered(id, &session, r, now);
+            }
+            Target::LinkDecide => {
+                let r = parse::<One<api::local::SessionLinks>>(result).map_err(|(f, _)| f);
+                self.link_answered(out, id, r, now);
             }
             Target::TeamCopy(repository) => {
                 let r = result.map_err(|(f, _)| f);
