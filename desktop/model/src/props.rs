@@ -1445,6 +1445,7 @@ pub struct SettingsProps {
     /// Machine-level default handover provider (`ask`, `claude-code`, `antigravity`, `codex`, `cursor`).
     pub continue_with: String,
     pub continue_with_busy: bool,
+    /// Why the last change of any setting of this machine wasn't saved.
     pub continue_with_error: Option<String>,
     /// "Share counts with rondun's owner": `Some(on)` only while this machine is in the pilot.
     pub share_counts: Option<bool>,

@@ -251,6 +251,30 @@ fn settings_link_questions() {
     );
 }
 
+/// A change that wasn't saved is said once, over all the settings it may be about.
+fn settings_not_saved() {
+    let scene = scenes::settings_not_saved();
+    let p = settings(&scene);
+    let why = p.continue_with_error.expect("it wasn't saved");
+    assert_eq!(p.link_questions, Some(true));
+    assert!(p.new_repositories.is_some());
+    let label = desktop_model::links::LINK_QUESTIONS_LABEL;
+    check("settings-not-saved", scene, &["New repositories", label]);
+
+    let mut live = Live::open(scenes::settings_not_saved());
+    let (said, first) = live
+        .cx
+        .update_window(live.window, |_, w, _| {
+            let first = w.find("continue-with").bounds();
+            (w.find_all_by_label(&why), first)
+        })
+        .unwrap();
+    let [said] = &said[..] else {
+        panic!("said {} times", said.len());
+    };
+    assert!(said.bounds().bottom() <= first.top());
+}
+
 fn settings_notifications_off() {
     let scene = scenes::settings_notifications_off();
     let p = settings(&scene);
@@ -2837,6 +2861,7 @@ const TESTS: &[(&str, fn())] = &[
     ("work_past_links", work_past_links),
     ("work_teammate_linked", work_teammate_linked),
     ("settings_link_questions", settings_link_questions),
+    ("settings_not_saved", settings_not_saved),
     ("work_there_and_back", work_there_and_back),
     ("work_link_ask", work_link_ask),
     ("work_linked", work_linked),

@@ -64,6 +64,8 @@ pub struct FakeFiles {
     pub new_repositories: Option<&'static str>,
     /// Whether the core asks where stopped work went on; `None`: one without the setting.
     pub link_questions: Option<&'static str>,
+    /// What `PUT /v0/local/settings` answers, `(status, body)`.
+    pub settings_change: Option<(u16, Value)>,
     /// What Get, Free and Cancel of a file answer, `(status, body)`.
     pub presence: Option<(u16, Value)>,
     /// What `GET /v0/local/transfers` lists.
@@ -292,6 +294,12 @@ impl FakeFiles {
                 settings["link_questions"] = q.into();
             }
             return Some((200, settings));
+        }
+        if method == api::Method::Put
+            && path == "/v0/local/settings"
+            && let Some(answer) = &self.settings_change
+        {
+            return Some(answer.clone());
         }
         if method == api::Method::Post
             && path == "/v0/local/repositories/join-all"
@@ -1468,6 +1476,20 @@ pub fn settings_link_questions() -> Scene {
     s
 }
 
+/// Settings with every default of this machine, where turning the questions off wasn't saved.
+pub fn settings_not_saved() -> Scene {
+    let mut s = settings_link_questions();
+    s.account = ana_signed_in();
+    s.read_account();
+    s.files.lock().unwrap().settings_change = Some((
+        409,
+        json!({"error": {"code": "stale", "message": "This changed since you read it. Nothing was saved."}}),
+    ));
+    let now = s.now;
+    s.send(Msg::SetLinkQuestions { on: false, now });
+    s
+}
+
 /// The linked session on its own screen: where its work went on, and nothing to hand over.
 pub fn work_linked() -> Scene {
     let mut s = now_linked();
@@ -2412,6 +2434,7 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("work-teammate-linked", work_teammate_linked()),
         ("history-teammate-linked", history_teammate_linked()),
         ("settings-link-questions", settings_link_questions()),
+        ("settings-not-saved", settings_not_saved()),
         ("work-link-ask", work_link_ask()),
         ("work-linked", work_linked()),
         ("work-came-from", work_came_from()),

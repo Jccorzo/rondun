@@ -195,6 +195,11 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
         .into_any_element();
     let defaults = v_flex()
         .gap_3()
+        // One for all of them: the settings of this machine are saved together.
+        .when_some(props.continue_with_error.as_ref(), |el, why| {
+            el.child(parts::banner("settings-save-failed", why, Tone::Stop, pal))
+                .child(rule(pal))
+        })
         .child(
             row()
                 .child(parts::body("Continue sessions in", pal))
@@ -209,16 +214,15 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                     on_action,
                 )),
         )
-        .when_some(props.continue_with_error.clone(), |el, err| {
-            el.child(parts::banner("continue-with-error", &err, Tone::Stop, pal))
-        })
-        .when_some(props.new_repositories.as_ref(), |el, n| {
+        .when_some(props.new_repositories.clone(), |el, mut n| {
+            // Said above already.
+            n.failed = None;
             el.child(rule(pal)).child(
                 row()
                     .child(parts::body(NEW_REPOSITORIES_HEADING, pal))
                     .child(new_repositories(
                         "settings-new-repositories",
-                        n,
+                        &n,
                         pal,
                         on_action,
                     )),
