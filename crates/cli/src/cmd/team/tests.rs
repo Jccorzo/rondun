@@ -1103,3 +1103,78 @@ async fn join_decides_again_when_the_core_placed_the_repository_during_the_quest
         (Home::Team, Some(team.as_str()))
     );
 }
+
+/// Which sessions of a team's board are the person's own is known from who is signed in: from
+/// `account` on, and no longer after `sign-out`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_persons_sessions_on_other_machines_are_known_while_signed_in() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("Ana");
+    let team = fake.add_team(&ana);
+    let (here, there) = (Arc::new(TempHome::new()), Arc::new(TempHome::new()));
+    let run = |home: &Arc<TempHome>, cmd: Command| {
+        let h = home.clone();
+        tokio::task::spawn_blocking(move || h.run(cmd, None))
+    };
+    let started = system_now();
+    let works = |home: &TempHome, at: rules::Millis| {
+        let event = store::Event {
+            root_key: repo::find(&home.repo).unwrap().root_key,
+            repository_name: "shop".into(),
+            agent: api::Word(rules::session::Agent::Codex),
+            external_id: "conv-1".into(),
+            parent_id: None,
+            event: api::Word(rules::session::HookEvent::Prompt),
+            reason: None,
+            attended: None,
+            at: at.0,
+            seq: at.0,
+            paths: vec![],
+            tool_digests: vec![],
+            title: None,
+            repeat_key: None,
+            ran_shell: false,
+            carries_context: true,
+            takes_waiting: true,
+            tool: None,
+            transcript_path: None,
+            prompt: None,
+            folder: None,
+            limit_resets_at: None,
+        };
+        let done = home.store().apply_event(&event, at).unwrap();
+        done.session.unwrap()
+    };
+    let sync = async |home: &TempHome, token: String| {
+        let local = Arc::new(StoreLocal::new(home.store(), system_now));
+        let http = http_client(&NetConfig::default()).unwrap();
+        let server = Server::new(http, &fake.url, Some(token));
+        Sync::new(local, server).round().await.unwrap();
+    };
+    let mut tokens = Vec::new();
+    for home in [&here, &there] {
+        tokens.push(signed_in_as(&fake, home, &ana));
+        let join = Command::Join {
+            team: team.as_str().to_owned(),
+            yes: true,
+            all: false,
+            with_history: false,
+        };
+        let (exit, printed) = run(home, join).await.unwrap();
+        assert_eq!(exit, Exit::Done, "{printed}");
+    }
+    works(&there, started - rules::Millis::MINUTE);
+    let session = works(&here, started);
+    sync(&there, tokens.remove(1)).await;
+    sync(&here, tokens.remove(0)).await;
+    let elsewhere = || {
+        let mut store = here.store();
+        let (_, came_from) = store.remote_candidates(&session.id, system_now()).unwrap();
+        came_from.len()
+    };
+
+    let _ = run(&here, Command::Account { json: true }).await.unwrap();
+    assert_eq!(elsewhere(), 1);
+    let _ = run(&here, Command::SignOut).await.unwrap();
+    assert_eq!(elsewhere(), 0);
+}

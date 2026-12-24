@@ -11,9 +11,9 @@
 //!
 //! Who goes on with the work is known from three things, in this order: a takeover, the same
 //! conversation opened again, and a link that the person made ([`crate::session_links`]). The
-//! person can take a link back, so it is read each time and never kept as a successor. It is this
-//! machine's only: nothing is sent to the linked session by the team server, and what waits for the
-//! old one is given to it here.
+//! person can take a link back, so it is read each time and never kept as a successor. It leads only
+//! from one session of this machine to another one of the same repository: nothing is sent to the
+//! linked session by the team server, and what waits for the old one is given to it here.
 //!
 //! No machine knows all sessions on a message's way: that a conversation was closed and opened
 //! again is known only to its own machine. So the message goes to the last session known, also when
@@ -78,9 +78,9 @@ pub(crate) struct Lines<'a> {
 impl Lines<'_> {
     /// The way of a message to `session`: through whom, and who gets it now.
     ///
-    /// Only this machine knows of a link, and it gives nothing to a session of another one. So a
-    /// way with a link counts while each session on it is of this machine and its end is known;
-    /// otherwise the way is what it is without the links.
+    /// What waits for a session is given by a link only here, and within one repository. So a way
+    /// with a link counts while each session on it is of this machine and this repository, and its
+    /// end is known; otherwise the way is what it is without the links.
     pub fn way(&self, tx: &Transaction<'_>, session: &str) -> Result<Way<String>> {
         let session = session.to_owned();
         let mut linked = false;
@@ -215,9 +215,9 @@ impl Lines<'_> {
         if links
             && is_here
             && matches!(over, Line::Over(_))
-            && let Some(link) = session_links::current(tx, &sessions::get(tx, session)?)?
+            && let Some(to) = session_links::went_on_here(tx, &sessions::get(tx, session)?)?
         {
-            return Ok(Line::Linked(link.to.id));
+            return Ok(Line::Linked(to));
         }
         Ok(over)
     }
@@ -1340,6 +1340,7 @@ pub(crate) fn clear(tx: &Transaction<'_>, repository: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::LinkSaid;
     use crate::sessions::tests::event;
     use crate::test_support::*;
     use rules::repository::HomeMove;
@@ -1405,8 +1406,8 @@ mod tests {
         assert_eq!(row.body["body"]["to_session"], ELSEWHERE);
     }
 
-    /// Only this machine knows of a link: it counts between its own sessions, and while the one that
-    /// goes on with the work is known.
+    /// A link counts between sessions of this machine, and while the one that goes on with the work
+    /// is known.
     #[test]
     fn a_way_with_a_link_never_leaves_this_machine() {
         let mut s = store();
@@ -1431,8 +1432,16 @@ mod tests {
             s.save_successors(&r, &pair, T0).unwrap();
         };
         let at = s.session(&old, T0).unwrap().worked_at;
-        s.decide_link(&old, &new, at, LinkState::Linked, None, T0)
-            .unwrap();
+        let said = LinkSaid {
+            from: &old,
+            to: &new,
+            stopped_at: at,
+            back_at: None,
+            state: LinkState::Linked,
+            plan: None,
+            first_plan: None,
+        };
+        s.decide_link(&said, T0).unwrap();
         assert_eq!(way(&mut s, &old), Reach::Itself, "it isn't over");
         does(&mut s, "conv-1", HookEvent::End);
         assert_eq!(way(&mut s, &old), Reach::Linked(new.clone()));
@@ -1449,6 +1458,58 @@ mod tests {
         follows(&mut s, &again, LATER);
         assert_eq!(way(&mut s, &again), Reach::Successor(LATER.into()));
         assert_eq!(way(&mut s, &old), Reach::Nobody(T0));
+    }
+
+    /// Whoever may write to one repository may not write to another: a link between sessions of two
+    /// repositories hands no message on. One that comes with the team's board does, when both
+    /// sessions are of this machine and this repository.
+    #[test]
+    fn a_link_leads_messages_only_within_its_repository() {
+        let mut s = store();
+        let (r, old) = team(&mut s);
+        let mut other = event(HookEvent::Prompt, 20);
+        other.external_id = "other".into();
+        let mut new = other.clone();
+        other.root_key = "path:/work/other".into();
+        new.external_id = "new".into();
+        let other = s.apply_event(&other, T0).unwrap().session.unwrap().id;
+        let new = s.apply_event(&new, T0).unwrap().session.unwrap().id;
+        s.apply_event(&event(HookEvent::End, 21), T0).unwrap();
+        let way = |s: &mut Store| {
+            let lines = Lines {
+                repository: &r,
+                board: None,
+            };
+            s.read(T0, |tx| lines.way(tx, &old)).unwrap()
+        };
+        let at = s.session(&old, T0).unwrap().worked_at;
+        let mut said = LinkSaid {
+            from: &old,
+            to: &other,
+            stopped_at: at,
+            back_at: None,
+            state: LinkState::Linked,
+            plan: None,
+            first_plan: None,
+        };
+        s.decide_link(&said, T0).unwrap();
+        assert_eq!(way(&mut s).reach, Reach::Nobody(T0));
+        assert_eq!(way(&mut s).through, std::slice::from_ref(&old));
+        said.state = LinkState::Dismissed;
+        s.decide_link(&said, T0).unwrap();
+        s.conn()
+            .execute(
+                "INSERT INTO team_links (repository_id, from_session, to_session, from_at, to_at,
+                     state, at, view)
+                 VALUES (?1, ?2, ?3, ?4, ?4 + 1, 'linked', ?4, '{\"to\":{\"agent\":\"codex\"}}')",
+                params![r, old, new, at.0],
+            )
+            .unwrap();
+        assert_eq!(way(&mut s).reach, Reach::Linked(new));
+        // Another machine took the work over: that counts before any link.
+        let pair = [(SessionId::new(&*old), SessionId::new(LATER))];
+        s.save_successors(&r, &pair, T0).unwrap();
+        assert_eq!(way(&mut s).reach, Reach::Successor(LATER.into()));
     }
 
     #[test]

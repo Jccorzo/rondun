@@ -47,6 +47,7 @@ pub fn screen_words() -> Vec<ListInfo> {
         info::<crate::settings::ShareCounts>(),
         info::<crate::settings::PilotPhase>(),
         info::<crate::settings::NewRepositories>(),
+        info::<crate::settings::LinkQuestions>(),
         info::<crate::moves::MoveHistory>(),
         info::<crate::moves::JoinAllOutcome>(),
         info::<crate::people::CloudAccess>(),
@@ -101,7 +102,7 @@ pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
 /// `contract/schema.json`), in a fixed order. Lists of words a template uses are in
 /// [`calendar_words`].
 pub fn templates() -> Vec<Template> {
-    use crate::{attention, moves, people, settings, stop};
+    use crate::{attention, moves, people, session_link, settings, stop};
     let mut out = vec![
         Template {
             name: "limit_has_reset",
@@ -187,6 +188,26 @@ pub fn templates() -> Vec<Template> {
             name: "new_repositories_heading",
             text: settings::NEW_REPOSITORIES_HEADING,
             doc: "settings::NEW_REPOSITORIES_HEADING, before the labels of new_repositories",
+        },
+        Template {
+            name: "continued_in",
+            text: session_link::CONTINUED_IN,
+            doc: "session_link::continued_in, on the session whose work went on in another tool",
+        },
+        Template {
+            name: "continued_in_another",
+            text: session_link::CONTINUED_IN_ANOTHER,
+            doc: "session_link::continued_in, when it went on in the same tool",
+        },
+        Template {
+            name: "continued_from",
+            text: session_link::CONTINUED_FROM,
+            doc: "session_link::continued_from, on the session the work went to",
+        },
+        Template {
+            name: "continued_from_another",
+            text: session_link::CONTINUED_FROM_ANOTHER,
+            doc: "session_link::continued_from, when it came from the same tool",
         },
         Template {
             name: "team_copy_question",
@@ -355,7 +376,7 @@ mod tests {
                 "held"
             ]
         );
-        assert_eq!(screen_words().len(), 45);
+        assert_eq!(screen_words().len(), 46);
     }
 
     #[test]

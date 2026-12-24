@@ -9,7 +9,7 @@ use rules::actions::{Actor, Surface};
 use rules::people::Role;
 use rules::project::{
     FolderMove, FolderState, Follow, PlacedBy, ProjectHomeMove, RepositoryProjectFacts, Scope,
-    SetOutcome, ShortcutMove, ShortcutState, ShortcutStatus, check_prefix, folder_step,
+    Sending, SetOutcome, ShortcutMove, ShortcutState, ShortcutStatus, check_prefix, folder_step,
     follow_step, name_from, next_name, project_home_step, set_repository_project, shortcut_status,
     shortcut_step,
 };
@@ -42,6 +42,9 @@ pub struct ProjectRow {
     /// The team server keeps the project's big files in a bucket (its view has `bucket`): a
     /// file over 1 MiB is sent there. Without one such a file stays here, `too_large`.
     pub bucket: bool,
+    /// Whether what is new in it goes to its team by itself, read now
+    /// ([`rules::project::sending`]). `None`: it isn't in a team.
+    pub sending: Option<Sending>,
 }
 
 /// A shortcut of a repository of this machine, with its status read now.
@@ -59,15 +62,22 @@ pub struct ShortcutRow {
     pub status: ShortcutStatus,
 }
 
-pub(crate) const COLUMNS: &str = "id, name, home, team_id, follow, read_only, folder, folder_state, cursor, last_scan_at, last_sync_at, stopped, share_refused, bucket";
+fn columns() -> String {
+    format!(
+        "id, name, home, team_id, follow, read_only, folder, folder_state, cursor, last_scan_at,
+         last_sync_at, stopped, share_refused, bucket, sending, {}",
+        crate::sending::HAS_ONE_IN_THE_TEAM
+    )
+}
 
 fn from_row(r: &Row<'_>) -> Result<ProjectRow> {
     let stopped: Option<String> = r.get(11)?;
     let share_refused: Option<String> = r.get(12)?;
+    let home: Home = word(&r.get::<_, String>(2)?)?;
     Ok(ProjectRow {
         id: r.get(0)?,
         name: r.get(1)?,
-        home: word(&r.get::<_, String>(2)?)?,
+        home,
         team_id: r.get(3)?,
         follow: word(&r.get::<_, String>(4)?)?,
         read_only: r.get::<_, i64>(5)? == 1,
@@ -81,6 +91,7 @@ fn from_row(r: &Row<'_>) -> Result<ProjectRow> {
             .map(|s| serde_json::from_str(&s))
             .transpose()?,
         bucket: r.get::<_, i64>(13)? == 1,
+        sending: rules::project::sending(home, word(&r.get::<_, String>(14)?)?, r.get(15)?),
     })
 }
 
@@ -108,7 +119,8 @@ pub(crate) fn get(tx: &Transaction<'_>, id: &str) -> Result<ProjectRow> {
 }
 
 pub(crate) fn find(tx: &Transaction<'_>, id: &str) -> Result<Option<ProjectRow>> {
-    let mut stmt = tx.prepare_cached(&format!("SELECT {COLUMNS} FROM projects WHERE id = ?1"))?;
+    let mut stmt =
+        tx.prepare_cached(&format!("SELECT {} FROM projects WHERE id = ?1", columns()))?;
     let mut rows = stmt.query([id])?;
     rows.next()?.map(from_row).transpose()
 }
@@ -259,6 +271,7 @@ fn merge_into(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
     }
     crate::project_files::forget_server(tx, from)?;
     crate::project_files::join_waiting(tx, from, to)?;
+    crate::sending::becomes_one(tx, from, to)?;
     crate::project_files::yield_twins(tx, from, to)?;
     crate::project_links::becomes_part_of(tx, from, to)?;
     tx.execute(
@@ -269,6 +282,7 @@ fn merge_into(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
         "UPDATE project_repositories SET project_id = ?2 WHERE project_id = ?1",
         params![from, to],
     )?;
+    crate::sending::settle(tx, to)?;
     crate::team_cache::move_access(tx, from, to)?;
     move_shortcuts(tx, from, to)?;
     // A shortcut shows another project, never the repository's own.
@@ -383,6 +397,11 @@ pub(crate) fn home_move(
     if changed == 0 {
         return Err(Refusal::new(Code::Stale).into());
     }
+    match mv {
+        // A person's share, or rondun's for a repository that goes to the team too.
+        ProjectHomeMove::Share => crate::sending::shared(tx, id)?,
+        _ => crate::sending::settle(tx, id)?,
+    }
     get(tx, id)
 }
 
@@ -442,8 +461,10 @@ impl Store {
     /// Every project this machine keeps, by name.
     pub fn projects(&mut self) -> Result<Vec<ProjectRow>> {
         self.read(Millis::ZERO, |tx| {
-            let mut stmt =
-                tx.prepare_cached(&format!("SELECT {COLUMNS} FROM projects ORDER BY name, id"))?;
+            let mut stmt = tx.prepare_cached(&format!(
+                "SELECT {} FROM projects ORDER BY name, id",
+                columns()
+            ))?;
             let mut rows = stmt.query([])?;
             let mut out = Vec::new();
             while let Some(r) = rows.next()? {
@@ -619,11 +640,18 @@ impl Store {
                     answer.project.name
                 ],
             )?;
+            let by_itself = crate::sending::stored(tx, &p.id)? == Sending::ByItself;
             // Before its files and those of the one that joins are together.
             if p.id != id && find(tx, id)?.is_some() {
                 kept_is_the_teams(tx, id, team)?;
             }
             adopt(tx, &p.id, id)?;
+            crate::sending::settle(tx, id)?;
+            // The one kept here from before may ask first, and nobody asked for the one that joins:
+            // that was shared. What waited in the other waits on.
+            if by_itself && crate::sending::asks_first(&get(tx, id)?) {
+                crate::sending::shared(tx, id)?;
+            }
             let repositories: Vec<String> = {
                 let mut stmt = tx.prepare_cached(
                     "SELECT repository_id FROM project_repositories WHERE project_id = ?1",

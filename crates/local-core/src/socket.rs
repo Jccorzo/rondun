@@ -370,7 +370,7 @@ impl<A: LocalApi + 'static> Answering<A> {
         if m.route.name == "me"
             && let Ok(me) = serde_json::from_value::<api::requests::MeAnswer>(body.clone())
         {
-            routes.facts.cache_teams(&me.teams);
+            routes.facts.keep_me(&me);
         }
         // Space freed at the person's word: the stop ends here at once, and what the server
         // deleted for good is forgotten here too. The poke after this answer sends the writes

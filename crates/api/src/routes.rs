@@ -69,6 +69,7 @@ routes! {
     "join"               Post "/v0/teams/{team}/repositories/{repository}/join" "JoinRequest" => "JoinAnswer" Machine,
     "batch"              Post "/v0/teams/{team}/repositories/{repository}/batch" "BatchRequest" => "BatchAnswer" Machine,
     "session_revoke"     Post "/v0/teams/{team}/repositories/{repository}/sessions/{session}/revoke" - => "SessionViewAnswer" Both,
+    "session_link"       Put  "/v0/teams/{team}/repositories/{repository}/sessions/{session}/links/{to}" "SessionLinkPut" => "SessionLinkAnswer" Both,
     "board"              Get  "/v0/teams/{team}/repositories/{repository}/board" - => "Board" Both,
     "briefing"           Get  "/v0/teams/{team}/repositories/{repository}/briefing" - => "Briefing" Machine,
     "claim"              Put  "/v0/teams/{team}/repositories/{repository}/claims/{claim}" "ClaimRequest" => "ClaimAnswer" Machine,
@@ -241,6 +242,7 @@ routes! {
 /// `caller` says. `move` checks it in `rules::moves::move_check` (`by_person`).
 pub const PERSON_ROUTES: &[&str] = &[
     "move",
+    "session_link",
     "members",
     "me_feed",
     "invitation_create",

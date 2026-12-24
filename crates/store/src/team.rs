@@ -96,6 +96,9 @@ pub(crate) fn move_home(tx: &Transaction<'_>, repo: &RepositoryRow, mv: HomeMove
     if n != 1 {
         return Err(Refusal::new(Code::Stale).into());
     }
+    if to == Home::Team {
+        crate::sending::settle_of(tx, &repo.id)?;
+    }
     Ok(to)
 }
 
@@ -111,16 +114,28 @@ fn clear_copies(tx: &Transaction<'_>, repository: &str) -> Result<()> {
     )?;
     crate::deliveries::clear(tx, repository)?;
     crate::sent::clear(tx, repository)?;
-    Ok(())
+    crate::team_links::clear(tx, repository)
 }
 
 /// The repository goes back to this machine only, inside a write: a join under way is
-/// cancelled, copies of other people's data are deleted, own records stay.
-pub(crate) fn leave_in(tx: &Transaction<'_>, repository: &str) -> Result<RepositoryRow> {
+/// cancelled, copies of other people's data are deleted, own records stay. Its project stays where
+/// it is, and what is new in it asks first from now on ([`crate::sending::repository_left`]).
+/// `another`: the team that it goes to in the same write.
+pub(crate) fn leave_in(
+    tx: &Transaction<'_>,
+    repository: &str,
+    another: Option<&str>,
+) -> Result<RepositoryRow> {
     let mut repo = repositories::get(tx, repository)?;
+    let left = repo.team_id.clone();
     loop {
         let mv = match repo.home {
-            Home::Machine => return Ok(repo),
+            Home::Machine => {
+                if let Some(team) = &left {
+                    crate::sending::repository_left(tx, repository, team, another)?;
+                }
+                return Ok(repo);
+            }
             Home::Joining => HomeMove::CancelJoin,
             Home::Team => HomeMove::Leave,
             Home::Leaving => {
@@ -454,7 +469,7 @@ impl Store {
         self.write(now, |tx| {
             let body = api::ErrorBody::from_refusal(&Refusal::new(Code::NotMember), None);
             crate::moves::refuse_moves_of(tx, repository, &body, now)?;
-            leave_in(tx, repository)
+            leave_in(tx, repository, None)
         })
     }
 
@@ -467,7 +482,7 @@ impl Store {
         self.write(now, |tx| {
             let pending = crate::moves::pending_move_of(tx, repository)?.is_some();
             rules::repository::may_leave(pending)?;
-            leave_in(tx, repository)
+            leave_in(tx, repository, None)
         })
     }
 
@@ -517,7 +532,8 @@ impl Store {
     /// (`rules::session::move_from_server`), with their claims, so their next event and edit are
     /// refused. Nothing is queued for them: the server already decided. The other way round, a
     /// session closed here that the board still shows open has its end queued, once
-    /// (`rules::session::server_missed_close`).
+    /// (`rules::session::server_missed_close`). What the board says about links between sessions
+    /// is taken in the same write too.
     pub fn save_copy(
         &mut self,
         repository: &str,
@@ -536,6 +552,8 @@ impl Store {
             )?;
             if n == 1 {
                 agree_on_closed_sessions(tx, repository, board, now)?;
+                // First the links: what waits for a session that is over goes where they lead now.
+                crate::team_links::take_from_board(tx, repository, board)?;
                 crate::deliveries::hand_on(tx, repository, board, last_seq, true, now)?;
             }
             Ok(n == 1)
@@ -722,6 +740,7 @@ mod tests {
             notes: vec![],
             counts: Default::default(),
             as_of: None,
+            links: None,
         }
     }
 
@@ -1176,6 +1195,7 @@ mod tests {
             actions: vec![],
             limit_resets_at: None,
             plan: None,
+            worked_at: None,
         };
         // Still working on the server: nothing changes here.
         let mut b = board(&r, 1);

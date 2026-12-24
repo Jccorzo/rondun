@@ -100,6 +100,7 @@ impl Machine {
                 reason: reason.map(Word),
                 title: None,
                 limit_resets_at: None,
+                child: false,
             },
             testkit::NOW.into(),
         )

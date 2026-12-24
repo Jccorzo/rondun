@@ -8,7 +8,7 @@
 //!    settles its row in the store. The first row without an answer stops the round, so rows
 //!    never overtake each other; the next round sends it again with the same ids, and the server
 //!    gives the same answer;
-//! 2. read `GET /feed?after=<n>`; when something changed (or on the first read), read the board
+//! 2. read `GET /feed?after=<n>`; when its number moved (or on the first read), read the board
 //!    and save it as the copy, with the feed number;
 //! 3. when the copy moved, or a hook gave an agent a message, tell the team which messages were
 //!    given and read what this machine's sessions haven't been shown ([`api::delivery`]). The
@@ -330,11 +330,13 @@ impl<L: Local> Sync<L> {
             params,
             body,
             surface,
+            elsewhere,
         } = &row.send
         else {
             unreachable!("a request row")
         };
-        let Some((team, repo_seg)) = repo.server_segments() else {
+        let named = elsewhere.as_ref().map(|(t, r)| (t.as_str(), r.as_str()));
+        let Some((team, repo_seg)) = named.or(repo.server_segments()) else {
             return Ok(Step::Left);
         };
         let mut all = vec![team, repo_seg];
@@ -344,14 +346,38 @@ impl<L: Local> Sync<L> {
             .for_surface(*surface)
             .route(route, &all, None, Some(body))
             .await;
+        let is_of_elsewhere = match &reply {
+            Reply::NotMember(_) => named.is_some(),
+            Reply::Refused { body, .. } if is_cloud_ended(body) => {
+                named.is_some() && !self.own_cloud_ended(repo).await?
+            }
+            _ => false,
+        };
         match reply {
             Reply::Done { answer, .. } => {
                 self.local.settle(row.seq, Settled::Accepted(answer))?;
                 round.accepted += 1;
                 Ok(Step::Next)
             }
+            // Its rows don't wait for another team, and its repository doesn't leave for one.
+            Reply::Refused { body, .. } | Reply::NotMember(body) if is_of_elsewhere => {
+                self.local.settle(row.seq, Settled::Refused(body))?;
+                round.refused += 1;
+                Ok(Step::Next)
+            }
             other => self.react(repo, Some(row.seq), other, round),
         }
+    }
+
+    /// Whether the server says that the repository's own team may not use the cloud. An answer to a
+    /// row that names a repository of elsewhere doesn't tell: that repository may have moved since
+    /// this machine heard of it, and the server answers for the team it is in now.
+    async fn own_cloud_ended(&self, repo: &Repo) -> Result<bool, Stop> {
+        let me = crate::homes::me(self.local.as_ref(), &self.server).await?;
+        let teams = me.map(|me| me.teams).unwrap_or_default();
+        let own = teams.iter().find(|t| Some(&t.id) == repo.team.as_ref());
+        let cloud = own.and_then(|t| t.cloud.as_ref()?.known());
+        Ok(cloud.is_some_and(|c| !c.access.may_send()))
     }
 
     /// Every answer but success, the same way for every kind of row.
@@ -609,7 +635,10 @@ impl<L: Local> Sync<L> {
                 };
             }
         };
-        if feed.events.is_empty() && !feed.reset && after != 0 {
+        // The number moves also for what this person may not see. The board is read then too: the
+        // number may have been put back to have it read again (`store::team_links::answered`).
+        let is_same = feed.events.is_empty() && feed.last_seq == after;
+        if is_same && !feed.reset && after != 0 {
             return Ok(Pulled::Same);
         }
         match self.successors(repo, &feed, round).await? {

@@ -112,13 +112,16 @@ closed_list! {
         /// A big file changed in a cloud sandbox: a hook's pass neither reads nor sends it
         /// (`rules::project_presence::sends_by_itself`); `rondun files put` does, when asked.
         AskToSend = "ask_to_send", "A big file in a cloud sandbox: rondun files put sends it",
-        /// The project was only on this machine when the file was saved, and the team has the
-        /// project again (`rules::project::ProjectHomeMove::BackInTeam`). Nobody said that the
-        /// team may have the file: it waits for a person's share ([`SyncMove::Shared`]), also
-        /// when it is changed again ([`HeldBack::outlives_a_change`]). What is in it waits, not
-        /// its name: another file of the project with the same content waits too, unless the team
-        /// has that content in the project already.
-        NotShared = "not_shared", "It was saved while the project was only on this machine",
+        /// Nobody said that the team may have it: the project was only on this machine when the
+        /// file was saved, and the team has the project again
+        /// (`crate::project::ProjectHomeMove::BackInTeam`), or the project's repository had left
+        /// its team (`crate::project::Sending::AsksFirst`). It waits for a person's share
+        /// ([`SyncMove::Shared`]), also when it is changed again
+        /// ([`HeldBack::outlives_a_change`]). What is in it waits, not its name: another file of
+        /// the project with the same content waits too, unless the team has that content in the
+        /// project already. A file that was deleted here after its repository left waits too:
+        /// the team keeps it until then.
+        NotShared = "not_shared", "It waits for a person's yes",
     }
 }
 
@@ -1889,6 +1892,7 @@ mod tests {
             crate::project::ShortcutStatus::LIST,
             crate::project::FolderState::LIST,
             crate::project::Follow::LIST,
+            crate::project::Sending::LIST,
             crate::project::FolderChoice::LIST,
         ] {
             assert!(names.contains(&list), "{list} is not in every_list()");

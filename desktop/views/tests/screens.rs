@@ -10,7 +10,9 @@
 
 mod scenes;
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,7 +20,8 @@ use desktop_views::brand;
 use desktop_views::{Action, Root, UiCallback};
 use gpui_kit::component::ThemeMode;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, AppContext as _, HeadlessAppContext, px, size};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Bounds, HeadlessAppContext, Pixels, px, size};
+use serde_json::{Value, json};
 
 use scenes::Scene;
 
@@ -230,6 +233,47 @@ fn settings_controls() {
             .iter()
             .any(|a| matches!(a,Action::SetContinueWith(provider) if provider=="codex"))
     );
+}
+
+/// The switch of the questions about links; a core without the setting has none.
+fn settings_link_questions() {
+    let label = desktop_model::links::LINK_QUESTIONS_LABEL;
+    check_without("settings-fetch", scenes::settings_fetch(), &[], &[label]);
+    check(
+        "settings-link-questions",
+        scenes::settings_link_questions(),
+        &[label],
+    );
+    let off = Action::SetLinkQuestions(false);
+    presses(
+        "settings-link-questions-presses",
+        scenes::settings_link_questions(),
+        &[("link-questions".to_owned(), off)],
+    );
+}
+
+/// A change that wasn't saved is said once, over all the settings it may be about.
+fn settings_not_saved() {
+    let scene = scenes::settings_not_saved();
+    let p = settings(&scene);
+    let why = p.continue_with_error.expect("it wasn't saved");
+    assert_eq!(p.link_questions, Some(true));
+    assert!(p.new_repositories.is_some());
+    let label = desktop_model::links::LINK_QUESTIONS_LABEL;
+    check("settings-not-saved", scene, &["New repositories", label]);
+
+    let mut live = Live::open(scenes::settings_not_saved());
+    let (said, first) = live
+        .cx
+        .update_window(live.window, |_, w, _| {
+            let first = w.find("continue-with").bounds();
+            (w.find_all_by_label(&why), first)
+        })
+        .unwrap();
+    let [said] = &said[..] else {
+        panic!("said {} times", said.len());
+    };
+    assert!(said.bounds().bottom() <= first.top());
 }
 
 fn settings_notifications_off() {
@@ -782,7 +826,7 @@ fn now_linked() {
 }
 
 fn link_picker() {
-    check(
+    check_without(
         "link-picker",
         scenes::link_picker(),
         &[
@@ -791,7 +835,261 @@ fn link_picker() {
             "Continued from",
             "Close",
         ],
+        &["Continued in, before you came back"],
     );
+    check(
+        "link-picker-small",
+        scenes::link_picker_small(),
+        &["Continued in", "Continued from", "Cancel"],
+    );
+}
+
+/// The rows of the picker, in order.
+fn link_rows(scene: &Scene) -> Vec<desktop_model::links::LinkRowProps> {
+    let picker = scene.props().0.link_picker.expect("the picker is open");
+    picker.lists.into_iter().flat_map(|l| l.rows).collect()
+}
+
+/// Only the sessions that match show, and a line says so when there are none.
+fn link_picker_search() {
+    let scene = scenes::link_picker_search();
+    let rows = link_rows(&scene);
+    let found: Vec<&str> = rows.iter().map(|r| r.session.as_str()).collect();
+    assert_eq!(found, [scenes::WORKING, scenes::WAITING]);
+    let labels: Vec<&str> = rows.iter().map(|r| r.spoken.as_str()).collect();
+    check("link-picker-search", scene, &labels);
+    check_without(
+        "link-picker-no-match",
+        scenes::link_picker_no_match(),
+        &["No sessions match your search", "Clear search"],
+        &["Continued in", "Continued from"],
+    );
+}
+
+/// 200 sessions in each list: the picker stays in the window with its buttons, and the chosen
+/// row is in view.
+fn link_picker_long() {
+    let small = scenes::link_picker_earlier;
+    for (name, scene, size) in [
+        ("link-picker-long", scenes::link_picker_long(), None),
+        ("link-picker-earlier", small(), None),
+        ("link-picker-low", small(), Some((620., 460.))),
+    ] {
+        let rows = link_rows(&scene);
+        assert_eq!(rows.len(), 400);
+        let chosen = rows.into_iter().find(|r| r.picked).expect("one is chosen");
+        let (w, h) = size.unwrap_or(scene.size());
+        let mut cx = context();
+        let window = open_at(&mut cx, &scene, (w, h));
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            shoot(&mut cx, window, name, mode);
+        }
+        let [picker, lists, row, send] = cx
+            .update_window(window, |_, window, _| {
+                ["link-picker", "link-picker-lists", &chosen.id, "send-link"]
+                    .map(|id| window.find(id.to_owned()).bounds())
+            })
+            .unwrap();
+        assert!(
+            picker.top() >= px(0.) && picker.bottom() <= px(h) && picker.right() <= px(w),
+            "{name}: the picker is out of the window: {picker:?}"
+        );
+        assert!(
+            send.bottom() <= picker.bottom() && lists.bottom() <= send.top(),
+            "{name}: [Link sessions] is out of the picker: {send:?}, lists {lists:?}"
+        );
+        assert!(
+            row.top() >= lists.top() && row.bottom() <= lists.bottom(),
+            "{name}: the chosen row is out of view: {row:?}, lists {lists:?}"
+        );
+    }
+}
+
+/// Enter links the chosen session, so it is in view. Its row, and the lists it is in.
+fn choice_in_view(live: &mut Live, title: &str) -> [Bounds<Pixels>; 2] {
+    let rows = link_rows(&live.scene.borrow());
+    let chosen = rows.into_iter().find(|r| r.picked).expect("one is chosen");
+    assert_eq!(chosen.title, title);
+    let [lists, row] = live
+        .cx
+        .update_window(live.window, |_, w, _| {
+            ["link-picker-lists", &chosen.id].map(|id| w.find(id.to_owned()).bounds())
+        })
+        .unwrap();
+    assert!(
+        row.top() >= lists.top() && row.bottom() <= lists.bottom(),
+        "the chosen row is out of view: {row:?}, lists {lists:?}"
+    );
+    [row, lists]
+}
+
+/// The core was away, and answers with these choices once it is back.
+fn new_choices(live: &mut Live, change: impl FnOnce(&mut Value)) {
+    let mut scene = live.scene.borrow_mut();
+    change(scene.files.lock().unwrap().link_choices.as_mut().unwrap());
+    let now = scene.now;
+    scene.send(desktop_model::app::Msg::Connected {
+        core_version: "0.1.0".into(),
+        compatible: true,
+        now,
+    });
+    let search = scene.props().0.link_picker.expect("still open").search;
+    drop(scene);
+    // The same search again: only an action draws the window.
+    live.apply(Action::SetLinkSearch(search));
+}
+
+/// A new search, and a list that moved, leave the chosen session in view.
+fn link_picker_keeps_the_choice_in_view() {
+    let mut live = Live::open(scenes::link_picker_long());
+    let far = link_rows(&live.scene.borrow()).swap_remove(30);
+    live.apply(far.action);
+    choice_in_view(&mut live, "Part 29 of the checkout work");
+    live.keys("p a r t");
+    choice_in_view(&mut live, "Part 29 of the checkout work");
+
+    // The core lists its sessions in another order after it was away.
+    new_choices(&mut live, |c| {
+        c["went_on"].as_array_mut().unwrap().reverse()
+    });
+    choice_in_view(&mut live, "Part 29 of the checkout work");
+}
+
+/// What takes room from the lists leaves the chosen session in view too, also at their bottom
+/// edge: the plan, who sees the link, a refused link, which keeps the choice, a lower window.
+fn link_picker_keeps_the_choice_in_lower_lists() {
+    let mut live = Live::open(scenes::link_picker_long());
+    for _ in 0..12 {
+        live.keys("down");
+    }
+    let title = "Part 11 of the checkout work";
+    let [row, mut before] = choice_in_view(&mut live, title);
+    assert!(before.bottom() - row.bottom() < px(1.), "not at the edge");
+    let mut lower = |live: &mut Live, why: &str| {
+        let [_, lists] = choice_in_view(live, title);
+        assert!(lists.bottom() < before.bottom(), "{why} took no room");
+        before = lists;
+    };
+
+    new_choices(&mut live, |c| {
+        let plan = |n: u32, path: &str| {
+            json!({"project": scenes::PROJECT, "file": format!("f11e0000-0000-4000-8000-{n:012}"),
+                   "path": path, "title": path})
+        };
+        c["plans"] = json!([plan(4, "plans/checkout.md"), plan(5, "plans/refunds.md")]);
+    });
+    lower(&mut live, "the plan");
+
+    live.scene.borrow().files.lock().unwrap().repositories = Some(vec![scenes::shop_in_acme()]);
+    new_choices(&mut live, |_| ());
+    lower(&mut live, "who sees the link");
+
+    live.scene.borrow().files.lock().unwrap().link_decision = Some((
+        500,
+        json!({"error": {"code": "internal", "message": "Something went wrong here."}}),
+    ));
+    live.apply(Action::SendLink);
+    lower(&mut live, "the failure");
+
+    let (w, h) = live.scene.borrow().size();
+    live.cx
+        .update_window(live.window, |_, window, cx| {
+            window.resize(size(px(w), px(h - 100.)));
+            window.bounds_changed(cx);
+        })
+        .unwrap();
+    live.settle();
+    lower(&mut live, "the lower window");
+}
+
+/// The picker by its keys: it opens at the search, the arrows choose, Enter links, and Escape
+/// empties the search before it closes. Closed, the window has the keys again.
+fn link_picker_keys() {
+    let mut live = Live::open(scenes::now_link_ask());
+    let picker = |live: &Live| live.scene.borrow().props().0.link_picker;
+    let open = |live: &mut Live| {
+        live.scene.borrow_mut().files.lock().unwrap().link_choices = Some(scenes::few_choices());
+        live.apply(Action::OpenLinks(testkit::core::STOPPED.into()));
+    };
+    open(&mut live);
+    live.keys("c a r t");
+    assert_eq!(picker(&live).unwrap().search, "cart");
+    live.keys("escape");
+    assert_eq!(picker(&live).expect("still open").search, "");
+    live.keys("escape");
+    assert_eq!(picker(&live), None);
+
+    // Closed, its field no longer takes the keys: they are those of Sessions.
+    let selected = |live: &Live| {
+        let scene = live.scene.borrow();
+        let selected = scene.model.now_props(scene.now).selected;
+        selected.expect("one is selected").session
+    };
+    let before = selected(&live);
+    live.keys("down");
+    assert_ne!(selected(&live), before);
+    live.keys("up");
+    assert_eq!(selected(&live), before);
+
+    open(&mut live);
+    live.keys("enter");
+    assert!(picker(&live).is_some(), "nothing is chosen");
+    live.keys("down down up");
+    let chosen = |live: &Live| {
+        let rows = link_rows(&live.scene.borrow());
+        let row = rows.into_iter().find(|r| r.picked);
+        row.map(|r| r.session)
+    };
+    assert_eq!(chosen(&live).as_deref(), Some(scenes::WORKING));
+    // On [Cancel], Enter doesn't link what is chosen.
+    let linked = |live: &Live| {
+        let scene = live.scene.borrow();
+        let files = scene.files.lock().unwrap();
+        let links = &files.links.as_ref().expect("a core with links")["links"];
+        links.as_array().expect("a list").len()
+    };
+    live.keys("tab enter");
+    assert_eq!(linked(&live), 0);
+    live.apply(Action::CloseLinks);
+    open(&mut live);
+    live.keys("down enter");
+    assert_eq!((picker(&live), linked(&live)), (None, 1));
+    assert_eq!(selected(&live), scenes::WORKING, "the work is there now");
+}
+
+/// Which plan goes with the link, and that the team sees it.
+fn link_picker_plan() {
+    let scene = scenes::link_picker_plan();
+    let p = scene.props().0.link_picker.expect("the picker is open");
+    let plan = p.plan.clone().expect("two plans");
+    assert_eq!(plan.choices.len(), 2);
+    assert_eq!(
+        p.team.as_deref(),
+        Some("Your team sees the link too, where it sees both sessions.")
+    );
+    check("link-picker-plan", scene, &[&plan.title]);
+
+    let mut live = Live::open(scenes::link_picker_plan());
+    live.cx
+        .update_window(live.window, |_, w, cx| w.click("link-plan", cx))
+        .unwrap();
+    shoot(
+        &mut live.cx,
+        live.window,
+        "link-picker-plans",
+        ThemeMode::Light,
+    );
+    let other = plan.choices[1].0.clone();
+    live.cx
+        .update_window(live.window, |_, w, cx| {
+            let menu = w.try_find("popup-menu").expect("the menu").bounds();
+            let row = w.try_find_by_label(&other).expect("the other plan");
+            w.click_at("popup-menu", row.bounds().center() - menu.origin, cx);
+        })
+        .unwrap();
+    live.settle();
+    let picker = live.scene.borrow().props().0.link_picker.unwrap();
+    assert_eq!(picker.plan.unwrap().title, "Refunds");
 }
 
 /// Draws a scene in a window, then clicks each of these in turn: each does what it says.
@@ -819,15 +1117,21 @@ fn presses(name: &str, scene: Scene, buttons: &[(String, Action)]) {
 
 /// A press on the picker's cross closes it; one on a session picks it.
 fn link_picker_presses() {
+    let scene = scenes::link_picker();
+    let rows = link_rows(&scene).into_iter();
+    let waiting = rows.into_iter().find(|r| r.session == scenes::WAITING);
+    let row = waiting.expect("the waiting session");
+    let stopped_at = api::examples::NOW.0 - 12 * 60_000;
     let pick = Action::PickLink {
         went_on: false,
         other: scenes::WAITING.into(),
+        stopped_at,
     };
     presses(
         "link-picker-presses",
-        scenes::link_picker(),
+        scene,
         &[
-            (format!("link-row-{}", scenes::WAITING), pick),
+            (row.id, pick),
             ("close-link-picker".to_owned(), Action::CloseLinks),
             ("send-link".to_owned(), Action::SendLink),
         ],
@@ -845,9 +1149,62 @@ fn work_there_and_back() {
     let buttons: Vec<_> = lines
         .iter()
         .flat_map(|l| [&l.open, &l.remove])
+        .map(|a| a.as_ref().expect("both sessions are on the board"))
         .map(|a| (format!("answer-{}", a.id), a.action.clone()))
         .collect();
     presses("work-there-and-back", scene, &buttons);
+}
+
+/// The lines about links of the session that shows on its own screen.
+fn link_lines(scene: &Scene) -> Vec<desktop_model::links::LinkLineProps> {
+    let desktop_model::props::ScreenProps::Work(work) = scene.props().1 else {
+        panic!("the session's own screen");
+    };
+    work.link.expect("links").lines
+}
+
+/// Where the work is now, and where it went before, one session twice.
+fn work_past_links() {
+    let scene = scenes::work_past_links();
+    let lines = link_lines(&scene);
+    let past: Vec<bool> = lines.iter().map(|l| l.past).collect();
+    assert_eq!(past, [false, true, true]);
+    assert_eq!(lines[2].place, "Mac mini");
+    assert!(lines[2].open.is_none(), "it is on no board here");
+    let removes: Vec<_> = lines
+        .iter()
+        .filter_map(|l| l.remove.as_ref())
+        .map(|a| (format!("answer-{}", a.id), a.action.clone()))
+        .collect();
+    assert_eq!(removes.len(), 3);
+    presses("work-past-links-presses", scene, &removes);
+    let spoken = format!("{}, {}, Mac mini", lines[2].text, lines[2].detail);
+    check("work-past-links", scenes::work_past_links(), &[&spoken]);
+    check(
+        "now-past-links",
+        scenes::now_past_links(),
+        &["Link existing session"],
+    );
+}
+
+/// A teammate's linked session: the line says who and where, and nothing here changes it.
+fn work_teammate_linked() {
+    let scene = scenes::work_teammate_linked();
+    let lines = link_lines(&scene);
+    assert_eq!(lines[0].place, "landing-page · Ben · Ben's MacBook");
+    let line = format!("{}, {}, {}", lines[0].text, lines[0].detail, lines[0].place);
+    check_without(
+        "work-teammate-linked",
+        scene,
+        &[&line, "Open that session"],
+        &["Remove link", "Link existing session"],
+    );
+    let history = scenes::history_teammate_linked();
+    let days = history.model.history_props(history.now).days;
+    let mut rows = days.into_iter().flat_map(|d| d.rows);
+    let word = "Continued in Claude Code";
+    assert!(rows.any(|r| r.style.word == word), "in History");
+    check("history-teammate-linked", history, &[]);
 }
 
 fn work_link_ask() {
@@ -2292,123 +2649,162 @@ fn create_team_input_does_not_reenter_root() {
     );
 }
 
+/// A window that does what its actions say, as the app does: the model takes each one, and the
+/// root gets new props.
+struct Live {
+    cx: HeadlessAppContext,
+    window: AnyWindowHandle,
+    root: gpui_kit::Entity<Root>,
+    scene: Rc<RefCell<Scene>>,
+    on_action: UiCallback<Action>,
+}
+
+impl Live {
+    fn open(scene: Scene) -> Live {
+        let mut cx = context();
+        let (w, h) = scene.size();
+        let (shell, screen) = scene.props();
+        let scene = Rc::new(RefCell::new(scene));
+        let slot: Rc<RefCell<Option<gpui_kit::Entity<Root>>>> = Rc::default();
+        let on_action = {
+            let (scene, slot) = (scene.clone(), slot.clone());
+            UiCallback::new(move |action: Action, _, cx| {
+                let now = scene.borrow().now;
+                if let Some(msg) = action.msg(now, || "id".into()) {
+                    scene.borrow_mut().send(msg);
+                }
+                let (shell, screen) = scene.borrow().props();
+                if let Some(root) = slot.borrow().clone() {
+                    root.update(cx, |r, cx| r.set(shell, screen, cx));
+                }
+            })
+        };
+        let (for_root, opened) = (on_action.clone(), slot.clone());
+        let window = cx
+            .open_window(size(px(w), px(h)), move |window, cx| {
+                let view = cx.new(|_| Root::new(shell, screen, for_root));
+                *opened.borrow_mut() = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .expect("the window opens headless")
+            .into();
+        let root = slot.borrow().clone().expect("the root");
+        let mut live = Live {
+            cx,
+            window,
+            root,
+            scene,
+            on_action,
+        };
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..4 {
+            self.cx.advance_clock(Duration::from_millis(50));
+            self.cx.run_until_parked();
+            self.cx
+                .update_window(self.window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+    }
+
+    fn apply(&mut self, action: Action) {
+        let on_action = self.on_action.clone();
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                on_action.emit(action, window, cx)
+            })
+            .unwrap();
+        self.settle();
+    }
+
+    /// Presses these keys one after the other.
+    fn keys(&mut self, keys: &'static str) {
+        for key in keys.split(' ') {
+            let key = gpui_kit::Keystroke::parse(key).unwrap();
+            self.cx
+                .update_window(self.window, |_, window, cx| {
+                    window.dispatch_keystroke(key, cx)
+                })
+                .unwrap();
+            self.settle();
+        }
+    }
+}
+
 /// A model's name typed in the Continue panel becomes the provider's model, and a pick of
 /// the list empties the field without the emptied field undoing that pick.
 fn a_typed_model_name_reaches_the_model_and_a_pick_empties_the_field() {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    let scene = Rc::new(RefCell::new(scenes::continue_picking()));
-    let (shell, screen) = scene.borrow().props();
-    let mut cx = context();
-    let root_slot: Rc<RefCell<Option<gpui_kit::Entity<Root>>>> = Rc::new(RefCell::new(None));
-
-    // What the app does with an action: the model takes it, and the root gets new props.
-    let apply = {
-        let (scene, root_slot) = (scene.clone(), root_slot.clone());
-        move |action: Action, cx: &mut gpui_kit::App| {
-            let now = scene.borrow().now;
-            if let Some(msg) = action.msg(now, || "id".into()) {
-                scene.borrow_mut().send(msg);
-            }
-            let (shell, screen) = scene.borrow().props();
-            if let Some(root) = root_slot.borrow().clone() {
-                root.update(cx, |r, cx| r.set(shell, screen, cx));
-            }
-        }
+    let mut live = Live::open(scenes::continue_picking());
+    let field = |live: &mut Live, tool: &str| {
+        let root = live.root.clone();
+        live.cx
+            .update_window(live.window, |_, _, cx| {
+                root.read(cx).launch_model_input(tool).expect("the field")
+            })
+            .unwrap()
     };
-    let on_action = {
-        let apply = apply.clone();
-        UiCallback::new(move |action: Action, _window, cx| apply(action, cx))
-    };
-    let root_for_open = root_slot.clone();
-    let window: AnyWindowHandle = cx
-        .open_window(
-            size(px(brand::WINDOW_W), px(brand::WINDOW_H)),
-            move |window, cx| {
-                let view = cx.new(|_| Root::new(shell, screen, on_action));
-                *root_for_open.borrow_mut() = Some(view.clone());
-                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-            },
-        )
-        .expect("the window opens headless")
-        .into();
-    let settle = |cx: &mut HeadlessAppContext| {
-        for _ in 0..4 {
-            cx.advance_clock(Duration::from_millis(50));
-            cx.run_until_parked();
-            cx.update_window(window, |_, window, cx| window.render_frame(cx))
-                .unwrap();
-        }
-    };
-    settle(&mut cx);
-
-    let root = root_slot.borrow().clone().unwrap();
-    let field = |cx: &mut HeadlessAppContext, tool: &str| {
-        cx.update_window(window, |_, _, cx| {
-            root.read(cx).launch_model_input(tool).expect("the field")
+    let agy = field(&mut live, "antigravity");
+    live.cx
+        .update_window(live.window, |_, window, cx| {
+            agy.update(cx, |s, cx| s.insert("Orchestrator (Neon)", window, cx));
         })
-        .unwrap()
-    };
-    let agy = field(&mut cx, "antigravity");
-    cx.update_window(window, |_, window, cx| {
-        agy.update(cx, |s, cx| s.insert("Orchestrator (Neon)", window, cx));
-    })
-    .unwrap();
-    settle(&mut cx);
-    let choice = |tool| scene.borrow().model.launch_choice(tool);
+        .unwrap();
+    live.settle();
+    let choice = |live: &Live, tool| live.scene.borrow().model.launch_choice(tool);
     assert_eq!(
-        choice(rules::session::Agent::Antigravity).model.as_deref(),
+        choice(&live, rules::session::Agent::Antigravity)
+            .model
+            .as_deref(),
         Some("Orchestrator (Neon)")
     );
 
     // "Default" is picked: the field empties, and the provider's own model stays picked.
-    cx.update(|cx| {
-        apply(
-            Action::SetLaunchModel {
-                tool: "antigravity".into(),
-                model: None,
-            },
-            cx,
-        )
+    live.apply(Action::SetLaunchModel {
+        tool: "antigravity".into(),
+        model: None,
     });
-    settle(&mut cx);
-    let text = cx
-        .update_window(window, |_, _, cx| agy.read(cx).value().to_string())
+    live.settle();
+    let text = live
+        .cx
+        .update_window(live.window, |_, _, cx| agy.read(cx).value().to_string())
         .unwrap();
     assert_eq!(text, "");
-    assert!(choice(rules::session::Agent::Antigravity).is_default());
+    assert!(choice(&live, rules::session::Agent::Antigravity).is_default());
 
     // Typed again, then a pick of Claude Code's list while its field holds a name: the pick
     // is the model, whatever the emptied field reports.
-    cx.update(|cx| apply(Action::PickTool("claude-code".into()), cx));
-    settle(&mut cx);
-    let claude = field(&mut cx, "claude-code");
-    cx.update_window(window, |_, window, cx| {
-        claude.update(cx, |s, cx| s.insert("claude-opus-4-7", window, cx));
-    })
-    .unwrap();
-    settle(&mut cx);
+    live.apply(Action::PickTool("claude-code".into()));
+    live.settle();
+    let claude = field(&mut live, "claude-code");
+    live.cx
+        .update_window(live.window, |_, window, cx| {
+            claude.update(cx, |s, cx| s.insert("claude-opus-4-7", window, cx));
+        })
+        .unwrap();
+    live.settle();
     assert_eq!(
-        choice(rules::session::Agent::ClaudeCode).model.as_deref(),
+        choice(&live, rules::session::Agent::ClaudeCode)
+            .model
+            .as_deref(),
         Some("claude-opus-4-7")
     );
-    cx.update(|cx| {
-        apply(
-            Action::SetLaunchModel {
-                tool: "claude-code".into(),
-                model: Some("sonnet".into()),
-            },
-            cx,
-        )
+    live.apply(Action::SetLaunchModel {
+        tool: "claude-code".into(),
+        model: Some("sonnet".into()),
     });
-    settle(&mut cx);
-    let text = cx
-        .update_window(window, |_, _, cx| claude.read(cx).value().to_string())
+    live.settle();
+    let text = live
+        .cx
+        .update_window(live.window, |_, _, cx| claude.read(cx).value().to_string())
         .unwrap();
     assert_eq!(text, "");
     assert_eq!(
-        choice(rules::session::Agent::ClaudeCode).model.as_deref(),
+        choice(&live, rules::session::Agent::ClaudeCode)
+            .model
+            .as_deref(),
         Some("sonnet")
     );
 }
@@ -2510,6 +2906,22 @@ const TESTS: &[(&str, fn())] = &[
     ("now_linked", now_linked),
     ("link_picker", link_picker),
     ("link_picker_presses", link_picker_presses),
+    ("link_picker_search", link_picker_search),
+    ("link_picker_long", link_picker_long),
+    ("link_picker_keys", link_picker_keys),
+    (
+        "link_picker_keeps_the_choice_in_view",
+        link_picker_keeps_the_choice_in_view,
+    ),
+    (
+        "link_picker_keeps_the_choice_in_lower_lists",
+        link_picker_keeps_the_choice_in_lower_lists,
+    ),
+    ("link_picker_plan", link_picker_plan),
+    ("work_past_links", work_past_links),
+    ("work_teammate_linked", work_teammate_linked),
+    ("settings_link_questions", settings_link_questions),
+    ("settings_not_saved", settings_not_saved),
     ("work_there_and_back", work_there_and_back),
     ("work_link_ask", work_link_ask),
     ("work_linked", work_linked),

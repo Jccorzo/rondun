@@ -344,7 +344,7 @@ fn account_answer(env: &Env<'_>) -> Result<AccountAnswer, (Exit, String)> {
         runtime()?.block_on(signed.route::<(), _>("me", &[], None, None));
     Ok(match reply {
         local_core::net::Reply::Done { answer, .. } => {
-            cache_teams(env.folders, &answer.teams);
+            cache_me(env.folders, &answer);
             AccountAnswer::SignedIn { server, me: answer }
         }
         local_core::net::Reply::SignedOut => AccountAnswer::Refused { server },
@@ -400,6 +400,13 @@ fn account(env: &mut Env<'_>, json: bool) -> Outcome {
 
 fn sign_out(env: &mut Env<'_>) -> Outcome {
     let had = local_core::signin::sign_out(env.folders, env.secrets).map_err(unexpected)?;
+    // The core does it too, when it runs.
+    let data = env.folders.data().join(store::FILE_NAME);
+    if data.exists()
+        && let Ok(mut store) = Store::open(&data)
+    {
+        let _ = store.set_person(None, system_now());
+    }
     let _ = writeln!(
         env.out,
         "{}",
@@ -454,16 +461,19 @@ fn signed_in(env: &Env<'_>) -> Result<Server, (Exit, String)> {
         .ok_or_else(|| (Exit::WrongUse, "sign in first: rondun sign-in".to_owned()))
 }
 
-fn cache_teams(folders: &Folders, teams: &[api::views::TeamView]) {
+/// Keeps who is signed in, and their teams.
+fn cache_me(folders: &Folders, me: &api::requests::MeAnswer) {
     let Ok(mut store) = Store::open(&folders.data().join(store::FILE_NAME)) else {
         return;
     };
     let now = system_now();
-    let rows: Vec<store::TeamCacheRow> = teams
+    let rows: Vec<store::TeamCacheRow> = me
+        .teams
         .iter()
         .map(|t| store::TeamCacheRow::of_view(t, now))
         .collect();
     let _ = store.save_teams(&rows, now);
+    let _ = store.set_person(Some(me.person.id.as_str()), now);
 }
 
 fn cache_one_team(folders: &Folders, team: &api::views::TeamView) {
@@ -549,7 +559,7 @@ fn team_id(folders: &Folders, server: &Server, given: &str) -> Result<String, (E
         runtime()?.block_on(server.route::<(), _>("me", &[], None, None));
     let me = match reply {
         local_core::net::Reply::Done { answer, .. } => {
-            cache_teams(folders, &answer.teams);
+            cache_me(folders, &answer);
             answer
         }
         local_core::net::Reply::SignedOut => {
@@ -1202,6 +1212,7 @@ fn new_repositories(env: &mut Env<'_>, to: Option<&str>) -> Outcome {
                 team_features: seen.team_features.known().unwrap_or_default().into(),
                 share_counts: seen.share_counts.known().unwrap_or_default().into(),
                 new_repositories: Some(to.into()),
+                link_questions: None,
             },
             now,
         )
@@ -1276,7 +1287,40 @@ fn leave(env: &mut Env<'_>) -> Outcome {
         "Left. {} is at home on this machine again; your own records stay.",
         repo.name
     );
+    if let Some(files) = local
+        .with(|s, _| files_left_behind(s, env.folders, &repo.id))
+        .map_err(unexpected)?
+    {
+        let _ = writeln!(env.out, "{files}");
+    }
     Ok(Exit::Done)
+}
+
+/// What becomes of the files of a repository that just left its team: its project is a team's
+/// still, and what is new in it may wait for the person.
+fn files_left_behind(
+    store: &mut Store,
+    folders: &Folders,
+    repository: &str,
+) -> store::Result<Option<String>> {
+    let Some(project) = store.project_of(repository)? else {
+        return Ok(None);
+    };
+    let surface = rules::actions::Surface::Command;
+    // The repository left, whether or not its project's folder can be looked at.
+    let Ok(view) = local_core::files::views::project_view(store, folders, &project, surface) else {
+        return Ok(None);
+    };
+    let Some(line) = view.files_of_a_left_one() else {
+        return Ok(None);
+    };
+    Ok(Some(match view.waits_for_a_yes() {
+        Some((team, _)) => {
+            let command = super::files::share_command(&view, &team);
+            format!("{line}\nTo share it again: {command}")
+        }
+        None => line,
+    }))
 }
 
 #[cfg(test)]

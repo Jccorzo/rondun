@@ -2,6 +2,7 @@
 //! about one that stopped, the picker, the undo, and what the plans and an old notification do.
 
 use super::*;
+use crate::links::{LinkLineProps, LinkPickerProps};
 use crate::now::Group;
 use crate::props::{Action, NowProps};
 use crate::sessions::{AnswerProps, LineProps, SelectedProps};
@@ -29,7 +30,16 @@ fn link(from: &str, to: &str, current: bool) -> Value {
         "to": end(to, "codex"),
         "stopped_at": T0.0 - 1_000,
         "current": current,
+        "actions": [{"action": "remove_link", "allowed": true}],
     })
+}
+
+/// A link of the stop `minutes` ago, which its source worked past two minutes later.
+fn earlier(from: &str, to: &str, minutes: i64) -> Value {
+    let mut l = link(from, to, false);
+    l["stopped_at"] = (T0.0 - minutes * 60_000).into();
+    l["back_at"] = (T0.0 - (minutes - 2) * 60_000).into();
+    l
 }
 
 fn suggestion(from: &str, to: &str) -> Value {
@@ -160,14 +170,15 @@ fn a_linked_session_asks_for_nothing_and_goes_to_history() {
     let l = w.link.expect("the link");
     assert_eq!(l.lines[0].text, "Continued in Codex");
     assert!(l.lines[0].detail.starts_with("Work of b · "));
-    assert_eq!(l.lines[0].open.action, Action::OpenWork("b".into()));
-    assert!(l.ask.is_none());
+    let open = l.lines[0].open.as_ref().expect("a button");
+    assert_eq!(open.action, Action::OpenWork("b".into()));
+    assert!(l.ask.is_none() && !l.lines[0].past);
 
     // The other session says where the work came from.
     let w = open_work(&mut m, "b");
     assert_eq!(w.link.unwrap().lines[0].text, "Continued from Claude Code");
 
-    // The link of the past: the session asks again, the other one still says so.
+    // The link of the past: the session asks again, and both still say so.
     summary(
         &mut m,
         Some(links(json!([link("a", "b", false)]), json!([]))),
@@ -175,7 +186,9 @@ fn a_linked_session_asks_for_nothing_and_goes_to_history() {
     assert_eq!(m.shell_props().needs_you, 1);
     let w = open_work(&mut m, "a");
     assert!(w.is_stopped && w.can_continue);
-    assert!(w.link.unwrap().lines.is_empty());
+    let l = w.link.unwrap();
+    assert_eq!(l.lines[0].text, "Continued in Codex");
+    assert!(l.lines[0].past && l.offer.is_some());
     let w = open_work(&mut m, "b");
     assert_eq!(w.link.unwrap().lines[0].text, "Continued from Claude Code");
 }
@@ -560,6 +573,7 @@ fn a_link_made_from_an_old_session_opens_the_one_it_shows_on() {
         Action::PickLink {
             went_on: true,
             other: "b".into(),
+            stopped_at: T0.0 - 1_000,
         },
     );
     let out = press(&mut m, Action::SendLink);
@@ -585,9 +599,21 @@ fn there_and_back_gives_two_lines_with_buttons_of_their_own() {
     );
     let lines = open_work(&mut m, "b").link.unwrap().lines;
     assert_eq!(lines.len(), 2);
-    assert_ne!(lines[0].id, lines[1].id);
-    assert_ne!(lines[0].open.id, lines[1].open.id);
-    assert_ne!(lines[0].remove.id, lines[1].remove.id);
+    assert_ids_differ(&lines);
+}
+
+/// No two of these lines, or of their buttons, have one id.
+fn assert_ids_differ(lines: &[LinkLineProps]) {
+    let buttons = |l: &LinkLineProps| {
+        let both = [&l.open, &l.remove];
+        both.map(|b| b.as_ref().map(|b| b.id.clone()))
+    };
+    let ids: Vec<String> = lines
+        .iter()
+        .flat_map(|l| buttons(l).into_iter().flatten().chain([l.id.clone()]))
+        .collect();
+    let all: std::collections::BTreeSet<&String> = ids.iter().collect();
+    assert_eq!(all.len(), ids.len(), "{ids:?}");
 }
 
 #[test]
@@ -812,4 +838,533 @@ fn a_plan_keeps_its_author_first_and_a_link_asks_for_no_approval() {
     assert_eq!(row.by, "Claude Code, then Codex, then Claude Code");
     assert_eq!(row.agents, ["claude-code", "codex"]);
     assert_eq!(m.needs_you_parts().0, 1, "its own plan waits for an answer");
+}
+
+// ---- The picker: search, keys, plans, earlier stops and who sees a link ----
+
+/// The picker open for `a`, which stopped, with `choices` in it.
+fn picker(choices: Value) -> AppModel {
+    let mut m = linked(
+        &[("stopped", "a"), ("working", "b")],
+        links(json!([]), json!([])),
+    );
+    let out = press(&mut m, Action::OpenLinks("a".into()));
+    answer(
+        &mut m,
+        &ask_for(&out, "/v0/local/sessions/a/links"),
+        choices,
+    );
+    m
+}
+
+fn shown(m: &AppModel) -> LinkPickerProps {
+    m.link_picker_props(T0).expect("the picker is open")
+}
+
+/// The other sessions the picker shows, in order.
+fn offered(m: &AppModel) -> Vec<String> {
+    let rows = shown(m).lists.into_iter().flat_map(|l| l.rows);
+    rows.map(|r| r.session).collect()
+}
+
+/// Presses the row of `session` at place `n` among its rows.
+fn pick(m: &mut AppModel, session: &str, n: usize) {
+    let rows = shown(m).lists.into_iter().flat_map(|l| l.rows);
+    let mut of = rows.filter(|r| r.session == session);
+    let action = of.nth(n).expect("the row").action;
+    press(m, action);
+}
+
+/// Presses [Link sessions] and gives what was sent.
+fn send(m: &mut AppModel) -> Ask {
+    let out = press(m, Action::SendLink);
+    ask_for(&out, "/v0/local/links")
+}
+
+/// [`choices`], with one in another repository on another machine.
+fn choices_elsewhere() -> Value {
+    let mut c = choices();
+    c["went_on"][1]["other"]["title"] = "Fix the footer".into();
+    c["went_on"][1]["other"]["machine"] = json!({"id": "m2", "name": "Mac mini"});
+    c["went_on"][1]["other"]["repository"] =
+        json!({"id": "r2", "name": "Landing-page", "home": "team"});
+    c
+}
+
+#[test]
+fn the_picker_searches_every_name_a_row_has() {
+    let mut m = picker(choices_elsewhere());
+    let meta = &shown(&m).lists[0].rows[1].meta;
+    assert!(meta.ends_with(" · Landing-page · Mac mini"), "{meta}");
+    for (query, found) in [
+        ("", vec!["b", "c", "d"]),
+        ("OPENCODE", vec!["d"]),
+        ("the footer", vec!["c"]),
+        ("users/ana", vec!["b"]),
+        ("landing", vec!["c"]),
+        ("mac MINI claude", vec!["c"]),
+        // This repository and this machine, which a row doesn't name.
+        ("shop", vec!["b", "d"]),
+        ("macbook", vec!["b", "d"]),
+        ("nothing", vec![]),
+    ] {
+        press(&mut m, Action::SetLinkSearch(query.into()));
+        let p = shown(&m);
+        assert_eq!(offered(&m), found, "{query}");
+        assert_eq!((p.no_match, p.empty), (found.is_empty(), None), "{query}");
+        assert_eq!(p.search, query);
+    }
+    // Closed, a late word from the field changes nothing, and it opens empty.
+    press(&mut m, Action::CloseLinks);
+    press(&mut m, Action::SetLinkSearch("late".into()));
+    assert!(m.link_picker.is_none());
+    press(&mut m, Action::OpenLinks("a".into()));
+    assert_eq!(shown(&m).search, "");
+}
+
+#[test]
+fn a_session_the_search_hides_is_not_linked() {
+    let mut m = picker(choices());
+    pick(&mut m, "b", 0);
+    press(&mut m, Action::SetLinkSearch("codex".into()));
+    assert!(shown(&m).can_send, "it still shows");
+    press(&mut m, Action::SetLinkSearch("opencode".into()));
+    assert!(!shown(&m).can_send);
+    assert!(asks(&press(&mut m, Action::SendLink)).is_empty());
+}
+
+#[test]
+fn the_arrow_keys_go_through_all_the_lists() {
+    let mut m = picker(choices());
+    let picked = |m: &AppModel| {
+        let rows = shown(m).lists.into_iter().flat_map(|l| l.rows);
+        let of: Vec<String> = rows.filter(|r| r.picked).map(|r| r.session).collect();
+        of.join(" ")
+    };
+    let step = |m: &mut AppModel, down| {
+        press(m, Action::StepLink { down });
+        picked(m)
+    };
+    assert_eq!(step(&mut m, true), "b");
+    assert_eq!(step(&mut m, true), "c");
+    assert_eq!(step(&mut m, true), "d");
+    assert_eq!(step(&mut m, true), "d", "the last one");
+    assert_eq!(step(&mut m, false), "c");
+    // Only what the search leaves.
+    press(&mut m, Action::SetLinkSearch("opencode".into()));
+    assert_eq!(picked(&m), "");
+    assert_eq!(step(&mut m, false), "d");
+    assert_eq!(step(&mut m, false), "d", "the first one");
+    press(&mut m, Action::SetLinkSearch("nothing".into()));
+    assert_eq!(step(&mut m, true), "");
+}
+
+fn plan(file: &str, title: &str) -> Value {
+    json!({"project": "p1", "file": file, "path": format!("personal/plans/{file}.md"), "title": title})
+}
+
+#[test]
+fn the_person_chooses_the_plan_when_there_are_several() {
+    let mut c = choices_elsewhere();
+    c["plans"] = json!([plan("f1", "Checkout"), plan("f2", "Refunds")]);
+    c["came_from"][0]["plans"] = json!([plan("f3", "Search"), plan("f4", "Filters")]);
+    let mut m = picker(c.clone());
+    assert_eq!(shown(&m).plan, None, "nothing is chosen yet");
+    pick(&mut m, "b", 0);
+    let p = shown(&m).plan.expect("two plans");
+    assert_eq!((p.label.as_str(), p.title.as_str()), ("Plan", "Checkout"));
+    let names: Vec<&str> = p.choices.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Checkout · personal/plans/f1.md",
+            "Refunds · personal/plans/f2.md"
+        ]
+    );
+    // The one that shows as chosen is the one the core is told about, also when it is the first.
+    let choose = |m: &mut AppModel, n: usize| {
+        let action = shown(m).plan.unwrap().choices[n].1.clone();
+        press(m, action);
+    };
+    choose(&mut m, 1);
+    assert_eq!(shown(&m).plan.unwrap().title, "Refunds");
+    choose(&mut m, 0);
+    let sent = send(&mut m);
+    assert_eq!(sent.body.as_ref().unwrap()["plan"], "f1");
+
+    // Stale: it reads the sessions again and says why. The plan is no longer one of them.
+    choose(&mut m, 1);
+    c["plans"] = json!([plan("f1", "Checkout"), plan("f5", "Emails")]);
+    let out = m.update(Msg::Answer {
+        id: sent.id,
+        status: 409,
+        body: json!({"error": {"code": "stale", "message": "This session isn't on that plan any more."}}),
+        now: T0,
+    });
+    let read = ask_for(&out, "/v0/local/sessions/a/links");
+    answer(&mut m, &read, c);
+    let p = shown(&m);
+    assert_eq!(p.plan.unwrap().title, "Checkout");
+    assert_eq!(
+        p.failed.as_deref(),
+        Some("This session isn't on that plan any more.")
+    );
+    choose(&mut m, 1);
+    // The plan is the source's: another session the work went to keeps the choice, and one it
+    // came from has plans of its own.
+    pick(&mut m, "d", 0);
+    assert_eq!(shown(&m).plan.unwrap().title, "Search");
+    pick(&mut m, "b", 0);
+    assert_eq!(shown(&m).plan.unwrap().title, "Checkout");
+    choose(&mut m, 1);
+    assert_eq!(send(&mut m).body.unwrap()["plan"], "f5");
+}
+
+#[test]
+fn one_plan_or_another_machine_is_no_choice_of_plan() {
+    let mut c = choices_elsewhere();
+    c["plans"] = json!([plan("f1", "Checkout"), plan("f2", "Refunds")]);
+    c["came_from"][0]["plans"] = json!([plan("f3", "Search")]);
+    let mut m = picker(c);
+    pick(&mut m, "d", 0);
+    assert_eq!(shown(&m).plan, None, "one plan");
+    // Chosen for a session here, then the other session is on another machine.
+    pick(&mut m, "b", 0);
+    let second = shown(&m).plan.unwrap().choices[1].1.clone();
+    press(&mut m, second);
+    pick(&mut m, "c", 0);
+    assert_eq!(shown(&m).plan, None);
+    assert_eq!(send(&mut m).body.unwrap().get("plan"), None);
+}
+
+/// [`choices`], where the work also went to `b` at two stops that `a` worked past.
+fn choices_earlier() -> Value {
+    let mut c = choices();
+    for minutes in [30, 60] {
+        let mut old = c["went_on"][0].clone();
+        old.as_object_mut().unwrap().remove("reason");
+        old["stopped_at"] = (T0.0 - minutes * 60_000).into();
+        old["back_at"] = (T0.0 - (minutes - 2) * 60_000).into();
+        c["went_on"].as_array_mut().unwrap().push(old);
+    }
+    c
+}
+
+#[test]
+fn an_earlier_stop_has_its_own_list_and_leaves_the_session_as_it_is() {
+    let mut m = picker(choices_earlier());
+    let p = shown(&m);
+    let headings: Vec<&str> = p.lists.iter().map(|l| l.heading.as_str()).collect();
+    assert_eq!(
+        headings,
+        [
+            "Continued in",
+            "Continued in, before you came back",
+            "Continued from"
+        ]
+    );
+    let rows = &p.lists[1].rows;
+    // One session, listed for each stop: the times tell the rows apart.
+    assert_eq!(
+        (rows[0].session.as_str(), rows[1].session.as_str()),
+        ("b", "b")
+    );
+    assert_ne!(rows[0].id, rows[1].id);
+    let time = |minutes: i64| crate::clock::when(Millis(T0.0 - minutes * 60_000), T0, Offset(0));
+    let times = format!(" · stopped {}, back {}", time(60), time(58));
+    assert!(rows[1].meta.contains(&times), "{}", rows[1].meta);
+
+    // The third row of `b`: only that one is chosen.
+    pick(&mut m, "b", 2);
+    let lists = shown(&m).lists;
+    let rows: Vec<bool> = lists
+        .iter()
+        .flat_map(|l| &l.rows)
+        .map(|r| r.picked)
+        .collect();
+    assert_eq!(rows, [false, false, false, true, false]);
+    let sent = send(&mut m);
+    let said = |decision: &str| {
+        json!({"from": "a", "to": "b", "stopped_at": T0.0 - 60 * 60_000,
+               "back_at": T0.0 - 58 * 60_000, "decision": decision})
+    };
+    assert_eq!(sent.body, Some(said("linked")));
+    let before = now(&m).selected.unwrap().session;
+    assert_eq!(before, "a");
+    let l = links(json!([earlier("a", "b", 60)]), json!([]));
+    answer(&mut m, &sent, answered(l));
+    assert!(m.link_picker.is_none());
+    // The work came back: the session stays in the list, selected, and says where it went.
+    let selected = now(&m).selected.unwrap();
+    assert_eq!(
+        (ids(&m), selected.session.as_str()),
+        (vec!["a".into(), "b".into()], "a")
+    );
+    let line = &selected.link.unwrap().lines[0];
+    assert_eq!(
+        (line.text.as_str(), line.past),
+        ("Continued in Codex", true)
+    );
+    let times = format!("Work of b · {}, back {}", time(60), time(58));
+    assert_eq!(line.detail, times);
+    // Undo, and [Remove link], name the same stop.
+    let removes = line.remove.clone().expect("a button").action;
+    let out = m.update(Msg::Undo { now: T0 });
+    assert_eq!(
+        ask_for(&out, "/v0/local/links").body,
+        Some(said("dismissed"))
+    );
+    let l = links(json!([earlier("a", "b", 60)]), json!([]));
+    answer(&mut m, &ask_for(&out, "/v0/local/links"), answered(l));
+    let out = press(&mut m, removes);
+    assert_eq!(
+        ask_for(&out, "/v0/local/links").body,
+        Some(said("dismissed"))
+    );
+}
+
+#[test]
+fn an_earlier_stop_offers_the_plans_of_then() {
+    let mut c = choices_earlier();
+    c["plans"] = json!([plan("f1", "Checkout"), plan("f2", "Refunds")]);
+    // The rows of `b`: its present stop, one with two plans, and one with none.
+    c["went_on"][2]["plans"] = json!([plan("f2", "Refunds"), plan("f3", "Search")]);
+    let mut m = picker(c);
+    let titles = |m: &AppModel| -> Vec<String> {
+        let plan = shown(m).plan.into_iter();
+        plan.flat_map(|p| p.choices).map(|(name, _)| name).collect()
+    };
+    let named = |file: &str, title: &str| format!("{title} · personal/plans/{file}.md");
+    let refunds = named("f2", "Refunds");
+    pick(&mut m, "b", 0);
+    assert_eq!(titles(&m), [named("f1", "Checkout"), refunds.clone()]);
+    pick(&mut m, "b", 2);
+    assert_eq!(titles(&m), [""; 0]);
+    assert_eq!(shown(&m).plan, None);
+    pick(&mut m, "b", 1);
+    assert_eq!(titles(&m), [refunds, named("f3", "Search")]);
+    assert_eq!(send(&mut m).body.unwrap()["plan"], "f2");
+
+    // The core takes the plan by itself when there is no choice: none at this stop.
+    pick(&mut m, "b", 2);
+    assert_eq!(send(&mut m).body.unwrap().get("plan"), None);
+}
+
+#[test]
+fn an_earlier_stop_leaves_the_hand_over_panel_open() {
+    let mut m = picker(choices_earlier());
+    open_work(&mut m, "a");
+    m.update(Msg::SetWorkTab(WorkTab::Handover));
+    m.update(Msg::PickTool(Agent::Codex));
+    let out = press(&mut m, Action::OpenLinks("a".into()));
+    let read = ask_for(&out, "/v0/local/sessions/a/links");
+    answer(&mut m, &read, choices_earlier());
+    pick(&mut m, "b", 1);
+    let sent = send(&mut m);
+    let l = links(json!([earlier("a", "b", 30)]), json!([]));
+    answer(&mut m, &sent, answered(l));
+    let Screen::Work(w) = &m.screen else {
+        panic!("the session shows");
+    };
+    let picking = Continue::Picking {
+        tool: Some(Agent::Codex),
+    };
+    assert_eq!((&w.cont, w.tab), (&picking, WorkTab::Handover));
+}
+
+#[test]
+fn the_source_shows_its_past_links_beside_the_current_one() {
+    let mut elsewhere = earlier("a", "x", 90);
+    elsewhere["to"]["agent"] = "opencode".into();
+    let past = json!([
+        link("a", "b", true),
+        earlier("a", "b", 30),
+        earlier("a", "b", 60),
+        elsewhere,
+        earlier("a", "b", 120),
+    ]);
+    let mut m = linked(
+        &[("stopped", "a"), ("working", "b")],
+        links(past, json!([])),
+    );
+    let lines = open_work(&mut m, "a").link.unwrap().lines;
+    let said: Vec<(&str, bool)> = lines.iter().map(|l| (l.text.as_str(), l.past)).collect();
+    assert_eq!(
+        said,
+        [
+            ("Continued in Codex", false),
+            ("Continued in Codex", true),
+            ("Continued in Codex", true),
+            ("Continued in OpenCode", true),
+        ]
+    );
+    assert_ids_differ(&lines);
+    // No board has the last one: there is nothing to open.
+    assert!(lines[2].open.is_some() && lines[3].open.is_none());
+}
+
+/// Ana signed in, with this machine's repository in Acme and one of hers in her workspace.
+fn in_acme(m: &mut AppModel) {
+    let me: api::requests::MeAnswer = serde_json::from_value(testkit::example("me")).unwrap();
+    let acme = me.teams[0].id.0.clone();
+    let server = "https://sync.example.com".into();
+    account_read(m, api::local::AccountAnswer::SignedIn { server, me });
+    let mut list = testkit::example("local.repositories");
+    list["repositories"][0]["team"] = acme.into();
+    let mut out = Vec::new();
+    m.read_repositories(&mut out, T0);
+    answer(m, &ask_for(&out, "/local/repositories"), list);
+}
+
+#[test]
+fn the_picker_says_who_sees_the_link() {
+    const SEES: &str = "Your team sees the link too, where it sees both sessions.";
+    const HERE: &str =
+        "Only this computer shows this link: one of the two sessions is not in a team.";
+    let mut c = choices();
+    c["went_on"][0]["in_team"] = true.into();
+    // `c` is in no team; `d` is in the person's own workspace.
+    let notes = &testkit::example("me")["teams"][1]["repositories"][0];
+    c["came_from"][0]["in_team"] = true.into();
+    c["came_from"][0]["other"]["repository"] = notes.clone();
+    let mut m = picker(c);
+    let said = |m: &mut AppModel, session: &str| {
+        pick(m, session, 0);
+        shown(m).team
+    };
+    // Nobody is signed in: there is no team.
+    assert_eq!(said(&mut m, "c"), None);
+    in_acme(&mut m);
+    press(&mut m, Action::SetLinkSearch("none".into()));
+    press(&mut m, Action::SetLinkSearch(String::new()));
+    assert_eq!(shown(&m).team, None, "nothing is chosen");
+    assert_eq!(said(&mut m, "b").as_deref(), Some(SEES));
+    assert_eq!(said(&mut m, "c").as_deref(), Some(HERE));
+    assert_eq!(said(&mut m, "d"), None, "nobody else sees her workspace");
+}
+
+// ---- Links of teammates and of the person's other machines ----
+
+#[test]
+fn a_teammates_continued_session_says_so_and_offers_nothing() {
+    let mut m = connected(&[("stopped", "a"), ("working", "b")]);
+    in_acme(&mut m);
+    let repo = m.boards.keys().next().unwrap().clone();
+    let board = m.boards.get_mut(&repo).unwrap().data_mut().unwrap();
+    for s in &mut board.sessions {
+        s.person = serde_json::from_value(json!({"id": "ben", "name": "Ben"})).unwrap();
+        s.machine = serde_json::from_value(json!({"id": "m3", "name": "Ben's laptop"})).unwrap();
+    }
+    let mut l = link("a", "b", true);
+    for end in ["from", "to"] {
+        l[end]["person"] = json!({"id": "ben", "name": "Ben"});
+        l[end]["machine"] = json!({"id": "m3", "name": "Ben's laptop"});
+    }
+    l["to"]["repository"] = json!({"id": "r2", "name": "landing-page", "home": "team"});
+    let refused = "Only the person of the sessions does.";
+    l["actions"] = json!([{"action": "remove_link", "allowed": false, "reason": refused}]);
+    let mut gone = l.clone();
+    gone["from"]["session"] = "z".into();
+    summary(&mut m, Some(links(json!([l, gone]), json!([]))));
+
+    let row = m.rows().into_iter().find(|r| r.session.0 == "a").unwrap();
+    assert_eq!(
+        (row.group, row.person.as_deref()),
+        (Group::Ended, Some("Ben"))
+    );
+    assert_eq!(row.style.word, "Continued in Codex");
+    assert_eq!(m.history_props(T0).days[0].rows[0].id, "a");
+    let l = open_work(&mut m, "a").link.expect("the line");
+    let line = &l.lines[0];
+    assert_eq!(line.text, "Continued in Codex");
+    assert_eq!(line.place, "landing-page · Ben · Ben's laptop");
+    assert!(line.remove.is_none(), "only Ben takes it back");
+    assert!(line.open.is_some(), "the board has it");
+    assert!(l.ask.is_none() && l.offer.is_none());
+    // The other one: it came from two sessions, and one is on no board.
+    let lines = open_work(&mut m, "b").link.unwrap().lines;
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].open.is_some() && lines[1].open.is_none());
+}
+
+#[test]
+fn a_link_from_another_machine_can_be_taken_back_here() {
+    let mut m = connected(&[("stopped", "a"), ("working", "b")]);
+    // This machine is another one: both sessions are on the person's MacBook.
+    let mut l = links(json!([link("a", "b", true)]), json!([suggestion("a", "b")]));
+    l["machine"] = "here".into();
+    let mac = json!({"id": HERE, "name": "Ana's MacBook"});
+    for end in ["from", "to"] {
+        l["links"][0][end]["machine"] = mac.clone();
+    }
+    summary(&mut m, Some(l));
+    let l = open_work(&mut m, "a").link.expect("the line");
+    assert_eq!(l.lines[0].place, "Ana's MacBook");
+    assert!(l.ask.is_none() && l.offer.is_none());
+    let remove = l.lines[0].remove.clone().expect("it is hers");
+    let out = press(&mut m, remove.action);
+    let sent = ask_for(&out, "/v0/local/links");
+    assert_eq!(sent.body.unwrap()["decision"], "dismissed");
+}
+
+// ---- The switch for the questions ----
+
+fn settings(link_questions: Option<&str>) -> Value {
+    let mut s = testkit::example("local.settings");
+    match link_questions {
+        Some(on) => s["link_questions"] = on.into(),
+        None => drop(s.as_object_mut().unwrap().remove("link_questions")),
+    }
+    s
+}
+
+#[test]
+fn the_questions_have_a_switch_and_the_core_is_asked_again_after_it() {
+    let mut m = linked(
+        &[("stopped", "a"), ("working", "b")],
+        links(json!([]), json!([suggestion("a", "b")])),
+    );
+    // An older core has no such setting: no switch, and it is never sent.
+    assert_eq!(m.settings_props(T0).link_questions, None);
+    assert!(asks(&press(&mut m, Action::SetLinkQuestions(false))).is_empty());
+    let save = |m: &mut AppModel, action: Action, saved: Value| {
+        let sent = ask_for(&press(m, action), "/local/settings");
+        let out = answer(m, &sent, saved);
+        (sent.body.unwrap(), out)
+    };
+    let other = Action::SetContinueWith("ask".into());
+    let (body, _) = save(&mut m, other.clone(), settings(Some("on")));
+    assert_eq!(body.get("link_questions"), None);
+    assert_eq!(m.settings_props(T0).link_questions, Some(true));
+
+    let (body, out) = save(
+        &mut m,
+        Action::SetLinkQuestions(false),
+        settings(Some("off")),
+    );
+    assert_eq!(body["link_questions"], "off");
+    assert_eq!(body["seen_version"], 3);
+    assert_eq!(
+        body["team_features"], "on",
+        "the others are sent as they are"
+    );
+    assert_eq!(m.settings_props(T0).link_questions, Some(false));
+    // The question shows until the core says there is none.
+    assert!(select(&mut m, "a").link.unwrap().ask.is_some());
+    let read = ask_for(&out, "/sessions/summary");
+    let l = links(json!([]), json!([]));
+    answer(
+        &mut m,
+        &read,
+        json!({"server_time": T0.0, "sessions": [], "links": l}),
+    );
+    let l = select(&mut m, "a").link.unwrap();
+    assert!(
+        l.ask.is_none() && l.offer.is_some(),
+        "linking by hand stays"
+    );
+
+    // Another setting asks for no new read.
+    let (_, out) = save(&mut m, other, settings(Some("off")));
+    assert!(asks(&out).is_empty(), "{out:?}");
 }

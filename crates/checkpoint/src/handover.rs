@@ -64,9 +64,16 @@ pub struct Context<'a> {
     pub folder: &'a Path,
     /// The checkpoint's `plan.md`, if it has one.
     pub plan: Option<&'a str>,
-    /// Repo-local path to the live mirrored plan file (e.g. `.rondun/files/<project>/personal/plans/...md`)
-    /// so the continuing agent can read and check off `[x]` steps directly in place.
+    /// Where the live plan file is. From the folder (e.g.
+    /// `.rondun/files/<project>/personal/plans/...md`): the continuing agent reads it and checks
+    /// off `[x]` steps in place. A full path: it is in another project, whose files an agent of
+    /// this repository may read at most.
     pub live_plan_path: Option<&'a str>,
+}
+
+/// Whether the live plan is another project's ([`Context::live_plan_path`]).
+fn is_elsewhere(live_plan_path: &str) -> bool {
+    Path::new(live_plan_path).is_absolute()
 }
 
 /// The handover's copy of the stopped session's plan.
@@ -132,10 +139,12 @@ pub fn build(cx: &Context<'_>, redactor: &Redactor) -> Handover {
         let _ = writeln!(s, "**Task, as the person first asked:** {first}\n");
     }
     if let Some(live_plan) = cx.live_plan_path.filter(|p| !p.trim().is_empty()) {
-        let _ = writeln!(
-            s,
-            "**Live plan file (mark steps `[x]` here):** `{live_plan}`\n"
-        );
+        let what = if is_elsewhere(live_plan) {
+            "in another project: read it, don't change it"
+        } else {
+            "mark steps `[x]` here"
+        };
+        let _ = writeln!(s, "**Live plan file ({what}):** `{live_plan}`\n");
     }
     if let Some(plan) = cx.plan.filter(|p| !p.trim().is_empty()) {
         let (part, cut) = plan_summary(plan);
@@ -366,9 +375,15 @@ pub fn prompt(
         "You are continuing in the same folder with its current files and uncommitted changes intact."
     };
     let plan_note = if let Some(path) = live_plan_path.filter(|p| !p.trim().is_empty()) {
-        format!(
-            " The live plan is at `{path}` — read it and mark steps `[x]` there as you finish them."
-        )
+        if is_elsewhere(path) {
+            format!(
+                " The live plan is at `{path}`, in another project — read it, and don't change it."
+            )
+        } else {
+            format!(
+                " The live plan is at `{path}` — read it and mark steps `[x]` there as you finish them."
+            )
+        }
     } else if has_snapshot_plan {
         format!(" Read `{DIR}/{PLAN_FILE}` for the plan.")
     } else {
@@ -765,9 +780,21 @@ mod tests {
             h.prompt
                 .contains("The live plan is at `.rondun/files/shop/personal/plans/csv.md`")
         );
+        assert!(h.prompt.contains("mark steps `[x]` there"));
+        assert!(h.summary.contains("(mark steps `[x]` here)"));
         let dir = write(&work, &h).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join(PLAN_FILE)).unwrap(), plan);
         assert!(has_plan(&work));
+
+        // One of another project is named too, and isn't the next agent's to change.
+        let other = t.path().join("projects/style/personal/plans/look.md");
+        let other = other.to_string_lossy();
+        let h = build_with(&f, Some(plan), Some(&other));
+        for text in [&h.prompt, &h.summary] {
+            assert!(text.contains(&*other), "{text}");
+            assert!(text.contains("in another project"), "{text}");
+            assert!(!text.contains("mark steps"), "{text}");
+        }
 
         // Without a live mirror path, prompt falls back to `.rondun/handoff/plan.md`.
         let h_snap = build_with(&f, Some(plan), None);

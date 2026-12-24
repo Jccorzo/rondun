@@ -141,6 +141,7 @@ pub fn session(word: SessionWord) -> SessionView {
             total: 6,
             approval: Some(rules::project_file::PlanApproval::Approved.into()),
         }),
+        worked_at: (!closed).then(|| at(if fresh { -3 } else { -40 })),
     }
 }
 
@@ -740,25 +741,91 @@ fn move_examples(out: &mut Vec<Example>) {
             share_counts: rules::settings::ShareCounts::Off.into(),
             pilot_phase: rules::settings::PilotPhase::None.into(),
             new_repositories: Some(rules::settings::NewRepositories::Cloud.into()),
+            link_questions: Some(rules::settings::LinkQuestions::On.into()),
         },
     );
 }
 
-/// Links between sessions: one that is current, one of the past, and what rondun asks about a
-/// third session.
-fn session_links(out: &mut Vec<Example>) {
-    use crate::local::*;
-    use rules::session_link::{LinkReason, LinkState};
-    const THIRD: &str = "5e55a1c0-0000-4000-8000-000000000003";
-    const EARLIER: &str = "5e55a1c0-0000-4000-8000-000000000004";
-    let end = |session: &str, agent: Agent, title: &str| LinkEnd {
+const THIRD_SESSION: &str = "5e55a1c0-0000-4000-8000-000000000003";
+const EARLIER_SESSION: &str = "5e55a1c0-0000-4000-8000-000000000004";
+
+/// One end of a link on this machine.
+fn link_end(session: &str, agent: Agent, title: &str) -> LinkEnd {
+    LinkEnd {
         session: SessionId::new(session),
         agent: agent.into(),
         title: Some(title.into()),
+        machine: None,
+        person: None,
+        repository: None,
+    }
+}
+
+/// The same end as the server names it.
+fn team_link_end(end: LinkEnd) -> LinkEnd {
+    LinkEnd {
+        machine: Some(MachineRef {
+            id: MachineId::new("3ac40000-0000-4000-8000-000000000001"),
+            name: "Ana's MacBook".into(),
+        }),
+        person: Some(ana()),
+        repository: Some(repository()),
+        ..end
+    }
+}
+
+/// Work that stopped in Claude Code at a usage limit and went on in Codex.
+fn current_link() -> SessionLink {
+    SessionLink {
+        from: link_end(SESSION, Agent::ClaudeCode, "Build the login page"),
+        to: link_end(OTHER_SESSION, Agent::Codex, "Go on with the login page"),
+        stopped_at: at(-40),
+        back_at: None,
+        current: true,
+        pause_reason: Some(PauseReason::RateLimit.into()),
+        limit_resets_at: Some(at(90)),
+        actions: action_views(actions::session_link_actions(&reader())),
+    }
+}
+
+/// The links of a team's board: a current one, and one its reader took back.
+fn board_links() -> Vec<TeamLink> {
+    let ends = |link: SessionLink| SessionLink {
+        from: team_link_end(link.from),
+        to: team_link_end(link.to),
+        ..link
     };
-    let claude = || end(SESSION, Agent::ClaudeCode, "Build the login page");
-    let codex = || end(OTHER_SESSION, Agent::Codex, "Go on with the login page");
-    let old = || end(EARLIER, Agent::OpenCode, "Try a login page");
+    let taken_back = SessionLink {
+        from: link_end(EARLIER_SESSION, Agent::OpenCode, "Try a login page"),
+        stopped_at: at(-600),
+        current: false,
+        pause_reason: None,
+        limit_resets_at: None,
+        ..current_link()
+    };
+    use rules::session_link::LinkState;
+    vec![
+        TeamLink {
+            link: ends(current_link()),
+            state: LinkState::Linked.into(),
+            to_worked_at: at(-12),
+            said_at: at(-10),
+        },
+        TeamLink {
+            link: ends(taken_back),
+            state: LinkState::Dismissed.into(),
+            to_worked_at: at(-590),
+            said_at: at(-500),
+        },
+    ]
+}
+
+/// Links between sessions on one machine: one that is current, one of the past, and what rondun
+/// asks about a third session.
+fn session_links(out: &mut Vec<Example>) {
+    use crate::local::*;
+    use rules::session_link::{LinkReason, LinkState};
+    let codex = || current_link().to;
     push(
         out,
         "local.session_links".into(),
@@ -767,25 +834,20 @@ fn session_links(out: &mut Vec<Example>) {
             view: SessionLinks {
                 machine: MachineId::new("3ac00000-0000-4000-8000-000000000001"),
                 links: vec![
-                    SessionLink {
-                        from: claude(),
-                        to: codex(),
-                        stopped_at: at(-40),
-                        current: true,
-                        pause_reason: Some(PauseReason::RateLimit.into()),
-                        limit_resets_at: Some(at(90)),
-                    },
+                    current_link(),
                     SessionLink {
                         from: codex(),
-                        to: claude(),
+                        to: current_link().from,
                         stopped_at: at(-300),
+                        back_at: Some(at(-200)),
                         current: false,
                         pause_reason: None,
                         limit_resets_at: None,
+                        ..current_link()
                     },
                 ],
                 suggestions: vec![LinkSuggestion {
-                    from: SessionId::new(THIRD),
+                    from: SessionId::new(THIRD_SESSION),
                     stopped_at: at(-30),
                     to: codex(),
                     reason: LinkReason::SamePlan.into(),
@@ -794,40 +856,110 @@ fn session_links(out: &mut Vec<Example>) {
             },
         },
     );
+    let plan = |file: &str, path: &str, title: &str| LinkPlan {
+        project: ProjectId::new(PROJECT),
+        file: ProjectFileId::new(file),
+        path: path.into(),
+        title: title.into(),
+    };
     push(
         out,
         "local.link_choices".into(),
         &One {
             server_time: NOW,
             view: LinkChoices {
-                session: SessionId::new(THIRD),
-                went_on: vec![LinkChoice {
-                    other: codex(),
-                    stopped_at: at(-30),
-                    word: SessionWord::Working.into(),
-                    worked_at: at(-2),
-                    folder: Some("/Users/ana/code/app".into()),
-                    reason: Some(LinkReason::SamePlan.into()),
-                }],
+                session: SessionId::new(THIRD_SESSION),
+                went_on: vec![
+                    LinkChoice {
+                        other: codex(),
+                        stopped_at: at(-30),
+                        back_at: None,
+                        word: SessionWord::Working.into(),
+                        worked_at: at(-2),
+                        folder: Some("/Users/ana/code/app".into()),
+                        reason: Some(LinkReason::SamePlan.into()),
+                        in_team: true,
+                        plans: Vec::new(),
+                    },
+                    LinkChoice {
+                        other: team_link_end(codex()),
+                        stopped_at: at(-400),
+                        back_at: Some(at(-200)),
+                        word: SessionWord::Working.into(),
+                        worked_at: at(-2),
+                        folder: None,
+                        reason: None,
+                        in_team: true,
+                        plans: Vec::new(),
+                    },
+                ],
                 came_from: vec![LinkChoice {
-                    other: old(),
+                    other: link_end(EARLIER_SESSION, Agent::OpenCode, "Try a login page"),
                     stopped_at: at(-600),
+                    back_at: None,
                     word: SessionWord::Ended.into(),
                     worked_at: at(-600),
                     folder: None,
                     reason: None,
+                    in_team: false,
+                    plans: vec![plan(
+                        "f11e0000-0000-4000-8000-000000000009",
+                        "sessions/login.md",
+                        "Try a login page",
+                    )],
                 }],
+                plans: vec![
+                    plan(
+                        "f11e0000-0000-4000-8000-000000000007",
+                        "personal/plans/login.md",
+                        "The login page",
+                    ),
+                    plan(
+                        "f11e0000-0000-4000-8000-000000000008",
+                        "personal/plans/sign-out.md",
+                        "Signing out",
+                    ),
+                ],
             },
+        },
+    );
+    let decision = LinkDecision {
+        from: SessionId::new(THIRD_SESSION),
+        to: SessionId::new(OTHER_SESSION),
+        stopped_at: at(-30),
+        back_at: None,
+        decision: crate::Word(LinkState::Linked),
+        plan: None,
+    };
+    push(out, "local.link_decision".into(), &decision);
+    push(
+        out,
+        "local.link_decision_earlier".into(),
+        &LinkDecision {
+            stopped_at: at(-400),
+            back_at: Some(at(-200)),
+            plan: Some(ProjectFileId::new("f11e0000-0000-4000-8000-000000000008")),
+            ..decision
         },
     );
     push(
         out,
-        "local.link_decision".into(),
-        &LinkDecision {
-            from: SessionId::new(THIRD),
-            to: SessionId::new(OTHER_SESSION),
-            stopped_at: at(-30),
-            decision: crate::Word(LinkState::Linked),
+        "session_link.put".into(),
+        &SessionLinkPut {
+            stopped_at: at(-40),
+            to_worked_at: at(-12),
+            back_at: None,
+            plan: Some(ProjectFileId::new("f11e0000-0000-4000-8000-000000000007")),
+            state: crate::Word(LinkState::Linked),
+            said_at: Some(at(-10)),
+        },
+    );
+    push(
+        out,
+        "session_link.answer".into(),
+        &SessionLinkAnswer {
+            server_time: NOW,
+            state: LinkState::Linked.into(),
         },
     );
 }
@@ -1278,6 +1410,7 @@ fn local_project(folder: rules::project::FolderState) -> LocalProjectView {
         },
         last_sync_at: Some(at(-1)),
         stopped: None,
+        sending: Some(rules::project::Sending::ByItself.into()),
         share_to: None,
         repository_now_in: None,
         share_refused: None,
@@ -1557,6 +1690,7 @@ fn project_examples(out: &mut Vec<Example>) {
             rules::project::FolderState::Ok,
             &reader(),
         ));
+        offer.sending = None;
         offer.share_to = Some(crate::project::TeamRef {
             id: TeamId::new(TEAM),
             name: "Acme".into(),
@@ -2317,7 +2451,7 @@ fn media_examples(out: &mut Vec<Example>) {
     );
 }
 
-fn board() -> Board {
+pub fn board() -> Board {
     Board {
         server_time: NOW,
         repository: repository(),
@@ -2332,6 +2466,7 @@ fn board() -> Board {
             in_progress: 1,
             open_questions: 1,
         },
+        links: Some(board_links()),
         as_of: None,
     }
 }

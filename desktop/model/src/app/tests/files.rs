@@ -749,12 +749,53 @@ fn files_that_wait_for_a_yes_are_one_offer() {
     assert_eq!(
         texts,
         [
-            "Some files of project shop were saved while it was only on this computer. Team Acme \
-          doesn't have them. Sharing sends them."
+            "Some changes in project shop wait for your yes. Team Acme doesn't have them. Sharing \
+          sends them."
         ]
     );
     let share = Some(("t1".into(), "Share with Acme".into()));
     assert_eq!(props.needs[0].share, share);
+}
+
+/// A repository left its team ("Keep local only") and its project is the team's still: the
+/// repository's line and the project say that nothing goes there without a yes, before something
+/// waits and after. With another repository of the project in the team, the files go on.
+#[test]
+fn a_repository_that_left_says_what_becomes_of_its_projects_files() {
+    let mut p = project("p1", "shop", &["r1", "r2"], "ok");
+    p["team"] = "t1".into();
+    p["team_name"] = "Acme".into();
+    p["sending"] = "by_itself".into();
+    p["repositories"][0]["home"] = "machine".into();
+    p["repositories"][1]["team"] = "t1".into();
+    p["repository_details"] = json!([]);
+    let lines = |p: &Value| -> Vec<Option<String>> {
+        let m = with_projects(&[], std::slice::from_ref(p));
+        let row = files_props(&m).projects.remove(0);
+        row.repo_details.into_iter().map(|r| r.files).collect()
+    };
+    let goes = "Its project shop stays in team Acme, with repo-r2: what is saved in it still goes \
+                there.";
+    assert_eq!(lines(&p), [Some(goes.to_owned()), None]);
+
+    p["repositories"].as_array_mut().unwrap().pop();
+    p["sending"] = "asks_first".into();
+    let waits = "Its project shop stays in team Acme. What is saved or deleted in it on this \
+                 computer waits for your yes.";
+    assert_eq!(lines(&p), [Some(waits.to_owned())]);
+    let m = with_projects(&[], std::slice::from_ref(&p));
+    let props = files_props(&m);
+    assert_eq!(props.projects[0].sentence, "Sends only with your yes");
+    assert!(props.needs.is_empty(), "nothing waits yet");
+
+    p["counts"]["held_back"] = 2.into();
+    p["share_to"] = json!({"id": "t1", "name": "Acme"});
+    let m = with_projects(&[], std::slice::from_ref(&p));
+    assert_eq!(
+        files_props(&m).needs[0].text,
+        "The repository of project shop left team Acme. What is saved or deleted in the project on \
+         this computer waits for your yes. Sharing sends it, and what comes later."
+    );
 }
 
 #[test]

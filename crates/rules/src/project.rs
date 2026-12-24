@@ -75,6 +75,19 @@ closed_list! {
 }
 
 closed_list! {
+    /// Whether what is saved or deleted in a project of a team goes there by itself. Stored in the
+    /// store's `projects.sending`, moved only by [`sending_step`], and read only through
+    /// [`sending`].
+    pub enum Sending("project_sending") {
+        ByItself = "by_itself", "Sends by itself",
+        /// A repository in it left its team, by the person's word or the team's: this machine
+        /// sends nothing new before a person says so. What there is waits as
+        /// `crate::project_file::HeldBack::NotShared`. The team's changes still come.
+        AsksFirst = "asks_first", "Sends only with your yes",
+    }
+}
+
+closed_list! {
     /// Who put a repository into its project on this machine.
     pub enum PlacedBy("placed_by") {
         Unknown = "unknown", "Not recorded",
@@ -263,6 +276,87 @@ pub fn project_home_step(from: Home, mv: ProjectHomeMove) -> Result<Home, Refusa
         (Home::Machine | Home::Team, M::BackInTeam) => Ok(Home::Team),
         (Home::Team, M::Rehome) => Ok(Home::Team),
         _ => refuse(Code::WrongState),
+    }
+}
+
+/// A move of what a project does with what is new in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendingMove {
+    /// A repository in it left the project's team. `to_a_team`: it went from the person's own
+    /// workspace into a team, in one write. Nobody else sees that workspace, and the person kept
+    /// the repository shared: what is in its project there goes on.
+    RepositoryLeft { to_a_team: bool },
+    /// A repository in it is in the project's team. `others_left`: another one in it isn't.
+    RepositoryJoined { others_left: bool },
+    /// A person shares the project, or what waits in it.
+    Shared,
+}
+
+/// The one function that moves [`Sending`].
+pub fn sending_step(from: Sending, mv: SendingMove) -> Sending {
+    match mv {
+        SendingMove::RepositoryLeft { to_a_team: false } => Sending::AsksFirst,
+        SendingMove::RepositoryLeft { to_a_team: true }
+        | SendingMove::RepositoryJoined { others_left: true } => from,
+        SendingMove::RepositoryJoined { others_left: false } | SendingMove::Shared => {
+            Sending::ByItself
+        }
+    }
+}
+
+/// The one place that says whether what is new in a project goes to its team by itself. `None`:
+/// the project isn't in a team, so nothing goes. `has_one_in_the_team`: a repository in the project
+/// is in the project's team on this machine, or on its way there: the project's files are that
+/// one's too, so they go.
+pub fn sending(home: Home, stored: Sending, has_one_in_the_team: bool) -> Option<Sending> {
+    match home {
+        Home::Team if has_one_in_the_team => Some(Sending::ByItself),
+        Home::Team => Some(stored),
+        Home::Machine | Home::Joining | Home::Leaving => None,
+    }
+}
+
+/// What two projects do that become one: when one of them asks first, the one they become does.
+pub fn sending_of_both(one: Sending, other: Sending) -> Sending {
+    match (one, other) {
+        (Sending::ByItself, Sending::ByItself) => Sending::ByItself,
+        _ => Sending::AsksFirst,
+    }
+}
+
+/// What the person reads of a repository that is on this machine only while its project is a
+/// team's: what becomes of the project's files. `in_the_team`: the project's other repositories
+/// here that are in a team.
+pub fn files_of_a_left_one(
+    project: &str,
+    team: &str,
+    sending: Sending,
+    in_the_team: &[&str],
+) -> String {
+    match (sending, in_the_team) {
+        (Sending::AsksFirst, _) => format!(
+            "Its project {project} stays in team {team}. What is saved or deleted in it on this computer waits for your yes."
+        ),
+        (Sending::ByItself, []) => format!(
+            "Its project {project} is shared with team {team}: what is saved in it goes there."
+        ),
+        (Sending::ByItself, others) => format!(
+            "Its project {project} stays in team {team}, with {}: what is saved in it still goes there.",
+            others.join(", ")
+        ),
+    }
+}
+
+/// What the person reads of a project of a team in which something waits for their yes, or that asks
+/// first, beside the button or the command that shares it.
+pub fn waits_for_a_yes(project: &str, team: &str, sending: Sending) -> String {
+    match sending {
+        Sending::ByItself => format!(
+            "Some changes in project {project} wait for your yes. Team {team} doesn't have them. Sharing sends them."
+        ),
+        Sending::AsksFirst => format!(
+            "The repository of project {project} left team {team}. What is saved or deleted in the project on this computer waits for your yes. Sharing sends it, and what comes later."
+        ),
     }
 }
 
@@ -1500,6 +1594,49 @@ mod tests {
         assert!(project_home_step(Home::Leaving, M::BackInTeam).is_err());
         assert_eq!(project_home_step(Home::Team, M::Rehome), Ok(Home::Team));
         assert!(project_home_step(Home::Joining, M::Rehome).is_err());
+    }
+
+    #[test]
+    fn a_project_asks_first_from_when_its_repository_left_until_it_is_back_or_shared() {
+        use SendingMove as M;
+        for from in Sending::ALL {
+            let all_in = M::RepositoryJoined { others_left: false };
+            let one_out = M::RepositoryJoined { others_left: true };
+            let left = |to_a_team| sending_step(*from, M::RepositoryLeft { to_a_team });
+            assert_eq!(left(false), Sending::AsksFirst, "{from}");
+            assert_eq!(left(true), *from, "out of the own workspace into a team");
+            assert_eq!(sending_step(*from, all_in), Sending::ByItself, "{from}");
+            assert_eq!(sending_step(*from, one_out), *from);
+            assert_eq!(sending_step(*from, M::Shared), Sending::ByItself, "{from}");
+            // Another repository in it is in the team: its files are that one's too.
+            assert_eq!(sending(Home::Team, *from, true), Some(Sending::ByItself));
+            assert_eq!(sending(Home::Team, *from, false), Some(*from));
+            for home in [Home::Machine, Home::Joining, Home::Leaving] {
+                assert_eq!(sending(home, *from, false), None, "{home}: nothing goes");
+            }
+            let asks = Sending::AsksFirst;
+            assert_eq!(sending_of_both(*from, Sending::ByItself), *from);
+            assert_eq!(sending_of_both(Sending::ByItself, *from), *from);
+            assert_eq!(sending_of_both(*from, asks), asks);
+        }
+    }
+
+    #[test]
+    fn a_left_repository_says_what_becomes_of_its_projects_files() {
+        let line = |sending, others: &[&str]| files_of_a_left_one("shop", "Acme", sending, others);
+        assert!(line(Sending::AsksFirst, &[]).ends_with("waits for your yes."));
+        assert!(line(Sending::ByItself, &[]).ends_with("what is saved in it goes there."));
+        assert_eq!(
+            line(Sending::ByItself, &["web", "api"]),
+            "Its project shop stays in team Acme, with web, api: what is saved in it still goes there."
+        );
+    }
+
+    #[test]
+    fn what_waits_says_what_sharing_does() {
+        let line = |sending| waits_for_a_yes("shop", "Acme", sending);
+        assert!(line(Sending::ByItself).ends_with("Sharing sends them."));
+        assert!(line(Sending::AsksFirst).ends_with("Sharing sends it, and what comes later."));
     }
 
     #[test]

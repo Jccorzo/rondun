@@ -306,7 +306,7 @@ impl Store {
                             .expect_err("a pending move refuses")
                             .into());
                     }
-                    crate::team::leave_in(tx, repository)?;
+                    crate::team::leave_in(tx, repository, Some(&team))?;
                     repo = repositories::get(tx, repository)?;
                 }
                 if !(repo.home == Home::Joining && repo.team_id.as_deref() == Some(&team)) {

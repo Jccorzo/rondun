@@ -60,6 +60,9 @@ pub enum Outgoing {
         body: serde_json::Value,
         /// Who asked for it: the request is sent for them (`rondun-surface`).
         surface: Surface,
+        /// The team and the repository it is about, by the server's ids, when that is another
+        /// one than the row's: a repository that isn't on this machine has no outbox.
+        elsewhere: Option<(TeamId, RepositoryId)>,
     },
 }
 
@@ -190,7 +193,8 @@ pub trait Local: Send + Sync {
     }
 
     /// The machine was signed out, or signed in with another token: what this machine keeps of
-    /// the person (the list of their teams) is emptied. Their repositories and records stay.
+    /// the person (who they are, the list of their teams) is emptied. Their repositories and
+    /// records stay.
     fn forget_person(&self) -> LocalResult<()> {
         Ok(())
     }
@@ -232,7 +236,7 @@ pub trait Local: Send + Sync {
         Ok(rules::settings::NewRepositories::default())
     }
 
-    /// Keeps the person's teams, with their clouds, as `GET /v0/me` said them.
+    /// Keeps who the person is and their teams, with their clouds, as `GET /v0/me` said them.
     fn cache_me(&self, _me: &api::requests::MeAnswer) -> LocalResult<()> {
         Ok(())
     }

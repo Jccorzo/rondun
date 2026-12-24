@@ -180,6 +180,7 @@
         "reopen",
         "close",
         "revoke",
+        "remove_link",
         "answer",
         "withdraw",
         "accept_note",
@@ -259,6 +260,7 @@
         "release": "Let go",
         "remove_email": "Remove email",
         "remove_github": "Remove GitHub",
+        "remove_link": "Remove link",
         "remove_machine": "Remove this machine",
         "remove_member": "Remove from the team",
         "remove_shortcut": "Remove shortcut",
@@ -473,6 +475,16 @@
           },
           "type": "array"
         },
+        "links": {
+          "description": "The links between sessions with an end in this repository, newest first\n(`rules::session_link::LISTED_FOR`). `None` from a server that doesn't take links yet:\nsend it none.",
+          "items": {
+            "$ref": "#/$defs/TeamLink"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "notes": {
           "items": {
             "$ref": "#/$defs/NoteView"
@@ -674,6 +686,10 @@
               "$ref": "#/$defs/Agent"
             },
             "attended": {
+              "type": "boolean"
+            },
+            "child": {
+              "description": "A subagent's session, which the person can't link. Older servers ignore it.",
               "type": "boolean"
             },
             "event": {
@@ -6012,6 +6028,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "links": {
+          "description": "Links between sessions the person made that week and didn't take back\n(`rules::session_link`). Left out when none, so a server older than this field still takes\nthe week. Missing: none.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "loops_paused": {
           "format": "uint32",
           "minimum": 0,
@@ -6058,6 +6080,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "links": {
+          "description": "Links between sessions the person made that week and didn't take back\n(`rules::session_link`). Left out when none, so a server older than this field still takes\nthe week. Missing: none.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "loops_paused": {
           "format": "uint32",
           "minimum": 0,
@@ -6099,6 +6127,17 @@
     },
     "LinkChoice": {
       "properties": {
+        "back_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "An earlier stop: the source worked again from this time on. A link of it is history from\nthe start."
+        },
         "folder": {
           "description": "The checkout folder it works in, when a hook named it.",
           "type": [
@@ -6106,8 +6145,20 @@
             "null"
           ]
         },
+        "in_team": {
+          "default": false,
+          "description": "The team server gets a link with it: both sessions are in a team's repository.",
+          "type": "boolean"
+        },
         "other": {
           "$ref": "#/$defs/LinkEnd"
+        },
+        "plans": {
+          "description": "The plans that may go with this link, when they aren't [`LinkChoices::plans`]: those of the\nother session in `came_from`. For an earlier stop (`back_at`), in both lists, only those\nits source had by then; none: no plan goes with the link.",
+          "items": {
+            "$ref": "#/$defs/LinkPlan"
+          },
+          "type": "array"
         },
         "reason": {
           "anyOf": [
@@ -6144,9 +6195,17 @@
       "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
       "properties": {
         "came_from": {
-          "description": "Sessions that did no work after this one's: its work may have come from there.",
+          "description": "Sessions that stopped before this one worked: its work may have come from there.",
           "items": {
             "$ref": "#/$defs/LinkChoice"
+          },
+          "type": "array"
+        },
+        "plans": {
+          "default": [],
+          "description": "The plans that may go with a link from this session: those it worked on, the one a link\ntakes by itself first.",
+          "items": {
+            "$ref": "#/$defs/LinkPlan"
           },
           "type": "array"
         },
@@ -6158,7 +6217,7 @@
           "description": "The newest session of its conversation: the tool may have closed it and opened it again.\nA link shows there."
         },
         "went_on": {
-          "description": "Sessions that worked after this one's last work: it may have gone on there.",
+          "description": "Sessions that worked after this one stopped: it may have gone on there.",
           "items": {
             "$ref": "#/$defs/LinkChoice"
           },
@@ -6175,13 +6234,35 @@
     },
     "LinkDecision": {
       "additionalProperties": false,
-      "description": "`POST /v0/local/links`: what the person says about a pair of sessions. `linked`: the work of\n`from` went on in `to`. `dismissed`: it didn't; this puts a suggestion away and takes a link\nback. It is history only: no process, claim or takeover changes. Said again, it answers the\nsame. `409 stale` when `from` worked after `stopped_at`.",
+      "description": "`POST /v0/local/links`: what the person says about a pair of sessions. `linked`: the work of\n`from` went on in `to`. `dismissed`: it didn't; this puts a suggestion away and takes a link\nback. It is history only: no process, claim or takeover changes. Said again, it answers the\nsame. `409 stale` when `from` worked after `stopped_at`, unless `back_at` says that this is\nan earlier stop, and when the plan isn't one of the source's any more.",
       "properties": {
+        "back_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The [`LinkChoice::back_at`] of an earlier stop."
+        },
         "decision": {
           "$ref": "#/$defs/LinkState"
         },
         "from": {
           "$ref": "#/$defs/SessionId"
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFileId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The plan that goes with the link ([`LinkPlan::file`]). Left out: the first one that may."
         },
         "stopped_at": {
           "$ref": "#/$defs/Time"
@@ -6199,10 +6280,43 @@
       "type": "object"
     },
     "LinkEnd": {
-      "description": "One end of a link. It carries what a line needs, for a session that is on no board any more.",
+      "description": "One end of a link between two sessions. It carries what a line needs, for a session that is\non no board any more.",
       "properties": {
         "agent": {
           "$ref": "#/$defs/AgentOrUnknown"
+        },
+        "machine": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MachineRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Always on the server's answers. From the local core only for a session of another\nmachine."
+        },
+        "person": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whose session it is, as `machine`. From the local core only for a teammate's."
+        },
+        "repository": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepositoryRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Always on the server's answers. From the local core only when the two ends are in two\nrepositories."
         },
         "session": {
           "$ref": "#/$defs/SessionId"
@@ -6235,6 +6349,52 @@
         "value"
       ],
       "type": "object"
+    },
+    "LinkPlan": {
+      "description": "A plan that may go with a link.",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/ProjectFileId"
+        },
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "file",
+        "path",
+        "title"
+      ],
+      "type": "object"
+    },
+    "LinkQuestions": {
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string",
+      "x-labels": {
+        "off": "Off",
+        "on": "On"
+      }
+    },
+    "LinkQuestionsOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LinkQuestions"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
     "LinkReason": {
       "enum": [
@@ -6270,6 +6430,17 @@
         "dismissed": "Dismissed",
         "linked": "Linked"
       }
+    },
+    "LinkStateOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LinkState"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
     "LinkSuggestion": {
       "description": "Work rondun saw in another session after `from` stopped. It asks; only the person links.",
@@ -7264,6 +7435,17 @@
           ],
           "description": "For a project of this machine whose repository is in another project now, mostly one of\nits team: that project. The files here aren't in it. They stay here until a person shares\nthem, and then go there."
         },
+        "sending": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectSendingOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a project of a team: whether what is saved or deleted in it here goes there by itself\n(`rules::project::sending`). `None` for one that is only on this machine, and from an older\ncore."
+        },
         "share_refused": {
           "anyOf": [
             {
@@ -7284,7 +7466,7 @@
               "type": "null"
             }
           ],
-          "description": "For a project of this machine one of whose repositories is in a team: the team a share\nwould go to."
+          "description": "For a project of this machine one of whose repositories is in a team, and for one of a team\nin which something waits for a person's yes: the team a share would go to."
         },
         "shortcuts": {
           "items": {
@@ -7406,6 +7588,17 @@
           ],
           "description": "For a project of this machine whose repository is in another project now, mostly one of\nits team: that project. The files here aren't in it. They stay here until a person shares\nthem, and then go there."
         },
+        "sending": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectSendingOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a project of a team: whether what is saved or deleted in it here goes there by itself\n(`rules::project::sending`). `None` for one that is only on this machine, and from an older\ncore."
+        },
         "server_time": {
           "$ref": "#/$defs/Time"
         },
@@ -7429,7 +7622,7 @@
               "type": "null"
             }
           ],
-          "description": "For a project of this machine one of whose repositories is in a team: the team a share\nwould go to."
+          "description": "For a project of this machine one of whose repositories is in a team, and for one of a team\nin which something waits for a person's yes: the team a share would go to."
         },
         "shortcuts": {
           "items": {
@@ -8400,6 +8593,17 @@
         "continue_with": {
           "$ref": "#/$defs/ContinueWithOrUnknown"
         },
+        "link_questions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkQuestionsOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether rondun asks where stopped work went on. `None` from a core that has no such\nswitch: show none."
+        },
         "new_repositories": {
           "anyOf": [
             {
@@ -8440,6 +8644,17 @@
       "properties": {
         "continue_with": {
           "$ref": "#/$defs/ContinueWith"
+        },
+        "link_questions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkQuestions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Left out: unchanged."
         },
         "new_repositories": {
           "anyOf": [
@@ -10722,7 +10937,7 @@
       "x-labels": {
         "ask_to_send": "A big file in a cloud sandbox: rondun files put sends it",
         "bad_name": "Its name can't be used on every system",
-        "not_shared": "It was saved while the project was only on this machine",
+        "not_shared": "It waits for a person's yes",
         "over_top": "It is over 5 GiB",
         "read_only": "From another project: read only",
         "secret": "It holds a secret",
@@ -12288,6 +12503,28 @@
       ],
       "type": "object"
     },
+    "ProjectSending": {
+      "enum": [
+        "by_itself",
+        "asks_first"
+      ],
+      "type": "string",
+      "x-labels": {
+        "asks_first": "Sends only with your yes",
+        "by_itself": "Sends by itself"
+      }
+    },
+    "ProjectSendingOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectSending"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
     "ProjectShare": {
       "description": "`POST /v0/local/projects/{project}/share`.",
       "properties": {
@@ -13461,7 +13698,27 @@
       "type": "string"
     },
     "SessionLink": {
+      "description": "A link between two sessions (`rules::session_link`): the work of `from` went on in `to`.",
       "properties": {
+        "actions": {
+          "default": [],
+          "description": "`rules::actions::session_link_actions`, for this reader.",
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "back_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The person linked a stop that `from` had worked past already, from this time on."
+        },
         "current": {
           "description": "The work is still there (`rules::session_link::is_current`): `from` asks for nothing.\n`false`: `from` worked again since, or rondun continued it. The link is history.",
           "type": "boolean"
@@ -13506,8 +13763,80 @@
       ],
       "type": "object"
     },
+    "SessionLinkAnswer": {
+      "properties": {
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "state": {
+          "$ref": "#/$defs/LinkStateOrUnknown",
+          "description": "The state that stands."
+        }
+      },
+      "required": [
+        "server_time",
+        "state"
+      ],
+      "type": "object"
+    },
+    "SessionLinkPut": {
+      "additionalProperties": false,
+      "description": "`PUT /sessions/{session}/links/{to}`: what the person said about where the work of `session`\nwent on (`rules::session_link`). `{repository}` is that session's. Only the person of both\nsessions says it. It is history only: no process, claim or takeover changes. What was said\nlast wins (`rules::session_link::said_wins`), so a retry, or one that arrives late, answers\n`200` with the state that stands.",
+      "properties": {
+        "back_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When `session` worked again, for an earlier stop, or when it had before this was sent."
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFileId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The plan that went along, when the server knows the file. No answer shows it: only the\nhistory of that plan reads it, for a reader who may see the plan."
+        },
+        "said_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the person said it, on a machine that sends it later. Left out: now."
+        },
+        "state": {
+          "$ref": "#/$defs/LinkState"
+        },
+        "stopped_at": {
+          "$ref": "#/$defs/Time",
+          "description": "The last work of `session` when it stopped, by its machine's clock: with the two\nsessions, the link's key."
+        },
+        "to_worked_at": {
+          "$ref": "#/$defs/Time",
+          "description": "The last work of `to` when the person said it, or when `session` worked again, for an\nearlier stop."
+        }
+      },
+      "required": [
+        "stopped_at",
+        "to_worked_at",
+        "state"
+      ],
+      "type": "object"
+    },
     "SessionLinks": {
-      "description": "The links between sessions of this machine (`rules::session_link`): work that stopped in one\nconversation and went on in another one that rondun didn't start.",
+      "description": "The links between sessions (`rules::session_link`): work that stopped in one conversation and\nwent on in another one that rondun didn't start. Those of this machine, and of the team's\nboards it keeps.",
       "properties": {
         "links": {
           "description": "Newest stop first, those of the past too.",
@@ -13518,10 +13847,10 @@
         },
         "machine": {
           "$ref": "#/$defs/MachineId",
-          "description": "This machine. Only its own sessions can be linked, not those a person has on another one."
+          "description": "This machine. The person links from its own sessions; the other one may be on another of\ntheir machines."
         },
         "suggestions": {
-          "description": "What to ask about sessions that stopped. Two or more for one session: the person chooses.",
+          "description": "What to ask about sessions that stopped. Two or more for one session: the person chooses.\nNone while the person turned the questions off (`rules::settings::LinkQuestions`).",
           "items": {
             "$ref": "#/$defs/LinkSuggestion"
           },
@@ -13547,13 +13876,13 @@
         },
         "machine": {
           "$ref": "#/$defs/MachineId",
-          "description": "This machine. Only its own sessions can be linked, not those a person has on another one."
+          "description": "This machine. The person links from its own sessions; the other one may be on another of\ntheir machines."
         },
         "server_time": {
           "$ref": "#/$defs/Time"
         },
         "suggestions": {
-          "description": "What to ask about sessions that stopped. Two or more for one session: the person chooses.",
+          "description": "What to ask about sessions that stopped. Two or more for one session: the person chooses.\nNone while the person turned the questions off (`rules::settings::LinkQuestions`).",
           "items": {
             "$ref": "#/$defs/LinkSuggestion"
           },
@@ -13771,6 +14100,17 @@
         },
         "word": {
           "$ref": "#/$defs/SessionWordOrUnknown"
+        },
+        "worked_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session's last work (`rules::session_link::moves_mark`), by its machine's clock. The\nserver sends it only for a session the reader may link: their own, the newest of its\nconversation, and not a subagent's."
         }
       },
       "required": [
@@ -13897,6 +14237,17 @@
         },
         "word": {
           "$ref": "#/$defs/SessionWordOrUnknown"
+        },
+        "worked_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session's last work (`rules::session_link::moves_mark`), by its machine's clock. The\nserver sends it only for a session the reader may link: their own, the newest of its\nconversation, and not a subagent's."
         }
       },
       "required": [
@@ -15674,6 +16025,32 @@
       "description": "A team's id (a UUID). A repository whose home is this machine uses [`LOCAL_TEAM`].",
       "type": "string"
     },
+    "TeamLink": {
+      "description": "A link on the team's board, for a reader who sees both sessions.",
+      "properties": {
+        "link": {
+          "$ref": "#/$defs/SessionLink"
+        },
+        "said_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "state": {
+          "$ref": "#/$defs/LinkStateOrUnknown",
+          "description": "`dismissed` ones are listed only to the person who said so, so that their other machines\nlearn that a link was taken back. Nobody shows them."
+        },
+        "to_worked_at": {
+          "$ref": "#/$defs/Time",
+          "description": "The last work of `to` when the person said it."
+        }
+      },
+      "required": [
+        "link",
+        "state",
+        "to_worked_at",
+        "said_at"
+      ],
+      "type": "object"
+    },
     "TeamRef": {
       "description": "A team, by id and name.",
       "properties": {
@@ -17246,6 +17623,20 @@
       ]
     },
     {
+      "list": "link_questions",
+      "type": "LinkQuestions",
+      "words": [
+        {
+          "label": "On",
+          "word": "on"
+        },
+        {
+          "label": "Off",
+          "word": "off"
+        }
+      ]
+    },
+    {
       "list": "move_history",
       "type": "MoveHistory",
       "words": [
@@ -18114,6 +18505,10 @@
           "word": "revoke"
         },
         {
+          "label": "Remove link",
+          "word": "remove_link"
+        },
+        {
           "label": "Answer",
           "word": "answer"
         },
@@ -18544,6 +18939,20 @@
       ]
     },
     {
+      "list": "project_sending",
+      "type": "ProjectSending",
+      "words": [
+        {
+          "label": "Sends by itself",
+          "word": "by_itself"
+        },
+        {
+          "label": "Sends only with your yes",
+          "word": "asks_first"
+        }
+      ]
+    },
+    {
       "list": "placed_by",
       "type": "PlacedBy",
       "words": [
@@ -18786,7 +19195,7 @@
           "word": "ask_to_send"
         },
         {
-          "label": "It was saved while the project was only on this machine",
+          "label": "It waits for a person's yes",
           "word": "not_shared"
         }
       ]
@@ -19264,6 +19673,14 @@
       "name": "session_revoke",
       "path": "/v0/teams/{team}/repositories/{repository}/sessions/{session}/revoke",
       "request": null
+    },
+    {
+      "answer": "SessionLinkAnswer",
+      "caller": "both",
+      "method": "PUT",
+      "name": "session_link",
+      "path": "/v0/teams/{team}/repositories/{repository}/sessions/{session}/links/{to}",
+      "request": "SessionLinkPut"
     },
     {
       "answer": "Board",
@@ -20590,6 +21007,7 @@
     "share_counts",
     "pilot_phase",
     "new_repositories",
+    "link_questions",
     "move_history",
     "join_all_outcome",
     "cloud_access",
@@ -20702,6 +21120,26 @@
       "doc": "settings::NEW_REPOSITORIES_HEADING, before the labels of new_repositories",
       "name": "new_repositories_heading",
       "text": "New repositories"
+    },
+    {
+      "doc": "session_link::continued_in, on the session whose work went on in another tool",
+      "name": "continued_in",
+      "text": "Continued in {tool}"
+    },
+    {
+      "doc": "session_link::continued_in, when it went on in the same tool",
+      "name": "continued_in_another",
+      "text": "Continued in another {tool} conversation"
+    },
+    {
+      "doc": "session_link::continued_from, on the session the work went to",
+      "name": "continued_from",
+      "text": "Continued from {tool}"
+    },
+    {
+      "doc": "session_link::continued_from, when it came from the same tool",
+      "name": "continued_from_another",
+      "text": "Continued from another {tool} conversation"
     },
     {
       "doc": "attention::team_copy_question, the question of the card team_has_it",

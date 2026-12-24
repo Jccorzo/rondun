@@ -1,5 +1,6 @@
 {
   "continue_with": "ask",
+  "link_questions": "on",
   "new_repositories": "cloud",
   "pilot_phase": "none",
   "share_counts": "off",

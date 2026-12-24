@@ -2036,6 +2036,14 @@ fn repo_detail_row(
                 pal,
             )))
         })
+        .when_some(r.files.clone(), |el, line| {
+            el.child(div().pl(px(44.)).child(parts::banner(
+                &format!("repo-files-{}", r.id),
+                &line,
+                Tone::Off,
+                pal,
+            )))
+        })
         .when_some(r.refused.clone(), |el, why| {
             el.child(div().pl(px(44.)).child(parts::banner(
                 &format!("repo-refused-{}", r.id),

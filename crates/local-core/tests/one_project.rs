@@ -7,6 +7,8 @@ use local_core::backoff::Backoff;
 use local_core::daemon::system_now;
 use local_core::files::blobs::sha256_hex;
 use local_core::files::{mirror, tools, views};
+use local_core::local::ApiCall;
+use local_core::local_routes::LocalRoutes;
 use local_core::net::{NetConfig, Server, http_client};
 use local_core::run::{Core, FilesCtx};
 use local_core::stored::StoreLocal;
@@ -20,7 +22,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
-use store::{Event, Store};
+use store::{Event, SessionRow, Store};
 use testkit::server::{FakeServer, TestPerson, new_id};
 
 const APP: &str = "https://github.com/acme/app.git";
@@ -210,6 +212,72 @@ impl Laptop {
         (repository, beside.map(|w| w.project_dir))
     }
 
+    /// What one conversation of a tool does in `checkout`, some minutes ago. The person sees every
+    /// one of them.
+    fn does(
+        &mut self,
+        checkout: &Path,
+        (agent, conversation): (Agent, &str),
+        minutes_ago: i64,
+        what: HookEvent,
+        prompt: Option<&str>,
+    ) -> SessionRow {
+        let found = local_core::repo_scan::find_git(checkout).unwrap();
+        let at = system_now() - Millis::minutes(minutes_ago);
+        self.seq += 1;
+        let event = Event {
+            root_key: found.root_key,
+            repository_name: found.name,
+            agent: api::Word(agent),
+            external_id: conversation.into(),
+            parent_id: None,
+            event: api::Word(what),
+            reason: (what == HookEvent::TurnFailed)
+                .then_some(api::Word(rules::session::PauseReason::RateLimit)),
+            attended: Some(true),
+            at: at.0,
+            seq: self.seq,
+            paths: vec![],
+            tool_digests: Vec::new(),
+            title: None,
+            repeat_key: None,
+            ran_shell: false,
+            carries_context: true,
+            takes_waiting: true,
+            transcript_path: None,
+            prompt: prompt.map(Into::into),
+            folder: Some(checkout.to_string_lossy().into_owned()),
+            limit_resets_at: None,
+            tool: None,
+        };
+        let done = self.store.apply_event(&event, at).unwrap();
+        done.session.unwrap()
+    }
+
+    /// The links between sessions, and what rondun asks about them.
+    fn links(&mut self) -> api::local::SessionLinks {
+        let app = rules::actions::Surface::App;
+        let summary =
+            views::sessions_summary(&mut self.store, &self.folders, app, system_now()).unwrap();
+        summary(&self.folders).links.unwrap()
+    }
+
+    /// The person says that the work of `from` went on in `to`.
+    fn links_pair(&mut self, from: &SessionRow, to: &SessionRow) {
+        let decision = api::local::LinkDecision {
+            from: api::SessionId::new(&from.id),
+            to: api::SessionId::new(&to.id),
+            stopped_at: from.worked_at.into(),
+            back_at: None,
+            decision: rules::session_link::LinkState::Linked.into(),
+            plan: None,
+        };
+        let app = rules::actions::Surface::App;
+        let (store, folders) = (&mut self.store, &self.folders);
+        let said = local_core::files::links::decide(store, folders, &decision, app, system_now());
+        assert!(said.is_ok());
+    }
+
     /// The agent's tool saves a file of the project.
     fn write_file(&mut self, repository: &str, path: &str, text: &str) {
         let session: String =
@@ -343,6 +411,51 @@ fn repository_there(fake: &FakeServer, root_key: &str) -> RepositoryId {
         .find(|(_, _, key)| key == root_key)
         .map(|(id, ..)| id)
         .unwrap_or_else(|| panic!("{root_key} is on the server"))
+}
+
+/// A person's ways to take a repository out of its team.
+#[derive(Clone, Copy, Debug)]
+enum Leaves {
+    /// `rondun leave`: the command's own write.
+    Command,
+    /// "Keep local only" in the app: the route of the core.
+    App,
+}
+
+/// The core's route for the app, as a person in it asks.
+fn ask_the_core(laptop: &Laptop, name: &str, repository: &str, body: Option<Value>) -> Value {
+    let store = Store::open(&laptop.folders.data().join(store::FILE_NAME)).unwrap();
+    let local = Arc::new(StoreLocal::new(store, system_now));
+    local.keep_files_in(laptop.folders.clone());
+    let routes = LocalRoutes {
+        setup: Err("no settings files in this test".into()),
+        facts: local,
+        now: system_now,
+    };
+    let route = api::routes::route(name).unwrap();
+    let answer = routes
+        .answer(&ApiCall {
+            method: route.method,
+            path: &api::routes::fill(route.path, &[repository]),
+            body: body.as_ref(),
+            surface: rules::actions::Surface::App,
+        })
+        .expect("a route of the core");
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    answer.body
+}
+
+fn leave(laptop: &mut Laptop, repository: &str, how: Leaves) {
+    match how {
+        Leaves::Command => {
+            let left = laptop.store.leave(repository, system_now()).unwrap();
+            assert_eq!(left.home, Home::Machine);
+        }
+        Leaves::App => {
+            let left = ask_the_core(laptop, "local_repository_leave", repository, None);
+            assert_eq!(left["repository"]["home"], "machine");
+        }
+    }
 }
 
 /// A person with their own workspace.
@@ -859,6 +972,176 @@ async fn a_project_the_team_has_is_the_teams_again() {
     assert!(view["share_to"].is_null());
 }
 
+/// A person takes a repository out of its team, with the command or in the app. What is saved,
+/// changed, copied or deleted in its project from then on stays on this machine, whatever its
+/// content, until the person says yes: they were told that the repository is at home here. The
+/// team's changes still come. The one yes sends it all, and what is saved later goes by itself.
+#[tokio::test]
+async fn what_is_saved_after_a_repository_left_its_team_waits() {
+    for how in [Leaves::Command, Leaves::App] {
+        let fake = FakeServer::start().await;
+        let (ana, workspace) = person(&fake).await;
+        let first = on_another_machine(&fake, &ana, &workspace).await;
+        let mut mini = Laptop::new(&fake, &ana);
+        mini.rounds().await;
+        let checkout = mini.repository("app", Some(APP));
+        let (repo, _) = mini.hook(&checkout);
+        mini.rounds().await;
+        let folder = mini.folder(&repo);
+        save(&folder.join("plans/before.md"), "before");
+        save(&folder.join("plans/goes.md"), "it goes");
+        mini.rounds().await;
+        let shared = texts(&[
+            ("plans/before.md", "before"),
+            ("plans/first.md", "first"),
+            ("plans/goes.md", "it goes"),
+        ]);
+        assert_eq!(there(&fake, &first), shared, "{how:?}: in the team it goes");
+
+        leave(&mut mini, &repo, how);
+        save(&folder.join("plans/after.md"), "after it left");
+        save(&folder.join("plans/before.md"), "before, changed later");
+        save(&folder.join("personal/notes.md"), "notes of its own");
+        save(&folder.join("plans/empty.md"), "");
+        save(&folder.join("plans/copy.md"), "first");
+        std::fs::remove_file(folder.join("plans/goes.md")).unwrap();
+        mini.write_file(&repo, "plans/by-a-tool.md", "said by an agent");
+        mini.rounds().await;
+        mini.rounds().await;
+
+        assert_eq!(there(&fake, &first), shared, "{how:?}: nothing goes");
+        for unsent in [
+            "after it left",
+            "changed later",
+            "notes of its own",
+            "said by",
+        ] {
+            assert!(!fake.any_body_holds(unsent.as_bytes()), "{how:?}: {unsent}");
+        }
+        assert_eq!(mini.project(&repo), (first.to_string(), Home::Team));
+        assert_eq!(mini.project_folders(), ["app"], "{how:?}: no second folder");
+        let view = mini.view(first.as_str());
+        assert_eq!(view["sending"], "asks_first");
+        assert_eq!(view["counts"]["held_back"], 7);
+        assert_eq!(view["counts"]["pending"], 0);
+        assert_eq!(view["share_to"]["id"], workspace.as_str());
+        // Put back as the team has it, a file has nothing that could wait.
+        save(&folder.join("plans/before.md"), "before");
+        save(&folder.join("plans/goes.md"), "it goes");
+        mini.rounds().await;
+        assert_eq!(mini.view(first.as_str())["counts"]["held_back"], 5);
+        save(&folder.join("plans/before.md"), "before, changed later");
+        std::fs::remove_file(folder.join("plans/goes.md")).unwrap();
+        fake.save_project_file(&ana, &first, "plans/theirs.md", b"a teammate's", 0);
+        mini.rounds().await;
+        assert_eq!(files_in(&folder)["plans/theirs.md"], "a teammate's");
+        assert!(there(&fake, &first).contains_key("plans/goes.md"));
+
+        mini.share(first.as_str(), &workspace);
+        mini.rounds().await;
+        save(&folder.join("plans/later.md"), "after the yes");
+        mini.rounds().await;
+        let all = texts(&[
+            ("personal/notes.md", "notes of its own"),
+            ("plans/after.md", "after it left"),
+            ("plans/before.md", "before, changed later"),
+            ("plans/by-a-tool.md", "said by an agent"),
+            ("plans/copy.md", "first"),
+            ("plans/empty.md", ""),
+            ("plans/first.md", "first"),
+            ("plans/later.md", "after the yes"),
+            ("plans/theirs.md", "a teammate's"),
+        ]);
+        assert_eq!(there(&fake, &first), all, "{how:?}: after the yes");
+        assert_eq!(files_in(&folder), all);
+        let view = mini.view(first.as_str());
+        assert_eq!(view["sending"], "by_itself");
+        assert_eq!(view["counts"]["held_back"], 0);
+        assert!(view["share_to"].is_null());
+    }
+}
+
+/// The repository is in its team again: what is saved from then on goes there. What was saved
+/// while it was out waits on, under any name, because nobody said yes to that.
+#[tokio::test]
+async fn a_repository_that_is_back_sends_again_but_not_what_waited() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let first = on_another_machine(&fake, &ana, &workspace).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    mini.rounds().await;
+    let checkout = mini.repository("app", Some(APP));
+    let (repo, _) = mini.hook(&checkout);
+    mini.rounds().await;
+    let folder = mini.folder(&repo);
+    leave(&mut mini, &repo, Leaves::App);
+    save(&folder.join("plans/out.md"), "saved while it was out");
+    std::fs::remove_file(folder.join("plans/first.md")).unwrap();
+    mini.rounds().await;
+
+    let body = serde_json::json!({"team": workspace.as_str(), "share_project": true});
+    ask_the_core(&mini, "local_repository_join", &repo, Some(body));
+    mini.rounds().await;
+    std::fs::rename(folder.join("plans/out.md"), folder.join("plans/out-2.md")).unwrap();
+    save(&folder.join("plans/back.md"), "saved when it was back");
+    mini.rounds().await;
+    let there_now = texts(&[
+        ("plans/back.md", "saved when it was back"),
+        ("plans/first.md", "first"),
+    ]);
+    assert_eq!(there(&fake, &first), there_now);
+    assert!(!fake.any_body_holds(b"saved while it was out"));
+    let view = mini.view(first.as_str());
+    assert_eq!(view["sending"], "by_itself");
+    assert_eq!(view["counts"]["held_back"], 2);
+    assert_eq!(view["share_to"]["id"], workspace.as_str());
+
+    mini.share(first.as_str(), &workspace);
+    mini.rounds().await;
+    let all = texts(&[
+        ("plans/back.md", "saved when it was back"),
+        ("plans/out-2.md", "saved while it was out"),
+    ]);
+    assert_eq!(there(&fake, &first), all);
+    assert_eq!(files_in(&folder), all);
+}
+
+/// Two repositories are in one project of a team and one of them leaves: the files are the other
+/// one's too, so they go on to the team. When that one leaves as well, they wait.
+#[tokio::test]
+async fn a_project_goes_on_while_another_repository_of_it_is_in_the_team() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let first = on_another_machine(&fake, &ana, &workspace).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    mini.rounds().await;
+    let mut ids = Vec::new();
+    for name in ["app", "web"] {
+        let at = mini.repository(name, Some(&format!("https://github.com/acme/{name}.git")));
+        ids.push(mini.hook(&at).0);
+        mini.core.round(&mut Backoff::default()).await;
+        let key = format!("github.com/acme/{name}");
+        fake.set_repository_project(&repository_there(&fake, &key), &first);
+        mini.rounds().await;
+    }
+    for id in &ids {
+        assert_eq!(mini.project(id), (first.to_string(), Home::Team));
+    }
+    let folder = mini.folder(&ids[0]);
+    leave(&mut mini, &ids[0], Leaves::Command);
+    save(&folder.join("plans/one.md"), "one is left");
+    mini.rounds().await;
+    assert_eq!(mini.view(first.as_str())["sending"], "by_itself");
+    assert_eq!(there(&fake, &first)["plans/one.md"], "one is left");
+
+    leave(&mut mini, &ids[1], Leaves::Command);
+    save(&folder.join("plans/none.md"), "none is left");
+    mini.rounds().await;
+    assert_eq!(mini.view(first.as_str())["sending"], "asks_first");
+    assert!(!there(&fake, &first).contains_key("plans/none.md"));
+    assert!(!fake.any_body_holds(b"none is left"));
+}
+
 /// What waits for a person's yes waits under another name too: renamed, renamed again, copied and
 /// the first deleted, moved to another folder, in the project's folder or in its copy beside a
 /// checkout, or saved by an agent's tool. The same yes sends it all.
@@ -929,6 +1212,66 @@ async fn what_waits_for_a_yes_waits_under_another_name() {
     ]);
     assert_eq!(there(&fake, &first), all);
     assert_eq!(files_in(&folder), all);
+}
+
+/// The person links two sessions that worked on a plan that waits for their yes. The team hears of
+/// the link, and nothing of the plan: not its text, its name or its id. Once they said yes, the
+/// team is told which plan went along.
+#[tokio::test]
+async fn a_link_says_nothing_of_a_plan_that_waits_for_a_yes() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let first = on_another_machine(&fake, &ana, &workspace).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    mini.rounds().await;
+    let checkout = mini.repository("app", Some(APP));
+    let (repo, _) = mini.hook(&checkout);
+    mini.rounds().await;
+    let folder = mini.folder(&repo);
+    let leave = rules::project::ProjectHomeMove::Leave;
+    mini.store
+        .project_home(first.as_str(), leave, None)
+        .unwrap();
+    save(&folder.join("plans/quiet.md"), "# Leave the market\n");
+    for _ in 0..2 {
+        mini.rounds().await;
+    }
+    let go = Some("Build plans/quiet.md");
+    let claude = (Agent::ClaudeCode, "claude");
+    mini.does(&checkout, claude, 30, HookEvent::Prompt, go);
+    let old = mini.does(&checkout, claude, 29, HookEvent::TurnFailed, None);
+    let new = mini.does(
+        &checkout,
+        (Agent::Codex, "codex"),
+        5,
+        HookEvent::Prompt,
+        Some("Go on"),
+    );
+    mini.links_pair(&old, &new);
+    for _ in 0..2 {
+        mini.store.queue_links(system_now()).unwrap();
+        mini.rounds().await;
+    }
+    let ids = (api::SessionId::new(&old.id), api::SessionId::new(&new.id));
+    assert_eq!(fake.linked(), std::slice::from_ref(&ids));
+    let plans = mini.store.linked_plans(&new.id).unwrap();
+    let plan = plans[0].file.clone();
+    assert_eq!(mini.store.file(&plan).unwrap().path, "plans/quiet.md");
+    for unsaid in ["Leave the market", "quiet.md", &plan] {
+        assert!(!fake.any_body_holds(unsaid.as_bytes()), "{unsaid}");
+    }
+    assert_eq!(fake.linked_plan(&ids.0, &ids.1), None);
+    let shown = mini.links().links.remove(0);
+    assert_eq!(shown.to.title.as_deref(), Some("Leave the market"), "here");
+
+    mini.share(first.as_str(), &workspace);
+    mini.rounds().await;
+    mini.store.queue_links(system_now()).unwrap();
+    mini.rounds().await;
+    let named = fake.linked_plan(&ids.0, &ids.1);
+    let plan = mini.store.linked_plans(&new.id).unwrap()[0].file.clone();
+    assert_eq!(named.unwrap().as_str(), plan);
+    assert!(!mini.store.queue_links(system_now()).unwrap(), "said once");
 }
 
 /// A file that waits for a person's yes changes twice between two looks of the core, or is still
@@ -1365,6 +1708,51 @@ async fn a_repository_that_gets_an_address_keeps_its_folder() {
             assert_eq!(there.unwrap().as_str(), mini.project(&after).0);
         }
     }
+}
+
+/// Work stopped before the repository had an address, and went on after it got one: two rows of the
+/// store, in one project. rondun asks about it, and the person links the two.
+#[tokio::test]
+async fn work_goes_on_in_a_repository_that_got_an_address() {
+    let fake = FakeServer::start().await;
+    let (ana, _) = person(&fake).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    let checkout = mini.repository("app", None);
+    let (before, _) = mini.hook(&checkout);
+    mini.rounds().await;
+    let folder = mini.folder(&before);
+    save(&folder.join("plans/login.md"), "# Login\n\n- [ ] Form\n");
+    mini.rounds().await;
+    let claude = (Agent::ClaudeCode, "claude");
+    let go = Some("Build plans/login.md");
+    mini.does(&checkout, claude, 30, HookEvent::Prompt, go);
+    let old = mini.does(&checkout, claude, 29, HookEvent::TurnFailed, None);
+
+    git(&checkout, &["remote", "add", "origin", APP]);
+    let (after, _) = mini.hook(&checkout);
+    assert_ne!(before, after);
+    mini.rounds().await;
+    mini.rounds().await;
+    mini.hook(&checkout);
+    let codex = (Agent::Codex, "codex");
+    let new = mini.does(&checkout, codex, 5, HookEvent::Prompt, Some("Go on"));
+    assert_eq!((&old.repository_id, &new.repository_id), (&before, &after));
+    let project = mini.project(&after).0;
+    let now = system_now();
+    mini.store
+        .record_session_access(&new.id, &project, "plans/login.md", "write", "hook", now)
+        .unwrap();
+    let asked = mini.links().suggestions;
+    let pairs: Vec<_> = asked.iter().map(|s| (&s.from, &s.to.session)).collect();
+    let ids = (api::SessionId::new(&old.id), api::SessionId::new(&new.id));
+    assert_eq!(pairs, [(&ids.0, &ids.1)]);
+
+    mini.links_pair(&old, &new);
+    let links = mini.links();
+    assert!(links.suggestions.is_empty());
+    assert!(links.links[0].current);
+    let plan = mini.store.linked_plans(&new.id).unwrap().remove(0).file;
+    assert_eq!(mini.store.file(&plan).unwrap().path, "plans/login.md");
 }
 
 /// The folder holds another repository of the same name now: cloned again, or made anew. They are

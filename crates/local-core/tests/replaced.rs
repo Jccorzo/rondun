@@ -10,7 +10,7 @@
 //! `old_sender` is a rondun from before this: it writes to the session it knows, and never looks
 //! again.
 
-use api::requests::{MessagePut, One, TakeoverOffer};
+use api::requests::{MessagePut, One, SessionLinkAnswer, SessionLinkPut, TakeoverOffer};
 use api::views::{MessageView, TakeoverView};
 use api::{MachineId, MessageId, SessionId, TeamId, Word};
 use local_core::mcp::Mcp;
@@ -1368,7 +1368,16 @@ impl Machine {
     fn says(&self, from: &SessionRow, to: &SessionRow, said: LinkState) {
         let decide = |s: &mut Store, now| {
             let stopped_at = s.newest_session(&from.id, now)?.worked_at;
-            s.decide_link(&from.id, &to.id, stopped_at, said, None, now)
+            let said = store::LinkSaid {
+                from: &from.id,
+                to: &to.id,
+                stopped_at,
+                back_at: None,
+                state: said,
+                plan: None,
+                first_plan: None,
+            };
+            s.decide_link(&said, now)
         };
         self.local.with(decide).unwrap();
     }
@@ -1382,8 +1391,9 @@ async fn linked(w: &World) -> SessionRow {
     new
 }
 
-/// Nothing that was sent names the session the link leads to, and no message was sent to it.
-fn the_team_knows_of_no_link(w: &World, to: &SessionRow) {
+/// The team may know the link by the ids of both. Nothing else that was sent names the session it
+/// leads to, no message was sent to that one, and the team refused nothing.
+fn the_team_sends_it_no_message(w: &World, to: &SessionRow) {
     let named = w.fake.any_body_holds(to.handle.as_bytes());
     let sent = format!(r#""to_session":"{}""#, to.id);
     let sent = w.fake.any_body_holds(sent.as_bytes());
@@ -1420,7 +1430,7 @@ async fn messages_to_a_session_that_is_over_go_where_its_person_linked_it() {
     w.later(rules::message::NEWS_FOR);
     let told = w.ana.listens("other").await;
     assert!(!told.contains("didn't arrive"), "{told}");
-    the_team_knows_of_no_link(&w, &new);
+    the_team_sends_it_no_message(&w, &new);
 }
 
 /// A session at its limit, one that is paused and one that went quiet come back: what is for them
@@ -1444,8 +1454,49 @@ async fn a_session_that_is_not_over_hears_its_own_messages_also_when_it_is_linke
         let all = w.ana.listens("old").await;
         assert_eq!(times(&all, "Before."), 1, "{quiet} {all}");
         assert_eq!(times(&all, "After."), 1, "{quiet} {all}");
-        the_team_knows_of_no_link(&w, &new);
+        the_team_sends_it_no_message(&w, &new);
     }
+}
+
+/// The person links the two elsewhere, on the web. The machine that has both learns of it with the
+/// team's board, and gives the message to the second one then. Taken back there, the next message
+/// waits for nobody.
+#[tokio::test]
+async fn a_link_that_comes_with_the_board_leads_messages_too() {
+    let w = world().await;
+    let desktop = w.anas_desktop().await;
+    w.ana.hears("old");
+    w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    w.ana.round().await;
+    let old = w.ana.event("old", HookEvent::End).session.unwrap();
+    w.later(Millis::minutes(1));
+    let new = w.ana.event("new", HookEvent::Prompt).session.unwrap();
+    w.ana.round().await;
+    let repo = desktop.shared_repo(&w.fake);
+    let says = async |state: LinkState| {
+        let put = SessionLinkPut {
+            stopped_at: old.worked_at.into(),
+            to_worked_at: new.worked_at.into(),
+            back_at: None,
+            state: Word(state),
+            plan: None,
+            said_at: None,
+        };
+        let ends = [desktop.team.as_str(), &repo, &old.id, &new.id];
+        let said: Reply<SessionLinkAnswer> = desktop
+            .server
+            .route("session_link", &ends, None, Some(&put))
+            .await;
+        assert!(matches!(said, Reply::Done { .. }), "{said:?}");
+    };
+    says(LinkState::Linked).await;
+    let text = heard_once(&w.ana, "new", &w.old, "The tests moved.").await;
+    assert!(!text.contains("didn't arrive"), "{text}");
+    w.later(Millis::minutes(1));
+    says(LinkState::Dismissed).await;
+    w.ana.round().await;
+    let (status, answer) = w.ana.notice(&w.other, &w.old.handle, "And again.");
+    assert_eq!(status, 409, "it is over, with nobody after it: {answer}");
 }
 
 /// The link is read each time: taken back, it leads nowhere, also when the message was laid out
@@ -1473,7 +1524,7 @@ async fn a_link_that_is_taken_back_leaves_the_message_to_its_session() {
             assert_eq!(times(&told, "didn't arrive"), 1, "{told}");
             assert_eq!(w.ana.word("The tests moved."), "undeliverable");
         }
-        the_team_knows_of_no_link(&w, &new);
+        the_team_sends_it_no_message(&w, &new);
     }
 }
 
@@ -1567,6 +1618,16 @@ async fn a_takeover_counts_before_a_link() {
         let taker = if elsewhere { &bob } else { &w.ana };
         let all = taker.listens("third").await;
         assert_eq!(times(&all, "The tests moved."), 1, "{elsewhere} {all}");
+        assert_eq!(w.ana.refused(), 0, "{elsewhere}");
+        assert_eq!(
+            w.fake.linked().len(),
+            1,
+            "{elsewhere}: the team has it as history"
+        );
+        // The person's word stands beside it, as history.
+        let links = w.ana.local.with(|s, now| s.session_links(now)).unwrap();
+        assert_eq!(links.len(), 1);
+        assert!(!links[0].current, "{elsewhere}");
     }
 }
 
@@ -1589,7 +1650,7 @@ async fn a_notice_heard_by_a_linked_session_is_not_given_again() {
     assert_eq!(times(&all, "The tests moved."), 0, "{all}");
     let told = w.ana.listens("other").await;
     assert!(!told.contains("didn't arrive"), "{told}");
-    the_team_knows_of_no_link(&w, &new);
+    the_team_sends_it_no_message(&w, &new);
 }
 
 /// The person links the session only after the sender was told that nobody heard its message. The
@@ -1616,7 +1677,7 @@ async fn a_link_made_after_the_sender_was_told_still_leads_the_message_on() {
     let told = w.ana.listens("other").await;
     assert_eq!(times(&told, "was heard after all"), 1, "{told}");
     assert_eq!(times(&told, "didn't arrive"), 0, "{told}");
-    the_team_knows_of_no_link(&w, &new);
+    the_team_sends_it_no_message(&w, &new);
 }
 
 /// A teammate wrote it, whose machine knows of no link: it reads that nobody heard the message yet,
@@ -1641,7 +1702,7 @@ async fn a_sender_elsewhere_hears_that_a_linked_session_heard_it() {
     assert_eq!(times(&heard, "The tests moved."), 1, "{heard}");
     let told = cid.listens("asks").await;
     assert_eq!(times(&told, "was heard after all"), 1, "{told}");
-    the_team_knows_of_no_link(&w, &new);
+    the_team_sends_it_no_message(&w, &new);
 }
 
 /// An open question that the linked session heard: not again when that one is closed and opened,
@@ -1660,7 +1721,7 @@ async fn a_question_that_a_linked_session_heard_still_comes_to_its_own_conversat
     w.ana.event("old", HookEvent::End);
     heard.push(times(&w.ana.opens_again("old").await, "Which port?"));
     assert_eq!(heard, [1, 0, 1, 0]);
-    the_team_knows_of_no_link(&w, &new);
+    the_team_sends_it_no_message(&w, &new);
 }
 
 /// A teammate goes on with the work of the linked session. That there was a link stays here: the
@@ -1683,7 +1744,7 @@ async fn a_link_leads_to_no_other_machine() {
     assert_eq!(times(&told, "didn't arrive"), 1, "{told}");
     let all = bob.listens("new").await;
     assert_eq!(times(&all, "The tests moved."), 0, "{all}");
-    the_team_knows_of_no_link(&w, &w.old);
+    the_team_sends_it_no_message(&w, &w.old);
     let (status, answer) = w.ana.notice(&w.other, &gone.handle, "Hello?");
     assert_eq!(status, 409, "{answer}");
 }
@@ -1705,7 +1766,7 @@ async fn a_linked_session_is_told_of_the_other_ones_messages() {
     // Itself, it can't write to the session whose work it goes on with.
     let (status, answer) = w.ana.notice(&new, &w.old.handle, "Hello?");
     assert_eq!(status, 409, "{answer}");
-    the_team_knows_of_no_link(&w, &new);
+    the_team_sends_it_no_message(&w, &new);
 }
 
 // ---- Another repository ----

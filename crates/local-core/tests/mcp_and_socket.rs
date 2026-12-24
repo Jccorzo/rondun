@@ -225,6 +225,7 @@ async fn a_question_follows_the_item_after_a_takeover() {
             reason: Some(Word(PauseReason::RateLimit)),
             title: None,
             limit_resets_at: None,
+            child: false,
         },
         testkit::NOW.into(),
     );

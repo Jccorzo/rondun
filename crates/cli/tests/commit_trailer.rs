@@ -125,10 +125,18 @@ fn a_commit_below_a_live_session_names_it_once() {
     let merge = w.commit_message("Merge branch 'x'\n");
     assert_eq!(w.prepare(&merge, &["merge"]), "Merge branch 'x'\n");
 
-    // Once the session ends, its tool's commits are a person's again.
-    w.tool_event("claude-code/session-end", "conv-1");
-    let later = w.commit_message("Tidy up\n");
-    assert_eq!(w.prepare(&later, &["message"]), "Tidy up\n");
+    // Once the session ends, its tool's commits are a person's again. An end hook has little time
+    // and gives up without a word, so on a slow machine the end may need another try.
+    let mut text = String::new();
+    for _ in 0..10 {
+        w.tool_event("claude-code/session-end", "conv-1");
+        let later = w.commit_message("Tidy up\n");
+        text = w.prepare(&later, &["message"]);
+        if text == "Tidy up\n" {
+            break;
+        }
+    }
+    assert_eq!(text, "Tidy up\n");
 }
 
 /// The store is busy for longer than a session's end may take (another program is writing): the

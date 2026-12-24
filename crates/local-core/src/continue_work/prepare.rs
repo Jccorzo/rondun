@@ -345,7 +345,8 @@ pub fn prepare(
 }
 /// Mirrors the project's shared docs and plans into `<folder>/.rondun/files/<project>/`, so a
 /// handover or a review can point at the session's live plan file. Returns that file's path
-/// from the folder, and the plan's text.
+/// from the folder, or its full path when it is in another project, where this repository's
+/// agents don't write (`handover::Context::live_plan_path`); and the plan's text.
 pub(super) fn live_plan(
     local: &StoreLocal,
     folders: &Folders,
@@ -353,33 +354,37 @@ pub(super) fn live_plan(
     session: &str,
     folder: &Path,
 ) -> (Option<String>, Option<String>) {
+    use crate::files::{cloud::FILES_DIR, folder_of, mirror, views};
     let mirror = repository.and_then(|repository| {
         local
             .try_with(|s, t| {
-                crate::files::mirror::sync_checkout_for_repository(
-                    s, folders, repository, folder, t,
-                )
+                mirror::sync_checkout_for_repository(s, folders, repository, folder, t)
             })
             .ok()
             .flatten()
     });
-    let session_plan = local
-        .with(|s, t| crate::files::views::session_plan(s, folders, session, t))
-        .ok()
-        .map(|read| read(folders));
-    let live_plan_path = session_plan
-        .as_ref()
-        .and_then(|sp| sp.file_path.as_deref())
-        .and_then(|rel| {
-            let wm = mirror.as_ref()?;
-            let proj_folder = wm.project_dir.file_name()?.to_str()?;
-            Some(format!(
-                "{}/{proj_folder}/{}",
-                crate::files::cloud::FILES_DIR,
-                rel.trim_start_matches('/')
-            ))
+    let Ok(read) = local.with(|s, t| views::session_plan(s, folders, session, t)) else {
+        return (None, None);
+    };
+    let plan = read(folders);
+    let own = repository.and_then(|r| local.with(|s, _| s.project_of(r)).ok().flatten());
+    let path = plan
+        .project
+        .zip(plan.file_path)
+        .and_then(|(project, path)| {
+            if own.is_some_and(|own| own.id == project.as_str()) {
+                let copy = mirror.as_ref()?.project_dir.file_name()?.to_str()?;
+                Some(format!(
+                    "{FILES_DIR}/{copy}/{}",
+                    path.trim_start_matches('/')
+                ))
+            } else {
+                let project = local.with(|s, _| s.project(project.as_str())).ok()?;
+                let full = folder_of(folders, &project).join(path);
+                Some(full.to_string_lossy().into_owned())
+            }
         });
-    (live_plan_path, session_plan.and_then(|sp| sp.markdown))
+    (path, plan.markdown)
 }
 
 /// The checkpoints of this repository, any of its worktrees, newest first.
@@ -654,5 +659,89 @@ mod tests {
             bytes: b"{".to_vec(),
         }];
         assert!(conversation_of(&damaged, &mut team).is_err());
+    }
+
+    /// The plan of a session may come with a link from another project: the checkout has a copy
+    /// of its own project's files only.
+    #[test]
+    fn the_live_plan_of_another_project_is_named_by_its_full_path() {
+        let root = std::env::temp_dir().join(format!("rc-live-plan-{}", store::new_id()));
+        let folder = root.join("web");
+        std::fs::create_dir_all(&folder).unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&folder)
+            .status();
+        assert!(init.unwrap().success());
+        let vars = platform::Vars {
+            rondun_home: Some(root.join("home")),
+            user_id: Some("test".into()),
+            ..Default::default()
+        };
+        let folders = Folders::resolve(platform::Os::current(), &vars).unwrap();
+        folders.create().unwrap();
+        let mut db = Store::open_in_memory().unwrap();
+        let event = store::Event {
+            root_key: format!("path:{}", folder.display()),
+            repository_name: "web".into(),
+            agent: api::Word(Agent::Codex),
+            external_id: "codex-1".into(),
+            parent_id: None,
+            event: api::Word(rules::session::HookEvent::Start),
+            reason: None,
+            attended: None,
+            at: 5,
+            seq: 1,
+            paths: Vec::new(),
+            tool_digests: Vec::new(),
+            title: None,
+            repeat_key: None,
+            ran_shell: false,
+            carries_context: true,
+            takes_waiting: true,
+            tool: None,
+            transcript_path: None,
+            prompt: None,
+            folder: None,
+            limit_resets_at: None,
+        };
+        let session = db.apply_event(&event, Millis(5)).unwrap().session.unwrap();
+        let repository = session.repository_id.as_str();
+        let own =
+            crate::files::project_of_repository(&mut db, &folders, repository, Millis(5)).unwrap();
+        let other = db.create_project("p-api", "Api", "api").unwrap();
+        let local = StoreLocal::new(db, || Millis(9));
+        // The plan it wrote last is the one it works on.
+        let live = |project: &str, at: i64| {
+            local.with(|s, _| {
+                let (path, tool) = ("plans/login.md", rules::project_file::VersionSource::Tool);
+                let id = Some(session.id.as_str());
+                crate::files::write_text(
+                    s,
+                    &folders,
+                    project,
+                    path,
+                    "# Login\n",
+                    None,
+                    tool,
+                    id,
+                    Millis(at),
+                )
+                .unwrap();
+            });
+            let (path, text) = live_plan(&local, &folders, Some(repository), &session.id, &folder);
+            assert_eq!(text.as_deref(), Some("# Login\n"));
+            path.unwrap()
+        };
+        let path = live(&own.id, 10);
+        assert_eq!(path, ".rondun/files/web/plans/login.md");
+        assert!(folder.join(path).is_file());
+        let path = live(&other.id, 11);
+        assert_eq!(
+            Path::new(&path),
+            folders.projects().join("api/plans/login.md")
+        );
+        assert!(Path::new(&path).is_file());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

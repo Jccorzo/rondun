@@ -301,6 +301,7 @@ mod tests {
                 team_features: TeamFeatures::Off.into(),
                 share_counts: share.into(),
                 new_repositories: None,
+                link_questions: None,
             },
             T0,
         )

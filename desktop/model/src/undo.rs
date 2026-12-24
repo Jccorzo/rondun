@@ -12,6 +12,7 @@
 //! screen's timing, the server never sees it, and what it holds is the app's own request.
 //! Its words come from `rules::attention` and `rules::project_file`.
 
+use api::local::LinkDecision;
 use api::{ProjectFileId, ProjectId, RepositoryId, SessionId, TeamId};
 use rules::Millis;
 use rules::attention::{Card, TeamCopyAnswer};
@@ -57,12 +58,7 @@ pub enum Done {
     /// A card put aside: Undo brings it back.
     Aside { card: Card, subject: String },
     /// Two sessions linked, from the session `on`: Undo takes the link back.
-    Linked {
-        on: SessionId,
-        from: SessionId,
-        to: SessionId,
-        stopped_at: Millis,
-    },
+    Linked { on: SessionId, link: LinkDecision },
 }
 
 /// The states of the undo.
