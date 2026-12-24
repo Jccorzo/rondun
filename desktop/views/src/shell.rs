@@ -3286,5 +3286,8 @@ pub fn render_shell(
         .when_some(props.move_list.as_ref(), |el, m| {
             el.child(move_list_modal(m, pal, &on_action))
         })
+        .when_some(props.link_picker.as_ref(), |el, p| {
+            el.child(crate::links::picker(p, pal, &on_action))
+        })
         .into_any_element()
 }

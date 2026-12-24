@@ -854,7 +854,8 @@ impl Render for Root {
             || shell.new_file.is_some()
             || shell.new_plan.is_some()
             || shell.new_project.is_some()
-            || shell.move_list.is_some();
+            || shell.move_list.is_some()
+            || shell.link_picker.is_some();
         let search = self
             .inputs
             .as_ref()

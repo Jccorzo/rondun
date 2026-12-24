@@ -726,6 +726,153 @@ fn now_changed() {
     );
 }
 
+/// The question beside a stopped session, with the button of each answer.
+fn now_link_ask() {
+    check_without(
+        "now-link-ask",
+        scenes::now_link_ask(),
+        &[
+            "Did you continue in Antigravity?",
+            "Link sessions",
+            "Choose another session",
+            "Dismiss",
+        ],
+        &["Link existing session"],
+    );
+}
+
+fn now_link_ask_small() {
+    check(
+        "now-link-ask-small",
+        scenes::now_link_ask_small(),
+        &["Did you continue in Antigravity?", "Link sessions"],
+    );
+}
+
+fn now_link_which() {
+    check_without(
+        "now-link-which",
+        scenes::now_link_which(),
+        &["Where did you continue?", "Choose session", "Dismiss"],
+        &["Link sessions"],
+    );
+}
+
+/// Linked: the stopped session is out of the list, and the line can undo it.
+fn now_linked() {
+    let scene = scenes::now_linked();
+    let p = scene.model.now_props(scene.now);
+    assert!(
+        p.groups
+            .iter()
+            .flat_map(|g| &g.cards)
+            .all(|c| c.id != testkit::core::STOPPED)
+    );
+    let selected = p.selected.expect("the selection follows the work");
+    assert_eq!(selected.session, scenes::WORKING);
+    let from = "Continued from Claude Code, Checkout fails when the cart is empty · ";
+    let line = &selected.link.unwrap().lines[0];
+    let line = format!("{}, {}", line.text, line.detail);
+    assert!(line.starts_with(from), "{line}");
+    check(
+        "now-linked",
+        scene,
+        &["Sessions linked.", "Undo", &line, "Remove link"],
+    );
+}
+
+fn link_picker() {
+    check(
+        "link-picker",
+        scenes::link_picker(),
+        &[
+            "Link existing session",
+            "Continued in",
+            "Continued from",
+            "Close",
+        ],
+    );
+}
+
+/// A press outside the picker, or on its cross, closes it; one inside doesn't.
+fn link_picker_presses() {
+    let scene = scenes::link_picker();
+    let (shell, screen) = scene.props();
+    let pressed: Arc<std::sync::Mutex<Vec<Action>>> = Arc::default();
+    let seen = pressed.clone();
+    let mut cx = context();
+    let window = cx
+        .open_window(size(px(1320.), px(860.)), move |window, cx| {
+            let on_action = UiCallback::new(move |a: Action, _, _| seen.lock().unwrap().push(a));
+            let view = cx.new(|_| Root::new(shell, screen, on_action));
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .expect("the window opens headless");
+    shoot(
+        &mut cx,
+        window.into(),
+        "link-picker-presses",
+        ThemeMode::Light,
+    );
+    let taken = || std::mem::take(&mut *pressed.lock().unwrap());
+    for (id, action) in [
+        (
+            format!("link-row-{}", scenes::WAITING),
+            Action::PickLink {
+                went_on: false,
+                other: scenes::WAITING.into(),
+            },
+        ),
+        ("close-link-picker".to_owned(), Action::CloseLinks),
+        ("send-link".to_owned(), Action::SendLink),
+    ] {
+        let at = gpui_kit::SharedString::from(id.clone());
+        cx.update_window(window.into(), |_, window, cx| window.click(at, cx))
+            .unwrap();
+        assert_eq!(taken(), [action], "{id}");
+    }
+}
+
+fn work_link_ask() {
+    check(
+        "work-link-ask",
+        scenes::work_link_ask(),
+        &["Did you continue in Antigravity?", "Link sessions"],
+    );
+}
+
+/// The linked session says where its work went on, and offers no hand over.
+fn work_linked() {
+    check_without(
+        "work-linked",
+        scenes::work_linked(),
+        &["Open that session", "Remove link", "Link existing session"],
+        &["Continue"],
+    );
+}
+
+fn work_came_from() {
+    check(
+        "work-came-from",
+        scenes::work_came_from(),
+        &["Open that session", "Remove link"],
+    );
+}
+
+fn history_linked() {
+    let scene = scenes::history_linked();
+    let row = scene
+        .model
+        .history_props(scene.now)
+        .days
+        .into_iter()
+        .flat_map(|d| d.rows)
+        .find(|r| r.id == testkit::core::STOPPED)
+        .expect("the linked session is in History");
+    assert_eq!(row.style.word, "Continued in Antigravity");
+    check("history-linked", scene, &[]);
+}
+
 /// No git: the files the session edited, with no counts, no line about them and no warning.
 fn now_changed_plain() {
     let scene = scenes::now_changed_plain();
@@ -2340,6 +2487,16 @@ const TESTS: &[(&str, fn())] = &[
     ("now_keys_down", now_keys_down),
     ("now_changed", now_changed),
     ("now_changed_plain", now_changed_plain),
+    ("now_link_ask", now_link_ask),
+    ("now_link_ask_small", now_link_ask_small),
+    ("now_link_which", now_link_which),
+    ("now_linked", now_linked),
+    ("link_picker", link_picker),
+    ("link_picker_presses", link_picker_presses),
+    ("work_link_ask", work_link_ask),
+    ("work_linked", work_linked),
+    ("work_came_from", work_came_from),
+    ("history_linked", history_linked),
     ("now_limit_today", now_limit_today),
     ("now_limit_tomorrow", now_limit_tomorrow),
     ("now_limit_reset", now_limit_reset),
