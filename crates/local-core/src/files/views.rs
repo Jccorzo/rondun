@@ -1018,7 +1018,9 @@ fn find_plan_in_prompts(
     Ok(None)
 }
 
-fn find_plan_for_single_session(
+/// The plan a session works on, from what the session did: the plan it saved, the plan of its
+/// work item, a plan it wrote, one it read, or one its person named, in this order.
+fn find_own_plan(
     store: &mut Store,
     folders: &platform::Folders,
     session: &store::SessionRow,
@@ -1042,18 +1044,56 @@ fn find_plan_for_single_session(
             return Ok(Some((proj, f)));
         }
     }
-    for row in store.session_access(&session.id)? {
-        if is_plan_path(&row.path)
-            && let Ok(proj) = store.project(&row.project_id)
-            && let Some(f) = store
-                .files(&proj.id)?
-                .into_iter()
-                .find(|f| f.on_disk && f.path == row.path)
-        {
-            return Ok(Some((proj, f)));
+    let opened = store.session_access(&session.id)?;
+    for access in ["write", "read"] {
+        for row in &opened {
+            if row.access == access
+                && row.source != store::BRIEFING
+                && let Some(found) = plan_at(store, row)?
+            {
+                return Ok(Some(found));
+            }
         }
     }
     find_plan_in_prompts(store, folders, session, now)
+}
+
+/// The plan file an access row names, while it is on disk.
+fn plan_at(
+    store: &mut Store,
+    row: &store::SessionAccessRow,
+) -> Result<Option<(ProjectRow, FileRow)>, FilesError> {
+    if !is_plan_path(&row.path) {
+        return Ok(None);
+    }
+    let Ok(project) = store.project(&row.project_id) else {
+        return Ok(None);
+    };
+    let file = store
+        .files(&project.id)?
+        .into_iter()
+        .find(|f| f.on_disk && f.path == row.path);
+    Ok(file.map(|f| (project, f)))
+}
+
+/// [`find_own_plan`], or else a plan rondun named to the session when it started.
+fn find_plan_for_single_session(
+    store: &mut Store,
+    folders: &platform::Folders,
+    session: &store::SessionRow,
+    now: Millis,
+) -> Result<Option<(ProjectRow, FileRow)>, FilesError> {
+    if let Some(found) = find_own_plan(store, folders, session, now)? {
+        return Ok(Some(found));
+    }
+    for row in store.session_access(&session.id)? {
+        if row.source == store::BRIEFING
+            && let Some(found) = plan_at(store, &row)?
+        {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
 }
 
 fn find_plan_for_session(

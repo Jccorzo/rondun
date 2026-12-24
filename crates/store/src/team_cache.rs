@@ -7,6 +7,10 @@ use rules::people::Role;
 use rules::{ClosedList, Millis};
 use rusqlite::{OptionalExtension, params};
 
+/// The source of an access row for a file that rondun itself named to the session when it
+/// started. The session may never have opened it.
+pub const BRIEFING: &str = "Session briefing";
+
 /// One cached team row from `GET /v0/me`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TeamCacheRow {
@@ -165,8 +169,10 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT (session_id, project_id, path, access) DO UPDATE
                    SET source = excluded.source,
-                       at = max(session_project_access.at, excluded.at)",
-                params![session_id, project_id, path, access, source, now.0],
+                       at = max(session_project_access.at, excluded.at)
+                   -- A file the session opened by itself stays so when a briefing names it again.
+                   WHERE excluded.source <> ?7 OR session_project_access.source = ?7",
+                params![session_id, project_id, path, access, source, now.0, BRIEFING],
             )?;
             Ok(())
         })
@@ -340,7 +346,7 @@ mod tests {
                 &proj.id,
                 "README.md",
                 "read",
-                "Session briefing",
+                BRIEFING,
                 Millis(1_500),
             )
             .unwrap();
@@ -350,5 +356,17 @@ mod tests {
         assert_eq!(rows[0].access, "write");
         assert_eq!(rows[1].path, "README.md");
         assert_eq!(rows[1].access, "read");
+
+        // The session opens the file, and a later briefing names it again: it stays opened.
+        for (source, at) in [("MCP read", 2_500), (BRIEFING, 3_000)] {
+            store
+                .record_session_access(&sess_id, &proj.id, "README.md", "read", source, Millis(at))
+                .unwrap();
+        }
+        let rows = store.session_access(&sess_id).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].path, "README.md");
+        assert_eq!(rows[0].source, "MCP read");
+        assert_eq!(rows[0].at, Millis(2_500));
     }
 }

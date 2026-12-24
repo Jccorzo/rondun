@@ -1109,3 +1109,46 @@ fn a_team_repository_carries_the_teams_id_beside_this_machines() {
     assert_eq!(r["repository"]["id"], s.repository.as_str(), "{list}");
     assert_eq!(r["team_repository"], "team-shop", "{list}");
 }
+
+/// The plan a session shows is the one it worked on: a plan it wrote comes before one it only
+/// read, and a plan rondun named to it at its start comes last.
+#[test]
+fn a_plan_the_session_wrote_comes_before_one_it_read_and_one_it_was_told_of() {
+    let s = Setup::new();
+    let session = s
+        .local
+        .with(|st, now| st.open_sessions(&s.repository, now).unwrap()[0].id.clone());
+    for name in ["told", "read", "written"] {
+        let (status, body) = s.ask(
+            "local_project_file_create",
+            &[&s.project],
+            Some(json!({"path": format!("plans/{name}.md"), "content": "- [ ] a step\n"})),
+        );
+        assert_eq!(status, 200, "{body}");
+    }
+    let shown = || {
+        let (status, plan) = s.ask("local_session_plan", &[&session], None);
+        assert_eq!(status, 200, "{plan}");
+        plan["file_path"].clone()
+    };
+    let opened = |name: &str, access: &str, source: &str, after: i64| {
+        s.local.with(|st, now| {
+            let path = format!("plans/{name}.md");
+            st.record_session_access(
+                &session,
+                &s.project,
+                &path,
+                access,
+                source,
+                Millis(now.0 + after),
+            )
+            .unwrap();
+        });
+    };
+    opened("told", "read", store::BRIEFING, 3);
+    assert_eq!(shown(), "plans/told.md");
+    opened("read", "read", "MCP read", 2);
+    assert_eq!(shown(), "plans/read.md");
+    opened("written", "write", "MCP write", 1);
+    assert_eq!(shown(), "plans/written.md");
+}
