@@ -1086,13 +1086,24 @@ impl Found {
         self.stop.is_none_or(|stop| stop.back_at.is_after(at))
     }
 
-    /// When the file changed last, of the times that count; `None`: it wasn't there in time.
-    fn changed_at(&self, store: &mut Store, file: &FileRow) -> Result<Option<Millis>, FilesError> {
-        if self.stop.is_none() {
+    /// When the file changed last, of the times that count; `None`: it wasn't there in time. At a
+    /// stop, those are the changes from before it. `session` was stopped and changed nothing then,
+    /// but its last change may be kept a moment after its last work.
+    fn changed_at(
+        &self,
+        store: &mut Store,
+        file: &FileRow,
+        session: &str,
+    ) -> Result<Option<Millis>, FilesError> {
+        let Some(stop) = self.stop else {
             return Ok(Some(file.changed_at));
-        }
+        };
         let versions = store.versions(&file.id)?;
-        Ok(versions.iter().map(|v| v.at).find(|at| self.counts(*at)))
+        let mut then = versions.iter().filter(|v| {
+            let is_its_own = v.session_id.as_deref() == Some(session);
+            !v.at.is_after(stop.stopped_at) || (is_its_own && self.counts(v.at))
+        });
+        Ok(then.next().map(|v| v.at))
     }
 
     fn add(&mut self, plan: PlanFile) {
@@ -1152,7 +1163,7 @@ fn find_own_plans(
 ) -> Result<(), FilesError> {
     let saved = store.session_plan_file(&session.id)?;
     if let Some(f) = saved.filter(|f| f.on_disk)
-        && found.changed_at(store, &f)?.is_some()
+        && found.changed_at(store, &f, &session.id)?.is_some()
         && let Ok(proj) = store.project(&f.project_id)
     {
         found.add((proj, f));
@@ -1169,7 +1180,8 @@ fn find_own_plans(
         let _ = super::find::read_plan_items(store, &blobs, &proj.id);
         let mut plans = Vec::new();
         for f in store.item_plans(&proj.id, &item)? {
-            plans.extend(found.changed_at(store, &f)?.map(|at| (at, f)));
+            let at = found.changed_at(store, &f, &session.id)?;
+            plans.extend(at.map(|at| (at, f)));
         }
         // The store's order is that of now.
         if found.stop.is_some() {

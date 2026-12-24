@@ -1216,6 +1216,8 @@ fn the_plans_of_an_earlier_stop_come_in_the_order_they_had_then() {
         let opens = |path: &str, minute: i64| {
             let claude = p.says(Agent::ClaudeCode, "claude", "Go on", minute);
             if access == "write" {
+                // The file is kept a moment after its hook.
+                NOW.with(|n| n.fetch_add(1000, Ordering::Relaxed));
                 p.writes_file("claude", path, &format!("# Changed at {minute}\n"));
             } else {
                 p.opens(&claude, path, access, minute);
@@ -1266,6 +1268,7 @@ fn a_plan_of_its_work_item_counts_for_an_earlier_stop_when_it_had_both_by_then()
             takes();
         }
         let before = plans_it("login-1", 1);
+        p.edits(Agent::ClaudeCode, "claude", "src/login.rs", 2);
         p.hits_limit(Agent::ClaudeCode, "claude", 2);
         p.says(Agent::Codex, "codex", "Go on where we were", 10);
         p.says(Agent::ClaudeCode, "claude", "I am back", 200);
@@ -1277,6 +1280,52 @@ fn a_plan_of_its_work_item_counts_for_an_earlier_stop_when_it_had_both_by_then()
         assert_eq!(now, [&*after, &*before], "{which}");
         let expected = if had { vec![before] } else { Vec::new() };
         assert_eq!(then, expected, "{which}");
+    }
+}
+
+/// Claude Code stops at minute 2, with or without a plan of its own. Codex takes its work item at
+/// minute 30 and plans it anew.
+#[test]
+fn a_plan_made_for_its_work_item_during_an_earlier_stop_is_the_other_sessions() {
+    for had_one in [false, true] {
+        let p = Place::new();
+        let path = "personal/plans/colours.md";
+        let first = p.says(Agent::ClaudeCode, "claude", "Fix the colours", 0);
+        let stopped = p.edits(Agent::ClaudeCode, "claude", "src/colours.rs", 1);
+        p.hits_limit(Agent::ClaudeCode, "claude", 2);
+        if had_one {
+            // The tool's last change, kept after the hook told of it.
+            p.writes_file("claude", path, "# Colours\n\n- [ ] Choose them\n");
+        }
+        let codex = p.says(Agent::Codex, "codex", "Take the item", 30);
+        p.local.with(|s, now| {
+            let item = s.held_claim(&first.id, now).unwrap().map(|c| c.item_id);
+            let item = item.or(s.item_held_between(&first.id, at(0), at(2)).unwrap());
+            s.claim(&item.unwrap(), &codex.id, None, Surface::Agent, now)
+                .unwrap();
+        });
+        let made = p.saves_plan(&codex, "Paint them red").expect("a new plan");
+        if had_one {
+            // It changes the first one too: that is still the plan the stop was in.
+            p.writes_file("codex", path, "# Colours\n\n- [x] Choose them\n");
+        }
+        p.edits(Agent::Codex, "codex", "src/colours.rs", 32);
+        let claude = p.says(Agent::ClaudeCode, "claude", "I am back", 200);
+        let colours: Vec<String> = had_one.then(|| p.file_at(path)).into_iter().collect();
+        assert_eq!(p.plans_of_claude().1, colours);
+
+        let more = json!({"back_at": at(200).0});
+        let (status, body) = p.chooses((&claude, &codex), stopped.worked_at.into(), more);
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(p.turns_of(&made), [], "had one: {had_one}");
+        for file in &colours {
+            let there_and_back = [
+                (Agent::ClaudeCode, 0),
+                (Agent::Codex, 1),
+                (Agent::ClaudeCode, 200),
+            ];
+            assert_eq!(p.turns_of(file), there_and_back);
+        }
     }
 }
 
