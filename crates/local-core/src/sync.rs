@@ -320,10 +320,6 @@ impl<L: Local> Sync<L> {
             unreachable!("a request row")
         };
         let named = elsewhere.as_ref().map(|(t, r)| (t.as_str(), r.as_str()));
-        let of_another_team = named.is_some_and(|(team, _)| {
-            let own = repo.team.as_ref().map(|t| t.as_str());
-            own != Some(team)
-        });
         let Some((team, repo_seg)) = named.or(repo.server_segments()) else {
             return Ok(Step::Left);
         };
@@ -334,21 +330,38 @@ impl<L: Local> Sync<L> {
             .for_surface(*surface)
             .route(route, &all, None, Some(body))
             .await;
+        let is_of_elsewhere = match &reply {
+            Reply::NotMember(_) => named.is_some(),
+            Reply::Refused { body, .. } if is_cloud_ended(body) => {
+                named.is_some() && !self.own_cloud_ended(repo).await?
+            }
+            _ => false,
+        };
         match reply {
             Reply::Done { answer, .. } => {
                 self.local.settle(row.seq, Settled::Accepted(answer))?;
                 round.accepted += 1;
                 Ok(Step::Next)
             }
-            // What another team answers says nothing about the row's own: its rows don't wait
-            // for it, and its repository doesn't leave.
-            Reply::Refused { body, .. } | Reply::NotMember(body) if of_another_team => {
+            // Its rows don't wait for another team, and its repository doesn't leave for one.
+            Reply::Refused { body, .. } | Reply::NotMember(body) if is_of_elsewhere => {
                 self.local.settle(row.seq, Settled::Refused(body))?;
                 round.refused += 1;
                 Ok(Step::Next)
             }
             other => self.react(repo, Some(row.seq), other, round),
         }
+    }
+
+    /// Whether the server says that the repository's own team may not use the cloud. An answer to a
+    /// row that names a repository of elsewhere doesn't tell: that repository may have moved since
+    /// this machine heard of it, and the server answers for the team it is in now.
+    async fn own_cloud_ended(&self, repo: &Repo) -> Result<bool, Stop> {
+        let me = crate::homes::me(self.local.as_ref(), &self.server).await?;
+        let teams = me.map(|me| me.teams).unwrap_or_default();
+        let own = teams.iter().find(|t| Some(&t.id) == repo.team.as_ref());
+        let cloud = own.and_then(|t| t.cloud.as_ref()?.known());
+        Ok(cloud.is_some_and(|c| !c.access.may_send()))
     }
 
     /// Every answer but success, the same way for every kind of row.

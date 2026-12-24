@@ -3,9 +3,9 @@
 //! and asks as the desktop app does; the server is the test server.
 
 use api::local::{LinkChoice, LinkChoices, LocalPlans, LocalSessionsSummary, SessionLinks};
-use api::requests::Board;
+use api::requests::{Board, MoveAnswer, MoveRequest};
 use api::views::SessionLink;
-use api::{MachineId, SessionId, TeamId, Word};
+use api::{MachineId, RepositoryId, SessionId, TeamId, Word};
 use local_core::backoff::Backoff;
 use local_core::local::ApiCall;
 use local_core::local_routes::LocalRoutes;
@@ -14,6 +14,7 @@ use local_core::run::Core;
 use local_core::stored::StoreLocal;
 use local_core::sync::Stop;
 use rules::actions::Surface;
+use rules::moves::MoveHistory;
 use rules::people::{CloudAccess, Role};
 use rules::session::{Agent, HookEvent, PauseReason};
 use rules::session_link::LinkState;
@@ -157,15 +158,20 @@ impl Machine {
         assert!(matches!(stop, None | Some(Stop::SignedOut)), "{stop:?}");
     }
 
-    /// The person shares the repository with the team. The session that was there ended before.
+    /// The person shares the repository with the team; it goes to their workspace by itself. The
+    /// session that was there ended before.
     async fn shares(&self, repository: &str, team: &TeamId) -> String {
         self.does(repository, Agent::ClaudeCode, "first", HookEvent::Start);
         self.does(repository, Agent::ClaudeCode, "first", HookEvent::End);
         self.round().await;
         let id = self.repository(repository);
-        self.local
-            .with(|s, now| s.start_join(&id, team.as_str(), &[], now))
-            .unwrap();
+        self.local.with(|s, now| {
+            let is_there =
+                s.repository(&id, now).unwrap().team_id.as_deref() == Some(team.as_str());
+            if !is_there {
+                s.start_join(&id, team.as_str(), &[], now).unwrap();
+            }
+        });
         self.round().await;
         id
     }
@@ -280,6 +286,23 @@ impl World {
     fn minutes(&self, n: i64) {
         self.fake.clock.advance(Millis(n * 60_000));
         CLOCK.store(self.fake.clock.now().0, Ordering::SeqCst);
+    }
+
+    /// Ana moves the repository from her workspace to the team, in the web app.
+    async fn moves(&self, machine: &Machine, repository: &str, workspace: &TeamId) {
+        let server = machine.signed_in.lock().unwrap().clone().unwrap();
+        let request = MoveRequest {
+            to_team: self.team.clone(),
+            repositories: vec![RepositoryId::new(repository)],
+            history: Word(MoveHistory::FromNow),
+            project_names: vec![],
+        };
+        let params = [workspace.as_str(), "move-1"];
+        let reply: Reply<MoveAnswer> = server
+            .for_surface(Surface::App)
+            .route("move", &params, None, Some(&request))
+            .await;
+        assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
     }
 
     /// Ana's laptop and her desk, both with `shop` in the team. Claude Code stopped at its limit
@@ -751,6 +774,46 @@ async fn a_link_taken_back_while_the_cloud_ended_goes_later_also_without_its_sou
     tablet.round().await;
     assert_eq!(tablet.waiting("api"), 0);
     assert_eq!(w.linked(), []);
+}
+
+/// `shop` and `api` are in Ana's workspace, and her tablet has only `api`. `shop` moves to Bo's
+/// team, which the tablet doesn't hear, and the server answers the tablet for that team.
+#[tokio::test]
+async fn what_the_new_team_of_a_moved_source_answers_says_nothing_of_the_own_one() {
+    for has_left in [true, false] {
+        let w = World::new().await;
+        let own = w.fake.add_workspace(&w.ana);
+        let laptop = Machine::new(&w.fake, &w.ana, "laptop");
+        let shop = laptop.shares("shop", &own).await;
+        laptop.shares("api", &own).await;
+        w.minutes(1);
+        laptop.works("shop", Agent::ClaudeCode, "old");
+        let old = laptop.stops("shop", Agent::ClaudeCode, "old");
+        w.minutes(1);
+        let here = laptop.works("api", Agent::Codex, "here");
+        laptop.links_pair(&old, &here);
+        laptop.round().await;
+        let tablet = Machine::new(&w.fake, &w.ana, "tablet");
+        tablet.shares("api", &own).await;
+        tablet.round().await;
+        let link = tablet.links().remove(0);
+
+        w.moves(&laptop, &shop, &own).await;
+        if has_left {
+            w.fake.remove_member(&w.team, &w.ana);
+        } else {
+            w.fake.set_cloud(&w.bo, CloudAccess::Ended);
+        }
+        w.minutes(1);
+        assert_eq!(tablet.takes_back(&link).0, 200);
+        tablet.works("api", Agent::Codex, "after");
+        tablet.round().await;
+        assert_eq!(tablet.waiting("api"), 0, "has left: {has_left}");
+        let id = tablet.repository("api");
+        let kept = tablet.local.with(|s, now| s.repository(&id, now)).unwrap();
+        assert_eq!(kept.home, rules::repository::Home::Team);
+        assert_eq!(kept.team_id.as_deref(), Some(own.as_str()));
+    }
 }
 
 #[tokio::test]
