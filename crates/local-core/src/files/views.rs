@@ -1150,7 +1150,8 @@ fn find_own_plans(
     now: Millis,
     found: &mut Found,
 ) -> Result<(), FilesError> {
-    if let Some(f) = store.session_plan_file(&session.id)?
+    let saved = store.session_plan_file(&session.id)?;
+    if let Some(f) = saved.filter(|f| f.on_disk)
         && found.changed_at(store, &f)?.is_some()
         && let Ok(proj) = store.project(&f.project_id)
     {

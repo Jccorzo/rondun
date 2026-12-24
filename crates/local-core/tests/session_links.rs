@@ -1281,6 +1281,30 @@ fn a_plan_of_its_work_item_counts_for_an_earlier_stop_when_it_had_both_by_then()
 }
 
 #[test]
+fn a_deleted_plan_isnt_offered_and_goes_with_no_link() {
+    let p = Place::new();
+    let claude = p.says(Agent::ClaudeCode, "claude", "Fix the colours", 0);
+    let saved = p.saves_plan(&claude, "Choose them").expect("a new plan");
+    p.says(Agent::ClaudeCode, "claude", &format!("No, build {PLAN}"), 1);
+    let seen = p.local.with(|s, _| s.file(&saved).unwrap().disk_sha256);
+    let (status, body) = p.ask_as(
+        Surface::App,
+        "local_project_files_delete",
+        &[&p.project],
+        Some(json!({"files": [{"file": saved, "seen": seen}]})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["results"][0]["error"], Value::Null, "{body}");
+    let claude = p.hits_limit(Agent::ClaudeCode, "claude", 2);
+    let codex = p.says(Agent::Codex, "codex", "Go on where we were", 10);
+    let choices: LinkChoices = p.read("local_session_links", &[&claude.id]);
+    let offered: Vec<_> = choices.plans.iter().map(|x| x.path.as_str()).collect();
+    assert_eq!(offered, [PLAN]);
+    assert_eq!(p.decide(&claude, &codex.id, "linked").0, 200);
+    assert_eq!(p.shown_plan(&codex.id), PLAN);
+}
+
+#[test]
 fn the_questions_may_be_turned_off_and_the_person_still_links() {
     let p = Place::new();
     let claude = p.claude_stops_on_the_plan();
