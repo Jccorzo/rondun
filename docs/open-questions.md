@@ -2039,8 +2039,8 @@ LK2. **Decided: rondun asks, only the person links.** A question needs something
     another attended session of the same repository after the stop: it wrote the same plan (or
     read it and then edited files), claimed the same item, or is the one the work came from. The
     same folder or a near time alone asks nothing. It asks only when work stopped in the middle:
-    a limit, an error, a pause, or silence during a turn. A session whose turn had ended is
-    linked by hand.
+    a limit, an error, a pause, or silence during a turn. A session whose turn had ended, or
+    that was opened again only to read it, is linked by hand.
 LK3. **Open: the two windows.** `SUGGEST_WITHIN` (24 hours after the stop) and `SUGGEST_UNTIL`
     (7 days) are guesses. No real use has been measured yet.
 LK4. **Open: a switch for the questions.** There is none. If they turn out to be wrong often, a
@@ -2049,10 +2049,11 @@ LK5. **Open: teams and other machines.** A link stays on this machine. A teammat
     and the person's other machine still see both sessions as before. Showing it there needs a
     server table, a sync kind and a rule for who may link whose session. The picker says "Only
     this computer shows the link" for a team's repository.
-LK6. **Open: one conversation, several sessions.** In two repositories it has a session in each:
-    each is linked on its own, and sessions of two repositories can't be linked. Closed and
-    opened again it is a new session too. Working in it ends the link as if it were the old one,
-    but the lines "Continued in" and "Continued from" stay on the session that was linked.
+LK6. **Decided: a link is between conversations.** A conversation closed and opened again has a
+    new session row; the link, its question and its place in Plans are on the newest one. One
+    that rondun continued elsewhere is the end of its own: opened again, it starts anew. **Open:**
+    a conversation used in two repositories has a session in each. Each is linked on its own, and
+    sessions of two repositories can't be linked.
 LK7. **Open: work that stopped before the session's last work.** A link starts at the last work
     of the first session. If the person came back to it before linking, the earlier stop can't be
     linked any more.
@@ -2077,4 +2078,5 @@ LK12. **Open: the plan of a linked session.** The second session shows the plan 
     A person can't choose the plan in the picker.
 LK13. **Decided: no approval asked after a link.** A plan that waits for approval has a card in the
     session that has it now, also after rondun handed it over. After a link it has none: the
-    person already went on with it in another tool. Plans still says "Not approved".
+    person already went on with it in another tool. Plans still says "Not approved". The session
+    that made the plan asks again when the work comes back to it.
