@@ -2232,14 +2232,18 @@ Left open, each with what the code does:
 16. **An empty file.** Every new file is empty for a moment, so an empty content never makes another
     file wait. A file that was empty when the others began to wait does wait, under its own name.
     Renamed before the yes, it is a new empty file, and is sent.
-17. **Who says the yes.** A command that decides something for the person is refused when an agent's
-    session runs above it, and when whoever started it has ended: an agent sends it to the
-    background, and its shell ends (`platform::is_orphan`). On Windows such a command is still taken
-    for a person's, because the system doesn't say there that the starter ended. So is one in a
-    container whose first process is a shell, and one that an agent starts in a terminal of its own,
-    or by a program that goes on without the agent. And a person's own command is refused when it
-    runs from a job of the system (launchd, a systemd unit) with nothing but shells between: they
-    run it in a terminal instead.
+17. **Who says the yes.** Who runs a command is decided in one place (`Store::run_by`): a person, an
+    agent, or nobody can say. Only a person's command decides something. It is an agent's as long as
+    a coding tool runs above it, also when the tool's session is over, was taken over, or was
+    stopped by its person. Nobody can say when whoever started it has ended (`platform::above`): an
+    agent sends it to the background, and its shell ends.
+    - Taken for a person's though an agent may have started it: every command with no coding tool
+      above it on Windows, because the system doesn't say there that the starter ended; one in a
+      container whose first process is a shell; one in a terminal of its own that an agent opened;
+      and one of a program that made itself independent and goes on without the agent.
+    - Refused though it is the person's: one that runs below a coding tool; one whose starter ended;
+      and one that a job of the system starts (launchd, a systemd unit) with nothing but shells
+      between. The person runs it in a terminal instead.
 18. **An old copy is saved twice while rondun deletes it.** rondun deletes a copy in a project's old
     place when its content is kept elsewhere, and reads it once more after it moved it away
     (`files::known`). When one program saved it between the two reads, and another made a new file

@@ -102,6 +102,16 @@ pub(crate) fn detach(cmd: &mut Command) -> io::Result<std::process::Child> {
     cmd.spawn()
 }
 
+/// The session a process is in, by its first process, also of a process that can't be read
+/// otherwise. `None`: it is gone.
+#[allow(unsafe_code)]
+pub(crate) fn system_session_of(pid: u32) -> Option<u32> {
+    // 0 would ask about this process.
+    let pid = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0)?;
+    // SAFETY: getsid(2) with a pid; no memory is passed.
+    u32::try_from(unsafe { libc::getsid(pid) }).ok()
+}
+
 /// The local zone's offset from UTC at `at` (seconds since the epoch), from the system's zone
 /// files. `tzset` first, so a zone changed while the program runs is read again.
 #[allow(unsafe_code)]

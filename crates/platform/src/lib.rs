@@ -45,8 +45,8 @@ pub use files::{
 pub use folders::{Folders, Os, Vars};
 pub use machine::hardware_id;
 pub use process::{
-    ProcessInfo, ProcessSignal, StopOutcome, ancestors, is_batch_file, is_orphan, process_info,
-    program_file_names, spawn_detached, stop_process, tool_process,
+    Above, ProcessInfo, ProcessSignal, StopOutcome, SystemSession, above, ancestors, is_batch_file,
+    process_info, program_file_names, spawn_detached, stop_process, tool_process,
 };
 pub use program::{ProgramUpdate, finish_update, replace_program};
 pub use socket::CoreAddress;

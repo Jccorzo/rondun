@@ -29,7 +29,5 @@ fn session_of_this_commit() -> Option<String> {
     }
     let mut store = store::Store::open(&path).ok()?;
     // Several sessions in one tool can't be told apart: the commit names none of them.
-    super::super::session_above(&mut store, &folders)
-        .ok()?
-        .one()
+    super::super::run_by(&mut store, &folders).ok()?.session()
 }

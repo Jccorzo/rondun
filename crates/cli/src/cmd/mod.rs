@@ -16,27 +16,13 @@ pub mod update;
 
 use std::process::ExitCode;
 
-/// What runs this command: a session of a coding tool above it, a person, or nobody knows. The one
-/// place that looks, for a commit's session and for what only a person decides.
-fn session_above(
-    store: &mut store::Store,
-    folders: &platform::Folders,
-) -> store::Result<store::SessionAbove> {
+/// Who runs this command: a person, an agent, or nobody can say. The one place that looks, for a
+/// commit's session and for what only a person decides.
+fn run_by(store: &mut store::Store, folders: &platform::Folders) -> store::Result<store::RunBy> {
     let now = local_core::daemon::system_now();
-    // A session's start or end that the store had no time for says whether it is live.
+    // A session's start or end that the store had no time for says whose the command is.
     let _ = store.drain_spool(&folders.spool(), now);
-    let me = std::process::id();
-    let up: Vec<store::ToolProcess> = platform::ancestors(me)
-        .into_iter()
-        .map(|p| store::ToolProcess {
-            pid: p.pid,
-            started: p.started,
-        })
-        .collect();
-    Ok(match store.session_above(&up, now)? {
-        store::SessionAbove::None if platform::is_orphan(me) => store::SessionAbove::Unknown,
-        above => above,
-    })
+    store.run_by(&platform::above(std::process::id()), now)
 }
 
 /// How the command ends (plan 01, 4.3).

@@ -108,12 +108,17 @@ pub(crate) fn process_info(pid: u32) -> Option<crate::process::ProcessInfo> {
     let close = stat.rfind(')')?;
     let name = stat.get(open + 1..close)?.to_owned();
     let rest: Vec<&str> = stat.get(close + 2..)?.split_whitespace().collect();
-    // After the name: state (0), ppid (1), … starttime (19).
+    // After the name: state (0), ppid (1), pgrp (2), session (3), tty_nr (4), … starttime (19).
     Some(crate::process::ProcessInfo {
         pid,
         parent: rest.get(1)?.parse().ok()?,
         started: rest.get(19)?.parse().ok()?,
         name,
+        session: Some(crate::process::SystemSession {
+            id: rest.get(3)?.parse().ok()?,
+            group: rest.get(2)?.parse().ok()?,
+            terminal: *rest.get(4)? != "0",
+        }),
     })
 }
 

@@ -94,6 +94,8 @@ struct ProcBsdInfo {
 }
 
 const PROC_PIDTBSDINFO: i32 = 3;
+/// In [`ProcBsdInfo::flags`]: the process has a controlling terminal.
+const PROC_FLAG_CTTY: u32 = 0x40;
 
 #[allow(unsafe_code)] // libproc has no safe binding; one call, checked below.
 unsafe extern "C" {
@@ -119,6 +121,11 @@ pub(crate) fn process_info(pid: u32) -> Option<crate::process::ProcessInfo> {
         parent: info.ppid,
         started: info.start_tvsec * 1_000_000 + info.start_tvusec,
         name: String::from_utf8_lossy(name).into_owned(),
+        session: crate::sys::system_session_of(pid).map(|id| crate::process::SystemSession {
+            id,
+            group: info.pgid,
+            terminal: info.flags & PROC_FLAG_CTTY != 0,
+        }),
     })
 }
 

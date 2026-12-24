@@ -212,18 +212,14 @@ fn project(c: &mut Ctx, name: Option<&str>) -> Result<ProjectRow, Stop> {
     files::project_of_repository(&mut c.store, &c.folders, &repo.id, now()).map_err(said)
 }
 
-/// Refuses a decision unless a person runs this command: a session of a coding tool runs above it,
-/// or several do, or nobody can tell.
+/// Refuses a decision unless a person runs this command, and not an agent, or nobody can say who.
 fn person_only(c: &mut Ctx) -> Result<(), Stop> {
-    let above = super::session_above(&mut c.store, &c.folders).map_err(said)?;
-    if above.is_a_person() {
-        return Ok(());
-    }
-    let why = match above {
-        store::SessionAbove::Unknown => {
+    let why = match super::run_by(&mut c.store, &c.folders).map_err(said)? {
+        store::RunBy::Person => return Ok(()),
+        store::RunBy::Agent(_) => "Ask your person to run this.",
+        store::RunBy::Unknown => {
             "Nothing says who runs it. A person runs this in a terminal, not in the background."
         }
-        _ => "Ask your person to run this.",
     };
     eprintln!("rondun: this decides something for your person. {why}");
     Err(Stop(Exit::WrongUse))

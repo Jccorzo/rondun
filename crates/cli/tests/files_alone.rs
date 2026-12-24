@@ -4,6 +4,8 @@
 //! on this machine. Also the plan file's own moves (11.4): an edited plan is never overwritten,
 //! and the file keeps its name when the session takes an item later.
 
+mod person;
+
 use api::Word;
 use local_core::mcp::Mcp;
 use local_core::stored::StoreLocal;
@@ -130,7 +132,7 @@ impl Place {
     }
 
     fn command(&self, program: &str) -> Command {
-        let mut command = Command::new(program);
+        let mut command = person::command(program);
         command
             .current_dir(self.root.join("shop"))
             .env("HOME", self.person())
@@ -446,9 +448,9 @@ fn the_plan_file_keeps_its_name_when_the_session_takes_an_item_later() {
     assert!(plan.contains("- [x] Write the CSV writer"), "{plan}");
 }
 
-/// An agent's session in the folder `shop`, whose tool is this test process: a command it runs is
-/// below that tool.
-fn session_above(place: &Place, conversation: &str) {
+/// The hook `kind` of an agent's session in the folder `shop`, whose tool is this test process: a
+/// command it runs is below that tool.
+fn session_above(place: &Place, conversation: &str, kind: HookEvent, seq: i64) {
     // `/` between names, as the hooks write a path key on every system.
     let root_key = format!(
         "path:{}",
@@ -465,11 +467,11 @@ fn session_above(place: &Place, conversation: &str) {
         agent: Word(Agent::ClaudeCode),
         external_id: conversation.into(),
         parent_id: None,
-        event: Word(HookEvent::Start),
+        event: Word(kind),
         reason: None,
         attended: None,
         at: now().0,
-        seq: 1,
+        seq,
         paths: vec![],
         tool_digests: vec![],
         title: None,
@@ -492,20 +494,22 @@ fn session_above(place: &Place, conversation: &str) {
     store.note_tool_process(&session.id, tool, now()).unwrap();
 }
 
-/// An agent sends the command to the background, and its shell ends before the command looks who
-/// runs it. Nobody can tell then, so it isn't taken for a person's.
+/// An agent sends the command to the background, by itself or through another program, and its shell
+/// ends before the command looks who runs it. Nobody can tell then, so it isn't taken for a
+/// person's.
 #[test]
 fn a_decision_run_in_the_background_is_refused() {
-    // Windows doesn't say that a shell ended (`platform::is_orphan`).
+    // Windows doesn't say that a shell ended (`platform::Above::starter_unknown`).
     if platform::Os::current() == platform::Os::Windows {
         return;
     }
     let place = Place::new();
-    session_above(&place, "conv-1");
+    session_above(&place, "conv-1", HookEvent::Start, 1);
     let (said, done) = (place.root.join("said"), place.root.join("done"));
     for command in [
         r#"(ended; "$@" > "$said" 2>&1; echo $? > "$done") &"#,
         r#"(ended; exec "$@" > "$said" 2>&1) &"#,
+        r#"(ended; perl -e 'system(@ARGV)' "$@" > "$said" 2>&1) &"#,
     ] {
         // `$$` is the shell that was started here, also in its subshells.
         let ended = "ended() { while kill -0 $$ 2> /dev/null; do sleep 0.01; done; }";
@@ -530,13 +534,19 @@ fn a_decision_run_in_the_background_is_refused() {
     assert_eq!(std::fs::read_to_string(&done).unwrap().trim(), "2");
 }
 
-/// One tool can hold several sessions. Whose command it is can't be told then, but it is no
-/// person's.
+/// One tool can hold several sessions, or one that is over: ended by its person or taken over, while
+/// its agent goes on. Whose command it is can't be told then, but it is no person's.
 #[test]
 fn a_decision_run_by_an_agent_is_refused() {
     let place = Place::new();
-    for conversation in ["conv-1", "conv-2"] {
-        session_above(&place, conversation);
+    let (start, end) = (HookEvent::Start, HookEvent::End);
+    for (conversation, kind) in [
+        ("conv-1", start),
+        ("conv-2", start),
+        ("conv-1", end),
+        ("conv-2", end),
+    ] {
+        session_above(&place, conversation, kind, if kind == end { 2 } else { 1 });
         for decision in [
             &["files", "project", "shop-notes"][..],
             &["files", "share", "shop", "--team", "Acme"],
