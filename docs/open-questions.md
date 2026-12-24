@@ -2274,6 +2274,19 @@ Left open, each with what the code does:
 23. **A repository that goes from the person's own workspace into a team that has it already** ("Work
     on it in Acme"). Its old project stays in the workspace, which nobody else sees, and goes on
     sending there. From one team into another, the old project asks first.
+24. **Two machines make a file with one path before either has the other's.** The team has one file
+    at a path, and both machines have that one from then on, by the team's id: the second one's
+    text is a conflict copy. Before, the second machine kept an id of its own for the file. It got
+    nothing more of what others saved in it, read as up to date, and each save there became one more
+    copy. A store with such a file reads the files of the team's projects once more (its version
+    36) and has the team's newest text then. What was edited there and not sent yet becomes a copy.
+    **Open:** when the team deleted such a file before the update, it stays in that machine's folder
+    as up to date. Nothing in the store says for sure that the two were one file. Saved again
+    there, it is a new file of the team.
+25. **The team deleted a file and made another at its path.** A machine that hears of both at once
+    removes the first and has the second a pass later. Before, it never got the second. **Open:**
+    when the first was edited there and that edit is held back (it waits for a yes, say), the
+    second comes with the yes, or when somebody changes it next.
 
 ## A message to a session that is over (2026-12-24)
 
@@ -2483,10 +2496,30 @@ LK14. **Decided: the weekly count.** `LedgerWeek.links` counts the links the per
     report on the web. A machine that joined the pilot before this version sends it too, and the
     text its person read then didn't have it. A link taken back and made again on another machine
     may count on both.
+    A server from before links refuses the whole week that names their number, so it gets the week
+    without: a repository's when its board lists no links, the pilot's when it refused the one with
+    them. The number follows with the first board that has links, and the pilot's with the next
+    number that changes. A week that was refused goes once more a day later
+    (`rules::ledger::REFUSED_WEEK_AGAIN`).
 LK15. **Open: one bad event in the spool stops every later hook.** `Store::drain_spool` leaves the
     file and gives up on an error other than a refused or busy one, and each hook reads the spool
     before its own event. The one such error known, from the earlier stops, was fixed before any
     release. Another would stop the hooks of that machine again, and they fail without a word.
+LK16. **Open: a link with a session that a join left behind.** The team never hears of such a
+    session, so the link shows only on the machine that made it, and the app doesn't say so. When
+    the team had the link before, it was taken back, and it is made again after the join, the
+    person's other machines go on without it. To do: say in the app that such a link is only on
+    this computer, or don't offer those sessions.
+LK17. **Open: a machine whose clock is wrong.** The times of another machine's sessions are that
+    machine's own (`store::team_links`). With a clock ten minutes off, the picker offers work that
+    stopped less than ten minutes before the other went on in the wrong direction. A link that is
+    made ends the same everywhere. To do: correct the times by the difference between that machine's
+    clock and the server's.
+LK18. **Open: the server learns links while rondun runs, or forgets them.** A link that waits goes
+    with the next change in its repository, or when rondun starts again. When a server from before
+    links takes the place of one that has them, a link that is taken back in that time is refused
+    for good, and it stands again with the next board of the newer server. To do: keep such a
+    request waiting without holding up the rows behind it.
 
 ## Links between sessions and one project for a repository, together (2026-12-24)
 
@@ -2497,13 +2530,14 @@ made on several branches. What was decided where they meet:
    to their own tables, and no release had them. The links stay 28, and the links with other
    repositories, people and machines 29. One project for a repository is 30, the settings' words (6)
    31, the contents that wait for a yes 32, the sessions that were replaced 33, the messages that
-   are followed further 34, and whether a project asks before it sends 35: a step each, in this
-   order, whatever number a branch had given them. A store of 28 or later is compared with the
-   tables of its number before it moves on (`store::schema::shape`). One that a build of another
-   branch made isn't changed: every command says so (`StoreError::OtherBuild`), and the person puts
-   a copy from `backups` back or moves it away. The same holds, each time a store is opened, for
-   every number that isn't in `store::schema::RELEASED`. The commit of a release adds its own there.
-   A store has a mark of its tables beside its number, so a hook doesn't read them to compare.
+   are followed further 34, whether a project asks before it sends 35, and the team's files read
+   once more 36: a step each, in this order, whatever number a branch had given them. A store of 28
+   or later is compared with the tables of its number before it moves on (`store::schema::shape`).
+   One that a build of another branch made isn't changed: every command says so
+   (`StoreError::OtherBuild`), and the person puts a copy from `backups` back or moves it away. The
+   same holds, each time a store is opened, for every number that isn't in
+   `store::schema::RELEASED`. The commit of a release adds its own there. A store has a mark of its
+   tables beside its number, so a hook doesn't read them to compare.
 2. **Decided: a link's plan follows its file.** When this machine's project becomes part of the
    team's and both have the plan, the team's file stays, and the link names that one, here and to
    the team (8). What sessions opened and wrote in the two projects is put together: the first time
