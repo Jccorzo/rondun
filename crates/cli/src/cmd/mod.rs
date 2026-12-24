@@ -16,6 +16,29 @@ pub mod update;
 
 use std::process::ExitCode;
 
+/// What runs this command: a session of a coding tool above it, a person, or nobody knows. The one
+/// place that looks, for a commit's session and for what only a person decides.
+fn session_above(
+    store: &mut store::Store,
+    folders: &platform::Folders,
+) -> store::Result<store::SessionAbove> {
+    let now = local_core::daemon::system_now();
+    // A session's start or end that the store had no time for says whether it is live.
+    let _ = store.drain_spool(&folders.spool(), now);
+    let me = std::process::id();
+    let up: Vec<store::ToolProcess> = platform::ancestors(me)
+        .into_iter()
+        .map(|p| store::ToolProcess {
+            pid: p.pid,
+            started: p.started,
+        })
+        .collect();
+    Ok(match store.session_above(&up, now)? {
+        store::SessionAbove::None if platform::is_orphan(me) => store::SessionAbove::Unknown,
+        above => above,
+    })
+}
+
 /// How the command ends (plan 01, 4.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {

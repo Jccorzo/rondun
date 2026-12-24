@@ -123,17 +123,23 @@ impl Place {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_rondun"))
+        self.command(env!("CARGO_BIN_EXE_rondun"))
             .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
+        command
             .current_dir(self.root.join("shop"))
             .env("HOME", self.person())
             .env("USERPROFILE", self.person())
             .env(platform::HOME_VARIABLE, self.home())
             // Never the system's keychain in a test.
             .env(platform::secrets::SECRETS_VARIABLE, "file")
-            .env_remove("RONDUN_SESSION")
-            .output()
-            .unwrap()
+            .env_remove("RONDUN_SESSION");
+        command
     }
 
     fn store(&self) -> store::Store {
@@ -440,9 +446,9 @@ fn the_plan_file_keeps_its_name_when_the_session_takes_an_item_later() {
     assert!(plan.contains("- [x] Write the CSV writer"), "{plan}");
 }
 
-#[test]
-fn a_decision_run_by_an_agent_is_refused() {
-    let place = Place::new();
+/// An agent's session in the folder `shop`, whose tool is this test process: a command it runs is
+/// below that tool.
+fn session_above(place: &Place, conversation: &str) {
     // `/` between names, as the hooks write a path key on every system.
     let root_key = format!(
         "path:{}",
@@ -457,7 +463,7 @@ fn a_decision_run_by_an_agent_is_refused() {
         root_key,
         repository_name: "shop".into(),
         agent: Word(Agent::ClaudeCode),
-        external_id: "conv-1".into(),
+        external_id: conversation.into(),
         parent_id: None,
         event: Word(HookEvent::Start),
         reason: None,
@@ -478,27 +484,70 @@ fn a_decision_run_by_an_agent_is_refused() {
         tool: None,
     };
     let session = store.apply_event(&event, now()).unwrap().session.unwrap();
-    // This test process stands for the coding tool: the command runs below it.
     let me = platform::process_info(std::process::id()).expect("this process");
-    store
-        .note_tool_process(
-            &session.id,
-            store::ToolProcess {
-                pid: me.pid,
-                started: me.started,
-            },
-            now(),
-        )
-        .unwrap();
-    drop(store);
-    let out = place.run(&["files", "project", "shop-notes"]);
-    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
-    assert!(
-        text(&out.stderr).contains("Ask your person to run this."),
-        "{}",
-        text(&out.stderr)
-    );
-    // Reading is not deciding.
-    let out = place.run(&["files", "status"]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
+    let tool = store::ToolProcess {
+        pid: me.pid,
+        started: me.started,
+    };
+    store.note_tool_process(&session.id, tool, now()).unwrap();
+}
+
+/// An agent sends the command to the background, and its shell ends before the command looks who
+/// runs it. Nobody can tell then, so it isn't taken for a person's.
+#[test]
+fn a_decision_run_in_the_background_is_refused() {
+    // Windows doesn't say that a shell ended (`platform::is_orphan`).
+    if platform::Os::current() == platform::Os::Windows {
+        return;
+    }
+    let place = Place::new();
+    session_above(&place, "conv-1");
+    let (said, done) = (place.root.join("said"), place.root.join("done"));
+    for command in [
+        r#"(ended; "$@" > "$said" 2>&1; echo $? > "$done") &"#,
+        r#"(ended; exec "$@" > "$said" 2>&1) &"#,
+    ] {
+        // `$$` is the shell that was started here, also in its subshells.
+        let ended = "ended() { while kill -0 $$ 2> /dev/null; do sleep 0.01; done; }";
+        let command = format!("{ended}\n{command}");
+        let mut shell = place.command("/bin/sh");
+        shell.args(["-c", &command, "sh", env!("CARGO_BIN_EXE_rondun")]);
+        shell.args(["files", "setting", "--fetch-up-to", "30MiB"]);
+        shell.env("said", &said).env("done", &done);
+        assert!(shell.status().unwrap().success());
+        let start = std::time::Instant::now();
+        let heard = loop {
+            let heard = std::fs::read_to_string(&said).unwrap_or_default();
+            if heard.ends_with('\n') {
+                break heard;
+            }
+            assert!(start.elapsed().as_secs() < 30, "{command}: {heard}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert!(heard.contains("Nothing says who runs it."), "{heard}");
+        let _ = std::fs::remove_file(&said);
+    }
+    assert_eq!(std::fs::read_to_string(&done).unwrap().trim(), "2");
+}
+
+/// One tool can hold several sessions. Whose command it is can't be told then, but it is no
+/// person's.
+#[test]
+fn a_decision_run_by_an_agent_is_refused() {
+    let place = Place::new();
+    for conversation in ["conv-1", "conv-2"] {
+        session_above(&place, conversation);
+        for decision in [
+            &["files", "project", "shop-notes"][..],
+            &["files", "share", "shop", "--team", "Acme"],
+        ] {
+            let out = place.run(decision);
+            let said = text(&out.stderr);
+            assert_eq!(out.status.code(), Some(2), "{conversation}: {said}");
+            assert!(said.contains("Ask your person to run this."), "{said}");
+        }
+        // Reading is not deciding.
+        let out = place.run(&["files", "status"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
 }

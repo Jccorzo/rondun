@@ -262,14 +262,9 @@ impl<A: LocalApi> Mcp<'_, A> {
                     };
                     let to_session = match &i.to_session {
                         None => None,
-                        Some(h) => match self.api.session_by_handle(h).ok().flatten() {
-                            Some(other) if other.repository == s.repository => Some(other.session),
-                            _ => {
-                                return refusal(Refusal::with_message(
-                                    Code::NotFound,
-                                    format!("No session {h} in this repository."),
-                                ));
-                            }
+                        Some(h) => match self.api.addressee(&s.repository, h) {
+                            Ok(to) => Some(to),
+                            Err(r) => return refusal(r),
                         },
                     };
                     let due_at = i

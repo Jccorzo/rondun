@@ -304,9 +304,7 @@ impl Upload<'_> {
             let Some(joined) = running.join_next().await else {
                 return Ok(end);
             };
-            let (number, len, tag) = joined.map_err(|e| {
-                FilesError::Io(std::io::Error::other(format!("a piece's task failed: {e}")))
-            })?;
+            let (number, len, tag) = joined?;
             match tag {
                 Ok(tag) => {
                     tags.insert(number, tag);

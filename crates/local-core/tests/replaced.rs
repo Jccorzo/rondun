@@ -1,0 +1,1065 @@
+//! A message to a session that is over: the core on the real local store (`store::Store`),
+//! against the test server, which answers as the team server in production does. The hook's part
+//! is played by the store calls it makes.
+//!
+//! A message to a session that was replaced goes to the one that goes on with its work, once, and
+//! says for whom it was, however the session was replaced and whenever the message was sent.
+//! Where no session goes on with the work, its sender is told that it didn't arrive.
+//!
+//! `old_sender` is a rondun from before this: it writes to the session it knows, and never looks
+//! again.
+
+use api::requests::{MessagePut, One, TakeoverOffer};
+use api::views::{MessageView, TakeoverView};
+use api::{MachineId, MessageId, SessionId, TeamId, Word};
+use local_core::mcp::Mcp;
+use local_core::net::{NetConfig, Reply, Server, http_client};
+use local_core::stored::StoreLocal;
+use local_core::sync::Sync;
+use rules::Millis;
+use rules::message::MessageKind;
+use rules::session::{Agent, HookEvent, PauseReason};
+use rules::takeover::TakeoverReason;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use store::{Event, RepositorySpec, SessionRow, Store};
+use testkit::server::{FakeServer, TestPerson, new_id};
+
+/// The machines' clock. Each test runs in a process of its own.
+static CLOCK: AtomicI64 = AtomicI64::new(0);
+static SEQ: AtomicI64 = AtomicI64::new(1);
+
+fn now() -> Millis {
+    Millis(CLOCK.load(Ordering::SeqCst))
+}
+
+struct Machine {
+    local: Arc<StoreLocal>,
+    server: Server,
+    team: TeamId,
+    repo: String,
+}
+
+struct World {
+    fake: FakeServer,
+    person: TestPerson,
+    /// Ana's Mac, where the session `old` works on #42 and `other` works beside it.
+    ana: Machine,
+    old: SessionRow,
+    other: SessionRow,
+}
+
+impl Machine {
+    async fn joined(fake: &FakeServer, person: &TestPerson, team: &TeamId, name: &str) -> Machine {
+        let mut store = Store::open_in_memory().unwrap();
+        let machine = store.machine_id(now()).unwrap();
+        let token = fake.add_machine(person, &MachineId::new(&machine), name);
+        let spec = RepositorySpec {
+            root_key: "github:1001".into(),
+            name: "shop".into(),
+        };
+        let repo = store.ensure_repository(&spec, now()).unwrap().id;
+        let issue = store
+            .add_issue(&repo, 42, "Fix the login page", now())
+            .unwrap();
+        store
+            .start_join(&repo, team.as_str(), &[issue], now())
+            .unwrap();
+        let http = http_client(&NetConfig::default()).unwrap();
+        let m = Machine {
+            local: Arc::new(StoreLocal::new(store, now)),
+            server: Server::new(http, &fake.url, Some(token)),
+            team: team.clone(),
+            repo,
+        };
+        m.round().await;
+        m
+    }
+
+    async fn round(&self) {
+        Sync::new(self.local.clone(), self.server.clone())
+            .round()
+            .await
+            .unwrap();
+    }
+
+    fn event(&self, conversation: &str, event: HookEvent) -> store::EventAnswer {
+        // Claude Code shows its agent nothing of what a hook says at a turn's or a session's end.
+        let heard = matches!(event, HookEvent::Start | HookEvent::Prompt);
+        let event = Event {
+            root_key: "github:1001".into(),
+            repository_name: "shop".into(),
+            agent: Word(Agent::ClaudeCode),
+            external_id: conversation.into(),
+            parent_id: None,
+            event: Word(event),
+            reason: (event == HookEvent::TurnFailed).then_some(Word(PauseReason::RateLimit)),
+            attended: None,
+            at: now().0,
+            seq: SEQ.fetch_add(1, Ordering::SeqCst),
+            paths: vec![],
+            tool_digests: vec![],
+            title: None,
+            repeat_key: None,
+            ran_shell: false,
+            carries_context: heard,
+            takes_waiting: heard,
+            transcript_path: None,
+            prompt: None,
+            folder: None,
+            limit_resets_at: None,
+            tool: None,
+        };
+        self.local
+            .with(|s, now| s.apply_event(&event, now))
+            .unwrap()
+    }
+
+    fn start(&self, conversation: &str) -> SessionRow {
+        self.event(conversation, HookEvent::Start).session.unwrap()
+    }
+
+    /// The agent's program opens the conversation again, and all that its agent is told then.
+    async fn opens_again(&self, conversation: &str) -> String {
+        let answer = self.event(conversation, HookEvent::Start);
+        answer.context.unwrap_or_default() + &self.listens(conversation).await
+    }
+
+    /// Its agent stops at a usage limit: a teammate may take its work over.
+    async fn stops(&self, conversation: &str) {
+        self.event(conversation, HookEvent::TurnFailed);
+        self.round().await;
+    }
+
+    /// All that a conversation's agent is told at its next prompt.
+    fn hears(&self, conversation: &str) -> String {
+        let answer = self.event(conversation, HookEvent::Prompt);
+        let session = answer.session.unwrap().id;
+        let mut text = answer.context.unwrap_or_default();
+        let taken = self
+            .local
+            .with(|s, now| s.take_messages(&session, 10_000, now))
+            .unwrap();
+        if let Some(taken) = taken {
+            self.local
+                .with(|s, now| s.messages_printed(&session, &taken.messages, now))
+                .unwrap();
+            text.push('\n');
+            text.push_str(&taken.text);
+        }
+        text
+    }
+
+    fn call(&self, tool: &str, input: Value) -> (u16, Value) {
+        let mcp = Mcp {
+            api: self.local.as_ref(),
+            now,
+            new_id,
+            folder: None,
+        };
+        mcp.call(tool, input).unwrap()
+    }
+
+    fn notice(&self, from: &SessionRow, to: &str, body: &str) -> (u16, Value) {
+        self.call(
+            "sync_message",
+            json!({"session": from.handle, "kind": "notice", "to_session": to, "body": body}),
+        )
+    }
+
+    fn question(&self, from: &SessionRow, to: &str, body: &str) -> (u16, Value) {
+        self.call(
+            "sync_message",
+            json!({"session": from.handle, "kind": "question", "to_session": to, "body": body,
+                "due_in_minutes": 60}),
+        )
+    }
+
+    fn shared_repo(&self, fake: &FakeServer) -> String {
+        let all = fake.repositories();
+        let r = all.into_iter().find(|r| r.1 == self.team).unwrap();
+        r.0.as_str().to_owned()
+    }
+
+    /// `rondun continue #42` on this machine: the new session accepts in its start hook.
+    async fn takes_over(
+        &self,
+        fake: &FakeServer,
+        old: &SessionRow,
+        conversation: &str,
+    ) -> SessionRow {
+        self.round().await;
+        let item = self
+            .local
+            .with(|s, now| s.team_item(&self.repo, "#42", now))
+            .unwrap();
+        let shared = self
+            .local
+            .with(|s, now| s.shared_id(&self.repo, &item.id, now))
+            .unwrap()
+            .unwrap();
+        let id = new_id();
+        let offer = TakeoverOffer {
+            item: api::ItemId::new(shared),
+            reason: Word(TakeoverReason::Person),
+        };
+        let repo = self.shared_repo(fake);
+        let made: Reply<One<TakeoverView>> = self
+            .server
+            .route(
+                "takeover_offer",
+                &[self.team.as_str(), &repo, &id],
+                None,
+                Some(&offer),
+            )
+            .await;
+        let Reply::Done { answer, .. } = made else {
+            panic!("{made:?}")
+        };
+        assert_eq!(answer.view.from_session.as_str(), old.id);
+        let new = self.start(conversation);
+        self.local
+            .with(|s, now| {
+                s.record_team_offer(
+                    &id,
+                    &item.id,
+                    &old.id,
+                    TakeoverReason::Person,
+                    now + Millis::minutes(15),
+                    now,
+                )?;
+                s.accept_takeover(&id, &new.id, None, now)
+            })
+            .unwrap();
+        self.round().await;
+        new
+    }
+
+    /// A rondun from before this writes to `to`.
+    async fn old_sender(
+        &self,
+        fake: &FakeServer,
+        kind: MessageKind,
+        to: &SessionRow,
+        body: &str,
+    ) -> MessageId {
+        let id = MessageId::new(new_id());
+        let put = MessagePut {
+            kind: Word(kind),
+            to_item: None,
+            to_session: Some(SessionId::new(&to.id)),
+            from_session: None,
+            about_item: None,
+            body: body.into(),
+            due_at: (kind == MessageKind::Question).then(|| (now() + Millis::HOUR).into()),
+        };
+        let repo = self.shared_repo(fake);
+        let sent: Reply<One<MessageView>> = self
+            .server
+            .route(
+                "message",
+                &[self.team.as_str(), &repo, id.as_str()],
+                None,
+                Some(&put),
+            )
+            .await;
+        assert!(matches!(sent, Reply::Done { .. }), "{sent:?}");
+        id
+    }
+
+    /// Its core works for a while, and all that a conversation's agent is told meanwhile.
+    async fn listens(&self, conversation: &str) -> String {
+        let mut all = String::new();
+        for _ in 0..4 {
+            self.round().await;
+            all.push_str(&self.hears(conversation));
+            all.push('\n');
+        }
+        all
+    }
+
+    /// How many writes of this machine the team refused.
+    fn refused(&self) -> usize {
+        let row = |seq| self.local.with(|s, now| s.outbox_row(seq, now)).ok();
+        let refused = rules::repository::UploadState::Refused;
+        (1..500)
+            .filter_map(row)
+            .filter(|r| r.upload == refused)
+            .count()
+    }
+
+    /// The word this machine's board has for the message with exactly these words, not for one that
+    /// passes it on.
+    fn word(&self, body: &str) -> String {
+        let board = self
+            .local
+            .with(|s, now| s.board(&self.repo, rules::actions::Surface::Command, now))
+            .unwrap();
+        let of = |list: &[MessageView]| {
+            let found = list.iter().find(|m| m.body == body);
+            found.map(|m| m.word.as_str().to_owned())
+        };
+        of(&board.notices)
+            .or_else(|| of(&board.questions))
+            .unwrap_or_else(|| panic!("{body} isn't on the board"))
+    }
+}
+
+async fn world() -> World {
+    let fake = FakeServer::start().await;
+    CLOCK.store(fake.clock.now().0, Ordering::SeqCst);
+    let person = fake.add_person("Ana");
+    let team = fake.add_team(&person);
+    let ana = Machine::joined(&fake, &person, &team, "ana-mac").await;
+    let old = ana.start("old");
+    let (status, claimed) = ana.call("sync_claim", json!({"session": old.handle, "item": "#42"}));
+    assert!((200..300).contains(&status), "{claimed}");
+    let other = ana.start("other");
+    ana.round().await;
+    World {
+        fake,
+        person,
+        ana,
+        old,
+        other,
+    }
+}
+
+impl World {
+    async fn bob(&self) -> Machine {
+        self.teammate("Bob").await
+    }
+
+    async fn teammate(&self, name: &str) -> Machine {
+        let person = self.fake.add_person(name);
+        let team = &self.ana.team;
+        self.fake
+            .add_member(team, &person, rules::people::Role::Member);
+        Machine::joined(&self.fake, &person, team, &format!("{name}-mac")).await
+    }
+
+    /// Another machine of Ana's.
+    async fn anas_desktop(&self) -> Machine {
+        Machine::joined(&self.fake, &self.person, &self.ana.team, "ana-desktop").await
+    }
+
+    /// Time passes for the server and the machines.
+    fn later(&self, by: Millis) {
+        self.fake.clock.advance(by);
+        CLOCK.store(self.fake.clock.now().0, Ordering::SeqCst);
+    }
+}
+
+fn times(text: &str, words: &str) -> usize {
+    text.matches(words).count()
+}
+
+/// The new session hears `body` once, with the old one's handle, and never again.
+async fn heard_once(m: &Machine, conversation: &str, old: &SessionRow, body: &str) -> String {
+    m.round().await;
+    m.round().await;
+    let text = m.hears(conversation);
+    assert_eq!(times(&text, body), 1, "{text}");
+    assert!(text.contains(&old.handle), "for whom it was: {text}");
+    for _ in 0..3 {
+        m.round().await;
+        let again = m.hears(conversation);
+        assert_eq!(times(&again, body), 0, "{again}");
+    }
+    text
+}
+
+#[tokio::test]
+async fn a_notice_to_a_session_continued_here_goes_to_the_new_one() {
+    let w = world().await;
+    w.ana.takes_over(&w.fake, &w.old, "new").await;
+    let (status, answer) = w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    assert_eq!(status, 202, "{answer}");
+    let told = answer["message"].as_str().unwrap_or_default();
+    assert!(told.contains(&w.old.handle), "{answer}");
+    heard_once(&w.ana, "new", &w.old, "The tests moved.").await;
+}
+
+#[tokio::test]
+async fn a_notice_sent_before_its_session_was_continued_here_goes_to_the_new_one() {
+    let w = world().await;
+    let (status, _) = w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    assert_eq!(status, 202);
+    w.ana.round().await;
+    w.ana.takes_over(&w.fake, &w.old, "new").await;
+    heard_once(&w.ana, "new", &w.old, "The tests moved.").await;
+}
+
+#[tokio::test]
+async fn a_notice_to_a_session_continued_on_another_machine_goes_there() {
+    let w = world().await;
+    let bob = w.bob().await;
+    let (_, _) = w.ana.notice(&w.other, &w.old.handle, "Before.");
+    w.ana.round().await;
+    w.ana.stops("old").await;
+    let new = bob.takes_over(&w.fake, &w.old, "new").await;
+    w.ana.round().await;
+    let (status, answer) = w.ana.notice(&w.other, &w.old.handle, "After.");
+    assert_eq!(status, 202, "{answer}");
+    w.ana.round().await;
+    bob.round().await;
+    let text = heard_once(&bob, "new", &w.old, "After.").await;
+    assert_eq!(times(&text, "Before."), 1, "{text}");
+    // The sender knows where it went.
+    let told = w.ana.hears("other");
+    assert!(
+        told.contains("Before.") && told.contains(&new.handle),
+        "{told}"
+    );
+}
+
+/// The line of three: the message goes to the last one only.
+#[tokio::test]
+async fn a_notice_follows_every_takeover() {
+    let w = world().await;
+    let bob = w.bob().await;
+    w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    w.ana.round().await;
+    w.ana.stops("old").await;
+    let second = bob.takes_over(&w.fake, &w.old, "second").await;
+    bob.stops("second").await;
+    w.ana.takes_over(&w.fake, &second, "third").await;
+    heard_once(&w.ana, "third", &w.old, "The tests moved.").await;
+    bob.round().await;
+}
+
+#[tokio::test]
+async fn a_question_to_a_replaced_session_is_answered_by_the_new_one() {
+    let w = world().await;
+    let bob = w.bob().await;
+    w.ana.question(&w.other, &w.old.handle, "Which port?");
+    w.ana.round().await;
+    w.ana.stops("old").await;
+    let new = bob.takes_over(&w.fake, &w.old, "new").await;
+    w.ana.round().await;
+    let text = heard_once(&bob, "new", &w.old, "Which port?").await;
+    // The question stays the one it is: its id is in the text, and its asker hears the answer.
+    let board = w
+        .ana
+        .local
+        .with(|s, now| s.board(&w.ana.repo, rules::actions::Surface::Command, now))
+        .unwrap();
+    let id = board.questions[0].id.as_str().to_owned();
+    assert!(text.contains(&id), "{text}");
+    assert_eq!(w.ana.word("Which port?"), "passed_on");
+    let (status, answer) = bob.call(
+        "sync_answer",
+        json!({"session": new.handle, "message": id, "answer": "8080."}),
+    );
+    assert_eq!(status, 202, "{answer}");
+    bob.round().await;
+    w.ana.round().await;
+    assert!(w.ana.hears("other").contains("8080."));
+
+    // Asked afterwards, it is a question to the new session.
+    let (status, answer) = w.ana.question(&w.other, &w.old.handle, "And the host?");
+    assert_eq!(status, 202, "{answer}");
+    w.ana.round().await;
+    heard_once(&bob, "new", &w.old, "And the host?").await;
+}
+
+#[tokio::test]
+async fn a_message_to_a_session_that_ended_is_refused_or_its_sender_told() {
+    let w = world().await;
+    w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    w.ana.question(&w.other, &w.old.handle, "Which port?");
+    w.ana.round().await;
+    w.ana.event("old", HookEvent::End);
+    w.ana.round().await;
+    // Its tool may open it again.
+    assert_eq!(w.ana.word("The tests moved."), "sent");
+    assert!(!w.ana.hears("other").contains("didn't arrive"));
+    w.later(rules::message::COMES_BACK);
+    w.ana.round().await;
+    let told = w.ana.hears("other");
+    assert_eq!(times(&told, "The tests moved."), 1, "{told}");
+    assert_eq!(times(&told, "Which port?"), 1, "{told}");
+    assert_eq!(times(&told, "didn't arrive"), 2, "{told}");
+    assert_eq!(w.ana.word("The tests moved."), "undeliverable");
+    assert_eq!(w.ana.word("Which port?"), "undeliverable");
+    w.ana.round().await;
+    assert!(!w.ana.hears("other").contains("didn't arrive"), "told once");
+
+    let (status, answer) = w.ana.notice(&w.other, &w.old.handle, "And the docs.");
+    assert_eq!(status, 409, "{answer}");
+    let why = answer["error"]["message"].as_str().unwrap();
+    assert!(why.contains(&w.old.handle), "{why}");
+}
+
+/// The agent's own program opens a conversation again that had ended: a new session, with
+/// another id.
+#[tokio::test]
+async fn a_message_to_a_conversation_that_was_opened_again_goes_to_it() {
+    let w = world().await;
+    w.ana.notice(&w.other, &w.old.handle, "Before.");
+    w.ana.round().await;
+    w.ana.event("old", HookEvent::End);
+    let again = w.ana.start("old");
+    assert_ne!(again.id, w.old.id);
+    w.ana.round().await;
+    let (status, answer) = w.ana.notice(&w.other, &w.old.handle, "After.");
+    assert_eq!(status, 202, "{answer}");
+    w.ana.round().await;
+    let text = heard_once(&w.ana, "old", &w.old, "After.").await;
+    assert_eq!(times(&text, "Before."), 1, "{text}");
+}
+
+#[tokio::test]
+async fn the_sender_hears_that_a_quiet_session_heard_nothing() {
+    let w = world().await;
+    w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    w.ana.round().await;
+    w.later(Millis::HOUR);
+    w.ana.round().await;
+    assert_eq!(w.ana.word("The tests moved."), "sent");
+    assert!(!w.ana.hears("other").contains("The tests moved."));
+    w.later(Millis::DAY);
+    w.ana.round().await;
+    let told = w.ana.hears("other");
+    assert_eq!(times(&told, "The tests moved."), 1, "{told}");
+    assert_eq!(times(&told, "didn't arrive"), 1, "{told}");
+    // It comes back after all, and hears it.
+    assert!(w.ana.hears("old").contains("The tests moved."));
+    w.ana.round().await;
+    assert!(!w.ana.hears("other").contains("The tests moved."));
+}
+
+#[tokio::test]
+async fn a_notice_that_was_heard_goes_nowhere_else() {
+    let w = world().await;
+    w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    w.ana.round().await;
+    w.ana.round().await;
+    assert!(w.ana.hears("old").contains("The tests moved."));
+    w.ana.round().await;
+    w.ana.round().await;
+    assert_eq!(w.ana.word("The tests moved."), "shown");
+    let bob = w.bob().await;
+    w.ana.stops("old").await;
+    bob.takes_over(&w.fake, &w.old, "new").await;
+    w.ana.round().await;
+    bob.round().await;
+    assert!(!bob.hears("new").contains("The tests moved."));
+    assert!(!w.ana.hears("other").contains("The tests moved."));
+}
+
+/// The message comes from a rondun from before this: the machine of the new session gives it to
+/// it, when its person may read it.
+#[tokio::test]
+async fn a_message_from_an_older_rondun_goes_to_the_new_session() {
+    let w = world().await;
+    let bob = w.bob().await;
+    let before = bob
+        .old_sender(&w.fake, MessageKind::Notice, &w.old, "Before.")
+        .await;
+    w.ana.takes_over(&w.fake, &w.old, "new").await;
+    bob.old_sender(&w.fake, MessageKind::Notice, &w.old, "After.")
+        .await;
+    bob.old_sender(&w.fake, MessageKind::Question, &w.old, "Which port?")
+        .await;
+    let text = heard_once(&w.ana, "new", &w.old, "After.").await;
+    assert_eq!(times(&text, "Before."), 1, "{text}");
+    assert_eq!(times(&text, "Which port?"), 1, "{text}");
+    assert!(!text.contains("undeliverable"), "it is delivered: {text}");
+    // And the older one reads that it was shown.
+    assert!(!w.fake.shown_to(&before).is_empty());
+}
+
+/// Both sides know of the new session: the sender's machine passes the message on, and the new
+/// session's machine gives it what it finds. It is heard once.
+#[tokio::test]
+async fn both_sides_together_give_it_once() {
+    let w = world().await;
+    let bob = w.bob().await;
+    let asks = bob.start("bob");
+    bob.round().await;
+    // Bob writes to a session of another machine, by the handle on the board.
+    let (status, answer) = bob.notice(&asks, &w.old.handle, "The tests moved.");
+    assert_eq!(status, 202, "{answer}");
+    bob.round().await;
+    let new = w.ana.start("new");
+    w.ana.round().await;
+    assert_ne!(new.id, w.old.id);
+    w.ana.takes_over(&w.fake, &w.old, "new").await;
+    // The new session hears it before the sender's machine looks again.
+    let first = w.ana.hears("new");
+    bob.round().await;
+    bob.round().await;
+    w.ana.round().await;
+    w.ana.round().await;
+    let second = w.ana.hears("new");
+    w.ana.round().await;
+    let third = w.ana.hears("new");
+    let all = format!("{first}\n{second}\n{third}");
+    assert_eq!(times(&all, "The tests moved."), 1, "{all}");
+    assert!(all.contains(&w.old.handle), "{all}");
+}
+
+/// What was listed for the old session and never given goes along: also the answer to a question
+/// of its own.
+#[tokio::test]
+async fn an_answer_that_waited_for_the_old_session_goes_to_the_new_one() {
+    let w = world().await;
+    w.ana
+        .question(&w.old, &w.other.handle, "May I drop the cookie?");
+    w.ana.round().await;
+    w.ana.round().await;
+    let asked = w.ana.hears("other");
+    let id = asked.split_whitespace().skip_while(|t| *t != "question");
+    let id = id.skip(1).find(|t| api::is_uuid(t)).expect("its id");
+    let (status, answer) = w.ana.call(
+        "sync_answer",
+        json!({"session": w.other.handle, "message": id, "answer": "Yes, drop it."}),
+    );
+    assert_eq!(status, 202, "{answer}");
+    w.ana.round().await;
+    w.ana.takes_over(&w.fake, &w.old, "new").await;
+    let text = heard_once(&w.ana, "new", &w.old, "Yes, drop it.").await;
+    assert!(text.contains("May I drop the cookie?"), "{text}");
+}
+
+/// Who sent the message takes the work over itself: it isn't told its own words, and can't write
+/// to the session it replaced.
+#[tokio::test]
+async fn a_sender_that_goes_on_with_the_work_itself_hears_nothing_of_its_own() {
+    let w = world().await;
+    w.ana
+        .notice(&w.other, &w.old.handle, "I need the login page.");
+    w.ana.round().await;
+    let me = w.ana.takes_over(&w.fake, &w.old, "other").await;
+    assert_eq!(me.id, w.other.id);
+    w.ana.round().await;
+    w.ana.round().await;
+    let told = w.ana.hears("other");
+    assert_eq!(times(&told, "I need the login page."), 0, "{told}");
+    let (status, answer) = w.ana.notice(&w.other, &w.old.handle, "Hello?");
+    assert_eq!(status, 409, "{answer}");
+    let why = answer["error"]["message"].as_str().unwrap();
+    assert!(why.contains("yourself"), "{why}");
+}
+
+/// The network fails while the message is passed on: it is heard once all the same.
+#[tokio::test]
+async fn a_lost_answer_passes_a_message_on_once() {
+    let w = world().await;
+    let bob = w.bob().await;
+    w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    w.ana.round().await;
+    w.ana.stops("old").await;
+    bob.takes_over(&w.fake, &w.old, "new").await;
+    // First the state of the old one can't be read, then the answer to the new one is lost.
+    w.fake.lose_answer_once("message_withdraw");
+    w.ana.round().await;
+    w.fake.lose_answer_once("message");
+    let sync = Sync::new(w.ana.local.clone(), w.ana.server.clone());
+    assert!(sync.round().await.is_err());
+    w.ana.round().await;
+    w.ana.round().await;
+    heard_once(&bob, "new", &w.old, "The tests moved.").await;
+    assert_eq!(times(&w.ana.hears("other"), "The tests moved."), 1);
+}
+
+/// The team refuses the notice that passes the message on: its sender is told.
+#[tokio::test]
+async fn the_sender_hears_that_the_team_refused_to_pass_it_on() {
+    let w = world().await;
+    let bob = w.bob().await;
+    w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    w.ana.round().await;
+    w.ana.stops("old").await;
+    bob.takes_over(&w.fake, &w.old, "new").await;
+    w.fake
+        .refuse_once("message", rules::Refusal::new(rules::Code::NotFound));
+    w.ana.round().await;
+    let told = w.ana.hears("other");
+    assert!(told.contains("didn't arrive"), "{told}");
+}
+
+/// The takeovers can't be read: the copy that shows the old session closed isn't saved without
+/// them, so nobody is told that the message didn't arrive.
+#[tokio::test]
+async fn a_takeover_that_cannot_be_read_yet_is_read_before_anything_is_decided() {
+    let w = world().await;
+    let bob = w.bob().await;
+    w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    w.ana.round().await;
+    w.ana.stops("old").await;
+    bob.takes_over(&w.fake, &w.old, "new").await;
+    w.fake.lose_answer_once("takeover_read");
+    let sync = Sync::new(w.ana.local.clone(), w.ana.server.clone());
+    assert!(sync.round().await.is_err());
+    assert!(!w.ana.hears("other").contains("didn't arrive"));
+    w.ana.round().await;
+    heard_once(&bob, "new", &w.old, "The tests moved.").await;
+}
+
+// ---- Heard once, however many sessions go on with the work ----
+
+/// The session that replaced the old one heard it, and is continued itself.
+#[tokio::test]
+async fn a_notice_that_the_new_session_heard_is_not_given_to_the_one_after_it() {
+    let w = world().await;
+    w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    w.ana.round().await;
+    let second = w.ana.takes_over(&w.fake, &w.old, "second").await;
+    assert_eq!(times(&w.ana.listens("second").await, "The tests moved."), 1);
+    let third = w.ana.takes_over(&w.fake, &second, "third").await;
+    let all = w.ana.listens("third").await;
+    assert_eq!(times(&all, "The tests moved."), 0, "{all}");
+    assert_eq!(w.ana.word("The tests moved."), "passed_on");
+    // And once more, by the agent's own program: the conversation is closed and opened again.
+    w.ana.event("third", HookEvent::End);
+    let again = w.ana.start("third");
+    assert_ne!(again.id, third.id);
+    let all = w.ana.listens("third").await;
+    assert_eq!(times(&all, "The tests moved."), 0, "{all}");
+}
+
+/// The new session heard it, and its person closes the same conversation and opens it again.
+#[tokio::test]
+async fn a_notice_that_was_heard_is_not_given_again_when_the_conversation_is_opened_again() {
+    let w = world().await;
+    w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    w.ana.round().await;
+    w.ana.takes_over(&w.fake, &w.old, "new").await;
+    assert_eq!(times(&w.ana.listens("new").await, "The tests moved."), 1);
+    w.ana.event("new", HookEvent::End);
+    w.ana.start("new");
+    let all = w.ana.listens("new").await;
+    assert_eq!(times(&all, "The tests moved."), 0, "{all}");
+}
+
+/// A teammate's session heard it, and the work is taken back: only the team server knows it.
+#[tokio::test]
+async fn a_notice_that_a_teammates_session_heard_is_not_given_when_the_work_comes_back() {
+    for from_before in [false, true] {
+        let w = world().await;
+        let bob = w.bob().await;
+        if from_before {
+            bob.old_sender(&w.fake, MessageKind::Notice, &w.old, "The tests moved.")
+                .await;
+        } else {
+            w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+        }
+        w.ana.round().await;
+        w.ana.stops("old").await;
+        let second = bob.takes_over(&w.fake, &w.old, "second").await;
+        w.ana.round().await;
+        assert_eq!(times(&bob.listens("second").await, "The tests moved."), 1);
+        bob.stops("second").await;
+        w.ana.round().await;
+        w.ana.takes_over(&w.fake, &second, "third").await;
+        let all = w.ana.listens("third").await;
+        assert_eq!(times(&all, "The tests moved."), 0, "{all}");
+    }
+}
+
+/// The one in between ran on another machine of the same person, and the sender runs a rondun from
+/// before this: no other machine passes the message on.
+#[tokio::test]
+async fn a_notice_heard_on_the_persons_other_machine_is_not_given_when_the_work_comes_back() {
+    let w = world().await;
+    let bob = w.bob().await;
+    let desktop = w.anas_desktop().await;
+    bob.old_sender(&w.fake, MessageKind::Notice, &w.old, "The tests moved.")
+        .await;
+    // The machine of the old session doesn't look: the one of the new one sees to it.
+    let second = desktop.takes_over(&w.fake, &w.old, "second").await;
+    let text = desktop.listens("second").await;
+    assert_eq!(times(&text, "The tests moved."), 1, "{text}");
+    assert!(text.contains(&w.old.handle), "for whom it was: {text}");
+    desktop.round().await;
+    w.ana.round().await;
+    w.ana.takes_over(&w.fake, &second, "third").await;
+    let all = w.ana.listens("third").await;
+    assert_eq!(times(&all, "The tests moved."), 0, "{all}");
+}
+
+// ---- A sender that no machine follows ----
+
+/// Written in the web app or through the connector to a session a teammate took over: the machine
+/// of the old session passes it on. Before the takeover or after it, and with no session open there.
+#[tokio::test]
+async fn a_notice_from_the_web_to_a_session_a_teammate_took_over_goes_to_the_new_one() {
+    let w = world().await;
+    let (bob, web) = (w.bob().await, w.teammate("Cid").await);
+    web.old_sender(&w.fake, MessageKind::Notice, &w.old, "Before.")
+        .await;
+    w.ana.stops("old").await;
+    w.ana.event("other", HookEvent::End);
+    bob.takes_over(&w.fake, &w.old, "new").await;
+    web.old_sender(&w.fake, MessageKind::Notice, &w.old, "After.")
+        .await;
+    w.ana.round().await;
+    let text = heard_once(&bob, "new", &w.old, "Before.").await;
+    assert_eq!(times(&text, "After."), 1, "{text}");
+    assert!(text.contains("From Cid to"), "whose words they are: {text}");
+    w.ana.round().await;
+    for body in ["Before.", "After."] {
+        assert_eq!(w.ana.word(body), "passed_on");
+    }
+}
+
+/// The sender's machine and the one of the old session both pass it on: one message, and nobody is
+/// told of a refusal.
+#[tokio::test]
+async fn two_machines_that_pass_one_message_on_send_it_once() {
+    let w = world().await;
+    let (bob, cid) = (w.bob().await, w.teammate("Cid").await);
+    let asks = cid.start("asks");
+    cid.round().await;
+    cid.notice(&asks, &w.old.handle, "The tests moved.");
+    cid.question(&asks, &w.old.handle, "Which port?");
+    cid.round().await;
+    w.ana.stops("old").await;
+    let new = bob.takes_over(&w.fake, &w.old, "new").await;
+    // Both decide before either has sent.
+    w.ana.round().await;
+    cid.round().await;
+    let text = heard_once(&bob, "new", &w.old, "The tests moved.").await;
+    assert_eq!(times(&text, "Which port?"), 1, "{text}");
+    for _ in 0..3 {
+        w.ana.round().await;
+        cid.round().await;
+    }
+    let told = cid.hears("asks");
+    assert_eq!(times(&told, &new.handle), 2, "{told}");
+    assert!(!told.contains("refused"), "{told}");
+    assert_eq!((w.ana.refused(), cid.refused()), (0, 0));
+}
+
+/// That another session goes on with the work is no proof that the message went there.
+#[tokio::test]
+async fn a_message_that_nobody_passes_on_is_not_said_to_be() {
+    let w = world().await;
+    let (bob, cid) = (w.bob().await, w.teammate("Cid").await);
+    let asks = w.teammate("Dan").await;
+    asks.old_sender(&w.fake, MessageKind::Question, &w.old, "Which port?")
+        .await;
+    w.ana.stops("old").await;
+    bob.takes_over(&w.fake, &w.old, "new").await;
+    // Neither the machine of the old session nor the one of the new one is there to see to it.
+    cid.round().await;
+    cid.round().await;
+    assert_eq!(cid.word("Which port?"), "undeliverable");
+    w.ana.round().await;
+    assert_eq!(w.ana.word("Which port?"), "passed_on");
+}
+
+// ---- Its sender is told, also when that one is over by then ----
+
+/// Two notices to sessions that end: the first is given up while the sender is open, the second
+/// while it is closed.
+async fn given_up(w: &World, closes: bool) {
+    let gone = [w.ana.start("gone"), w.ana.start("gone-too")];
+    w.ana.notice(&w.old, &gone[0].handle, "First.");
+    w.ana.round().await;
+    w.ana.event("gone", HookEvent::End);
+    w.later(rules::message::COMES_BACK);
+    w.ana.round().await;
+    w.ana.notice(&w.old, &gone[1].handle, "Second.");
+    w.ana.round().await;
+    w.ana.event("gone-too", HookEvent::End);
+    if closes {
+        w.ana.event("old", HookEvent::End);
+    }
+    w.ana.round().await;
+}
+
+fn told_of_both(text: &str, sender: &SessionRow) {
+    assert_eq!(times(text, "didn't arrive"), 2, "{text}");
+    assert_eq!(times(text, "First."), 1, "{text}");
+    assert_eq!(times(text, "Second."), 1, "{text}");
+    assert!(text.contains(&sender.handle), "whose message: {text}");
+}
+
+#[tokio::test]
+async fn a_sender_that_was_closed_is_told_when_it_is_opened_again() {
+    let w = world().await;
+    given_up(&w, true).await;
+    w.later(rules::message::COMES_BACK);
+    w.ana.round().await;
+    let told = w.ana.opens_again("old").await;
+    told_of_both(&told, &w.old);
+}
+
+#[tokio::test]
+async fn a_sender_that_was_continued_here_has_its_successor_told() {
+    let w = world().await;
+    given_up(&w, false).await;
+    w.ana.takes_over(&w.fake, &w.old, "new").await;
+    w.later(rules::message::COMES_BACK);
+    let told = w.ana.listens("new").await;
+    told_of_both(&told, &w.old);
+    assert!(!w.ana.hears("other").contains("didn't arrive"));
+}
+
+#[tokio::test]
+async fn a_sender_that_a_teammate_continued_has_its_successor_told() {
+    let w = world().await;
+    let bob = w.bob().await;
+    given_up(&w, false).await;
+    w.ana.stops("old").await;
+    bob.takes_over(&w.fake, &w.old, "new").await;
+    w.later(rules::message::COMES_BACK);
+    w.ana.round().await;
+    w.ana.round().await;
+    let told = bob.listens("new").await;
+    told_of_both(&told, &w.old);
+}
+
+/// The team refuses a message, and its sender is closed before its next hook.
+#[tokio::test]
+async fn a_sender_that_was_closed_is_told_of_a_refusal_too() {
+    let w = world().await;
+    let to_all = json!({"session": w.old.handle, "kind": "notice", "body": "To everyone."});
+    for to_one in [true, false] {
+        let no = rules::Refusal::with_message(rules::Code::NotAllowed, "Not today.");
+        w.fake.refuse_once("message", no);
+        if to_one {
+            w.ana.notice(&w.old, &w.other.handle, "To a session.");
+        } else {
+            w.ana.call("sync_message", to_all.clone());
+        }
+        w.ana.round().await;
+    }
+    assert_eq!(w.ana.refused(), 2);
+    w.ana.event("old", HookEvent::End);
+    let told = w.ana.opens_again("old").await;
+    assert_eq!(times(&told, "Not today."), 2, "{told}");
+}
+
+/// Passed on twice before its sender looks: it is told where the message is now.
+#[tokio::test]
+async fn a_sender_is_told_where_its_message_went_last() {
+    let w = world().await;
+    let bob = w.bob().await;
+    w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    w.ana.round().await;
+    w.ana.stops("old").await;
+    let second = bob.takes_over(&w.fake, &w.old, "second").await;
+    // This machine doesn't know that the team has what passes it on: nothing is said of it yet.
+    w.fake.lose_answer_once("message");
+    let sync = Sync::new(w.ana.local.clone(), w.ana.server.clone());
+    assert!(sync.round().await.is_err());
+    let told = w.ana.hears("other");
+    assert!(!told.contains("The tests moved."), "{told}");
+    w.ana.round().await;
+    bob.stops("second").await;
+    let third = w.ana.takes_over(&w.fake, &second, "third").await;
+    w.ana.round().await;
+    let told = w.ana.hears("other");
+    assert_eq!(times(&told, "The tests moved."), 1, "{told}");
+    assert!(told.contains(&third.handle), "{told}");
+    assert!(!told.contains(&second.handle), "{told}");
+}
+
+// ---- The answer to a session that is over ----
+
+/// `old` asks `other`: the question's id.
+async fn asked(w: &World) -> String {
+    w.ana.question(&w.old, &w.other.handle, "Which port?");
+    let asked = w.ana.listens("other").await;
+    let id = asked.split_whitespace().skip_while(|t| *t != "question");
+    let id = id.skip(1).find(|t| api::is_uuid(t)).expect("its id");
+    id.to_owned()
+}
+
+async fn answers(w: &World, id: &str) {
+    let (status, answer) = w.ana.call(
+        "sync_answer",
+        json!({"session": w.other.handle, "message": id, "answer": "Port 8080."}),
+    );
+    assert_eq!(status, 202, "{answer}");
+    w.ana.round().await;
+}
+
+#[tokio::test]
+async fn an_answer_after_the_asker_was_continued_here_goes_to_the_new_session() {
+    let w = world().await;
+    let id = asked(&w).await;
+    w.ana.takes_over(&w.fake, &w.old, "new").await;
+    w.ana.round().await;
+    answers(&w, &id).await;
+    let text = heard_once(&w.ana, "new", &w.old, "Port 8080.").await;
+    assert_eq!(times(&text, "Which port?"), 1, "{text}");
+    // Continued once more, it isn't told again.
+    let new = w.ana.start("new");
+    w.ana.takes_over(&w.fake, &new, "newer").await;
+    let all = w.ana.listens("newer").await;
+    assert_eq!(times(&all, "Port 8080."), 0, "{all}");
+}
+
+#[tokio::test]
+async fn an_answer_after_a_teammate_continued_the_asker_goes_there() {
+    let w = world().await;
+    let bob = w.bob().await;
+    let id = asked(&w).await;
+    w.ana.stops("old").await;
+    let new = bob.takes_over(&w.fake, &w.old, "new").await;
+    w.ana.round().await;
+    answers(&w, &id).await;
+    w.ana.round().await;
+    let text = heard_once(&bob, "new", &w.old, "Port 8080.").await;
+    assert_eq!(times(&text, "Which port?"), 1, "{text}");
+    // The work comes back: its answer was heard.
+    bob.stops("new").await;
+    w.ana.takes_over(&w.fake, &new, "newer").await;
+    let all = w.ana.listens("newer").await;
+    assert_eq!(times(&all, "Port 8080."), 0, "{all}");
+}
+
+/// Closed when the answer comes, and opened again later.
+#[tokio::test]
+async fn an_answer_waits_for_an_asker_that_is_closed() {
+    let w = world().await;
+    let id = asked(&w).await;
+    w.ana.event("old", HookEvent::End);
+    w.ana.round().await;
+    answers(&w, &id).await;
+    w.ana.round().await;
+    w.later(Millis::HOUR);
+    w.ana.round().await;
+    w.ana.start("old");
+    let text = heard_once(&w.ana, "old", &w.old, "Port 8080.").await;
+    assert_eq!(times(&text, "Which port?"), 1, "{text}");
+}
+
+/// The same for a question to everyone.
+#[tokio::test]
+async fn an_answer_to_a_question_to_everyone_goes_to_the_new_session() {
+    let w = world().await;
+    let ask = json!({"session": w.old.handle, "kind": "question", "body": "Which port?",
+        "due_in_minutes": 60});
+    let (status, answer) = w.ana.call("sync_message", ask);
+    assert_eq!(status, 202, "{answer}");
+    w.ana.round().await;
+    let board = |s: &mut Store, now| s.board(&w.ana.repo, rules::actions::Surface::Command, now);
+    let id = w.ana.local.with(board).unwrap().questions[0].id.clone();
+    w.ana.takes_over(&w.fake, &w.old, "new").await;
+    w.ana.round().await;
+    answers(&w, id.as_str()).await;
+    let text = heard_once(&w.ana, "new", &w.old, "Port 8080.").await;
+    assert_eq!(times(&text, "Which port?"), 1, "{text}");
+}
+
+/// The asker is there: the answer comes as it always did, and an open question is never taken back
+/// to look at it.
+#[tokio::test]
+async fn an_asker_that_is_there_hears_the_answer_once() {
+    let w = world().await;
+    let id = asked(&w).await;
+    for _ in 0..3 {
+        w.ana.round().await;
+    }
+    assert_eq!(w.ana.word("Which port?"), "waiting");
+    answers(&w, &id).await;
+    let all = w.ana.listens("old").await;
+    assert_eq!(times(&all, "Port 8080."), 1, "{all}");
+}

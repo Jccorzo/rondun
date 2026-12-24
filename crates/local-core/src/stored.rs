@@ -408,7 +408,7 @@ impl StoreLocal {
             Ok((t, queued, now))
         });
         match done {
-            Ok((_, Some(seq), _)) => waiting(seq),
+            Ok((_, Some(seq), _)) => waiting(seq, None),
             Ok((t, None, now)) => json(
                 200,
                 &One {
@@ -533,6 +533,25 @@ impl Local for StoreLocal {
     ) -> LocalResult<()> {
         let listed = answer.map(|a| (a.sessions.as_slice(), Millis::from(a.server_time)));
         self.with(|s, now| s.deliveries_answered(repo.as_str(), due, listed, now))
+            .map_err(local_err)
+    }
+
+    fn save_successors(
+        &self,
+        repo: &RepositoryId,
+        pairs: &[(api::SessionId, api::SessionId)],
+    ) -> LocalResult<()> {
+        self.with(|s, now| s.save_successors(repo.as_str(), pairs, now))
+            .map_err(local_err)
+    }
+
+    fn sent_to_read(&self, repo: &RepositoryId) -> LocalResult<Vec<api::MessageId>> {
+        self.with(|s, now| s.sent_to_read(repo.as_str(), now))
+            .map_err(local_err)
+    }
+
+    fn follow_sent(&self, repo: &RepositoryId, read: &store::ReadMessages) -> LocalResult<bool> {
+        self.with(|s, now| s.follow_sent(repo.as_str(), read, now))
             .map_err(local_err)
     }
 
@@ -681,14 +700,11 @@ impl Local for StoreLocal {
 /// The session that makes a queued write, as its body names it: the server refuses the write
 /// with `session_over` once that session is over, so the store refuses it before queueing.
 fn writing_session(route: &str, body: &serde_json::Value) -> Option<String> {
-    use api::requests::{
-        AnswerRequest, HandoffPut, MessagePut, NotePut, TakeoverAccept, TakeoverConfirm,
-    };
+    use api::requests::{AnswerRequest, HandoffPut, NotePut, TakeoverAccept, TakeoverConfirm};
     fn parse<T: serde::de::DeserializeOwned>(body: &serde_json::Value) -> Option<T> {
         serde_json::from_value(body.clone()).ok()
     }
     let session = match route {
-        "message" => parse::<MessagePut>(body)?.from_session?,
         "message_answer" => parse::<AnswerRequest>(body)?.session?,
         "note" => parse::<NotePut>(body)?.session,
         "handoff" => parse::<HandoffPut>(body)?.session,
@@ -699,6 +715,30 @@ fn writing_session(route: &str, body: &serde_json::Value) -> Option<String> {
     Some(session.as_str().to_owned())
 }
 
+impl StoreLocal {
+    /// `PUT /messages/{message}` in a team repository: the store decides who gets it.
+    fn send_message(
+        &self,
+        repository: &str,
+        id: &str,
+        body: serde_json::Value,
+        surface: Surface,
+    ) -> ApiAnswer {
+        let put: api::requests::MessagePut = match serde_json::from_value(body) {
+            Ok(put) => put,
+            Err(_) => return error_answer(StoreError::Refused(not_a_message()), None),
+        };
+        match self.with(|s, now| s.send_message(repository, id, put, surface, now)) {
+            Ok(sent) => waiting(sent.seq, sent.instead),
+            Err(e) => error_answer(e, None),
+        }
+    }
+}
+
+fn not_a_message() -> Refusal {
+    Refusal::with_message(Code::BadInput, "The body is a MessagePut.")
+}
+
 /// The team's own checks of a queued write's body, from `rules`, the ones the server makes
 /// before anything else: a refusal here is the one the server would give.
 fn refused_before_queueing(route: &str, body: Option<&serde_json::Value>) -> Option<Refusal> {
@@ -706,12 +746,7 @@ fn refused_before_queueing(route: &str, body: Option<&serde_json::Value>) -> Opt
         "message" => {
             let put: api::requests::MessagePut = match body.cloned().map(serde_json::from_value) {
                 Some(Ok(p)) => p,
-                _ => {
-                    return Some(Refusal::with_message(
-                        Code::BadInput,
-                        "The body is a MessagePut.",
-                    ));
-                }
+                _ => return Some(not_a_message()),
             };
             rules::message::send(put.kind.0, &put.body, put.due_at.map(|t| Millis(t.0))).err()
         }
@@ -750,6 +785,9 @@ impl crate::local::LocalApi for StoreLocal {
                 let params: Vec<&str> = matched.params[2..].to_vec();
                 let entity = params.first().copied().unwrap_or(repo.id.as_str());
                 let body = call.body.cloned().unwrap_or(serde_json::Value::Null);
+                if name == "message" {
+                    return Some(self.send_message(&repo.id, entity, body, call.surface));
+                }
                 let by = writing_session(name, &body);
                 Some(
                     match self.with(|s, now| match &by {
@@ -773,7 +811,7 @@ impl crate::local::LocalApi for StoreLocal {
                             now,
                         ),
                     }) {
-                        Ok(seq) => waiting(seq),
+                        Ok(seq) => waiting(seq, None),
                         Err(e) => error_answer(e, None),
                     },
                 )
@@ -907,6 +945,18 @@ impl crate::local::LocalApi for StoreLocal {
             claim: claim.as_ref().map(|c| api::ClaimId::new(&c.id)),
             takeover,
         }))
+    }
+
+    fn addressee(
+        &self,
+        repo: &RepositoryId,
+        handle: &api::SessionHandle,
+    ) -> Result<api::SessionId, Refusal> {
+        self.with(|s, now| s.addressee(repo.as_str(), handle.as_str(), now))
+            .map_err(|e| match e {
+                StoreError::Refused(r) => r,
+                other => Refusal::with_message(Code::LocalStore, other.to_string()),
+            })
     }
 
     fn item_by_ref(

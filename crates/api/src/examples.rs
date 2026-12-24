@@ -227,54 +227,35 @@ pub fn claim(status: ClaimStatus) -> ClaimView {
 }
 
 fn message(word: MessageWord) -> MessageView {
-    let (kind, state, recipient_closed, due) = match word {
-        MessageWord::Sent => (MessageKind::Notice, MessageState::Sent, false, None),
-        MessageWord::Waiting => (
-            MessageKind::Question,
-            MessageState::Open,
-            false,
-            Some(at(30)),
-        ),
-        MessageWord::Overdue => (
-            MessageKind::Question,
-            MessageState::Open,
-            false,
-            Some(at(-5)),
-        ),
-        MessageWord::Answered => (
-            MessageKind::Question,
-            MessageState::Answered,
-            false,
-            Some(at(30)),
-        ),
+    use MessageKind::{Notice, Question};
+    use rules::message::{Fate, NotArrived};
+    let (kind, state, fate, due) = match word {
+        MessageWord::Sent => (Notice, MessageState::Sent, Fate::Waits, None),
+        MessageWord::Shown => (Notice, MessageState::Sent, Fate::Heard, None),
+        MessageWord::PassedOn => (Notice, MessageState::Sent, Fate::PassOn(()), None),
+        MessageWord::Waiting => (Question, MessageState::Open, Fate::Waits, Some(at(30))),
+        MessageWord::Overdue => (Question, MessageState::Open, Fate::Waits, Some(at(-5))),
+        MessageWord::Answered => (Question, MessageState::Answered, Fate::Heard, Some(at(30))),
         MessageWord::Undeliverable => (
-            MessageKind::Question,
+            Question,
             MessageState::Open,
-            true,
+            Fate::NotArrived(NotArrived::Over),
             Some(at(30)),
         ),
-        MessageWord::Withdrawn => (
-            MessageKind::Question,
-            MessageState::Withdrawn,
-            false,
-            Some(at(30)),
-        ),
+        MessageWord::Withdrawn => (Question, MessageState::Withdrawn, Fate::Heard, Some(at(30))),
     };
-    let computed = rules::message::message_word(
-        kind,
-        state,
-        due.map(Into::into),
-        recipient_closed,
-        NOW.into(),
-    );
+    let to_session = matches!(fate, Fate::PassOn(_) | Fate::NotArrived(_));
+    let heard = !matches!(word, MessageWord::Sent) && !to_session;
+    let computed =
+        rules::message::message_word(kind, state, due.map(Into::into), &fate, NOW.into());
     assert_eq!(computed, word);
     let answered = state == MessageState::Answered;
     MessageView {
         id: MessageId::new("3e550000-0000-4000-8000-000000000001"),
         kind: kind.into(),
         word: word.into(),
-        to_item: Some(ItemId::new(ITEM)),
-        to_session: None,
+        to_item: (!to_session).then(|| ItemId::new(ITEM)),
+        to_session: to_session.then(|| SessionId::new(SESSION)),
         from_session: Some(SessionId::new(OTHER_SESSION)),
         from_person: Some(PersonRef {
             id: UserId::new("b0b00000-0000-4000-8000-000000000002"),
@@ -286,7 +267,7 @@ fn message(word: MessageWord) -> MessageView {
         answered_at: answered.then(|| at(-1)),
         due_at: due,
         created_at: at(-10),
-        shown_at: Some(at(-9)),
+        shown_at: heard.then(|| at(-9)),
         actions: action_views(actions::message_actions(kind, state, true, &reader())),
     }
 }

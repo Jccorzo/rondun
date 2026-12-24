@@ -192,7 +192,12 @@ impl Until {
     }
 }
 
+/// Told before a pass puts files into the canonical folder ([`Store::wait_along`]): the name of the
+/// file they are at or beside, what the two sides last agreed on for it, and what the files hold.
+type Along<'a> = dyn FnMut(&str, Option<&str>, &[&DiskFile]) -> Result<(), FilesError> + 'a;
+
 struct TwoWay<'a> {
+    along: &'a mut Along<'a>,
     canonical: &'a Path,
     mirror: &'a Path,
     now: Millis,
@@ -292,6 +297,7 @@ impl TwoWay<'_> {
                 self.until.go_on()?;
                 if agreed_sha == Some(cf.sha256.as_str()) {
                     // Canonical unchanged, mirror edited → copy mirror → canonical.
+                    (self.along)(c_rel, agreed_sha, &[mf])?;
                     self.put_canonical(c_rel, mf)?;
                     self.agree(c_rel, &mf.sha256);
                 } else if agreed_sha == Some(mf.sha256.as_str()) {
@@ -302,6 +308,7 @@ impl TwoWay<'_> {
                     // Both changed since they agreed. The newer one keeps the name (the
                     // canonical one on a tie), and the other is kept beside it as a conflict
                     // copy on both sides: no content is lost.
+                    (self.along)(c_rel, agreed_sha, &[cf, mf])?;
                     let mirror_wins = mf.mtime_ns > cf.mtime_ns;
                     let (winner, loser) = if mirror_wins { (mf, cf) } else { (cf, mf) };
                     let taken = |rel: &str| {
@@ -340,6 +347,7 @@ impl TwoWay<'_> {
                     self.report.mirror_changed += 1;
                 } else {
                     // New or updated in mirror (e.g. plan written by agent in repo workspace).
+                    (self.along)(rel, agreed_sha, &[mf])?;
                     self.put_canonical(rel, mf)?;
                     self.agree(rel, &mf.sha256);
                 }
@@ -405,11 +413,12 @@ impl TwoWay<'_> {
 ///
 /// After `until`, and after a file that failed, no other file is changed. The state is saved all
 /// the same, and the next pass goes on from there.
-pub(crate) fn sync_two_way(
-    canonical: &Path,
-    mirror_dir: &Path,
+fn sync_two_way<'a>(
+    canonical: &'a Path,
+    mirror_dir: &'a Path,
     state_file: &Path,
     until: Option<Instant>,
+    along: &'a mut Along<'a>,
 ) -> Result<MirrorReport, FilesError> {
     let side_gone = !canonical.is_dir() || !mirror_dir.is_dir();
     std::fs::create_dir_all(platform::long_path(canonical))?;
@@ -439,6 +448,7 @@ pub(crate) fn sync_two_way(
     }
 
     let mut pass = TwoWay {
+        along,
         canonical,
         mirror: mirror_dir,
         now: crate::daemon::system_now(),
@@ -462,6 +472,27 @@ pub(crate) fn sync_two_way(
     };
     ended.and(saved)?;
     Ok(pass.report)
+}
+
+/// [`sync_two_way`] between the folder of `p` and its copy in `checkout`. The caller holds the
+/// project's lock.
+fn sync_with_checkout(
+    store: &mut Store,
+    p: &ProjectRow,
+    canonical: &Path,
+    checkout: &Path,
+    until: Option<Instant>,
+) -> Result<MirrorReport, FilesError> {
+    let mirror_dir = workspace_project_dir(checkout, &p.folder);
+    let state_file = state_file_path(checkout, &p.folder);
+    let mut along = |path: &str, was: Option<&str>, files: &[&DiskFile]| {
+        let contents: Vec<_> = files
+            .iter()
+            .map(|f| (f.bytes.len() as i64, Some(f.sha256.as_str())))
+            .collect();
+        Ok(store.wait_along(&p.id, path, was, &contents)?)
+    };
+    sync_two_way(canonical, &mirror_dir, &state_file, until, &mut along)
 }
 
 /// One-way mirror of a read-only shortcut (`canonical_root/<prefix>` → `mirror_root/<prefix>`).
@@ -650,15 +681,13 @@ pub fn sync_checkout_within(
         Err(_) => return None,
     };
     let canonical = folder_of(folders, &project);
-    let mirror_dir = workspace_project_dir(checkout, &project.folder);
-    let state_file = state_file_path(checkout, &project.folder);
     let report = {
         let _lock = lock;
         ready_folder(store, &project, &canonical).ok()?;
         if !may_write(folders, checkout) {
             return None;
         }
-        sync_two_way(&canonical, &mirror_dir, &state_file, until).ok()?
+        sync_with_checkout(store, &project, &canonical, checkout, until).ok()?
     };
 
     let mut read_only = Vec::new();
@@ -682,7 +711,7 @@ pub fn sync_checkout_within(
     }
 
     Some(WorkspaceMirror {
-        project_dir: mirror_dir,
+        project_dir: workspace_project_dir(checkout, &project.folder),
         read_only,
         report,
     })
@@ -724,9 +753,7 @@ pub fn sync_project_mirrors(
         if !may_write(folders, &checkout) {
             continue;
         }
-        let mirror_dir = workspace_project_dir(&checkout, &p.folder);
-        let state_file = state_file_path(&checkout, &p.folder);
-        if let Ok(r) = sync_two_way(&canonical, &mirror_dir, &state_file, None) {
+        if let Ok(r) = sync_with_checkout(store, &p, &canonical, &checkout, None) {
             total.canonical_changed += r.canonical_changed;
             total.mirror_changed += r.mirror_changed;
         }
@@ -994,8 +1021,9 @@ pub fn without_project(store: &mut Store, folders: &Folders) -> Result<Vec<PathB
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use rules::project_file::HeldBack;
     use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) -> String {
@@ -1017,7 +1045,45 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
-    fn setup(name: &str) -> (PathBuf, Folders, Store, PathBuf, String) {
+    /// The team has `p`, a project of this machine, again: what is in it waits for a person's yes.
+    pub(in crate::files) fn back_in_team(store: &mut Store, p: &ProjectRow) {
+        let view = serde_json::from_value(serde_json::json!({
+            "id": p.id, "team": "team-1", "name": p.name, "state": "active", "seq": 1,
+            "live_files": 0, "stored_bytes": 0, "max_files": 100, "max_bytes": 1000,
+            "repositories": [], "created_at": 0, "actions": [],
+        }))
+        .unwrap();
+        assert!(store.back_in_team(&view).unwrap());
+    }
+
+    /// What a scan does with `path` in the folder of `p`: whether it is held back now, and why.
+    pub(in crate::files) fn scan_one(
+        store: &mut Store,
+        folders: &Folders,
+        p: &ProjectRow,
+        path: &str,
+    ) -> Option<HeldBack> {
+        let at = folder_of(folders, p).join(path);
+        let sha256 = super::super::sync::disk_sha(&at).unwrap();
+        let was = store.file_at(&p.id, path).unwrap();
+        let change = store::DiskChange {
+            project: p.id.clone(),
+            path: path.into(),
+            new_id: store::new_id(),
+            content: sha256.map(|sha256| store::DiskStat {
+                sha256: Some(sha256),
+                size: at.metadata().unwrap().len() as i64,
+                mtime_ns: 1,
+                executable: false,
+            }),
+            seen: was.and_then(|f| f.disk_sha256),
+            made_by: rules::project_file::VersionSource::Folder,
+            session: None,
+        };
+        store.record_change(&change, Millis(2_000)).unwrap().held
+    }
+
+    pub(in crate::files) fn setup(name: &str) -> (PathBuf, Folders, Store, PathBuf, String) {
         let root = std::env::temp_dir().join(format!(
             "rondun-mirror-{name}-{}-{}",
             std::process::id(),
@@ -1057,6 +1123,16 @@ mod tests {
             )
             .unwrap();
         (root, folders, store, repo, repo_row.id)
+    }
+
+    /// [`super::sync_two_way`] with no project around the two folders, so nothing waits in it.
+    fn sync_two_way(
+        canonical: &Path,
+        mirror: &Path,
+        state: &Path,
+        until: Option<Instant>,
+    ) -> Result<MirrorReport, FilesError> {
+        super::sync_two_way(canonical, mirror, state, until, &mut |_, _, _| Ok(()))
     }
 
     /// Two folders for `sync_two_way`, without a project around them.
@@ -1218,6 +1294,35 @@ mod tests {
         );
         assert_eq!(git(&repo, &["status", "--porcelain"]).trim(), "");
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A file that waits for a person's yes is deleted in the project's folder, and a scan saw
+    /// that. Its copy beside the checkout was edited, so the copy stays, and comes back into the
+    /// folder. What is in it waits.
+    #[test]
+    fn the_edited_copy_of_a_deleted_file_waits_as_the_file_did() {
+        let (root, folders, mut store, repo, repo_id) = setup("waits");
+        let sync = |store: &mut Store| {
+            sync_checkout_for_repository(store, &folders, &repo_id, &repo, Millis(2_000)).unwrap()
+        };
+        let beside = sync(&mut store).project_dir;
+        let p = store.project_of(&repo_id).unwrap().unwrap();
+        let canonical = folder_of(&folders, &p);
+        let scan = |store: &mut Store, path: &str| scan_one(store, &folders, &p, path);
+        std::fs::write(canonical.join("a.md"), "waits").unwrap();
+        scan(&mut store, "a.md");
+        sync(&mut store);
+        back_in_team(&mut store, &p);
+
+        std::fs::remove_file(canonical.join("a.md")).unwrap();
+        assert_eq!(scan(&mut store, "a.md"), None);
+        std::fs::write(beside.join("a.md"), "edited").unwrap();
+        std::fs::write(beside.join("new.md"), "new").unwrap();
+        sync(&mut store);
+        assert_eq!(names(&canonical), ["a.md", "new.md"]);
+        assert_eq!(scan(&mut store, "a.md"), Some(HeldBack::NotShared));
+        assert_eq!(scan(&mut store, "new.md"), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 

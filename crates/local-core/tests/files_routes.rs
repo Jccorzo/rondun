@@ -180,9 +180,18 @@ fn follow_goes_through_the_rule() {
     assert_eq!(body["error"]["code"], "not_allowed");
     assert_eq!(follow_now(), rules::project::Follow::On);
 
+    // No pass goes over a project that isn't followed: what stopped the last one is over.
+    let why = rules::Refusal::with_message(rules::Code::LocalStore, "a pass failed");
+    s.local
+        .try_with(|st, _| st.set_stopped(p, Some(&why)).unwrap())
+        .unwrap();
+    let (_, body) = s.ask("local_projects", &[], None);
+    assert_eq!(body["projects"][0]["stopped"]["message"], "a pass failed");
+
     let (status, body) = s.ask("local_project_follow", &[p], off());
     assert_eq!(status, 200, "{body}");
     assert_eq!(follow_now(), rules::project::Follow::Off);
+    assert!(body["stopped"].is_null(), "{body}");
 }
 
 #[test]

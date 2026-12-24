@@ -2167,6 +2167,12 @@ What it does:
 - A project the team has again, after this machine kept it as its own, is the team's again
   (`ProjectHomeMove::BackInTeam`). What was saved in between waits for the person's yes
   (`HeldBack::NotShared`): `rondun files status` and the app say so.
+- What waits is the content, not the name (`waiting_contents` in the store). A file that waits can
+  be renamed, copied, moved to another folder of the project, put back after it was away, or copied
+  over a file the team has: it waits as before, and is told with the same command. A file that waits
+  and is changed goes on waiting, and then the new content does too. So does what rondun itself
+  puts under another name (`Store::wait_along`): the second text of a file that was changed in two
+  places at once, or what an agent still wrote into an old place. The yes is for all of it.
 - A repository that gets a remote has a second key in the store. It is taken for the same one when
   its `.git` folder says so (`files::identity`), never by its name.
 
@@ -2204,8 +2210,109 @@ Left open, each with what the code does:
     folder name, because an agent may still write in the old one. A project that still has a
     repository here, or files, keeps its folder and its name.
 11. **Files that differ only in the case of their names** (`Plan.md`, `plan.md`) are held back for
-    that reason (`bad_name`), also in a project that is the team's again. The person renames one
-    and it is sent like any new file, without the question.
+    that reason (`bad_name`), also in a project that is the team's again. The person renames one,
+    and then it waits for the yes as the others do.
+12. **Somebody gives a file that waits for a yes another name and another content at once.** Nothing
+    says then that it is the same file, so it is a new one of the team's project, and it is sent
+    without a yes. "At once" means between two looks of the core at the folder, which are seconds
+    apart; while no core runs, it is the whole time. The same goes for a file that is deleted, and
+    one with another content that takes its name after the core saw it gone. When the core sees the
+    new name first and the change later, the file waits. To do, if it matters: ask before anything
+    new is sent from a project in which something waits.
+13. **A file that waits is moved into the folder of another project.** It is that project's file
+    then, and goes where its files go: a person or an agent put it there.
+14. **A big file that was never read is known by its size** (`waiting_contents`). Another one of
+    exactly the same size waits too, until the yes. While a project is only on this machine, files
+    over 1 MiB aren't read.
+15. **What the team has already needs no yes.** A file of the project that the team can see has the
+    same content as one that waits: a further copy of it is sent. When a file that waits is copied
+    over a file of the team by mistake, that one waits, until it is put back as it was. Then it is
+    the team's again. A file that the team never had goes on waiting, whatever is saved in it.
+16. **An empty file.** Every new file is empty for a moment, so an empty content never makes another
+    file wait. A file that was empty when the others began to wait does wait, under its own name.
+    Renamed before the yes, it is a new empty file, and is sent.
+17. **Who says the yes.** A command that decides something for the person is refused when an agent's
+    session runs above it, and when whoever started it has ended: an agent sends it to the
+    background, and its shell ends (`platform::is_orphan`). On Windows such a command is still taken
+    for a person's, because the system doesn't say there that the starter ended. So is one in a
+    container whose first process is a shell, and one that an agent starts in a terminal of its own,
+    or by a program that goes on without the agent. And a person's own command is refused when it
+    runs from a job of the system (launchd, a systemd unit) with nothing but shells between: they
+    run it in a terminal instead.
+18. **An old copy is saved twice while rondun deletes it.** rondun deletes a copy in a project's old
+    place when its content is kept elsewhere, and reads it once more after it moved it away
+    (`files::known`). When one program saved it between the two reads, and another made a new file
+    of that name before it was moved back, the first text gets a name beside. If the file waits for
+    a yes, that text doesn't. All of it has to happen within a few file operations.
+
+## A message to a session that is over (2026-12-24)
+
+A notice to a session that another one had replaced was heard by nobody, and its sender read
+"Sent". Now a message to a session goes to the one that goes on with its work, once, and says for
+whom it was. Where nobody goes on with it, the sender is told that it didn't arrive. What becomes
+of a message is decided in one place, `rules::message::fate`, from who gets it
+(`rules::message::way`), and `Fate::known` says which word a reader sees.
+
+| How the session came to its end | Who hears it | What the sender is told |
+|---|---|---|
+| Continued here, on another machine, or taken over by a teammate | the new session, or the one after it | that it goes there, once the team server has it |
+| The same conversation opened again after its end | the conversation's new session | that it goes there |
+| Ended, and not opened again within 15 minutes | nobody | that it didn't arrive |
+| Taken over, and which session did it isn't known here | nobody | the same, and to write to the item |
+| Gone quiet | itself, if it comes back | after a day, that a notice didn't arrive; a question is overdue |
+| Its context was compacted | itself: the session stays the same | nothing |
+
+A new message to a replaced session is sent to the new one at once, and the answer of
+`sync_message` says so. One to a session that is over with nobody after it is refused.
+
+**Heard once.** The work may go on more than once: continued twice, opened again, taken over and
+taken back. Each session on the way is asked about before the next one is given the message
+(`store::sent::heard`): this machine's own by what its hooks gave, another one by the team server.
+A message has one id for each session it is passed on to (`rules::message::passed_on_id`), so two
+machines that pass it on send one message, and the second one's refusal is no news for anybody.
+
+**Who passes it on.** When both sessions are of one machine, that machine gives it to the new one.
+Otherwise the sender's machine passes it on, and so does the machine of either session: a sender in
+the web app, the connector or 0.2.19 follows nothing. The machine of the old session needs no open
+session for it.
+
+**Its sender is told, also later.** What it is to be told waits in the message's row until a hook
+gives it, not in the session's one line, where the next thing to say replaced it. When the sender
+is over by then, the session that goes on with its work is told, here or on another machine.
+"Not arrived" (`not_arrived`) becomes "told" once that was given.
+
+**Answers.** An answer goes to whoever goes on with the work of the one who asked, once, with the
+question. When that is on another machine, it is sent there as a notice.
+
+What this version needs of the team server, which mustn't change while these machines run:
+
+- A notice can't be taken back, and the refusal carries the notice as it is now. A closed question
+  too. That is how a machine reads one message. It never asks this about a question that may be
+  open, because that would take it back.
+- The board lists every open question, up to `rules::message::QUESTIONS_LISTED` (500). With so many
+  or more, a question that isn't listed isn't taken for closed: its sender hears of the answer only
+  when its own session is there.
+
+Left open, each with what the code does:
+
+1. **The team server says "Sent" for every notice.** So do the web app and the connector. On a
+   machine, `rondun board --json` says what became of it, and the agent that sent it is told
+   after its next hook. `sync_board` lists only the notices for its own session, and the
+   command's text and the desktop app list no messages. To do: the server uses `fate` too, and
+   passes a message on itself, in one write.
+2. **There is no route that only reads a message.** See above how a machine reads one. To do: a
+   route for it. Then the server may let a notice be taken back.
+3. **No machine of this version is there.** A message from the web app, the connector or 0.2.19 is
+   passed on by the machine of the old session or of the new one. When both are off or older, it
+   waits. A cloud session hears only what the server lists for it. The board of somebody who is
+   neither its sender nor the person of one of the sessions says "Undeliverable" of a question,
+   also after it was passed on: the server doesn't list there the notice that did it.
+4. **A sender that no machine follows isn't told.** In the web app and the connector nobody reads
+   that a message didn't arrive. To do: the server's word, by `fate`.
+5. **Takeovers from before this version, or older than the team's feed.** Which session took over
+   isn't known. The sender is told to write to the item.
+6. **A machine that follows a message is off.** It passes the message on, or tells the sender,
+   when it runs again. What a sender is to be told is forgotten after 30 days.
 
 ## Links between sessions (2026-12-24)
 
