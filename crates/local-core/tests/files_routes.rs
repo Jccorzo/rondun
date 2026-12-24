@@ -1159,10 +1159,11 @@ fn a_team_repository_carries_the_teams_id_beside_this_machines() {
     assert_eq!(r["team_repository"], "team-shop", "{list}");
 }
 
-/// The plan a session shows is the one it worked on: a plan it wrote comes before one it only
-/// read, and a plan rondun named to it at its start comes last.
+/// The plan a session shows is the one it wrote, also when it reads another one after that: who
+/// works on a plan reads those it waits for. Without one it wrote it is the one it read last, and
+/// a plan rondun named to it at its start comes last.
 #[test]
-fn the_plan_a_session_opened_last_comes_before_one_it_was_told_of() {
+fn the_plan_a_session_wrote_comes_before_one_it_read_and_one_it_was_told_of() {
     let s = Setup::new();
     let session = s
         .local
@@ -1197,11 +1198,12 @@ fn the_plan_a_session_opened_last_comes_before_one_it_was_told_of() {
             .unwrap();
         });
     };
-    opened("told", "read", store::BRIEFING, 3);
+    opened("told", "read", store::BRIEFING, 4);
     assert_eq!(shown(), "plans/told.md");
-    opened("written", "write", "MCP write", 1);
-    assert_eq!(shown(), "plans/written.md");
-    // Asked to work on another one after it wrote that.
-    opened("read", "read", "MCP read", 2);
+    opened("read", "read", "MCP read", 1);
     assert_eq!(shown(), "plans/read.md");
+    opened("written", "write", "MCP write", 2);
+    assert_eq!(shown(), "plans/written.md");
+    opened("read", "read", "MCP read", 3);
+    assert_eq!(shown(), "plans/written.md");
 }

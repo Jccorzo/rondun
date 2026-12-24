@@ -1029,6 +1029,113 @@ fn a_plan_named_from_its_projects_top_is_the_one_of_the_sessions_own_project() {
     assert_eq!(p.shown_plan(&blog.id), Value::Null);
 }
 
+/// Three plans in the project beside the first one's.
+const STOCK: &str = "plans/stock.md";
+const PRICES: &str = "plans/prices.md";
+
+impl Place {
+    /// Plans that somebody else wrote.
+    fn has_plans(&self, paths: &[&str]) {
+        self.says(Agent::OpenCode, "planner", "Plan the shop", -5);
+        for path in paths {
+            self.writes_file("planner", path, "# A plan\n\n- [ ] One\n");
+        }
+    }
+
+    /// The plans that show this session, by project and path.
+    fn plans_of(&self, session: &store::SessionRow) -> Vec<(String, String)> {
+        let plans: LocalPlans = self.read("local_plans", &[]);
+        let mut its = plans.plans;
+        its.retain(|p| p.session.as_ref().is_some_and(|s| s.as_str() == session.id));
+        its.into_iter().map(|p| (p.project.name, p.path)).collect()
+    }
+}
+
+#[test]
+fn a_session_keeps_the_plan_it_was_started_on_while_it_reads_others() {
+    let p = Place::new();
+    p.has_plans(&[STOCK, PRICES]);
+    let claude = p.says(Agent::ClaudeCode, "claude", &format!("Build {PLAN}"), 1);
+    p.opens(&claude, PLAN, "read", 2);
+    p.opens(&claude, STOCK, "read", 3);
+    p.opens(&claude, PRICES, "read", 4);
+    assert_eq!(p.shown_plan(&claude.id), PLAN);
+    assert_eq!(p.plans_of(&claude), [("shop".into(), PLAN.into())]);
+
+    // The tool closes the conversation and opens it again: it is still the same work.
+    p.does(Agent::ClaudeCode, "claude", HookEvent::End, 5, |_| {});
+    let claude = p.says(Agent::ClaudeCode, "claude", "Go on", 6);
+    p.opens(&claude, STOCK, "read", 7);
+    assert_eq!(p.shown_plan(&claude.id), PLAN);
+    assert_eq!(p.plans_of(&claude), [("shop".into(), PLAN.into())]);
+
+    // Asked for another one after it wrote the first: that one, at once.
+    p.opens(&claude, PLAN, "write", 8);
+    p.says(Agent::ClaudeCode, "claude", &format!("Now {STOCK}"), 9);
+    assert_eq!(p.shown_plan(&claude.id), STOCK);
+    p.opens(&claude, PLAN, "write", 10);
+    assert_eq!(p.shown_plan(&claude.id), PLAN);
+}
+
+/// Which of them it works on, nobody can know before it writes. The person who links it still
+/// chooses among all of them.
+#[test]
+fn a_message_that_names_several_plans_ties_its_session_to_none() {
+    let p = Place::new();
+    p.has_plans(&[STOCK, PRICES]);
+    let all = format!("Build {STOCK}, then {PRICES}. See {PLAN} for the colours.");
+    let claude = p.says(Agent::ClaudeCode, "claude", &all, 1);
+    assert_eq!(p.shown_plan(&claude.id), Value::Null);
+    assert_eq!(p.plans_of(&claude), []);
+    let choices: LinkChoices = p.read("local_session_links", &[&claude.id]);
+    let mut offered: Vec<_> = choices.plans.iter().map(|x| x.path.as_str()).collect();
+    offered.sort_unstable();
+    assert_eq!(offered, [PLAN, PRICES, STOCK]);
+
+    p.opens(&claude, PRICES, "read", 2);
+    assert_eq!(
+        p.shown_plan(&claude.id),
+        PRICES,
+        "nothing says more than this"
+    );
+    p.writes_file("claude", STOCK, "# Stock\n\n- [x] One\n");
+    assert_eq!(p.shown_plan(&claude.id), STOCK);
+    // A plan beside a file that is none is one plan.
+    p.writes_file("planner", "docs/colours.md", "# Colours\n");
+    let docs = p.folders.projects().join("shop/docs/colours.md");
+    let both = format!("Build {PRICES} with the colours of {}", docs.display());
+    p.says(Agent::ClaudeCode, "claude", &both, 3);
+    assert_eq!(p.shown_plan(&claude.id), PRICES);
+    // Such a file is what a session works on only as long as no plan is.
+    let look = format!("Look at {}", docs.display());
+    p.says(Agent::ClaudeCode, "claude", &look, 4);
+    assert_eq!(p.shown_plan(&claude.id), PRICES);
+    let codex = p.says(Agent::Codex, "codex", &look, 5);
+    assert_eq!(p.shown_plan(&codex.id), "docs/colours.md");
+}
+
+/// The path of a plan in another project ends in one of the session's own.
+#[test]
+fn the_full_path_of_a_plan_names_none_of_the_sessions_own_project() {
+    let p = Place::new();
+    p.has_plans(&[STOCK]);
+    p.local.with(|s, now| {
+        let docs = s.create_project("p-docs", "Docs", "docs").unwrap().id;
+        let by = rules::project_file::VersionSource::Folder;
+        let text = "# Stock of paper\n";
+        local_core::files::write_text(s, &p.folders, &docs, STOCK, text, None, by, None, now)
+            .unwrap();
+    });
+    let docs = p.folders.projects().join("docs").join(STOCK);
+    let claude = p.says(
+        Agent::ClaudeCode,
+        "claude",
+        &format!("Read and implement the plan at {}.", docs.display()),
+        1,
+    );
+    assert_eq!(p.plans_of(&claude), [("Docs".into(), STOCK.into())]);
+}
+
 #[test]
 fn the_person_chooses_which_plan_goes_with_a_link() {
     let p = Place::new();

@@ -22,7 +22,7 @@ use rules::project::{FolderChoice, FolderMove, FolderState, local_project_action
 use rules::project_file::{self as pf, FileSync, VersionKind, VersionSource};
 use rules::project_presence::Presence;
 use rules::repository::Home;
-use rules::session_link::{Moved, PlanSession};
+use rules::session_link::{Moved, PlanSession, Trace, Traced};
 use rules::{ClosedList, Code, Millis, Refusal};
 use std::collections::{BTreeMap, BTreeSet};
 use store::{FileRow, ProjectRow, Store};
@@ -1170,13 +1170,36 @@ impl Found {
     }
 }
 
-/// The plans the person named in a session, those of the newest message first.
-fn find_plans_in_prompts(
+/// One thing that ties a session to a plan file.
+type Tie = (Trace, PlanFile);
+
+/// The one of these that says which plan the session works on
+/// ([`rules::session_link::plan_worked_on`]). A message can also name a file outside every folder
+/// `plans`: that counts only when no plan does.
+fn worked_on(ties: &[Tie]) -> Option<&Tie> {
+    let among = |plans: bool| {
+        let is_one = |(_, (_, f)): &&Tie| pf::is_plan_path(&f.path) == plans;
+        let these: Vec<&Tie> = ties.iter().filter(is_one).collect();
+        let traces: Vec<Trace> = these.iter().map(|(trace, _)| *trace).collect();
+        rules::session_link::plan_worked_on(&traces).map(|i| these[i])
+    };
+    among(true).or_else(|| among(false))
+}
+
+/// Whether it says so by more than reading: it wrote the plan, or a message named it.
+fn is_said((trace, (_, file)): &Tie) -> bool {
+    trace.what != Traced::Read && pf::is_plan_path(&file.path)
+}
+
+/// Adds the files that the person named in a session, those of the newest message first. Looking
+/// for them takes the longest, so for one plan it ends where nothing older can change which one.
+fn add_named(
     store: &mut Store,
     search: &mut PlanSearch<'_>,
     session: &store::SessionRow,
     now: Millis,
-    found: &mut Found,
+    found: &Found,
+    ties: &mut Vec<Tie>,
 ) -> Result<(), FilesError> {
     let mut prompts = store.prompts_with_times(&session.id, now)?;
     // Most messages name no file.
@@ -1185,39 +1208,57 @@ fn find_plans_in_prompts(
         return Ok(());
     }
     let own = store.project_of(&session.repository_id)?.map(|p| p.id);
-    let is_own = |m: &&MarkdownFiles| own.as_ref() == Some(&m.project.id);
+    let is_own = |m: &MarkdownFiles| own.as_ref() == Some(&m.project.id);
     let all = search.markdown(store)?;
-    for (_, prompt) in prompts.iter().rev() {
+    for (at, prompt) in prompts.iter().rev() {
+        let is_newer = |tie: &Tie| is_said(tie) && !at.is_after(tie.0.at);
+        if found.most == 1 && worked_on(ties).is_some_and(is_newer) {
+            break;
+        }
         let prompt = normalize_slashes(prompt);
         let others = all.iter().filter(|m| !is_own(m));
-        for m in all.iter().filter(is_own).chain(others) {
+        let mut named: Vec<(&MarkdownFiles, &FileRow)> = Vec::new();
+        for m in all.iter().filter(|m| is_own(m)).chain(others) {
             let mut longer: Vec<&str> = Vec::new();
             let on_disk = m.files.iter().filter(|f| f.on_disk);
-            for f in on_disk.filter(|f| m.named.names(&prompt, &f.path, is_own(&m))) {
+            for f in on_disk.filter(|f| m.named.names(&prompt, &f.path, is_own(m))) {
                 let end = format!("/{}", f.path);
                 if !longer.iter().any(|p| p.ends_with(&end)) {
                     longer.push(&f.path);
-                    found.add((m.project.clone(), f.clone()));
-                }
-                if found.enough() {
-                    return Ok(());
+                    named.push((m, f));
                 }
             }
         }
+        // The full path of a file in another project ends in the path of its own one.
+        let elsewhere = named.iter().filter(|(m, _)| !is_own(m));
+        let elsewhere: Vec<String> = elsewhere.map(|(_, f)| format!("/{}", f.path)).collect();
+        named.retain(|(m, f)| {
+            let end = format!("/{}", f.path);
+            !is_own(m)
+                || !elsewhere.iter().any(|path| path.ends_with(&end))
+                || m.named.names(&prompt, &f.path, false)
+        });
+        let is_plan = |f: &FileRow| pf::is_plan_path(&f.path);
+        let plans = named.iter().filter(|(_, f)| is_plan(f)).count();
+        ties.extend(named.iter().map(|(m, f)| {
+            let what = Traced::Named(if is_plan(f) { plans } else { named.len() });
+            (Trace { what, at: *at }, (m.project.clone(), (*f).clone()))
+        }));
     }
     Ok(())
 }
 
-/// The plans a session worked on, from what the session did: the plan it saved, those of its
-/// work item, the ones it opened or wrote, the last one first, and the ones its person named, in
-/// this order.
+/// The plans that are a session's own by what it did: the plan it saved, those of its work item,
+/// and the last one that it wrote or that a message of its person named alone, in this order.
+/// Returns what else ties it to a plan: the ones it opened or wrote, the last one first, and
+/// those its person named.
 fn find_own_plans(
     store: &mut Store,
     search: &mut PlanSearch<'_>,
     session: &store::SessionRow,
     now: Millis,
     found: &mut Found,
-) -> Result<(), FilesError> {
+) -> Result<Vec<Tie>, FilesError> {
     let saved = store.session_plan_file(&session.id)?;
     if let Some(f) = saved.filter(|f| f.on_disk)
         // Whoever changed it, or moved it to another project: it is this session's.
@@ -1249,28 +1290,29 @@ fn find_own_plans(
             found.add((proj.clone(), f));
         }
     }
-    if !found.enough() {
-        let mut rows = store.session_access(&session.id)?;
-        rows.retain(|row| row.source != store::BRIEFING && found.counts(row.first_at));
-        // Of a file it opened after the stop too, only the first time is from before.
-        let last = |row: &store::SessionAccessRow| match found.counts(row.at) {
-            true => row.at,
-            false => row.first_at,
-        };
-        rows.sort_by_key(|row| std::cmp::Reverse(last(row)));
-        for row in rows {
-            if let Some(plan) = plan_at(store, &row)? {
-                found.add(plan);
-            }
-            if found.enough() {
-                break;
-            }
-        }
+    let mut ties = Vec::new();
+    if found.enough() {
+        return Ok(ties);
     }
-    if !found.enough() {
-        find_plans_in_prompts(store, search, session, now, found)?;
+    let mut rows = store.session_access(&session.id)?;
+    rows.retain(|row| row.source != store::BRIEFING && found.counts(row.first_at));
+    // Of a file it opened after the stop too, only the first time is from before.
+    let last = |row: &store::SessionAccessRow| match found.counts(row.at) {
+        true => row.at,
+        false => row.first_at,
+    };
+    rows.sort_by_key(|row| std::cmp::Reverse(last(row)));
+    for row in rows {
+        let (at, wrote) = (last(&row), row.access == "write");
+        let what = if wrote { Traced::Wrote } else { Traced::Read };
+        let plan = plan_at(store, &row)?;
+        ties.extend(plan.map(|plan| (Trace { what, at }, plan)));
     }
-    Ok(())
+    add_named(store, search, session, now, found, &mut ties)?;
+    if let Some((_, plan)) = worked_on(&ties).filter(|tie| is_said(tie)) {
+        found.add(plan.clone());
+    }
+    Ok(ties)
 }
 
 /// The plan file an access row names, while it is on disk.
@@ -1357,9 +1399,10 @@ fn lineage(
 }
 
 /// The plans a session has, by a person's word or by what it did, the one it works on first:
-/// the plan that came with the newest link to it, its own ([`find_own_plans`]) and those of
-/// older links, and then those of the session it continues, or of its conversation before the
-/// tool closed it and opened it again (`line`: its [`whole_lineage`]).
+/// the plan that came with the newest link to it, and its own ([`find_own_plans`]), and then
+/// those of the session it continues, or of its conversation before the tool closed it and opened
+/// it again (`line`: its [`whole_lineage`]). Only when all these have none, the plan it read last:
+/// who works on a plan reads others. Behind them, every other one that something ties it to.
 fn own_plans(
     store: &mut Store,
     search: &mut PlanSearch<'_>,
@@ -1367,17 +1410,30 @@ fn own_plans(
     now: Millis,
     found: &mut Found,
 ) -> Result<(), FilesError> {
+    let mut others = Vec::with_capacity(line.len());
     for s in line {
         let mut linked = linked_plans(store, &s.id, false, found.stop)?.into_iter();
         if let Some(plan) = linked.next() {
             found.add(plan);
         }
         if !found.enough() {
-            find_own_plans(store, search, s, now, found)?;
+            let ties = find_own_plans(store, search, s, now, found)?;
+            others.push((ties, linked));
         }
-        linked.for_each(|plan| found.add(plan));
         if found.enough() {
-            break;
+            return Ok(());
+        }
+    }
+    for (ties, _) in &others {
+        if let Some((_, plan)) = worked_on(ties) {
+            found.add(plan.clone());
+        }
+    }
+    // One plan is a question for the one it works on: a guess is no answer.
+    if found.most > 1 {
+        for (ties, linked) in others {
+            let tied = ties.into_iter().map(|(_, plan)| plan);
+            tied.chain(linked).for_each(|plan| found.add(plan));
         }
     }
     Ok(())
