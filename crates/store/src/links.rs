@@ -144,6 +144,20 @@ pub(crate) fn worked_at(s: &str) -> String {
     format!("coalesce({s}.worked_at, {s}.last_event_at)")
 }
 
+/// Whether the conversation of `s` did any work. Opening one sets its mark too, so the mark alone
+/// doesn't say it. A failed turn is work, whatever came before it.
+fn did_work(s: &str) -> String {
+    format!(
+        "({s}.state = '{}' OR EXISTS (SELECT 1 FROM sessions w
+            WHERE {} AND ({} > w.started_at
+              OR EXISTS (SELECT 1 FROM prompts WHERE session_id = w.id
+                         UNION ALL SELECT 1 FROM touches WHERE session_id = w.id))))",
+        SessionState::Paused.as_str(),
+        same("w", s),
+        worked_at("w")
+    )
+}
+
 /// [`Near`] as a number, of the repository of `s` to the one in the parameter `this`.
 pub(crate) fn near(s: &str, this: &str) -> String {
     format!(
@@ -433,12 +447,7 @@ pub(crate) fn keep_ended_stop(
          WHERE s.id = ?1 AND o.attended = 1 AND o.parent_external_id IS NULL
            AND NOT EXISTS (SELECT 1 FROM sessions t
              WHERE {conversation} AND t.generation > o.generation)
-           -- Opening a conversation sets its mark too, but one that did nothing else has no
-           -- work that stopped. A failed turn is work, whatever came before it.
-           AND (s.state = '{paused}' OR EXISTS (SELECT 1 FROM sessions t
-             WHERE {earlier} AND ({its_work} > t.started_at
-               OR EXISTS (SELECT 1 FROM prompts WHERE session_id = t.id
-                          UNION ALL SELECT 1 FROM touches WHERE session_id = t.id))))
+           AND {this_worked} AND {other_worked}
            -- One that rondun continued went on there.
            AND NOT EXISTS (SELECT 1 FROM sessions t
              WHERE {earlier} AND {its_mark} = {this} AND {is_taken_over})
@@ -452,8 +461,8 @@ pub(crate) fn keep_ended_stop(
         conversation = same("t", "o"),
         earlier = same("t", "s"),
         its_mark = mark("t"),
-        its_work = worked_at("t"),
-        paused = SessionState::Paused.as_str(),
+        this_worked = did_work("s"),
+        other_worked = did_work("o"),
         is_taken_over = is_taken_over("t"),
     ))?
     .execute(params![before.id, back.0, back.1.0, MEANWHILE_LIMIT])?;
@@ -918,6 +927,7 @@ mod tests {
         e.agent = Word(agent);
         e.external_id = id.into();
         e.folder = Some("/work/app".into());
+        e.prompt = (kind == HookEvent::Prompt).then(|| "Go on".into());
         e
     }
 
@@ -1407,8 +1417,10 @@ mod tests {
         let new = apply(&mut s, &p);
         let after = s.work_after(&old, &new, at(12)).unwrap();
         assert_eq!(after.edited_at, None, "edited before the stop");
-        assert_eq!(after.prompts, [(at(11), "Go on with plans/a.md".into())]);
-        assert_eq!(after.worked_at, Some(at(11)));
+        let second = "Go on with plans/a.md";
+        let prompts = [(at(10), "Go on".into()), (at(11), second.into())];
+        assert_eq!(after.prompts, prompts);
+        assert_eq!(after.worked_at, Some(at(10)));
 
         let new = apply(
             &mut s,
@@ -1733,8 +1745,7 @@ mod tests {
     fn a_conversation_that_was_only_opened_has_no_stop() {
         let a = Agent::ClaudeCode;
         let ended = |id| ev(a, id, HookEvent::End, 2);
-        let mut prompt = ev(a, "prompt", HookEvent::Prompt, 1);
-        prompt.prompt = Some("Go on".into());
+        let prompt = ev(a, "prompt", HookEvent::Prompt, 1);
         for (events, stops) in [
             (vec![ev(a, "opened", HookEvent::Start, 1)], ""),
             (
@@ -1756,6 +1767,42 @@ mod tests {
             assert_eq!(kept(&s, &id), stops, "{id}");
             let (_, came_from) = s.link_candidates(&new.id, at(41)).unwrap();
             assert_eq!(came_from.len(), usize::from(!stops.is_empty()), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_conversation_that_was_only_opened_is_none_the_work_went_on_in() {
+        let (a, b) = (Agent::ClaudeCode, Agent::Codex);
+        for (events, went_on) in [
+            (vec![ev(b, "opened", HookEvent::Start, 10)], ""),
+            // Nor one closed before the stop and opened again only to read it.
+            (
+                vec![
+                    ev(b, "read", HookEvent::Prompt, 0),
+                    ev(b, "read", HookEvent::End, 1),
+                    ev(b, "read", HookEvent::Start, 10),
+                ],
+                "",
+            ),
+            (
+                vec![
+                    ev(b, "asked", HookEvent::Start, 10),
+                    ev(b, "asked", HookEvent::Prompt, 11),
+                ],
+                "asked",
+            ),
+            (vec![ev(b, "prompt", HookEvent::Prompt, 10)], "prompt"),
+            (vec![limit(b, "limit", 10)], "limit"),
+        ] {
+            let mut s = store();
+            let mut events = events;
+            events.extend([edit(a, "old", "src/a.rs", 2), limit(a, "old", 3)]);
+            events.sort_by_key(|e| e.at);
+            for e in &events {
+                apply(&mut s, e);
+            }
+            apply(&mut s, &ev(a, "old", HookEvent::Prompt, 40));
+            assert_eq!(kept(&s, "old"), went_on);
         }
     }
 
