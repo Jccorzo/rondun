@@ -60,6 +60,8 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
 /// Links between sessions (`rules::session_link`):
 /// - a session's mark, its last event that shows work. Empty in a row from before: its last
 ///   event stands in, until its next one;
+/// - the first time a session opened or wrote a project file, beside the last one; empty in a
+///   row from before;
 /// - `session_links`: what the person said about a pair, for one mark of the session that
 ///   stopped.
 fn version_session_links() -> String {
@@ -68,6 +70,7 @@ fn version_session_links() -> String {
         r#"
 ALTER TABLE sessions ADD COLUMN worked_seq INTEGER;
 ALTER TABLE sessions ADD COLUMN worked_at INTEGER;
+ALTER TABLE session_project_access ADD COLUMN first_at INTEGER;
 
 CREATE TABLE session_links (
   from_session TEXT NOT NULL REFERENCES sessions ON DELETE CASCADE,

@@ -1005,7 +1005,9 @@ fn find_plan_in_prompts(
     session: &store::SessionRow,
     now: Millis,
 ) -> Result<Option<(ProjectRow, FileRow)>, FilesError> {
-    let prompts = store.prompts(&session.id, now)?;
+    let mut prompts = store.prompts(&session.id, now)?;
+    // Most messages name no file: the projects are read only for one that may name a plan.
+    prompts.retain(|p| p.to_ascii_lowercase().contains(".md"));
     if prompts.is_empty() {
         return Ok(None);
     }
@@ -1041,7 +1043,7 @@ fn find_plan_in_prompts(
 }
 
 /// The plan a session works on, from what the session did: the plan it saved, the plan of its
-/// work item, a plan it wrote, one it read, or one its person named, in this order.
+/// work item, the one it opened or wrote last, or one its person named, in this order.
 fn find_own_plan(
     store: &mut Store,
     folders: &platform::Folders,
@@ -1066,15 +1068,11 @@ fn find_own_plan(
             return Ok(Some((proj, f)));
         }
     }
-    let opened = store.session_access(&session.id)?;
-    for access in ["write", "read"] {
-        for row in &opened {
-            if row.access == access
-                && row.source != store::BRIEFING
-                && let Some(found) = plan_at(store, row)?
-            {
-                return Ok(Some(found));
-            }
+    for row in store.session_access(&session.id)? {
+        if row.source != store::BRIEFING
+            && let Some(found) = plan_at(store, &row)?
+        {
+            return Ok(Some(found));
         }
     }
     find_plan_in_prompts(store, folders, session, now)
@@ -1515,7 +1513,7 @@ pub fn plans(
         }
     }
     // Work that moved. A link carries the plan its source worked on. A takeover names none: it
-    // moved the plan of the new session, unless the old one worked on another.
+    // moved a plan that both sessions worked on, never one the new session made for itself.
     let mut moves_of: BTreeMap<String, Vec<Moved<'_>>> = BTreeMap::new();
     for l in &links {
         let same = plan_of
@@ -1530,16 +1528,23 @@ pub fn plans(
         }
     }
     for (from, to, at) in &takeovers {
-        let Some(file) = plan_of.get(to.as_str()) else {
-            continue;
-        };
-        if plan_of.get(from.as_str()).is_none_or(|f| f == file) {
+        if let Some(file) = plan_of.get(to.as_str())
+            && plan_of.get(from.as_str()) == Some(file)
+        {
             moves_of
                 .entry(file.clone())
                 .or_default()
                 .push(Moved { from, to, at: *at });
         }
     }
+    // Who did more than read a plan: a session that edited files, or wrote the plan's own file.
+    let edited = store.sessions_with_edits()?;
+    let wrote: BTreeSet<(String, String, String)> = store
+        .all_session_access(now)?
+        .into_iter()
+        .filter(|a| a.access == "write")
+        .map(|a| (a.session_id, a.project_id, a.path))
+        .collect();
     let moved_on = |id: &str| {
         links.iter().any(|l| l.current && l.from.id == id)
             || takeovers.iter().any(|(from, _, _)| from == id)
@@ -1577,6 +1582,9 @@ pub fn plans(
                     session: &s.id,
                     open: s.ended_at.is_none(),
                     word: s.word,
+                    worked: f.plan_of_session.as_ref() == Some(&s.id)
+                        || edited.contains(&s.id)
+                        || wrote.contains(&(s.id.clone(), p.id.clone(), f.path.clone())),
                     moved_on: moved_on(&s.id),
                     started_at: s.started_at,
                     last_event_at: s.last_event_at,

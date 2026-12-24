@@ -90,17 +90,21 @@ impl Source {
             });
             after.given_plan_at = named.map(|(at, _)| *at);
             for row in store.session_access(&other.id)? {
-                if row.project_id != plan.project
-                    || row.path != plan.path
-                    || !row.at.is_after(self.session.worked_at)
-                {
+                if row.project_id != plan.project || row.path != plan.path {
                     continue;
                 }
+                // The first time after the stop, so that more work on the plan takes no reason
+                // away. Of a file it had opened before, only the last time is known.
+                let Some(at) = [row.first_at, row.at]
+                    .into_iter()
+                    .find(|at| at.is_after(self.session.worked_at))
+                else {
+                    continue;
+                };
                 if row.access == "write" {
-                    after.wrote_plan_at = Some(row.at);
+                    after.wrote_plan_at = Some(at);
                 } else if row.source != store::BRIEFING {
-                    after.given_plan_at =
-                        Some(after.given_plan_at.map_or(row.at, |at| at.min(row.at)));
+                    after.given_plan_at = Some(after.given_plan_at.map_or(at, |x| x.min(at)));
                 }
             }
         }
@@ -147,7 +151,12 @@ pub fn session_links(
     let mut continued = Vec::new();
     for l in store.session_links(now)? {
         if l.current {
-            continued.push(l.from.id.clone());
+            // By conversation: one opened again only to read it is not asked about.
+            continued.push((
+                l.from.repository_id.clone(),
+                l.from.agent,
+                l.from.external_id.clone(),
+            ));
         }
         let limit = l.from.limit_resets_at.map(Time::from);
         links.push(SessionLink {
@@ -162,7 +171,8 @@ pub fn session_links(
     let mut suggestions = Vec::new();
     for repository in store.repositories(now)? {
         for s in store.open_sessions(&repository.id, now)? {
-            if link::may_ask(s.state, s.word, s.worked_at, now) && !continued.contains(&s.id) {
+            let of = (s.repository_id.clone(), s.agent, s.external_id.clone());
+            if link::may_ask(s.state, s.word, s.worked_at, now) && !continued.contains(&of) {
                 suggest(store, folders, s, now, &mut suggestions)?;
             }
         }

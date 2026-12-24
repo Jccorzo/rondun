@@ -51,7 +51,9 @@ pub struct SessionAccessRow {
     /// `"read"` or `"write"`.
     pub access: String,
     pub source: String,
+    /// The last time, and the first one.
     pub at: Millis,
+    pub first_at: Millis,
 }
 
 impl Store {
@@ -165,14 +167,22 @@ impl Store {
                 return Ok(());
             }
             tx.execute(
-                "INSERT INTO session_project_access (session_id, project_id, path, access, source, at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO session_project_access
+                   (session_id, project_id, path, access, source, at, first_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
                  ON CONFLICT (session_id, project_id, path, access) DO UPDATE
-                   SET source = excluded.source,
+                   -- What a briefing named counts from when the session opened it by itself.
+                   SET first_at = CASE WHEN session_project_access.source = ?7
+                                       THEN excluded.first_at
+                                       ELSE coalesce(session_project_access.first_at,
+                                                     session_project_access.at) END,
+                       source = excluded.source,
                        at = max(session_project_access.at, excluded.at)
                    -- A file the session opened by itself stays so when a briefing names it again.
                    WHERE excluded.source <> ?7 OR session_project_access.source = ?7",
-                params![session_id, project_id, path, access, source, now.0, BRIEFING],
+                params![
+                    session_id, project_id, path, access, source, now.0, BRIEFING
+                ],
             )?;
             Ok(())
         })
@@ -182,7 +192,8 @@ impl Store {
     pub fn session_access(&mut self, session_id: &str) -> Result<Vec<SessionAccessRow>> {
         self.read(Millis(0), |tx| {
             let mut stmt = tx.prepare_cached(
-                "SELECT a.session_id, a.project_id, p.name, a.path, a.access, a.source, a.at
+                "SELECT a.session_id, a.project_id, p.name, a.path, a.access, a.source, a.at,
+                        coalesce(a.first_at, a.at)
                  FROM session_project_access a
                  JOIN projects p ON p.id = a.project_id
                  WHERE a.session_id = ?1
@@ -199,6 +210,7 @@ impl Store {
                     access: r.get(4)?,
                     source: r.get(5)?,
                     at: Millis(r.get(6)?),
+                    first_at: Millis(r.get(7)?),
                 });
             }
             Ok(out)
@@ -209,7 +221,8 @@ impl Store {
     pub fn all_session_access(&mut self, now: Millis) -> Result<Vec<SessionAccessRow>> {
         self.read(now, |tx| {
             let mut stmt = tx.prepare_cached(
-                "SELECT a.session_id, a.project_id, p.name, a.path, a.access, a.source, a.at
+                "SELECT a.session_id, a.project_id, p.name, a.path, a.access, a.source, a.at,
+                        coalesce(a.first_at, a.at)
                  FROM session_project_access a
                  JOIN projects p ON p.id = a.project_id
                  ORDER BY a.at DESC, a.path",
@@ -225,6 +238,7 @@ impl Store {
                     access: r.get(4)?,
                     source: r.get(5)?,
                     at: Millis(r.get(6)?),
+                    first_at: Millis(r.get(7)?),
                 });
             }
             Ok(out)

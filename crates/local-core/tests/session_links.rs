@@ -308,7 +308,15 @@ fn a_plan_that_goes_on_in_another_tool_is_asked_about_linked_and_shown_in_turns(
             .map(|t| (t.agent.known().unwrap(), (t.at.0 - T0) / MIN))
             .collect()
     };
-    assert_eq!(turns(&plan), [(Agent::ClaudeCode, 0), (Agent::Codex, 1)]);
+    // The conversation that wrote the plan comes first.
+    assert_eq!(
+        turns(&plan),
+        [
+            (Agent::ClaudeCode, -10),
+            (Agent::ClaudeCode, 0),
+            (Agent::Codex, 1)
+        ]
+    );
     assert_eq!(plan.session.as_ref().unwrap().as_str(), codex.id);
 
     // Codex stops too, and the person goes back to Claude Code.
@@ -324,7 +332,12 @@ fn a_plan_that_goes_on_in_another_tool_is_asked_about_linked_and_shown_in_turns(
     let plan = p.plan();
     assert_eq!(
         turns(&plan).iter().map(|t| t.0).collect::<Vec<_>>(),
-        [Agent::ClaudeCode, Agent::Codex, Agent::ClaudeCode]
+        [
+            Agent::ClaudeCode,
+            Agent::ClaudeCode,
+            Agent::Codex,
+            Agent::ClaudeCode
+        ]
     );
     assert_eq!(plan.session.as_ref().unwrap().as_str(), claude.id);
     assert_eq!(p.links().links.iter().filter(|l| l.current).count(), 1);
@@ -432,6 +445,89 @@ fn a_tool_that_writes_the_plan_is_asked_about_and_a_dismissed_pair_is_not_asked_
     assert!(p.asked().is_empty());
     assert_eq!(p.decide(&claude, &open, "dismissed").0, 200);
     assert_eq!(p.asked().len(), 1);
+}
+
+#[test]
+fn more_work_on_the_plan_takes_no_question_away() {
+    let p = Place::new();
+    let claude = p.claude_stops_on_the_plan();
+    let opens = |id: &str, access: &str, minute: i64| {
+        NOW.with(|n| n.store(at(minute).0, Ordering::Relaxed));
+        p.local.with(|s, now| {
+            s.record_session_access(id, &p.project, PLAN, access, "MCP", now)
+                .unwrap();
+        });
+    };
+    // Codex opens the plan, works, and looks at it once more at the end.
+    let codex = p.says(Agent::Codex, "codex", "Go on", 9);
+    opens(&codex.id, "read", 10);
+    p.edits(Agent::Codex, "codex", "tests/login.rs", 12);
+    let asked = [(claude.id.clone(), Agent::Codex, LinkReason::SamePlan)];
+    assert_eq!(p.asked(), asked);
+    opens(&codex.id, "read", 13);
+    assert_eq!(p.asked(), asked);
+    // It ticks a step the same day, and another one two days later.
+    opens(&codex.id, "write", 14);
+    opens(&codex.id, "write", 2 * 24 * 60);
+    assert_eq!(p.asked(), asked);
+    assert_eq!(p.links().suggestions[0].at, at(14).into());
+}
+
+#[test]
+fn a_plan_whose_work_moved_goes_to_the_next_session_that_works_on_it() {
+    let p = Place::new();
+    let claude = p.claude_stops_on_the_plan();
+    let codex = p.says(Agent::Codex, "codex", &format!("Go on with {PLAN}"), 10);
+    assert_eq!(p.decide(&claude, &codex.id, "linked").0, 200);
+    p.does(Agent::Codex, "codex", HookEvent::End, 20, |_| {});
+    let last = |p: &Place| p.plan().turns.last().unwrap().agent.known().unwrap();
+    assert_eq!(p.plan().session.unwrap().as_str(), codex.id);
+
+    // The next day another one starts on it. It has the plan at once, and a turn once it works.
+    let day = 24 * 60;
+    let open = p.says(Agent::Cursor, "next", &format!("Build {PLAN}"), day);
+    assert_eq!(p.plan().session.unwrap().as_str(), open.id);
+    assert_eq!(last(&p), Agent::Codex);
+    p.edits(Agent::Cursor, "next", "tests/login.rs", day + 2);
+    assert_eq!(p.plan().session.unwrap().as_str(), open.id);
+    assert_eq!(last(&p), Agent::Cursor);
+}
+
+#[test]
+fn a_takeover_moves_the_plan_both_worked_on_and_not_one_the_new_session_made() {
+    let p = Place::new();
+    let continues = |old: &store::SessionRow, agent: Agent, id: &str, minute: i64| {
+        let new = p.does(agent, id, HookEvent::Start, minute, |_| {});
+        p.local.with(|s, now| {
+            let item = s.held_claim(&old.id, now).unwrap().unwrap().item_id;
+            let limit = rules::takeover::TakeoverReason::Limit;
+            let offer = s.offer_takeover(&item, &old.id, limit, now).unwrap();
+            s.accept_takeover(&offer.id, &new.id, None, now).unwrap();
+        });
+        new
+    };
+    let tools = |plan: &LocalPlanView| -> Vec<Agent> {
+        let turns = plan.turns.iter();
+        turns.map(|t| t.agent.known().unwrap()).collect()
+    };
+    let claude = p.claude_stops_on_the_plan();
+    let codex = continues(&claude, Agent::Codex, "codex", 5);
+    let plan = p.plan();
+    assert_eq!(plan.session.as_ref().unwrap().as_str(), codex.id);
+    assert_eq!(tools(&plan).last(), Some(&Agent::Codex));
+    assert!(tools(&plan).contains(&Agent::ClaudeCode));
+
+    // No plan at all, until the second one writes its own.
+    p.edits(Agent::OpenCode, "no-plan", "src/colours.rs", 6);
+    let old = p.hits_limit(Agent::OpenCode, "no-plan", 7);
+    continues(&old, Agent::Cursor, "writer", 8);
+    let own = "plans/colours.md";
+    p.writes_file("writer", own, "# Colours\n\n- [ ] Choose them\n");
+    let plans: LocalPlans = p.read("local_plans", &[]);
+    let made = plans.plans.iter().find(|p| p.path == own).unwrap();
+    assert!(tools(made).is_empty(), "nothing moved");
+    let agents: Vec<_> = made.agents.iter().map(|a| a.known().unwrap()).collect();
+    assert_eq!(agents, [Agent::Cursor]);
 }
 
 #[test]

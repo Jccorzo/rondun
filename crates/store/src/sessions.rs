@@ -289,12 +289,22 @@ fn start(
     let state = session_step(None, SessionMove::Start)?;
     let length = lease_length(state, e.attended(), repo.lease, repo.idle_lease);
     let id = new_id();
+    let mark: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT coalesce(worked_seq, last_event_seq), coalesce(worked_at, last_event_at)
+             FROM sessions WHERE repository_id = ?1 AND agent = ?2 AND machine_id = ?3
+               AND external_id = ?4 ORDER BY generation DESC LIMIT 1",
+            params![repo.id, e.agent.0.as_str(), machine, e.external_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let (worked_seq, worked_at) = mark.unwrap_or((e.seq, e.at));
     {
         tx.execute(
             "INSERT INTO sessions (id, repository_id, attended, agent, external_id,
                machine_id, generation, state, started_at, last_event_at, last_event_seq,
                fresh_until, parent_external_id, worked_seq, worked_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13, ?9)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 id,
                 repo.id,
@@ -309,7 +319,8 @@ fn start(
                 e.seq - 1,
                 (Millis(e.at) + length).0,
                 e.parent_id,
-                e.seq,
+                worked_seq,
+                worked_at,
             ],
         )?;
     }
