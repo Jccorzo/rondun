@@ -657,9 +657,24 @@ fn a_plan_that_can_not_be_chosen_says_why() {
         plan("plans/home.md", (0, 0, 1), &["Part of: plans/spring.md"]),
         plan("plans/ideas.md", (0, 0, 0), &["Part of: plans/spring.md"]),
         plan("plans/logo.md", (1, 0, 0), &[]),
+        plan("plans/notes.md", (0, 0, 0), &[]),
+        // The list can have files that are no plans, and plans of other projects.
+        plan("docs/notes.md", (0, 0, 1), &[]),
+        plan("docs/done.md", (1, 0, 0), &[]),
+        plan("plans/brand.md", (0, 0, 1), &[]),
+        // In a line `%20` is a space.
+        plan("plans/a%20b.md", (0, 0, 1), &[]),
     ];
     plans[4].title = "Spring launch".into();
+    plans[11].project = "brand".into();
     let [orders, mails, cards, hours, spring, home, ideas, logo] = [0, 1, 2, 3, 4, 5, 6, 7];
+    let [notes, doc, done_doc, brand, odd] = [8, 9, 10, 11, 12];
+    let both_ways = |why: fn() -> WhyNot| (Err(why()), Err(why()));
+    let (no_plan, not_here) = (
+        both_ways(|| WhyNot::NoPlan),
+        both_ways(|| WhyNot::OtherProject),
+    );
+    let no_line = both_ways(|| WhyNot::NoLine);
     let goes = || Err(WhyNot::GoesWith("Spring launch".into()));
     for (plan, other, wait, part) in [
         (
@@ -695,15 +710,131 @@ fn a_plan_that_can_not_be_chosen_says_why() {
         (mails, logo, Err(WhyNot::Done), Ok(())),
         (mails, home, Ok(()), Err(WhyNot::IsPart)),
         (spring, mails, Ok(()), Err(WhyNot::HasParts)),
+        // As a part of a done plan, one without steps would be done with it at once.
+        (notes, logo, Err(WhyNot::Done), Err(WhyNot::Done)),
+        (notes, spring, Ok(()), Ok(())),
+        (mails, doc, no_plan.0.clone(), no_plan.1.clone()),
+        (mails, done_doc, no_plan.0, no_plan.1),
+        (mails, brand, not_here.0, not_here.1),
+        (mails, odd, no_line.0, no_line.1),
+        // Nothing holds a plan that is done.
+        (logo, mails, Err(WhyNot::ThisIsDone), Ok(())),
     ] {
         let names = (&plans[plan].path, &plans[other].path);
         assert_eq!(both_may(&plans, plan, other), [wait, part], "{names:?}");
     }
-    // What ends a wait may always be written.
+    // What does nothing is refused, and what ends a wait may always be written.
+    let ask = |plan: usize, change| {
+        let mut new = plans[plan].clone();
+        new.change(change);
+        may(&facts(&plans), ME, plan, &new.lines, None)
+    };
+    let day = LineChange::Done("2026-12-24");
+    assert_eq!(ask(mails, day), Err(WhyNot::StepsSayDone));
+    assert_eq!(ask(notes, day), Ok(()));
+    let thing = Waited::Named {
+        who: "@ana".into(),
+        what: "buy tape".into(),
+    };
+    assert_eq!(ask(logo, LineChange::Wait(&thing)), Err(WhyNot::ThisIsDone));
+    assert_eq!(ask(mails, LineChange::Wait(&thing)), Ok(()));
     let mut new = plans[orders].clone();
     new.change(LineChange::NoWait(&["plans/mails.md".into()]));
     assert_eq!(may(&facts(&plans), ME, orders, &new.lines, None), Ok(()));
     assert!(new.lines.waits.is_empty());
+}
+
+/// A person in a shared plan has a name, or each reader would take "the owner" for somebody else.
+#[test]
+fn a_shared_plan_names_the_person_who_does_something() {
+    let old = "Waits for: the owner: buy tape";
+    let plans = [
+        Made::new("plans/a.md", "A", (0, 0, 1), &[]),
+        Made::new("personal/plans/b.md", "B", (0, 0, 1), &[]),
+        Made::new("plans/c.md", "C", (0, 0, 1), &[old]),
+    ];
+    let ask = |plan: usize, lines: &[&str]| {
+        let mut new = plans[plan].clone();
+        new.say(lines);
+        may(&facts(&plans), ME, plan, &new.lines, None)
+    };
+    assert_eq!(ask(0, &[old]), Err(WhyNot::NoName));
+    assert_eq!(ask(1, &[old]), Ok(()));
+    assert_eq!(ask(0, &["Waits for: @sam: buy tape"]), Ok(()));
+    // What stood there may stay.
+    assert_eq!(ask(2, &[old, "Waits for: @ana: a paper"]), Ok(()));
+}
+
+/// A whole and its part don't wait for each other, so making a part of a plan must not take away
+/// what somebody wrote.
+#[test]
+fn no_choice_takes_away_the_wait_of_another_line() {
+    let plan = |path: &str, steps, lines: &[&str]| Made::new(path, path, steps, lines);
+    // The whole has one such line already, and the second one would be ignored too.
+    let plans = [
+        plan(
+            "plans/spring.md",
+            (0, 0, 1),
+            &["Waits for: plans/home.md, plans/mails.md"],
+        ),
+        plan("plans/home.md", (0, 0, 1), &["Part of: plans/spring.md"]),
+        plan("plans/mails.md", (0, 0, 1), &[]),
+        plan("plans/cards.md", (0, 0, 1), &[]),
+    ];
+    assert_eq!(both_may(&plans, 2, 0)[1], Err(WhyNot::WaitsForThis));
+    assert_eq!(both_may(&plans, 3, 0)[1], Ok(()));
+    // Also when the line names a part without steps, for which its whole stands.
+    let plans = [
+        plan("plans/spring.md", (0, 0, 1), &[]),
+        plan("plans/ideas.md", (0, 0, 0), &["Part of: plans/spring.md"]),
+        plan("plans/mails.md", (0, 0, 1), &["Waits for: plans/ideas.md"]),
+    ];
+    assert_eq!(both_may(&plans, 2, 0)[1], Err(WhyNot::WaitsForIt));
+}
+
+/// A person who marked a plan done, or made it a part, can always take that back. What it brings
+/// to light is shown.
+#[test]
+fn a_change_that_chooses_no_plan_is_not_refused_for_a_circle() {
+    let plan = |path: &str, steps, lines: &[&str]| Made::new(path, path, steps, lines);
+    let mut plans = vec![
+        plan(
+            "plans/a.md",
+            (0, 0, 0),
+            &["Waits for: plans/b.md", "Done: 2026-12-24"],
+        ),
+        plan("plans/b.md", (0, 0, 1), &["Waits for: plans/a.md"]),
+    ];
+    let mut new = plans[0].clone();
+    new.change(LineChange::NotDone);
+    assert_eq!(may(&facts(&plans), ME, 0, &new.lines, None), Ok(()));
+    plans[0] = new;
+    assert_eq!(both(&plans).0.circles().len(), 2);
+}
+
+#[test]
+fn a_plan_that_stays_done_can_not_be_taken_back() {
+    let plan = |path: &str, steps, lines: &[&str]| Made::new(path, path, steps, lines);
+    let done = "Done: 2026-12-24";
+    let plans = [
+        // Its whole is done, and so is every part without steps and lines.
+        plan("plans/spring.md", (1, 0, 0), &[]),
+        plan(
+            "plans/ideas.md",
+            (0, 0, 0),
+            &["Part of: plans/spring.md", done],
+        ),
+        // All its parts are done.
+        plan("plans/summer.md", (0, 0, 0), &[done]),
+        plan("plans/home.md", (2, 0, 0), &["Part of: plans/summer.md"]),
+    ];
+    let ask = |plan: usize| {
+        let mut new = plans[plan].clone();
+        new.change(LineChange::NotDone);
+        may(&facts(&plans), ME, plan, &new.lines, None)
+    };
+    assert_eq!(ask(1), Err(WhyNot::GoesWith("plans/spring.md".into())));
+    assert_eq!(ask(2), Err(WhyNot::PartsAreDone));
 }
 
 #[test]
@@ -733,10 +864,9 @@ fn a_circle_through_a_third_plan_can_not_be_written() {
     ];
     plans[3].project = "brand".into();
     assert_eq!(both_may(&plans, 2, 0), [Ok(()), Ok(())]);
-    // A plan of another project can't be waited for, so nothing of it is asked.
-    let mut new = plans[0].clone();
-    new.change(LineChange::NoWait(&["plans/b.md".into()]));
-    assert_eq!(may(&facts(&plans), ME, 0, &new.lines, Some(3)), Ok(()));
+    // The plan of another project with the same path is another plan.
+    let other = Err(WhyNot::OtherProject);
+    assert_eq!(both_may(&plans, 2, 3), [other.clone(), other]);
 }
 
 #[test]
@@ -1345,23 +1475,42 @@ fn check_the_changes(dice: &mut Dice, plans: &[Made], allowed: &mut [usize; 2]) 
         (after[a].lines.clone(), order, closes)
     };
     let why = || format!("{} and {path}\n{}", plans[a].path, all_texts(plans));
+    // Every other plan waits for what it waited for, but for what is done now. Whoever names a part
+    // without steps waits for its whole, and this plan can become such a part or be one no more.
+    let keeps = |order: &Order| {
+        let meant = |order: &Order| {
+            let whole = order.placed[a].whole.filter(|_| order.placed[a].note);
+            whole.unwrap_or(a)
+        };
+        (0..plans.len()).filter(|p| *p != a).all(|p| {
+            let now = &order.plans[p].on;
+            let same = |on: usize| {
+                now.contains(&on)
+                    || order.placed[on].done
+                    || (on == meant(&before) && now.contains(&meant(order)))
+            };
+            order.placed[p].done || before.plans[p].on.iter().all(|on| same(*on))
+        })
+    };
 
     let [wait, part] = both_may(plans, a, b);
     if wait.is_ok() {
         allowed[0] += 1;
         let (_, order, closes) = after(LineChange::Wait(&Waited::Path(path.clone())));
         assert!(!closes, "{}", why());
-        let waits = order.placed[a].done || order.plans[a].on.contains(&b);
-        assert!(waits, "{}", why());
+        assert!(order.plans[a].on.contains(&b), "{}", why());
+        assert!(keeps(&order), "{}", why());
     }
     if part.is_ok() {
         allowed[1] += 1;
         let (_, order, closes) = after(LineChange::PartOf(&path));
         assert!(!closes, "{}", why());
         assert_eq!(order.placed[a].whole, Some(b), "{}", why());
+        assert!(keeps(&order), "{}", why());
+        assert!(!order.placed[a].done || before.placed[a].done, "{}", why());
     }
 
-    // What takes a line away, or marks a plan done.
+    // What takes a line away is always allowed, and marking a plan done if that does something.
     let facts = facts(plans);
     let written: Vec<Vec<String>> = (before.waits_to_end(a).iter())
         .map(|end| end.written.clone())
@@ -1369,17 +1518,21 @@ fn check_the_changes(dice: &mut Dice, plans: &[Made], allowed: &mut [usize; 2]) 
     let mut ends: Vec<LineChange<'_>> = Vec::new();
     ends.extend(written.iter().map(|w| LineChange::NoWait(w)));
     ends.extend(written.iter().map(|w| LineChange::DidIt(w)));
-    ends.push(LineChange::Done("2026-12-24"));
+    ends.push(LineChange::NotPartOf);
     for change in ends {
         let (new, _, closes) = after(change);
         assert_eq!(may(&facts, ME, a, &new, None), Ok(()), "{}", why());
-        assert!(!closes, "{}", why());
+        assert!(!closes || change == LineChange::NotPartOf, "{}", why());
     }
-    // These can let a circle come back that nobody saw.
-    for change in [LineChange::NotPartOf, LineChange::NotDone] {
-        let (new, _, closes) = after(change);
+    let has_steps = plans[a].steps != (0, 0, 0);
+    for (change, done) in [
+        (LineChange::Done("2026-12-24"), true),
+        (LineChange::NotDone, false),
+    ] {
+        let (new, order, _) = after(change);
+        let does_it = new == plans[a].lines || order.placed[a].done == done && !has_steps;
         let may = may(&facts, ME, a, &new, None);
-        assert_eq!(may == Err(WhyNot::WaitsForThis), closes, "{}", why());
+        assert_eq!(may.is_ok(), does_it, "{may:?} {}", why());
     }
 }
 

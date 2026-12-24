@@ -22430,7 +22430,7 @@
     {
       "doc": "WhyNot::HasParts: a plan with parts is no part",
       "name": "plan_has_parts",
-      "text": "It has parts of its own"
+      "text": "This plan has parts of its own"
     },
     {
       "doc": "WhyNot::IsPart: a part has no parts",
@@ -22448,7 +22448,7 @@
       "text": "It is done already"
     },
     {
-      "doc": "WhyNot::GoesWith: a part without steps; {name} is its whole",
+      "doc": "WhyNot::GoesWith: a part without steps; {name} is its whole. Also for a plan that stays done with its whole",
       "name": "plan_goes_with",
       "text": "It goes with {name}"
     },
@@ -22466,6 +22466,46 @@
       "doc": "WhyNot::OnlyYou: a shared plan can't name a private one",
       "name": "plan_only_you_see",
       "text": "Only you can see it"
+    },
+    {
+      "doc": "WhyNot::OtherProject",
+      "name": "plan_in_another_project",
+      "text": "It is in another project"
+    },
+    {
+      "doc": "WhyNot::NoPlan: a file that no line can mean",
+      "name": "plan_not_in_plans",
+      "text": "It is not in a folder plans"
+    },
+    {
+      "doc": "WhyNot::NoLine: read back, the line would mean something else",
+      "name": "plan_fits_no_line",
+      "text": "Its name can’t stand in a line"
+    },
+    {
+      "doc": "WhyNot::ThisIsDone: it waits for nothing more",
+      "name": "plan_this_is_done",
+      "text": "This plan is done"
+    },
+    {
+      "doc": "WhyNot::StepsSayDone: a plan with steps is not marked by hand",
+      "name": "plan_steps_say_done",
+      "text": "This plan has steps: they say when it is done"
+    },
+    {
+      "doc": "WhyNot::PartsAreDone: it stays done without its mark",
+      "name": "plan_parts_are_done",
+      "text": "All its parts are done"
+    },
+    {
+      "doc": "WhyNot::NoName",
+      "name": "plan_needs_a_name",
+      "text": "A shared plan needs the name of the person who does it"
+    },
+    {
+      "doc": "WhyNot::OnlyYou, where no plan was picked",
+      "name": "plan_no_private_name",
+      "text": "A shared plan can’t name a private one"
     },
     {
       "doc": "WhyNot::refusal, the sentence with the plan that was picked; {why} in small letters",
@@ -22601,11 +22641,6 @@
       "doc": "The file is a session's own copy of its plan",
       "name": "plan_saved_by_session",
       "text": "A session saves this plan by itself, so its order can’t be written here."
-    },
-    {
-      "doc": "Mark done, on a plan with steps",
-      "name": "plan_steps_say_done",
-      "text": "This plan has steps: they say when it is done."
     },
     {
       "doc": "What a person does is empty, too long, or not one line",

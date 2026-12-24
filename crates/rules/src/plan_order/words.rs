@@ -152,14 +152,22 @@ sentences! {
     // Why a plan can't be chosen: plan_order::WhyNot.
     IS_THIS_PLAN "plan_is_this_plan" "It is this plan", "WhyNot::ThisPlan";
     IS_PART_OF_THIS "plan_is_part_of_this" "It is a part of this plan", "WhyNot::PartOfThis";
-    HAS_PARTS "plan_has_parts" "It has parts of its own", "WhyNot::HasParts: a plan with parts is no part";
+    HAS_PARTS "plan_has_parts" "This plan has parts of its own", "WhyNot::HasParts: a plan with parts is no part";
     IS_A_PART "plan_is_a_part" "It is a part itself", "WhyNot::IsPart: a part has no parts";
     THIS_IS_PART_OF_IT "plan_this_is_part_of_it" "This plan is a part of it", "WhyNot::ThisIsPartOfIt";
     IS_DONE_ALREADY "plan_is_done_already" "It is done already", "WhyNot::Done";
-    GOES_WITH "plan_goes_with" "It goes with {name}", "WhyNot::GoesWith: a part without steps; {name} is its whole";
+    GOES_WITH "plan_goes_with" "It goes with {name}", "WhyNot::GoesWith: a part without steps; {name} is its whole. Also for a plan that stays done with its whole";
     WAITS_FOR_IT "plan_waits_for_it" "Already waits for it", "WhyNot::WaitsForIt";
     WAITS_FOR_THIS "plan_waits_for_this" "Already waits for this one", "WhyNot::WaitsForThis: it would close a circle";
     ONLY_YOU_SEE "plan_only_you_see" "Only you can see it", "WhyNot::OnlyYou: a shared plan can't name a private one";
+    IN_ANOTHER_PROJECT "plan_in_another_project" "It is in another project", "WhyNot::OtherProject";
+    NOT_IN_PLANS "plan_not_in_plans" "It is not in a folder plans", "WhyNot::NoPlan: a file that no line can mean";
+    FITS_NO_LINE "plan_fits_no_line" "Its name can’t stand in a line", "WhyNot::NoLine: read back, the line would mean something else";
+    THIS_IS_DONE "plan_this_is_done" "This plan is done", "WhyNot::ThisIsDone: it waits for nothing more";
+    STEPS_SAY_DONE "plan_steps_say_done" "This plan has steps: they say when it is done", "WhyNot::StepsSayDone: a plan with steps is not marked by hand";
+    PARTS_ARE_DONE "plan_parts_are_done" "All its parts are done", "WhyNot::PartsAreDone: it stays done without its mark";
+    NEEDS_A_NAME "plan_needs_a_name" "A shared plan needs the name of the person who does it", "WhyNot::NoName";
+    NO_PRIVATE_NAME "plan_no_private_name" "A shared plan can’t name a private one", "WhyNot::OnlyYou, where no plan was picked";
     WHY_IT_CANT "plan_why_it_cant" "{name}: {why}.", "WhyNot::refusal, the sentence with the plan that was picked; {why} in small letters";
 
     // The line after a change.
@@ -191,7 +199,6 @@ sentences! {
     NOT_A_PLAN "plan_not_a_plan" "This file is not a plan.", "It is not a Markdown file in a folder plans";
     NOT_TEXT "plan_not_text" "This file is not text.", "Its bytes are not UTF-8";
     SAVED_BY_SESSION "plan_saved_by_session" "A session saves this plan by itself, so its order can’t be written here.", "The file is a session's own copy of its plan";
-    STEPS_SAY_DONE "plan_steps_say_done" "This plan has steps: they say when it is done.", "Mark done, on a plan with steps";
     ONE_LINE_ONLY "plan_one_line_only" "Write what must be done in one line of at most 200 characters.", "What a person does is empty, too long, or not one line";
     NOT_READ_BACK "plan_not_read_back" "rondun would read that line as something else. Write it in other words.", "The changed text would not say what was asked";
     ONLY_A_PERSON "plan_only_a_person" "An agent writes these lines in the plan's file.", "An agent asked for a change that only a person makes here";

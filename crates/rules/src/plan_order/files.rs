@@ -32,6 +32,7 @@ pub fn plan_order(plans: &[PlanFacts<'_>], me: Option<&str>) -> Order {
             by_parts: false,
             ordered: false,
             on: Vec::new(),
+            ignored: Vec::new(),
         });
     }
     tell_apart(&mut made, plans, &whole);
@@ -118,13 +119,13 @@ fn tell_apart(made: &mut [Plan], plans: &[PlanFacts<'_>], whole: &[Option<usize>
     }
 }
 
-/// Whether the lines of `plan` may become `new`. `picked` is the plan that was chosen, to wait
-/// for or to be the whole; `None` for every other change. It is a plan of the same project, which
-/// the caller has checked: a plan of another one would be found under no path.
+/// Whether the lines of `plan` may become `new`, for a change that a person asks for. `picked` is
+/// the plan that was chosen, to wait for or to be the whole; `None` for every other change.
 ///
 /// Asked with the lines as they would be, so that the picker, the change and the row can't say
-/// different things about a circle. No change may close one, also when nothing was picked: a plan
-/// that is not done after all, or no longer a part, can bring one back.
+/// different things about a circle. Only a choice is refused for a circle: who takes something
+/// back may always do so, and what comes to light is shown. A change that would do nothing is
+/// refused too, or the line after it would not be true.
 pub fn may(
     plans: &[PlanFacts<'_>],
     me: Option<&str>,
@@ -133,19 +134,26 @@ pub fn may(
     picked: Option<usize>,
 ) -> Result<(), WhyNot> {
     let project = plans[plan].project;
+    if let Some(to) = picked {
+        if plans[to].project != project {
+            return Err(WhyNot::OtherProject);
+        }
+        if !is_plan_path(plans[to].path) {
+            return Err(WhyNot::NoPlan);
+        }
+    }
     let here: Vec<usize> = (0..plans.len())
         .filter(|p| plans[*p].project == project)
         .collect();
-    let here_at = |p: usize| here.binary_search(&p).ok();
+    let here_at = |p: usize| here.partition_point(|h| *h < p);
     let mut facts: Vec<PlanFacts<'_>> = here.iter().map(|p| plans[*p]).collect();
-    let (Some(plan), picked) = (here_at(plan), picked.and_then(here_at)) else {
-        return Ok(());
-    };
+    let (plan, picked) = (here_at(plan), picked.map(here_at));
     let files = Files::of(&facts);
     let old = facts[plan].lines;
     // Picked as the whole, or to wait for. When the lines stay as they are, what they say already.
+    let named_whole = files.whole_of(plan, new);
     let as_whole = new.part_of != old.part_of
-        || new.waits == old.waits && picked.is_some() && files.whole_of(plan, new) == picked;
+        || new.waits == old.waits && picked.is_some() && named_whole == picked;
     let before = plan_order(&facts, me);
     if let Some(to) = picked {
         let (at, other) = (&before.placed[plan], &before.placed[to]);
@@ -175,29 +183,58 @@ pub fn may(
             return Err(why);
         }
     }
-    if !before.plans[plan].private {
-        let had: HashSet<String> = files.private_names(plan, old).map(|n| n.key).collect();
-        if files
-            .private_names(plan, new)
-            .any(|n| !had.contains(&n.key))
-        {
-            return Err(WhyNot::OnlyYou);
-        }
+    if names_private(&facts, plan, new) {
+        return Err(WhyNot::OnlyYou);
+    }
+    let had = |wait: &Waited| old.waits.iter().any(|w| w.what == *wait);
+    let added: Vec<&Waited> = new.waits.iter().map(|w| &w.what).collect();
+    let added: Vec<&Waited> = added.into_iter().filter(|w| !had(w)).collect();
+    let nameless = added.iter().any(|w| matches!(w, Waited::Owner(_)));
+    if nameless && !before.plans[plan].private {
+        return Err(WhyNot::NoName);
+    }
+    if new.done != old.done && before.plans[plan].total > 0 {
+        return Err(WhyNot::StepsSayDone);
     }
 
     facts[plan].lines = new;
     let after = plan_order(&facts, me);
-    if as_whole && picked.is_some() && after.placed[plan].whole != picked {
-        return Err(WhyNot::PartOfThis);
+    let at = &after.placed[plan];
+    if at.done {
+        let its_whole = at.whole.filter(|_| at.note);
+        if old.done.is_some() && new.done.is_none() {
+            return Err(its_whole.map_or(WhyNot::PartsAreDone, |whole| {
+                WhyNot::GoesWith(after.name(whole))
+            }));
+        }
+        if its_whole.is_some() && !before.placed[plan].done {
+            return Err(WhyNot::Done);
+        }
+        if !added.is_empty() {
+            return Err(WhyNot::ThisIsDone);
+        }
     }
-    let closes = !after.circles().is_subset(&before.circles());
-    let ignored = |at: &Placed| at.notes.contains(&Note::WholeAndPart);
-    let mut both = after.placed.iter().zip(&before.placed);
-    let ignores =
-        picked.is_some() && both.any(|(after, before)| ignored(after) && !ignored(before));
-    if closes || ignores {
+    let Some(to) = picked else { return Ok(()) };
+    if as_whole && at.whole != picked {
+        // Two plans that say they are parts of each other are nobody's part.
+        let ring = named_whole == picked;
+        return Err(if ring {
+            WhyNot::PartOfThis
+        } else {
+            WhyNot::NoLine
+        });
+    }
+    if !as_whole && !after.plans[plan].on.contains(&to) {
+        return Err(WhyNot::NoLine);
+    }
+    let mut both = after.plans.iter().zip(&before.plans);
+    let ignores = both.any(|(after, before)| {
+        let mut ignored = after.ignored.iter();
+        ignored.any(|named| !before.ignored.contains(named))
+    });
+    if ignores || !after.circles().is_subset(&before.circles()) {
         // A whole that this plan waits for, and that doesn't wait for it.
-        let only_this = as_whole && picked.is_some_and(|to| !before.leads(to)[plan]);
+        let only_this = as_whole && !before.leads(to)[plan];
         return Err(if only_this {
             WhyNot::WaitsForIt
         } else {
@@ -205,6 +242,20 @@ pub fn may(
         });
     }
     Ok(())
+}
+
+/// Whether the lines `new` of a shared plan name a private one that its lines don't name yet, by a
+/// path or by a file's name that only such a plan has. Everybody who gets the file would read it,
+/// so nobody may write it: a person here, and an agent with a tool.
+pub fn names_private(plans: &[PlanFacts<'_>], plan: usize, new: &PlanLines) -> bool {
+    if is_private(plans[plan].path) {
+        return false;
+    }
+    let files = Files::of(plans);
+    let had = files.private_names(plan, plans[plan].lines);
+    let had: HashSet<String> = had.map(|n| n.key).collect();
+    let mut names = files.private_names(plan, new);
+    names.any(|n| !had.contains(&n.key))
 }
 
 // ---- Which plan a path means ----
@@ -603,6 +654,7 @@ fn add_waits(order: &mut Order, i: usize, files: &Files<'_>, lines: &PlanLines, 
     let whole = order.placed[i].whole;
     let (mut waits, mut missing): (Vec<OpenWait>, Vec<Missing>) = (Vec::new(), Vec::new());
     let (mut over, mut notes) = (Vec::new(), Vec::new());
+    let mut ignored = Vec::new();
     // Where each of them stands in its list.
     let mut seen: HashMap<Same, usize> = HashMap::new();
     let mut note = |note: Note| {
@@ -619,12 +671,14 @@ fn add_waits(order: &mut Order, i: usize, files: &Files<'_>, lines: &PlanLines, 
                     note(Note::Itself);
                     continue;
                 }
-                Found::Plan(to) => {
+                Found::Plan(named) => {
                     // Who waits for a note waits for its whole.
-                    let its_whole = order.placed[to].whole;
-                    let to = its_whole.filter(|_| order.placed[to].note).unwrap_or(to);
+                    let its_whole = order.placed[named].whole;
+                    let its_whole = its_whole.filter(|_| order.placed[named].note);
+                    let to = its_whole.unwrap_or(named);
                     if to == i || whole == Some(to) || order.placed[to].whole == Some(i) {
                         note(Note::WholeAndPart);
+                        ignored.push(named);
                         continue;
                     }
                     let same = Same::What(On::Plan(to));
@@ -681,6 +735,7 @@ fn add_waits(order: &mut Order, i: usize, files: &Files<'_>, lines: &PlanLines, 
         waits.clear();
     }
     order.plans[i].on = waits.iter().filter_map(OpenWait::plan).collect();
+    order.plans[i].ignored = ignored;
     (at.waits, at.over, at.missing, at.notes) = (waits, over, missing, notes);
 }
 

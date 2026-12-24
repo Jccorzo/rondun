@@ -21,7 +21,7 @@ mod files;
 mod graph;
 mod shown;
 pub(crate) mod words;
-pub use files::{may, plan_order};
+pub use files::{may, names_private, plan_order};
 pub use shown::{groups, header, opened, row, state};
 pub use words::*;
 
@@ -102,6 +102,8 @@ struct Plan {
     ordered: bool,
     /// The plans among its open waits, each once.
     on: Vec<usize>,
+    /// The plans that its waits name and that are its whole or its parts: they count for nothing.
+    ignored: Vec<usize>,
 }
 
 /// One plan among the others, by its file alone.
@@ -216,8 +218,8 @@ impl Note {
     }
 }
 
-/// Why a plan can't be waited for, or be the whole of another. The picker shows it, and the core
-/// refuses with it.
+/// Why a change of a plan's lines can't be made: why another plan can't be waited for or be its
+/// whole, or what is in the way in this plan. The picker shows it, and the core refuses with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WhyNot {
     ThisPlan,
@@ -236,6 +238,20 @@ pub enum WhyNot {
     WaitsForThis,
     /// A shared plan can't name a private one.
     OnlyYou,
+    /// The plan that was picked is one of another project.
+    OtherProject,
+    /// What was picked is no plan's file.
+    NoPlan,
+    /// No line can name the plan that was picked.
+    NoLine,
+    /// This plan is done, so it waits for nothing.
+    ThisIsDone,
+    /// This plan has steps, so nobody marks it done or not done.
+    StepsSayDone,
+    /// This plan has no steps and only done parts, so it stays done.
+    PartsAreDone,
+    /// In a shared plan nobody knows who the owner is.
+    NoName,
 }
 
 impl WhyNot {
@@ -251,13 +267,50 @@ impl WhyNot {
             WhyNot::WaitsForIt => WAITS_FOR_IT.to_owned(),
             WhyNot::WaitsForThis => WAITS_FOR_THIS.to_owned(),
             WhyNot::OnlyYou => ONLY_YOU_SEE.to_owned(),
+            WhyNot::OtherProject => IN_ANOTHER_PROJECT.to_owned(),
+            WhyNot::NoPlan => NOT_IN_PLANS.to_owned(),
+            WhyNot::NoLine => FITS_NO_LINE.to_owned(),
+            WhyNot::ThisIsDone => THIS_IS_DONE.to_owned(),
+            WhyNot::StepsSayDone => STEPS_SAY_DONE.to_owned(),
+            WhyNot::PartsAreDone => PARTS_ARE_DONE.to_owned(),
+            WhyNot::NoName => NEEDS_A_NAME.to_owned(),
         }
     }
 
-    /// The same about the plan that was picked: "Order online: already waits for this one."
-    pub fn refusal(&self, picked: &str) -> String {
-        let why = small_first(&self.sentence());
-        fill(WHY_IT_CANT, &[("name", picked), ("why", &why)])
+    /// Whether the plan that is changed is in the way, and not the one that was picked.
+    fn is_about_this_plan(&self) -> bool {
+        match self {
+            WhyNot::HasParts
+            | WhyNot::ThisIsDone
+            | WhyNot::StepsSayDone
+            | WhyNot::PartsAreDone
+            | WhyNot::NoName => true,
+            WhyNot::ThisPlan
+            | WhyNot::PartOfThis
+            | WhyNot::IsPart
+            | WhyNot::ThisIsPartOfIt
+            | WhyNot::Done
+            | WhyNot::GoesWith(_)
+            | WhyNot::WaitsForIt
+            | WhyNot::WaitsForThis
+            | WhyNot::OnlyYou
+            | WhyNot::OtherProject
+            | WhyNot::NoPlan
+            | WhyNot::NoLine => false,
+        }
+    }
+
+    /// The same as a whole sentence, with the name of the plan that was picked if the reason is
+    /// about that one: "Order online: already waits for this one."
+    pub fn refusal(&self, picked: Option<&str>) -> String {
+        match picked.filter(|_| !self.is_about_this_plan()) {
+            Some(name) => {
+                let why = small_first(&self.sentence());
+                fill(WHY_IT_CANT, &[("name", name), ("why", &why)])
+            }
+            None if *self == WhyNot::OnlyYou => format!("{NO_PRIVATE_NAME}."),
+            None => format!("{}.", self.sentence()),
+        }
     }
 }
 
@@ -1295,7 +1348,7 @@ mod tests {
                 "Not saved: X waits for Y. The plan was changed at 11:02.",
             ),
             (
-                wanted(C::WaitFor, "Y", &WhyNot::WaitsForThis.refusal("Y")),
+                wanted(C::WaitFor, "Y", &WhyNot::WaitsForThis.refusal(Some("Y"))),
                 "Not saved: X waits for Y. Y: already waits for this one.",
             ),
             (
@@ -1325,10 +1378,40 @@ mod tests {
         ] {
             assert_eq!(line, expected);
         }
-        assert_eq!(
-            WhyNot::GoesWith("Spring launch".into()).sentence(),
-            "It goes with Spring launch"
-        );
+        let goes = WhyNot::GoesWith("Spring launch".into());
+        assert_eq!(goes.sentence(), "It goes with Spring launch");
+        for (why, picked, said) in [
+            (
+                goes.clone(),
+                Some("Ideas"),
+                "Ideas: it goes with Spring launch.",
+            ),
+            (goes, None, "It goes with Spring launch."),
+            // The name of the plan that was picked stands only before a reason about that plan.
+            (
+                WhyNot::HasParts,
+                Some("Ideas"),
+                "This plan has parts of its own.",
+            ),
+            (WhyNot::ThisIsDone, Some("Ideas"), "This plan is done."),
+            (
+                WhyNot::StepsSayDone,
+                None,
+                "This plan has steps: they say when it is done.",
+            ),
+            (
+                WhyNot::OnlyYou,
+                None,
+                "A shared plan can’t name a private one.",
+            ),
+            (
+                WhyNot::OnlyYou,
+                Some("Ideas"),
+                "Ideas: only you can see it.",
+            ),
+        ] {
+            assert_eq!(why.refusal(picked), said);
+        }
     }
 
     #[test]
