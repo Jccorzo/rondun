@@ -104,14 +104,14 @@ impl Unnoted {
         let mut unnoted = self.lock();
         if let Some((messages, taken)) = unnoted.take() {
             deadline.extend_to(Instant::now() + NOTE_WAIT);
-            messages.printed(&taken, deadline);
+            deadline.retry(|| messages.note_last(&taken));
         }
     }
 
     /// The hook's time is over: one try, unless [`Unnoted::note`] did it.
     pub fn note_now(&self) {
         if let Some((messages, taken)) = self.lock().take() {
-            messages.note(&taken);
+            messages.note_last(&taken);
         }
     }
 }
@@ -150,13 +150,23 @@ impl Messages {
     /// stopped between the print and the note, the agent gets the message a second time. That is
     /// better than to note it before the print, which could lose it.
     pub fn printed(&self, taken: &TakenMessages, deadline: &Deadline) {
-        deadline.retry(|| self.note(taken));
+        deadline.retry(|| {
+            self.with(|s| s.messages_printed(&self.session, &taken.messages, system_now()))
+                .is_some()
+        });
     }
 
-    /// One try of [`Messages::printed`]: whether the store has the note.
-    fn note(&self, taken: &TakenMessages) -> bool {
-        self.with(|s| s.messages_printed(&self.session, &taken.messages, system_now()))
-            .is_some()
+    /// One try of [`Messages::printed`] as the last thing this process does: whether the store has
+    /// the note. The store isn't closed. Closing the last connection writes the log back into the
+    /// file, which takes longer than the note, and a tool that stops the hook then would drop a
+    /// message that is noted. The next hook reads the log, as after any hook that was stopped.
+    fn note_last(&self, taken: &TakenMessages) -> bool {
+        let Ok(mut store) = Store::open(&self.file) else {
+            return false;
+        };
+        let noted = store.messages_printed(&self.session, &taken.messages, system_now());
+        std::mem::forget(store);
+        noted.is_ok()
     }
 
     /// The session's agent sent these notices through the connector: they aren't given back to it.

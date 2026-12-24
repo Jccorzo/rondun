@@ -2,6 +2,7 @@
 //! the client: the real binary, a temporary home, a checkout whose `origin` goes through the
 //! sandbox's git proxy, and a small fake team server that records what it is sent.
 
+use api::delivery::LISTED_MAX;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -32,9 +33,6 @@ struct Fake {
     got: Arc<Mutex<Vec<Got>>>,
     messages: Arc<Mutex<Messages>>,
 }
-
-/// The most messages the real server lists for a session at once, the oldest first.
-const LISTED_MAX: usize = 50;
 
 /// One notice to everyone, as the server has it.
 struct Notice {
@@ -86,6 +84,7 @@ impl Messages {
         let listed = waiting
             .iter()
             .filter(|m| !was_shown(m))
+            // The oldest, as the real server does.
             .take(LISTED_MAX)
             .map(|m| {
                 json!({"id": m.id, "kind": "notice", "word": "sent",
@@ -358,6 +357,26 @@ impl World {
     /// Starts the hook with a saved event. Each prompt and each batch of tools is a new one: the
     /// tool's ids of them are.
     fn spawn(&self, url: &str, name: &str) -> Child {
+        self.spawn_changed(url, name, |_| {})
+    }
+
+    /// The agent sent notice `id` through the connector, and the hook after that tool runs.
+    fn sent_notice(&self, fake: &Fake, id: &str, body: &str) -> String {
+        let hook = self.spawn_changed(&fake.url, SENT, |input| {
+            let call = &mut input["tool_calls"][0];
+            let answer = call["tool_response"].as_str().unwrap();
+            let mut answer: Value = serde_json::from_str(answer).unwrap();
+            (answer["id"], answer["body"]) = (json!(id), json!(body));
+            call["tool_input"]["body"] = json!(body);
+            call["tool_response"] = json!(answer.to_string());
+        });
+        let out = hook.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// [`World::spawn`], with `change` made to the event.
+    fn spawn_changed(&self, url: &str, name: &str, change: impl FnOnce(&mut Value)) -> Child {
         let s = sample(name);
         let root = self.repo().to_string_lossy().into_owned();
         // Inside JSON text the root is written escaped: a Windows path has backslashes.
@@ -374,6 +393,7 @@ impl World {
         for call in calls.into_iter().flatten() {
             call["tool_use_id"] = json!(new_id());
         }
+        change(&mut input);
         let mut child = Command::new(BIN)
             .args(["hook", &s.event_arg, "--agent", &s.agent_flag])
             .current_dir(self.repo())
@@ -696,6 +716,7 @@ fn a_slow_server_does_not_hold_the_prompt_up() {
 }
 
 const BATCH: &str = "claude-code/post-tool-batch-bash";
+const SENT: &str = "claude-code/post-tool-batch-sync-message";
 
 /// Claude Code drops what a hook printed when it stops that hook: the person stops the turn, or the
 /// hook's time is over. The message in it is still unread then, for the store and for the server,
@@ -814,17 +835,13 @@ fn a_new_message_does_not_wait_behind_old_ones() {
 /// sender has read it.
 #[test]
 fn a_session_does_not_get_its_own_notice_back() {
-    const SENT: &str = "claude-code/post-tool-batch-sync-message";
-    let own = sample(SENT);
-    let call = &own.json()["tool_calls"][0];
-    let body = call["tool_input"]["body"].as_str().unwrap().to_owned();
-    let id = own.expect["sent_to_everyone"][0].as_str().unwrap();
+    let (id, body) = (new_id(), "The tests moved to ./check.");
     let fake = Fake::with_messages(&[]);
     let w = World::new();
     w.send(&fake, "claude-code/session-start");
-    fake.message(id, &body);
+    fake.message(&id, body);
     fake.message("m-1", "The build is red.");
-    let mut out = w.send(&fake, SENT);
+    let mut out = w.sent_notice(&fake, &id, body);
     for event in [
         BATCH,
         PROMPT,
@@ -835,12 +852,34 @@ fn a_session_does_not_get_its_own_notice_back() {
         out.push_str(&w.send(&fake, event));
     }
     assert_eq!(told_count(&out, "> The build is red."), 1, "{out}");
-    assert_eq!(told_count(&out, &body), 0, "{out}");
-    assert!(!fake.shown().contains(&id.to_owned()), "{:?}", fake.shown());
+    assert_eq!(told_count(&out, body), 0, "{out}");
+    // By both sessions of the conversation.
+    assert_eq!(fake.shown(), ["m-1", "m-1"]);
+}
+
+/// The server lists the 50 oldest messages. A session that sent that many itself still hears what
+/// others write: its own ones make room for it.
+#[test]
+fn a_session_that_sent_many_notices_still_hears_others() {
+    let fake = Fake::with_messages(&[]);
+    let w = World::new();
+    w.send(&fake, "claude-code/session-start");
+    let mut out = String::new();
+    for i in 0..LISTED_MAX {
+        let (id, body) = (new_id(), format!("Own words {i}."));
+        fake.message(&id, &body);
+        out.push_str(&w.sent_notice(&fake, &id, &body));
+    }
+    fake.message("m-1", "The build is red.");
+    for event in [BATCH, BATCH, PROMPT] {
+        out.push_str(&w.send(&fake, event));
+    }
+    assert_eq!(told_count(&out, "> The build is red."), 1, "{out}");
+    assert_eq!(told_count(&out, "Own words"), 0, "{out}");
 }
 
 /// A message sent during a long turn: the request after one tool brings it, and the next tool's
-/// answer gives it, once. The same hook then reports it. No event sends more than one request,
+/// answer gives it, once. The event after that reports it. No event sends more than one request,
 /// and none goes before a tool's answer.
 #[test]
 fn a_message_sent_during_a_long_turn_is_given_after_a_later_tool() {

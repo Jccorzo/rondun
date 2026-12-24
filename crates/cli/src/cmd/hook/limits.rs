@@ -264,7 +264,7 @@ mod tests {
     }
 
     /// The hook files `connect --cloud` writes into a repository give each hook more time than it
-    /// takes: a tool that stops a hook drops what it printed, and a message in it would be lost.
+    /// takes: a tool that stops a hook drops what it printed, and a message in it comes only later.
     #[test]
     fn a_clouds_hook_files_wait_longer_than_the_limits() {
         let mut seen = 0;

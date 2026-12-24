@@ -114,7 +114,7 @@ pub fn run(cmd: Command) -> Exit {
     // Whatever happened, the tool has its answer, and the event is kept.
     answer.give(&quiet);
     unsaved.spool();
-    // The last thing: from here on nobody stops the hook any more.
+    // The last thing: a tool that stops the hook before it drops what was printed.
     unnoted.note(&deadline);
     Exit::Done
 }
