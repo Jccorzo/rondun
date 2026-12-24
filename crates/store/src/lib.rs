@@ -178,14 +178,12 @@ impl Store {
     }
 
     fn migrate(&mut self, steps: &[(i64, schema::Step)], target: i64) -> Result<()> {
-        let version: i64 = self
-            .conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        // In one read transaction, so the number and the tables are of one moment.
+        let read = self.conn.transaction()?;
+        let version = schema::version_of(&read, steps, target)?;
+        read.commit()?;
         if version == target {
             return Ok(());
-        }
-        if version > target {
-            return Err(StoreError::NewerSchema(version));
         }
         // A step may make a table again (SQLite can't change a column in place): with foreign
         // keys on, dropping the old table would delete every row that refers to it. They can
@@ -200,15 +198,9 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Another process may have migrated while this one waited for the lock.
-        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        // A number no release has had may be another branch's. Nothing is changed then, and no
-        // copy is taken: it could push out the one from before.
-        if (schema::RELEASED + 1..target).contains(&version)
-            && schema::shape(&tx)? != schema::shape_at(steps, version)?
-        {
-            return Err(StoreError::OtherBuild(version));
-        }
+        // Another process may have migrated while this one waited for the lock. Of a store that
+        // isn't this program's no copy is taken either: it could push out the one from before.
+        let version = schema::version_of(&tx, steps, target)?;
         // A store that has data and is about to change is copied first, under this same lock
         // ([`copies`]). A new store, or one another process migrated meanwhile, isn't.
         if version > 0
@@ -232,7 +224,7 @@ impl Store {
                 format!("After the migration, {table} has rows that refer to nothing."),
             )));
         }
-        tx.execute_batch(&format!("PRAGMA user_version = {target}"))?;
+        schema::set_version(&tx, target)?;
         tx.commit()?;
         Ok(())
     }
@@ -557,6 +549,56 @@ mod tests {
         assert_eq!(version_of(from_copy.conn()), schema::VERSION);
         assert_eq!(repositories(from_copy.conn()), 1);
         drop(from_copy);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two builds that were never released gave one number to different tables. By the number the
+    /// store of the one is up to date for the other: its tables say that it isn't.
+    #[test]
+    fn a_store_at_the_newest_number_with_another_builds_tables_is_refused() {
+        fn ours() -> String {
+            "CREATE TABLE extra (id TEXT);".into()
+        }
+        fn theirs() -> String {
+            "CREATE TABLE other (id TEXT);".into()
+        }
+        let (dir, path) = store_with_a_row("other");
+        let next = schema::VERSION + 1;
+        for _ in 0..2 {
+            let own = open_as_newer(&path, &[(next, theirs)]).unwrap();
+            assert_eq!(repositories(own.conn()), 1);
+        }
+        match open_as_newer(&path, &[(next, ours)]) {
+            Err(StoreError::OtherBuild(v)) => assert_eq!(v, next),
+            other => panic!("{:?}", other.map(|_| "opened")),
+        }
+        drop(open_as_newer(&path, &[(next, theirs)]).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A newer program moved the store while this one waited for its lock: it is newer then, and
+    /// its number stays.
+    #[test]
+    fn a_store_that_became_newer_while_this_program_waited_is_left_as_it_is() {
+        let (dir, path) = store_with_a_row("raced");
+        let mut newer = Connection::open(&path).unwrap();
+        newer
+            .pragma_update(None, "user_version", schema::RELEASED[0])
+            .unwrap();
+        let tx = newer
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let waits = std::thread::spawn({
+            let path = path.clone();
+            move || Store::open(&path).map(|_| ())
+        });
+        std::thread::sleep(LOCK_WAIT / 4);
+        tx.pragma_update(None, "user_version", 99).unwrap();
+        tx.commit().unwrap();
+        let got = waits.join().unwrap();
+        assert!(matches!(got, Err(StoreError::NewerSchema(99))), "{got:?}");
+        assert_eq!(version_of(&newer), 99);
+        drop(newer);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -10,6 +10,7 @@
 //! ([`crate::Store`] does it). A verdict that depends on time is therefore computed when read,
 //! never stored.
 
+use crate::StoreError;
 use rules::ClosedList;
 use rules::claim::{ClaimState, PathMode};
 use rules::item::{Intake, PullRequestState, Source, TrackerState};
@@ -25,11 +26,20 @@ use rusqlite::Connection;
 /// The schema's version, kept in `PRAGMA user_version`.
 pub const VERSION: i64 = 30;
 
-/// The newest version a release of rondun has made (0.2.19). A number above it belongs to nobody
-/// before the release: two branches can give the same one to different tables, and a store that a
-/// build of one of them made looks like the other's by its number. Such a store is compared with
-/// the tables of its version ([`shape`]) before it moves on.
-pub const RELEASED: i64 = 27;
+/// The versions the releases of rondun have made, the oldest first: the newest is 0.2.19's. The
+/// commit of a release adds [`VERSION`] (docs/owner-steps.md, "Releases"; without it
+/// scripts/release-local.sh refuses).
+///
+/// Every other number is nobody's: two branches can give the same one to different tables, and a
+/// store that a build of one of them made looks like the other's by its number. The tables of such
+/// a store are compared with those of its version each time it is opened ([`version_of`]). A store
+/// that a release made is never asked.
+pub const RELEASED: &[i64] = &[7, 8, 9, 10, 11, 14, 21, 24, 25, 26, 27];
+
+/// The [`mark`] of [`VERSION`] and its tables. A store has its own beside its number, in
+/// `PRAGMA application_id`, so one that is up to date is told without reading its tables, which
+/// every hook would wait for. The test `the_mark_is_of_the_newest_tables` says the new one.
+const MARK: i32 = 574_630_722;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -985,6 +995,58 @@ pub(crate) fn shape_at(steps: &[(i64, Step)], version: i64) -> rusqlite::Result<
         conn.execute_batch(&sql())?;
     }
     shape(&conn)
+}
+
+/// A number for a version and its [`shape`], the same on every system (FNV-1a, 32 bits).
+fn mark(version: i64, shape: &[String]) -> i32 {
+    shape
+        .iter()
+        .flat_map(|line| line.bytes().chain(*b"\n"))
+        .chain(version.to_string().bytes())
+        .fold(0x811c_9dc5_u32, |n, byte| {
+            (n ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        })
+        .cast_signed()
+}
+
+/// Whether the store's tables are those that `steps` give `version`.
+fn has_the_tables_of(
+    conn: &Connection,
+    steps: &[(i64, Step)],
+    version: i64,
+) -> rusqlite::Result<bool> {
+    let of: i32 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+    if version == VERSION && of == MARK {
+        return Ok(true);
+    }
+    // Another build's, or one from a build that left no mark.
+    Ok(shape(conn)? == shape_at(steps, version)?)
+}
+
+/// Writes that the store is at `version` now, with the mark of the tables it has.
+pub(crate) fn set_version(conn: &Connection, version: i64) -> rusqlite::Result<()> {
+    let mark = mark(version, &shape(conn)?);
+    conn.execute_batch(&format!(
+        "PRAGMA user_version = {version}; PRAGMA application_id = {mark};"
+    ))
+}
+
+/// The version of the store, for a program whose newest one is `target`; 0 for a new store.
+/// Refused: a newer one, and one whose number no release has had when its tables aren't those that
+/// `steps` give it. Call it in a transaction, so the number and the tables are of one moment.
+pub(crate) fn version_of(
+    conn: &Connection,
+    steps: &[(i64, Step)],
+    target: i64,
+) -> Result<i64, StoreError> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > target {
+        return Err(StoreError::NewerSchema(version));
+    }
+    if version != 0 && !RELEASED.contains(&version) && !has_the_tables_of(conn, steps, version)? {
+        return Err(StoreError::OtherBuild(version));
+    }
+    Ok(version)
 }
 
 /// `CHECK (<col> IN (…))`, or NULL.
@@ -2366,6 +2428,46 @@ UPDATE repositories SET became = 'repo-team' WHERE id = 'repo-here';",
         );
         let rows: Vec<i64> = ROWS_ADDED_AT.iter().map(|(v, _)| *v).collect();
         assert_eq!(rows, expected, "each version adds rows to ROWS_ADDED_AT");
+        assert!(RELEASED.is_sorted() && RELEASED.last() <= Some(&VERSION));
+    }
+
+    /// [`MARK`] is written by hand, so that opening a store makes no tables to compare it with.
+    #[test]
+    fn the_mark_is_of_the_newest_tables() {
+        let now = mark(VERSION, &shape_at(MIGRATIONS, VERSION).unwrap());
+        assert_eq!(MARK, now, "the newest tables are others: MARK is {now} now");
+    }
+
+    /// While no release has had the newest number, its tables are looked at too. A store that has
+    /// the mark is told by it; one from a build that left none is told by its tables.
+    #[test]
+    fn a_store_of_another_builds_newest_is_refused() {
+        let made = |extra: &str| {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+            for (_, sql) in MIGRATIONS {
+                conn.execute_batch(&sql()).unwrap();
+            }
+            conn.execute_batch(extra).unwrap();
+            conn.pragma_update(None, "user_version", VERSION).unwrap();
+            Store::setup(conn).map(|_| ())
+        };
+        made("").expect("the same tables, and no mark");
+        let other = made("CREATE TABLE extra (id TEXT);");
+        if RELEASED.contains(&VERSION) {
+            other.expect("a released number is nobody else's");
+        } else {
+            assert!(
+                matches!(other, Err(StoreError::OtherBuild(VERSION))),
+                "{other:?}"
+            );
+        }
+        let new = Store::open_in_memory().unwrap();
+        let of: i32 = new
+            .conn()
+            .query_row("PRAGMA application_id", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(of, MARK, "a new store is told without reading its tables");
     }
 
     /// Two branches gave the number 28 to different tables before either was released. A store

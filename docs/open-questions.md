@@ -2272,7 +2272,9 @@ The two sections above were made on two branches. What was decided where they me
    store of 28 is compared with the tables a 28 has before it moves on (`store::schema::shape`). One
    that a build of the other branch made isn't changed: every command says so
    (`StoreError::OtherBuild`), and the person puts a copy from `backups` back or moves it away. The
-   same holds for every number above `store::schema::RELEASED`, which moves with a release.
+   same holds, each time a store is opened, for every number that isn't in
+   `store::schema::RELEASED`. The commit of a release adds its own there. A store has a mark of its
+   tables beside its number, so a hook doesn't read them to compare.
 2. **Decided: a link's plan follows its file.** When this machine's project becomes part of the
    team's and both have the plan, the team's file stays, and the link names that one. What
    sessions opened and wrote in the two projects is put together: the first time of one, the last
