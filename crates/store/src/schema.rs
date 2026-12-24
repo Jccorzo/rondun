@@ -27,9 +27,8 @@ use rusqlite::Connection;
 /// The schema's version, kept in `PRAGMA user_version`.
 pub const VERSION: i64 = 36;
 
-/// The versions the releases of rondun have made, the oldest first: the newest is 0.2.19's. The
-/// commit of a release adds [`VERSION`] (docs/owner-steps.md, "Releases"; without it
-/// scripts/release-local.sh refuses).
+/// The versions the releases of rondun have made, the oldest first. The commit of a release adds
+/// [`VERSION`] (docs/owner-steps.md, "Releases"; without it scripts/release-local.sh refuses).
 ///
 /// Every other number is nobody's: two branches can give the same one to different tables, and a
 /// store that a build of one of them made looks like the other's by its number. The tables of such
