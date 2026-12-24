@@ -1,44 +1,42 @@
-name: Windows beta
+name: Windows and Linux evidence
+# The checks of ci.yml on Windows and Linux before the code goes to main, for this branch only:
+# it is never released or merged. The commands, their order, the pinned actions and the Cargo cache
+# are ci.yml's, but plain, so nothing is skipped, and every test runs to the end. The Windows job
+# runs twice, each on a machine of its own: how fast the disk is differs between them.
 on:
   push:
-    branches: ['windows-beta-*']
+    branches: ['windows-beta-0.2.20-joined']
+
 permissions:
   contents: read
+
+# As in ci.yml: the Cargo cache's key has these in it.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
 jobs:
-  build:
+  # The job's name is ci.yml's too, because the cache's key has it: each sample starts from the
+  # cache that main has.
+  windows:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { runner: windows-latest, arch: x64, target: x86_64-pc-windows-msvc }
-          - { runner: windows-11-arm, arch: arm64, target: aarch64-pc-windows-msvc }
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
-    env:
-      DOTNET_ROLL_FORWARD: Major
+        sample: [1, 2]
+    runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up native toolchain
-        run: |
-          rustup target add ${{ matrix.target }}
-          dotnet tool install --tool-path "$env:RUNNER_TEMP\tools" wix --version 5.0.2
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          cache-workspace-crates: true
-      - name: Build the command and desktop
-        run: cargo build --locked --release --target ${{ matrix.target }} -p cli -p desktop --bins
-      - name: Keep native executables for installer troubleshooting
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          save-if: false
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
         with:
-          name: binaries-${{ matrix.arch }}
-          path: |
-            target/${{ matrix.target }}/release/rondun.exe
-            target/${{ matrix.target }}/release/rondun-desktop.exe
-          if-no-files-found: error
-          retention-days: 1
+          tool: cargo-nextest
       # Windows Update and Defender work on the system's disk of a build machine while the tests run,
       # and forcing a file out takes a tenth of a second and more then. The disk of the work folder
       # stays quiet, so the tests' files go there.
@@ -52,11 +50,122 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           "TEMP=$tests" >> $env:GITHUB_ENV
           "TMP=$tests" >> $env:GITHUB_ENV
-      - name: Package and test on Windows
-        run: ./scripts/windows-beta.ps1 -Target ${{ matrix.target }} -Arch ${{ matrix.arch }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - name: platform-test-windows
+        run: cargo nextest run -p platform --locked --no-fail-fast
+      - name: platform-clippy-windows
+        if: ${{ !cancelled() }}
+        run: cargo clippy -p platform --all-targets --locked -- -D warnings
+      - name: local-test-windows
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p store -p local-core -p cli -p update -p release --locked --no-fail-fast
+      - name: checkpoint-test-windows
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p checkpoint --locked --no-fail-fast
+      - name: settings-writer-test-windows
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p settings-writer --locked --no-fail-fast
+      - name: desktop-app-windows
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p desktop-native -p desktop --locked --no-fail-fast
+      - name: desktop-clippy-windows
+        if: ${{ !cancelled() }}
+        run: cargo clippy -p desktop-model -p desktop-link -p desktop-views -p desktop-native -p desktop --all-targets --locked -- -D warnings
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: windows-${{ matrix.arch }}
-          path: target/packages/
-          if-no-files-found: error
-          retention-days: 3
+          persist-credentials: false
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+        with:
+          tool: cargo-nextest
+      - name: Install GPUI's system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev mesa-vulkan-drivers
+      - name: fmt
+        run: cargo fmt --all --check
+      - name: scopes-check
+        if: ${{ !cancelled() }}
+        run: cargo xtask scopes --check
+      - name: gen-check
+        if: ${{ !cancelled() }}
+        run: cargo xtask gen --check
+      - name: contract-test
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p rules -p api --locked --no-fail-fast -E 'not binary(pg_*)'
+      - name: contract-clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy -p rules -p api --all-targets --locked -- -D warnings
+      - name: adapters-test
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p adapters --locked --no-fail-fast
+      - name: adapters-clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy -p adapters --all-targets --locked -- -D warnings
+      - name: settings-writer-test
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p settings-writer --locked --no-fail-fast
+      - name: settings-writer-clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy -p settings-writer --all-targets --locked -- -D warnings
+      - name: checkpoint-test
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p checkpoint --locked --no-fail-fast
+      - name: checkpoint-clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy -p checkpoint --all-targets --locked -- -D warnings
+      - name: platform-test
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p platform --locked --no-fail-fast
+      - name: platform-clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy -p platform --all-targets --locked -- -D warnings
+      - name: local-test
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p store -p local-core -p cli -p update -p release --locked --no-fail-fast
+      - name: local-clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy -p store -p local-core -p cli -p update -p release --all-targets --locked -- -D warnings
+      - name: desktop-logic-test
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p desktop-model -p desktop-link --locked --no-fail-fast -E 'not binary(scan)'
+      - name: desktop-scan
+        if: ${{ !cancelled() }}
+        run: cargo test -p desktop-model --test scan --locked
+      - name: desktop-ui-test
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p desktop-views --features test-support,hot-ui --locked --no-fail-fast
+      - name: desktop-app-linux
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p desktop-native -p desktop --locked --no-fail-fast
+      - name: desktop-clippy-linux
+        if: ${{ !cancelled() }}
+        run: cargo clippy -p desktop-model -p desktop-link -p desktop-views -p desktop-native -p desktop --all-targets --locked -- -D warnings
+
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      RONDUN_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+        with:
+          tool: cargo-nextest
+      - name: Install psql
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: rules-pg
+        run: cargo nextest run -p rules --test 'pg_*' --locked --no-fail-fast
