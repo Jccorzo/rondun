@@ -13,7 +13,11 @@
 //! 3. when the copy moved, or a hook gave an agent a message, tell the team which messages were
 //!    given and read what this machine's sessions haven't been shown ([`api::delivery`]). The
 //!    hooks give them to the agents from the store. Messages never hold up the rest: when this
-//!    fails, the round goes on, and the next one asks again.
+//!    fails, the round goes on, and the next one asks again;
+//! 4. see to the messages this machine sent to sessions that are over or went quiet: pass them on
+//!    to the sessions that go on with their work, or tell who sent them (`rules::message::fate`).
+//!    Which session took over another's work, step 2 reads from the feed, before it saves the
+//!    copy that shows the old one closed.
 //!
 //! 401 stops every repository until the machine signs in again. 403 `not_member` moves the
 //! repository to `leaving`, then back to `machine` with its own records. 426 stops until an
@@ -32,10 +36,11 @@ use crate::local::Surface;
 use crate::local::{Local, LocalError, Outgoing, Pending, Repo, Settled};
 use crate::net::{Reply, Server};
 use api::delivery::{DeliveriesAnswer, DeliveriesRequest};
-use api::feed::FeedAnswer;
-use api::requests::{BATCH_MAX, BatchAnswer, BatchRequest, Board, JoinAnswer};
+use api::feed::{FeedAnswer, FeedKind};
+use api::requests::{BATCH_MAX, BatchAnswer, BatchRequest, Board, JoinAnswer, One};
 use api::socket::SocketEvent;
-use api::{ErrorBody, RepositoryId};
+use api::views::{MessageView, TakeoverView};
+use api::{Current, ErrorBody, RepositoryId};
 use rules::Millis;
 use rules::repository::Home;
 use std::sync::Arc;
@@ -138,7 +143,8 @@ impl<L: Local> Sync<L> {
             };
             if repo.home == Home::Team
                 && (self.pull(&repo, &mut round).await? == Pulled::Left
-                    || self.messages(&repo, &mut round).await? == Pulled::Left)
+                    || self.messages(&repo, &mut round).await? == Pulled::Left
+                    || self.follow(&repo, &mut round).await? == Pulled::Left)
             {
                 round.left.push(repo.id.clone());
             }
@@ -430,6 +436,104 @@ impl<L: Local> Sync<L> {
         }
     }
 
+    /// Follows the messages this machine sent to sessions: the notices nobody may hear any more
+    /// are read first, so one that was shown goes nowhere else. What is passed on is sent now.
+    async fn follow(&self, repo: &Repo, round: &mut Round) -> Result<Pulled, Stop> {
+        let Some((team, repo_seg)) = repo.server_segments() else {
+            return Ok(Pulled::Same);
+        };
+        if repo
+            .team
+            .as_ref()
+            .is_some_and(|t| !self.waits.may_send(t, self.now))
+        {
+            return Ok(Pulled::Same);
+        }
+        let mut read = Vec::new();
+        for id in self.local.sent_to_read(&repo.id)? {
+            // No route only reads a message. A notice can't be taken back, and the refusal says
+            // how it is now.
+            let reply: Reply<One<MessageView>> = self
+                .server
+                .for_surface(Surface::Agent)
+                .route::<(), _>(
+                    "message_withdraw",
+                    &[team, repo_seg, id.as_str()],
+                    None,
+                    None,
+                )
+                .await;
+            match reply {
+                Reply::Done { answer, .. } => read.push((id, answer.view.shown_at.is_some())),
+                Reply::Refused { body, .. } if !is_cloud_ended(&body) => match body.current {
+                    Some(Current::Message(m)) => read.push((id, m.shown_at.is_some())),
+                    // The team doesn't have it: nobody heard it.
+                    _ if body.error.code.known() == Some(rules::Code::NotFound) => {
+                        read.push((id, false));
+                    }
+                    _ => {}
+                },
+                Reply::NoAnswer(_) => break,
+                other => match self.react(repo, None, other, round)? {
+                    Step::Left => return Ok(Pulled::Left),
+                    Step::Next | Step::Wait => return Ok(Pulled::Same),
+                },
+            }
+        }
+        if self.local.follow_sent(&repo.id, &read)? && self.send(repo, round).await? == Sent::Left {
+            return Ok(Pulled::Left);
+        }
+        Ok(Pulled::Same)
+    }
+
+    /// Which sessions took over the work of others, by the feed's takeovers. `Err`: not all of
+    /// them could be read now.
+    async fn successors(
+        &self,
+        repo: &Repo,
+        feed: &FeedAnswer,
+        round: &mut Round,
+    ) -> Result<Pulled, Stop> {
+        let Some((team, repo_seg)) = repo.server_segments() else {
+            return Ok(Pulled::Same);
+        };
+        let mut ids: Vec<&str> = feed
+            .events
+            .iter()
+            .filter(|e| e.kind.known() == Some(FeedKind::Takeover))
+            .map(|e| e.entity.as_str())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut pairs = Vec::new();
+        for id in ids {
+            let reply: Reply<One<TakeoverView>> = self
+                .server
+                .route::<(), _>("takeover_read", &[team, repo_seg, id], None, None)
+                .await;
+            match reply {
+                Reply::Done { answer, .. } => {
+                    pairs.extend(
+                        answer
+                            .view
+                            .to_session
+                            .map(|to| (answer.view.from_session, to)),
+                    );
+                }
+                // One this person may not read, or a server without the route.
+                Reply::Refused { body, .. } if !is_cloud_ended(&body) => {}
+                other => match self.react(repo, None, other, round)? {
+                    Step::Left => return Ok(Pulled::Left),
+                    Step::Next | Step::Wait => return Ok(Pulled::Same),
+                },
+            }
+        }
+        if !pairs.is_empty() {
+            self.local.save_successors(&repo.id, &pairs)?;
+        }
+        Ok(Pulled::Changed)
+    }
+
     async fn pull(&self, repo: &Repo, round: &mut Round) -> Result<Pulled, Stop> {
         let Some((team, repo_seg)) = repo.server_segments() else {
             return Ok(Pulled::Same);
@@ -451,6 +555,10 @@ impl<L: Local> Sync<L> {
         };
         if feed.events.is_empty() && !feed.reset && after != 0 {
             return Ok(Pulled::Same);
+        }
+        match self.successors(repo, &feed, round).await? {
+            Pulled::Changed => {}
+            other => return Ok(other),
         }
         let board: Reply<Board> = self
             .server

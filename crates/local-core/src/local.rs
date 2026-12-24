@@ -145,6 +145,33 @@ pub trait Local: Send + Sync {
         Ok(())
     }
 
+    /// Remembers which sessions took over the work of others: `(old, new)`, from the team's
+    /// takeovers.
+    fn save_successors(
+        &self,
+        _repo: &RepositoryId,
+        _pairs: &[(SessionId, SessionId)],
+    ) -> LocalResult<()> {
+        Ok(())
+    }
+
+    /// The notices this machine sent to a session that are to be dealt with, unless they were
+    /// shown: whether they were, the team is asked first.
+    fn sent_to_read(&self, _repo: &RepositoryId) -> LocalResult<Vec<api::MessageId>> {
+        Ok(Vec::new())
+    }
+
+    /// Passes on, or gives up, the messages this machine sent to sessions that don't hear them.
+    /// `read`: the notices the team was asked about, each with whether it was shown. Whether
+    /// something waits to be sent now.
+    fn follow_sent(
+        &self,
+        _repo: &RepositoryId,
+        _read: &[(api::MessageId, bool)],
+    ) -> LocalResult<bool> {
+        Ok(false)
+    }
+
     /// The machine was signed out (401): the store forgets nothing, but the core stops until a
     /// new sign-in. Called so `doctor` and the app can say it.
     fn signed_out(&self) -> LocalResult<()> {
@@ -322,6 +349,22 @@ pub trait LocalApi: Send + Sync {
     /// The session with this handle, on this machine.
     fn session_by_handle(&self, handle: &api::SessionHandle) -> LocalResult<Option<HandleRef>>;
 
+    /// The session of `repo` a message can be sent to by this handle: also one of another
+    /// machine, when its team shows it.
+    fn addressee(
+        &self,
+        repo: &RepositoryId,
+        handle: &api::SessionHandle,
+    ) -> Result<SessionId, rules::Refusal> {
+        match self.session_by_handle(handle) {
+            Ok(Some(s)) if &s.repository == repo => Ok(s.session),
+            _ => Err(rules::Refusal::with_message(
+                rules::Code::NotFound,
+                format!("No session {handle} in this repository."),
+            )),
+        }
+    }
+
     /// An item of a repository by its id or its issue number (`#42` or `42`).
     fn item_by_ref(&self, repo: &RepositoryId, text: &str) -> LocalResult<Option<api::ItemId>>;
 
@@ -392,14 +435,15 @@ pub const OUTBOX_ROUTES: &[&str] = &[
     "note",
 ];
 
-/// The answer to a write that waits in the outbox: the row's number and `waiting`.
-pub fn waiting(seq: i64) -> ApiAnswer {
+/// The answer to a write that waits in the outbox: the row's number and `waiting`. `message`:
+/// what else the writer must know.
+pub fn waiting(seq: i64, message: Option<String>) -> ApiAnswer {
     ApiAnswer {
         status: 202,
         body: serde_json::to_value(api::requests::WaitingAnswer {
             share: rules::repository::ShareStatus::Waiting.into(),
             outbox: seq,
-            message: None,
+            message,
         })
         .expect("a waiting answer is JSON"),
     }

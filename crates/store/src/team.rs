@@ -110,6 +110,7 @@ fn clear_copies(tx: &Transaction<'_>, repository: &str) -> Result<()> {
         [repository],
     )?;
     crate::deliveries::clear(tx, repository)?;
+    crate::sent::clear(tx, repository)?;
     Ok(())
 }
 

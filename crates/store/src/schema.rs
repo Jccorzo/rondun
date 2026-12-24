@@ -22,7 +22,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 28;
+pub const VERSION: i64 = 29;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -56,7 +56,61 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (26, version_opencode),
     (27, version_message_deliveries),
     (28, version_one_project),
+    (29, version_replaced_sessions),
 ];
+
+/// What is known of messages to sessions that are over (`rules::message::reach`):
+///
+/// - `successors`: which session took over the work of another, from the team server's takeovers.
+///   Those this machine takes part in are in `takeovers` too;
+/// - `sent_messages`: the messages this machine sent to a session, followed until one hears them
+///   or their sender is told (`rules::message::SentState`);
+/// - `message_deliveries.for_session`: the session a message was for, when it is given to the one
+///   that goes on with its work.
+///
+/// Messages from before this step aren't followed: nothing says to whom they were sent.
+fn version_replaced_sessions() -> String {
+    format!(
+        r#"
+CREATE TABLE successors (
+  -- Any of the team's sessions, so none of them need be in `sessions`.
+  session_id TEXT PRIMARY KEY,
+  repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
+  to_session TEXT NOT NULL,
+  CHECK (to_session <> session_id)
+) STRICT;
+CREATE TABLE sent_messages (
+  -- As its sender sent it.
+  id TEXT PRIMARY KEY,
+  repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
+  kind TEXT NOT NULL {kind},
+  from_session TEXT,
+  first_to TEXT NOT NULL,
+  state TEXT NOT NULL {state},
+  -- The message that is with the team server now, and to whom: this one, or the notice that
+  -- passes it on.
+  under_id TEXT NOT NULL UNIQUE,
+  to_session TEXT NOT NULL,
+  -- Its own text, until nothing more is to be done.
+  body TEXT,
+  -- When the team server took it, by this machine's clock, and the feed number of the board's
+  -- copy by then: a later copy knows it.
+  sent_at INTEGER,
+  taken_seq INTEGER,
+  done_at INTEGER,
+  CHECK ((body IS NOT NULL) = (state IN ('queued', 'under_way'))),
+  CHECK ((sent_at IS NOT NULL) = (state = 'under_way')),
+  CHECK ((taken_seq IS NOT NULL) = (state = 'under_way')),
+  CHECK ((done_at IS NOT NULL) = (state IN ('heard', 'not_arrived')))
+) STRICT;
+CREATE INDEX sent_messages_under_way ON sent_messages (repository_id) WHERE state = 'under_way';
+ALTER TABLE message_deliveries ADD COLUMN for_session TEXT
+  CHECK (for_session IS NULL OR for_session <> session_id);
+"#,
+        kind = check_in::<rules::message::MessageKind>("kind"),
+        state = check_in::<rules::message::SentState>("state"),
+    )
+}
 
 /// What one repository needs to be in one project on this machine:
 ///
@@ -2170,6 +2224,24 @@ INSERT INTO project_files (id, project_id, path, path_key, personal, disk, disk_
   VALUES ('file-meanwhile', 'proj-team', 'meanwhile.mov', 'meanwhile.mov', 0, 'present', 90000000,
     'held_back', 'not_shared', 900);
 UPDATE repositories SET became = 'repo-team' WHERE id = 'repo-here';",
+        ),
+        (
+            29,
+            r#"INSERT INTO successors (session_id, repository_id, to_session)
+  VALUES ('sess-elsewhere', 'repo-team', 'sess-working');
+INSERT INTO sent_messages (id, repository_id, kind, from_session, first_to, state, under_id,
+    to_session, body)
+  VALUES ('message-4', 'repo-team', 'notice', 'sess-working', 'sess-elsewhere', 'queued',
+    'message-4', 'sess-elsewhere', 'The tests moved.');
+INSERT INTO sent_messages (id, repository_id, kind, from_session, first_to, state, under_id,
+    to_session, body, sent_at, taken_seq)
+  VALUES ('message-5', 'repo-team', 'question', NULL, 'sess-elsewhere', 'under_way',
+    'message-6', 'sess-other', 'Which port?', 2700, 8);
+INSERT INTO sent_messages (id, repository_id, kind, first_to, state, under_id, to_session, done_at)
+  VALUES ('message-7', 'repo-team', 'notice', 'sess-elsewhere', 'heard', 'message-7',
+    'sess-elsewhere', 2800);
+INSERT INTO message_deliveries (session_id, message_id, state, view, sent_at, for_session)
+  VALUES ('sess-working', 'message-8', 'waiting', '{}', 2003, 'sess-elsewhere');"#,
         ),
     ];
 

@@ -571,7 +571,7 @@ impl LocalApi for MemoryLocal {
             });
         }
         let seq = self.request(&repo, route, params, body);
-        Some(waiting(seq))
+        Some(waiting(seq, None))
     }
 
     fn session_by_handle(&self, handle: &SessionHandle) -> LocalResult<Option<HandleRef>> {

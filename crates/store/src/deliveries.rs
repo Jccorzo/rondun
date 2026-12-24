@@ -6,6 +6,11 @@
 //! row stays after the message was given, without its text, so the same message is never given
 //! twice, however often the server lists it. A list replaces what waits: a question that was
 //! answered or withdrawn meanwhile is no longer given.
+//!
+//! What waits for a session that is over is handed on to the one of this machine that goes on
+//! with its work ([`hand_on`]): the server lists nothing for a session that is over. Its sender's
+//! machine may pass the same message on ([`crate::sent`]); `rules::message::message_key` says that
+//! the two are one.
 
 use crate::error::word;
 use crate::{Result, Store};
@@ -13,7 +18,8 @@ use api::MessageId;
 use api::delivery::{SHOWN_MAX, SessionMessages, SessionShown};
 use api::views::MessageView;
 use rules::message::{
-    DeliveryMove, DeliveryState, GIVING_FOR, delivery_now, delivery_step, still_news,
+    DeliveryMove, DeliveryState, GIVING_FOR, MessageWord, Reach, delivery_now, delivery_step,
+    message_key, still_news,
 };
 use rules::session::SessionState;
 use rules::{ClosedList, Millis};
@@ -67,19 +73,48 @@ fn state(
         .transpose()
 }
 
-/// The reports of `messages` are dealt with.
-fn settle(tx: &Transaction<'_>, session: &str, messages: &[MessageId], now: Millis) -> Result<()> {
+/// The reports of `messages`, made for `session`, are dealt with. A message that was handed on is
+/// reported for the session it was for: the team server knows of no other.
+fn settle(tx: &Transaction<'_>, session: &str, messages: &[MessageId]) -> Result<()> {
     for m in messages {
-        let from = state(tx, session, m.as_str(), now)?;
+        let from = Some(DeliveryState::Given);
         if let Some(to) = delivery_step(from, DeliveryMove::Settled) {
             tx.execute(
                 "UPDATE message_deliveries SET state = ?3
-                  WHERE session_id = ?1 AND message_id = ?2 AND state = 'given'",
+                  WHERE coalesce(for_session, session_id) = ?1 AND message_id = ?2
+                    AND state = 'given'",
                 params![session, m.as_str(), to.as_str()],
             )?;
         }
     }
     Ok(())
+}
+
+/// The rows of `session` that are the message with `key`: its id, its state and whether it was
+/// handed on.
+fn same_message(
+    tx: &Transaction<'_>,
+    session: &str,
+    key: &str,
+    now: Millis,
+) -> Result<Vec<(String, DeliveryState, bool)>> {
+    let rows: Vec<(String, String, Option<i64>, Option<String>)> = tx
+        .prepare_cached(
+            "SELECT message_id, state, giving_until, for_session FROM message_deliveries
+              WHERE session_id = ?1",
+        )?
+        .query_map([session], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::new();
+    for (id, state, until, for_session) in rows {
+        if message_key(&id, for_session.as_deref().unwrap_or(session)) == key {
+            let state = delivery_now(word(&state)?, until.map(Millis), now);
+            out.push((id, state, for_session.is_some()));
+        }
+    }
+    Ok(out)
 }
 
 /// Takes the server's list of what `session` hasn't been shown. `settled`: the reports the same
@@ -103,7 +138,8 @@ fn list(
     let mut waiting: Vec<String> = tx
         .prepare_cached(
             "SELECT message_id FROM message_deliveries
-              WHERE session_id = ?1 AND (state = 'waiting' OR (state = 'giving' AND giving_until <= ?2))",
+              WHERE session_id = ?1 AND for_session IS NULL
+                AND (state = 'waiting' OR (state = 'giving' AND giving_until <= ?2))",
         )?
         .query_map(params![session, now.0], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
@@ -119,6 +155,29 @@ fn list(
         let view = serde_json::to_string(m)?;
         match (from, delivery_step(from, DeliveryMove::Listed)) {
             (None, Some(to)) => {
+                // Its sender passes on what this machine handed on: one message.
+                let mut has_it = false;
+                for (id, state, _) in
+                    same_message(tx, session, &message_key(m.id.as_str(), session), now)?
+                {
+                    if state == DeliveryState::Waiting {
+                        tx.execute(
+                            "DELETE FROM message_deliveries WHERE session_id = ?1 AND message_id = ?2",
+                            params![session, id],
+                        )?;
+                    } else {
+                        has_it = true;
+                    }
+                }
+                if let (true, Some(to)) = (has_it, delivery_step(from, DeliveryMove::HasIt)) {
+                    tx.execute(
+                        "INSERT INTO message_deliveries
+                           (session_id, message_id, state, sent_at, given_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![session, m.id.as_str(), to.as_str(), m.created_at.0, now.0],
+                    )?;
+                    continue;
+                }
                 tx.execute(
                     "INSERT INTO message_deliveries (session_id, message_id, state, view, sent_at)
                      VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -146,6 +205,126 @@ fn list(
     Ok(())
 }
 
+/// What waits for sessions of `repository` that are over goes to the open sessions of this machine
+/// that go on with their work: what this machine had listed for them, and what the copy of the
+/// board has. Messages this machine's person may not read are in neither.
+fn hand_on(tx: &Transaction<'_>, repository: &str, now: Millis) -> Result<()> {
+    let Some((board, _)) = crate::sent::copy(tx, repository)? else {
+        return Ok(());
+    };
+    let lines = crate::sent::Lines {
+        repository,
+        board: Some(&board),
+    };
+    // Handed on before, and answered or shown to another since.
+    let handed: Vec<(String, String, String)> = tx
+        .prepare_cached(
+            "SELECT d.session_id, d.message_id, d.view FROM message_deliveries d
+               JOIN sessions s ON s.id = d.session_id
+              WHERE s.repository_id = ?1 AND d.for_session IS NOT NULL
+                AND (d.state = 'waiting' OR (d.state = 'giving' AND d.giving_until <= ?2))",
+        )?
+        .query_map(params![repository, now.0], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for (session, id, view) in handed {
+        let Ok(m) = serde_json::from_str::<MessageView>(&view) else {
+            continue;
+        };
+        let has = |list: &[MessageView], shown: bool| {
+            list.iter()
+                .any(|b| b.id == m.id && b.shown_at.is_some() == shown)
+        };
+        let over = if m.is_notice() {
+            has(&board.notices, true)
+        } else {
+            m.answer.is_none() && board.questions.iter().all(|q| q.id != m.id)
+        };
+        if over {
+            tx.execute(
+                "DELETE FROM message_deliveries WHERE session_id = ?1 AND message_id = ?2",
+                params![session, id],
+            )?;
+        }
+    }
+
+    // Each message with the session it is for.
+    let mut waiting: Vec<(String, MessageView)> = Vec::new();
+    let listed: Vec<(String, String)> = tx
+        .prepare_cached(&format!(
+            "SELECT coalesce(d.for_session, d.session_id), d.view FROM message_deliveries d
+               JOIN sessions s ON s.id = d.session_id
+              WHERE s.repository_id = ?1 AND s.state NOT IN ({}) AND d.state IN ('waiting', 'giving')
+              ORDER BY d.sent_at, d.message_id",
+            open_states()
+        ))?
+        .query_map([repository], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (session, view) in listed {
+        // One to an item or to everyone, the server lists for the new session itself.
+        if let Ok(m) = serde_json::from_str::<MessageView>(&view)
+            && (m.answer.is_some() || m.to_session.as_ref().is_some_and(|s| s.as_str() == session))
+        {
+            waiting.push((session, m));
+        }
+    }
+    let unshown = board.notices.iter().filter(|m| m.shown_at.is_none());
+    for m in unshown.chain(&board.questions) {
+        if let Some(to) = &m.to_session {
+            waiting.push((to.as_str().to_owned(), m.clone()));
+        }
+    }
+    for (to, mut m) in waiting {
+        let Reach::Successor(next) = lines.reach(tx, &to)? else {
+            continue;
+        };
+        let here: bool = tx.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM sessions
+                  WHERE id = ?1 AND repository_id = ?2 AND state IN ({}))",
+                open_states()
+            ),
+            params![next, repository],
+            |r| r.get(0),
+        )?;
+        let own_words =
+            m.answer.is_none() && m.from_session.as_ref().is_some_and(|s| s.as_str() == next);
+        if !here || own_words {
+            continue;
+        }
+        // The old one heard it, and the report isn't there yet; or the new one has it.
+        let key = message_key(m.id.as_str(), &to);
+        let old = same_message(tx, &to, &key, now)?;
+        if old.iter().any(|(_, s, _)| *s != DeliveryState::Waiting)
+            || !same_message(tx, &next, &key, now)?.is_empty()
+        {
+            continue;
+        }
+        let Some(state) = delivery_step(None, DeliveryMove::Listed) else {
+            continue;
+        };
+        if m.word.known() == Some(MessageWord::Undeliverable) {
+            m.word = MessageWord::Waiting.into();
+        }
+        m.word = m.word_now(Some(Reach::<String>::Itself), now);
+        tx.execute(
+            "INSERT INTO message_deliveries
+               (session_id, message_id, state, view, sent_at, for_session)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                next,
+                m.id.as_str(),
+                state.as_str(),
+                serde_json::to_string(&m)?,
+                m.created_at.0,
+                to
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 impl Store {
     /// Takes the team server's answer about one session: the reports it dealt with, and what the
     /// session hasn't been shown.
@@ -157,7 +336,7 @@ impl Store {
         now: Millis,
     ) -> Result<()> {
         self.write(now, |tx| {
-            settle(tx, session, settled, now)?;
+            settle(tx, session, settled)?;
             list(tx, session, listed, settled, now)
         })
     }
@@ -184,15 +363,17 @@ impl Store {
             return Ok(None);
         }
         self.write(now, |tx| {
-            let rows: Vec<(String, String)> = tx
+            let rows: Vec<(String, String, Option<String>)> = tx
                 .prepare_cached(&format!(
-                    "SELECT message_id, view FROM message_deliveries WHERE {WAITING}
+                    "SELECT message_id, view, for_session FROM message_deliveries WHERE {WAITING}
                       ORDER BY sent_at, message_id"
                 ))?
-                .query_map(params![session, now.0], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .query_map(params![session, now.0], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
                 .collect::<rusqlite::Result<_>>()?;
             let mut views = Vec::with_capacity(rows.len());
-            for (id, view) in rows {
+            for (id, view, for_session) in rows {
                 // A message this version can't read, or one that is no news any more, isn't given.
                 match serde_json::from_str::<MessageView>(&view) {
                     Ok(m)
@@ -203,7 +384,7 @@ impl Store {
                             now,
                         ) =>
                     {
-                        views.push(m);
+                        views.push((m, for_session.map(api::SessionId::new)));
                     }
                     _ => {
                         tx.execute(
@@ -213,11 +394,12 @@ impl Store {
                     }
                 }
             }
-            let Some((text, n)) = api::delivery::for_agent(&views, room) else {
+            let told = views.iter().map(|(m, to)| m.told(to.as_ref()));
+            let Some((text, n)) = api::delivery::told_in(told, room) else {
                 return Ok(None);
             };
             let mut messages = Vec::with_capacity(n);
-            for m in &views[..n] {
+            for (m, _) in &views[..n] {
                 let from = state(tx, session, m.id.as_str(), now)?;
                 let Some(to) = delivery_step(from, DeliveryMove::Take) else {
                     continue;
@@ -304,10 +486,10 @@ impl Store {
             };
             let given: Vec<(String, String)> = tx
                 .prepare_cached(
-                    "SELECT d.session_id, d.message_id FROM message_deliveries d
-                       JOIN sessions s ON s.id = d.session_id
+                    "SELECT coalesce(d.for_session, d.session_id) AS reader, d.message_id
+                       FROM message_deliveries d JOIN sessions s ON s.id = d.session_id
                       WHERE s.repository_id = ?1 AND d.state = 'given'
-                      ORDER BY d.session_id, d.given_at, d.message_id LIMIT ?2",
+                      ORDER BY reader, d.given_at, d.message_id LIMIT ?2",
                 )?
                 .query_map(params![repository, SHOWN_MAX as i64], |r| {
                     Ok((r.get(0)?, r.get(1)?))
@@ -357,7 +539,7 @@ impl Store {
     ) -> Result<()> {
         self.write(now, |tx| {
             for s in &due.shown {
-                settle(tx, s.session.as_str(), &s.messages, now)?;
+                settle(tx, s.session.as_str(), &s.messages)?;
             }
             let (sessions, as_of) = listed.map_or((None, 0), |(s, at)| (Some(s), at.0));
             let newest = tx.execute(
@@ -376,6 +558,7 @@ impl Store {
                     .map_or(&[][..], |d| &d.messages);
                 list(tx, s.session.as_str(), &s.messages, settled, now)?;
             }
+            hand_on(tx, repository, now)?;
             // A session that ended hears nothing any more.
             tx.execute(
                 &format!(

@@ -277,6 +277,20 @@ fn open_states() -> String {
         .join(",")
 }
 
+/// Leaves a line for the agent of an open session, for the context of its next hook event.
+pub(crate) fn warn(tx: &Transaction<'_>, session: &str, line: &str) -> Result<()> {
+    tx.execute(
+        &format!(
+            "UPDATE sessions SET pending_warning = CASE
+               WHEN pending_warning IS NULL THEN ?1 ELSE pending_warning || char(10) || ?1 END
+             WHERE id = ?2 AND state IN ({})",
+            open_states()
+        ),
+        params![line, session],
+    )?;
+    Ok(())
+}
+
 /// Starts a session row: `none → working`, with the next generation if the conversation ran
 /// before.
 fn start(

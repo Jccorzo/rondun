@@ -230,6 +230,17 @@ pub(crate) fn settle(
     if n != 1 {
         return Err(Refusal::new(Code::Stale).into());
     }
+    let message: Option<String> = tx
+        .query_row(
+            "SELECT entity FROM outbox WHERE seq = ?1 AND kind = 'request'
+               AND json_extract(body, '$.route') = 'message'",
+            [seq],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(message) = message {
+        crate::sent::answered(tx, &message, to == UploadState::Accepted)?;
+    }
     if to == UploadState::Refused {
         tell_the_agent(tx, seq, refusal.unwrap_or_default())?;
         cancel_a_refused_join(tx, seq, refusal.unwrap_or_default())?;
@@ -309,13 +320,18 @@ fn tell_the_agent(tx: &Transaction<'_>, seq: i64, refusal: &str) -> Result<()> {
         _ => "a change",
     };
     let line = format!("The team refused {what} this session asked for: {words}");
-    tx.execute(
-        "UPDATE sessions SET pending_warning = CASE
-           WHEN pending_warning IS NULL THEN ?1 ELSE pending_warning || char(10) || ?1 END
-         WHERE id = ?2",
-        params![line, session],
-    )?;
-    Ok(())
+    crate::sessions::warn(tx, session, &line)
+}
+
+/// Refuses a write of a session that is over (taken over, revoked or ended) with
+/// `session_over`, as the server would. A session this store doesn't know is left to the server.
+pub(crate) fn may_write(tx: &Transaction<'_>, session: &str) -> Result<()> {
+    match crate::sessions::find(tx, session) {
+        Ok(s) if !s.state.is_open() => Err(Refusal::new(Code::SessionOver).into()),
+        Ok(_) => Ok(()),
+        Err(e) if e.code() == Some(Code::NotFound) => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 impl Store {
@@ -388,10 +404,9 @@ impl Store {
         })
     }
 
-    /// [`Store::enqueue_request`] for a write `session` makes. A session that is over (taken
-    /// over, revoked or ended) gets `session_over` in the same write, as the server would answer
-    /// it, so its agent hears it now instead of a "waiting". A session this store doesn't know
-    /// is left to the server.
+    /// [`Store::enqueue_request`] for a write `session` makes. A session that is over gets
+    /// `session_over` in the same write ([`may_write`]), so its agent hears it now instead of a
+    /// "waiting".
     #[allow(clippy::too_many_arguments)]
     pub fn enqueue_session_request(
         &mut self,
@@ -405,12 +420,7 @@ impl Store {
         now: Millis,
     ) -> Result<i64> {
         self.write(now, |tx| {
-            match crate::sessions::find(tx, session) {
-                Ok(s) if !s.state.is_open() => return Err(Refusal::new(Code::SessionOver).into()),
-                Ok(_) => {}
-                Err(e) if e.code() == Some(Code::NotFound) => {}
-                Err(e) => return Err(e),
-            }
+            may_write(tx, session)?;
             enqueue_request(tx, repository, route, params, body, entity, surface, now)
         })
     }
