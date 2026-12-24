@@ -2262,3 +2262,26 @@ LK13. **Decided: no approval asked after a link.** A plan that waits for approva
     session that has it now, also after rondun handed it over. After a link it has none: the
     person already went on with it in another tool. Plans still says "Not approved". The session
     that made the plan asks again when the work comes back to it.
+
+## Links between sessions and one project for a repository, together (2026-12-24)
+
+The two sections above were made on two branches. What was decided where they meet:
+
+1. **Decided: the store's number 28 belongs to the links.** Both branches had given it to their own
+   tables, and no release had it. The links stay 28, and one project for a repository is 29. A
+   store of 28 is compared with the tables a 28 has before it moves on (`store::schema::shape`). One
+   that a build of the other branch made isn't changed: every command says so
+   (`StoreError::OtherBuild`), and the person puts a copy from `backups` back or moves it away. The
+   same holds for every number above `store::schema::RELEASED`, which moves with a release.
+2. **Decided: a link's plan follows its file.** When this machine's project becomes part of the
+   team's and both have the plan, the team's file stays, and the link names that one. What
+   sessions opened and wrote in the two projects is put together: the first time of one, the last
+   time of the other.
+3. **Decided: what is written in the folder of a project that became part of another counts for
+   that one.** So work on a plan there still leads to a question.
+4. **Open: a repository that gets an address.** Its earlier sessions stay under the old key ("One
+   repository, one project", 1). A link is between two sessions of one repository, so one from
+   before can't be linked to one from after.
+5. **Open: an edit that went to the spool** says nothing about project files: the spooled event has
+   no files ("Known and left for after 0.2.20", 10). A plan written by that edit alone leads to no
+   question.
