@@ -248,8 +248,9 @@ pub(crate) fn hold_secret(
 }
 
 /// Writes this session's plan into its repository's project folder, as one personal file
-/// (plan 07, 7.4). Does nothing when the text equals what was saved last. A saved plan the
-/// person edited is never overwritten: the plan goes on in a new file, `…-2.md`.
+/// (plan 07, 7.4). Does nothing when the text equals what was saved last, whoever changed the file
+/// since: the session has nothing new to say. A saved plan someone else edited is never
+/// overwritten: the session's next change of it goes on in a new file, `…-2.md`.
 pub fn save_session_plan(
     store: &mut Store,
     folders: &platform::Folders,
@@ -271,10 +272,10 @@ pub fn save_session_plan(
         let disk = std::fs::read(platform::long_path(&folder.join(&f.path)))
             .ok()
             .map(|b| sha256_hex(&b));
+        if disk.is_some() && last.as_deref() == Some(sha.as_str()) {
+            return Ok(None);
+        }
         if disk.is_some() && disk == last {
-            if last.as_deref() == Some(sha.as_str()) {
-                return Ok(None);
-            }
             let row = write_text(
                 store,
                 folders,

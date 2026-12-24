@@ -350,8 +350,15 @@ fn a_saved_plan_the_person_edited_is_never_overwritten() {
         .save(&session.id, &place.transcript(&lines))
         .expect("saved");
 
-    // The person writes their own notes into the saved plan; then the agent finishes a step.
+    // The person writes their own notes into the saved plan. The agent has nothing new to save:
+    // no second file.
     std::fs::write(&first, "My own notes on the plan.\n").unwrap();
+    assert_eq!(place.save(&session.id, &place.transcript(&lines)), None);
+    assert_eq!(
+        std::fs::read_dir(first.parent().unwrap()).unwrap().count(),
+        1
+    );
+    // Then it finishes a step.
     lines.extend(done(1, "15:10"));
     let second = place
         .save(&session.id, &place.transcript(&lines))
