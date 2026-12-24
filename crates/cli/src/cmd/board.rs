@@ -7,6 +7,7 @@
 use super::Exit;
 use api::views::SessionLink;
 use local_core::files::links::links;
+use local_core::files::views::PlanSearch;
 use rules::actions::Surface;
 use rules::{ClosedList, Millis};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -234,7 +235,8 @@ fn run_inner(cmd: Command) -> Result<(), Stop> {
                     serde_json::to_string_pretty(&board).expect("a board is JSON")
                 );
             } else {
-                let links = links(&mut store, &folders, Surface::Command, now).map_err(|e| {
+                let mut search = PlanSearch::new(&folders);
+                let links = links(&mut store, &mut search, Surface::Command, now).map_err(|e| {
                     eprintln!("rondun: {e}");
                     Stop(Exit::Unexpected)
                 })?;

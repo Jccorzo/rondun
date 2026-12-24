@@ -355,8 +355,8 @@ fn went_on_elsewhere(
         return Ok(false);
     }
     let came = store.linked_plans(session)?;
-    let last = came.iter().find(|(_, came_back)| !came_back);
-    Ok(last.is_none_or(|(plan, _)| plan != file))
+    let last = came.iter().find(|plan| !plan.went_back);
+    Ok(last.is_none_or(|plan| plan.file != file))
 }
 
 /// The text of a plan's file as a session saved it last.

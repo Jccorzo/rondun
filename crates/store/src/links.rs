@@ -32,6 +32,16 @@ pub struct LinkRow {
     pub current: bool,
 }
 
+/// A plan that came to a session with a link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedPlan {
+    pub file: String,
+    /// The last work of the link's source when it stopped.
+    pub from_at: Millis,
+    /// The link is of an earlier stop, so the work and its plan went back since.
+    pub went_back: bool,
+}
+
 /// What the person said about a pair of sessions, for [`Store::decide_link`].
 #[derive(Clone, Copy, Debug)]
 pub struct LinkSaid<'a> {
@@ -742,19 +752,24 @@ impl Store {
 
     /// The plans that came to a session, or to an earlier one of its conversation, with the
     /// links to it, the newest link first. Each stays the session's until the person takes the
-    /// link back, or rondun continues the conversation in another session. `true`: the link is of
-    /// an earlier stop, so the work and its plan went back since.
-    pub fn linked_plans(&mut self, to: &str) -> Result<Vec<(String, bool)>> {
+    /// link back, or rondun continues the conversation in another session.
+    pub fn linked_plans(&mut self, to: &str) -> Result<Vec<LinkedPlan>> {
         self.read(Millis::ZERO, |tx| {
             let mut stmt = tx.prepare_cached(&format!(
-                "SELECT l.plan_file, l.back_at IS NOT NULL FROM sessions s
+                "SELECT l.plan_file, l.from_at, l.back_at IS NOT NULL FROM sessions s
                  JOIN sessions t ON {}
                  JOIN session_links l ON l.to_session = t.id
                  WHERE s.id = ?1 AND l.state = 'linked' AND l.plan_file IS NOT NULL
                  ORDER BY l.from_at DESC, l.from_session LIMIT ?2",
                 since_continued("t", "s")
             ))?;
-            let rows = stmt.query_map(params![to, LINKS_LIMIT], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let rows = stmt.query_map(params![to, LINKS_LIMIT], |r| {
+                Ok(LinkedPlan {
+                    file: r.get(0)?,
+                    from_at: Millis(r.get(1)?),
+                    went_back: r.get(2)?,
+                })
+            })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
@@ -1347,7 +1362,9 @@ mod tests {
                 [&next.id, &old.id],
             )
             .unwrap();
-        assert_eq!(s.linked_plans(&old.id).unwrap(), [("plan".into(), false)]);
+        let came = s.linked_plans(&old.id).unwrap();
+        assert_eq!(came.len(), 1);
+        assert_eq!((&*came[0].file, came[0].went_back), ("plan", false));
         assert_eq!(s.linked_plans(&again.id).unwrap(), []);
     }
 
@@ -1785,9 +1802,16 @@ mod tests {
             s.decide_link(&said, at(minute)).unwrap();
             s.linked_plans(&new.id).unwrap()
         };
-        assert_eq!(say(&mut s, None, Some("a"), 11), [("a".into(), false)]);
-        assert_eq!(say(&mut s, Some("b"), Some("a"), 12), [("b".into(), false)]);
-        assert_eq!(say(&mut s, None, Some("a"), 13), [("b".into(), false)]);
+        let came = |file: &str| {
+            [LinkedPlan {
+                file: file.into(),
+                from_at: old.worked_at,
+                went_back: false,
+            }]
+        };
+        assert_eq!(say(&mut s, None, Some("a"), 11), came("a"));
+        assert_eq!(say(&mut s, Some("b"), Some("a"), 12), came("b"));
+        assert_eq!(say(&mut s, None, Some("a"), 13), came("b"));
         // The link is still from when it was made.
         assert_eq!(
             s.ledger_facts(at(0), "", None, at(13)).unwrap().links,

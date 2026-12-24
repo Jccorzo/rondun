@@ -1108,6 +1108,33 @@ fn an_earlier_stop_has_its_own_list_and_leaves_the_session_as_it_is() {
 }
 
 #[test]
+fn an_earlier_stop_offers_the_plans_of_then() {
+    let mut c = choices_earlier();
+    c["plans"] = json!([plan("f1", "Checkout"), plan("f2", "Refunds")]);
+    // The rows of `b`: its present stop, one with two plans, and one with none.
+    c["went_on"][2]["plans"] = json!([plan("f2", "Refunds"), plan("f3", "Search")]);
+    let mut m = picker(c);
+    let titles = |m: &AppModel| -> Vec<String> {
+        let plan = shown(m).plan.into_iter();
+        plan.flat_map(|p| p.choices).map(|(name, _)| name).collect()
+    };
+    let named = |file: &str, title: &str| format!("{title} · personal/plans/{file}.md");
+    let refunds = named("f2", "Refunds");
+    pick(&mut m, "b", 0);
+    assert_eq!(titles(&m), [named("f1", "Checkout"), refunds.clone()]);
+    pick(&mut m, "b", 2);
+    assert_eq!(titles(&m), [""; 0]);
+    assert_eq!(shown(&m).plan, None);
+    pick(&mut m, "b", 1);
+    assert_eq!(titles(&m), [refunds, named("f3", "Search")]);
+    assert_eq!(send(&mut m).body.unwrap()["plan"], "f2");
+
+    // The core takes the plan by itself when there is no choice: none at this stop.
+    pick(&mut m, "b", 2);
+    assert_eq!(send(&mut m).body.unwrap().get("plan"), None);
+}
+
+#[test]
 fn an_earlier_stop_leaves_the_hand_over_panel_open() {
     let mut m = picker(choices_earlier());
     open_work(&mut m, "a");

@@ -557,10 +557,21 @@ impl Store {
     /// The person's messages in a session, in order, word for word, as the prompt hook saw
     /// them. They stay on this machine; a checkpoint redacts them before anything leaves.
     pub fn prompts(&mut self, session: &str, now: Millis) -> Result<Vec<String>> {
+        let prompts = self.prompts_with_times(session, now)?;
+        Ok(prompts.into_iter().map(|(_, text)| text).collect())
+    }
+
+    /// [`Store::prompts`], each with its time.
+    pub fn prompts_with_times(
+        &mut self,
+        session: &str,
+        now: Millis,
+    ) -> Result<Vec<(Millis, String)>> {
         self.read(now, |tx| {
-            let mut stmt =
-                tx.prepare_cached("SELECT text FROM prompts WHERE session_id = ?1 ORDER BY seq")?;
-            let rows = stmt.query_map([session], |r| r.get::<_, String>(0))?;
+            let mut stmt = tx.prepare_cached(
+                "SELECT at, text FROM prompts WHERE session_id = ?1 ORDER BY seq",
+            )?;
+            let rows = stmt.query_map([session], |r| Ok((Millis(r.get(0)?), r.get(1)?)))?;
             Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
         })
     }

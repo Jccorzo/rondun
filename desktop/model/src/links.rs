@@ -925,13 +925,14 @@ impl LinkPicker {
             .map(|c| (picked.went_on, c))
     }
 
-    /// The plans that may go with the link: those of its source. None when there is nothing to
-    /// choose, or when the other session is on another machine: no plan of this one moves there.
+    /// The plans that may go with the link: those of its source, for an earlier stop those it had
+    /// by then. None when there is nothing to choose, or when the other session is on another
+    /// machine: no plan of this one moves there.
     fn plans(&self) -> &[LinkPlan] {
         let plans = match (self.picked_choice(), self.choices.data()) {
             (Some((_, c)), _) if c.other.machine.is_some() => &[],
-            (Some((true, _)), Some(data)) => &data.plans[..],
-            (Some((false, c)), _) => &c.plans[..],
+            (Some((true, c)), Some(data)) if c.back_at.is_none() => &data.plans[..],
+            (Some((_, c)), _) => &c.plans[..],
             _ => &[],
         };
         if plans.len() < 2 { &[] } else { plans }

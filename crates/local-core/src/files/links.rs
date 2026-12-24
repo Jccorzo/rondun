@@ -4,8 +4,8 @@
 
 use super::FilesError;
 use super::views::{
-    NamedIn, PlanFile, normalize_slashes, read_plan_markdown, repository_ref, shown_title,
-    worked_plans,
+    EarlierStop, NamedIn, PlanFile, PlanSearch, normalize_slashes, read_plan_markdown,
+    repository_ref, shown_title, worked_plans,
 };
 use api::local::{
     LinkChoice, LinkChoices, LinkDecision, LinkEnd, LinkPlan, LinkSuggestion, SessionLink,
@@ -19,6 +19,7 @@ use rules::session_link::{self as link, After, LinkReason, LinkState};
 use rules::{Code, Millis, Refusal};
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 use store::{
     LinkCandidate, LinkSaid, Near, RemoteCandidate, RepositoryRow, SessionRow, Store, TeamLinkRow,
@@ -41,6 +42,8 @@ struct Plan {
     project: String,
     path: String,
     named: NamedIn,
+    /// The session's own project has it.
+    is_own: bool,
     /// Other files of the project whose path ends in this one's.
     longer: Vec<String>,
 }
@@ -48,7 +51,7 @@ struct Plan {
 impl Source {
     fn of(
         store: &mut Store,
-        folders: &platform::Folders,
+        search: &mut PlanSearch<'_>,
         session: SessionRow,
         plan: Option<&PlanFile>,
     ) -> Result<Source, FilesError> {
@@ -56,14 +59,15 @@ impl Source {
         let plan = match plan {
             Some((project, file)) => {
                 let end = format!("/{}", file.path);
+                let all = search.markdown(store)?.iter();
+                let files = all
+                    .filter(|m| m.project.id == project.id)
+                    .flat_map(|m| &m.files);
+                let longer = files.filter(|f| f.path.ends_with(&end));
                 Some(Plan {
-                    named: NamedIn::of(folders, project, own.as_deref()),
-                    longer: store
-                        .files(&project.id)?
-                        .into_iter()
-                        .filter(|f| f.path.ends_with(&end))
-                        .map(|f| f.path)
-                        .collect(),
+                    longer: longer.map(|f| f.path.clone()).collect(),
+                    named: NamedIn::of(search.folders, project),
+                    is_own: own.as_ref() == Some(&project.id),
                     project: project.id.clone(),
                     path: file.path.clone(),
                 })
@@ -99,8 +103,8 @@ impl Source {
         if let Some(plan) = &self.plan {
             let named = did.prompts.iter().find(|(_, text)| {
                 let text = normalize_slashes(text);
-                plan.named.names(&text, &plan.path)
-                    && !plan.longer.iter().any(|p| plan.named.names(&text, p))
+                let names = |path: &str| plan.named.names(&text, path, plan.is_own);
+                names(&plan.path) && !plan.longer.iter().any(|p| names(p))
             });
             after.given_plan_at = named.map(|(at, _)| *at);
             let mut rows = store.session_access(&other.id)?;
@@ -173,7 +177,7 @@ impl Repositories {
     fn end(
         &self,
         store: &mut Store,
-        folders: &platform::Folders,
+        search: &mut PlanSearch<'_>,
         session: &SessionRow,
         other: &str,
         now: Millis,
@@ -182,7 +186,7 @@ impl Repositories {
         LinkEnd {
             session: SessionId::new(&session.id),
             agent: session.agent.into(),
-            title: shown_title(store, folders, session, now),
+            title: shown_title(store, search, session, now),
             machine: None,
             person: None,
             repository: repository.cloned().map(repository_ref),
@@ -214,7 +218,7 @@ impl Repositories {
     fn team_link(
         &self,
         store: &mut Store,
-        folders: &platform::Folders,
+        search: &mut PlanSearch<'_>,
         l: TeamLinkRow,
         surface: Surface,
         now: Millis,
@@ -227,7 +231,7 @@ impl Repositories {
         let from_in = of(&l.from, &l.view.from);
         let to_in = of(&l.to, &l.view.to);
         let mut end = |s: &Option<SessionRow>, end: LinkEnd, other: &str| match s {
-            Some(s) => self.end(store, folders, s, other, now),
+            Some(s) => self.end(store, search, s, other, now),
             None => self.end_elsewhere(end, l.mine, other),
         };
         let from = end(&l.from, l.view.from, &to_in);
@@ -267,7 +271,7 @@ fn actions(surface: Surface, mine: bool) -> Vec<ActionView> {
 /// the team's boards list, teammates' too.
 pub fn links(
     store: &mut Store,
-    folders: &platform::Folders,
+    search: &mut PlanSearch<'_>,
     surface: Surface,
     now: Millis,
 ) -> Result<Vec<SessionLink>, FilesError> {
@@ -276,8 +280,8 @@ pub fn links(
     for l in store.session_links(now)? {
         let limit = l.from.limit_resets_at.map(Time::from);
         links.push(SessionLink {
-            from: repositories.end(store, folders, &l.from, &l.to.repository_id, now),
-            to: repositories.end(store, folders, &l.to, &l.from.repository_id, now),
+            from: repositories.end(store, search, &l.from, &l.to.repository_id, now),
+            to: repositories.end(store, search, &l.to, &l.from.repository_id, now),
             stopped_at: l.from_at.into(),
             back_at: l.back_at.map(Into::into),
             current: l.current,
@@ -288,7 +292,7 @@ pub fn links(
         });
     }
     for l in store.team_links(now)? {
-        links.push(repositories.team_link(store, folders, l, surface, now));
+        links.push(repositories.team_link(store, search, l, surface, now));
     }
     links.sort_by_key(|l| Reverse(l.stopped_at));
     Ok(links)
@@ -297,12 +301,12 @@ pub fn links(
 /// The links and the suggestions, for the sessions summary and as the answer to a decision.
 pub fn session_links(
     store: &mut Store,
-    folders: &platform::Folders,
+    search: &mut PlanSearch<'_>,
     surface: Surface,
     now: Millis,
 ) -> Result<api::local::SessionLinks, FilesError> {
     let repositories = Repositories(store.repositories(now)?);
-    let links = links(store, folders, surface, now)?;
+    let links = links(store, search, surface, now)?;
     let is_continued = |s: &SessionRow| {
         let mut current = links.iter().filter(|l| l.current);
         current.any(|l| l.from.session.as_str() == s.id)
@@ -315,7 +319,7 @@ pub fn session_links(
                 if link::may_ask(s.state, s.word, s.started_at, s.worked_at, now)
                     && !is_continued(&s)
                 {
-                    suggest(store, folders, &repositories, s, now, &mut suggestions)?;
+                    suggest(store, search, &repositories, s, now, &mut suggestions)?;
                 }
             }
         }
@@ -330,7 +334,7 @@ pub fn session_links(
 /// Adds the sessions that look like they went on with the work of `session`.
 fn suggest(
     store: &mut Store,
-    folders: &platform::Folders,
+    search: &mut PlanSearch<'_>,
     repositories: &Repositories,
     session: SessionRow,
     now: Millis,
@@ -341,15 +345,15 @@ fn suggest(
         return Ok(());
     }
     let dismissed = store.dismissed_links(&session)?;
-    let plans = worked_plans(store, folders, &session, 1, now)?;
-    let source = Source::of(store, folders, session, plans.first())?;
+    let plans = worked_plans(store, search, &session, 1, None, now)?;
+    let source = Source::of(store, search, session, plans.first())?;
     let mut found = 0;
     for other in others.iter().filter(|s| !dismissed.contains(&s.id)) {
         if let Some((reason, at)) = source.went_on_in(store, other, now)? {
             out.push(LinkSuggestion {
                 from: SessionId::new(&source.session.id),
                 stopped_at: source.session.worked_at.into(),
-                to: repositories.end(store, folders, other, &source.session.repository_id, now),
+                to: repositories.end(store, search, other, &source.session.repository_id, now),
                 reason: reason.into(),
                 at: at.into(),
             });
@@ -375,30 +379,45 @@ pub fn choices(
     let (went_on, came_from) = store.link_candidates(&this.id, now)?;
     let elsewhere = store.remote_candidates(&this.id, now)?;
     let mut picker = Picker {
-        folders,
+        search: PlanSearch::new(folders),
         repositories: Repositories(store.repositories(now)?),
         in_team: false,
         titles: HashMap::new(),
         now,
     };
     picker.in_team = picker.repositories.in_team(store, &this, now)?;
-    let plans = worked_plans(store, folders, &this, PLANS, now)?;
-    let source = Source::of(store, folders, this.clone(), plans.first())?;
+    let plans = worked_plans(store, &mut picker.search, &this, PLANS, None, now)?;
+    let source = Source::of(store, &mut picker.search, this.clone(), plans.first())?;
     let mut after = Vec::with_capacity(went_on.len());
+    // Its plans at each earlier stop, by when it worked again: several sessions worked meanwhile.
+    let mut plans_at: HashMap<i64, Vec<PlanFile>> = HashMap::new();
     for c in went_on {
         let reason = if may_have_a_reason(&c) {
             source.went_on_in(store, &c.other, now)?
         } else {
             None
         };
+        // The plans of its present stop go with the whole answer.
+        let then = match stop_of(c.stopped_at, c.back_at) {
+            None => Vec::new(),
+            Some(stop) => match plans_at.entry(stop.back_at.0) {
+                Entry::Occupied(had) => had.get().clone(),
+                Entry::Vacant(new) => {
+                    let search = &mut picker.search;
+                    let had = worked_plans(store, search, &this, PLANS, Some(stop), now)?;
+                    new.insert(had).clone()
+                }
+            },
+        };
         let near = c.near;
-        after.push((near, picker.choice(store, &this, c, reason, Vec::new())?));
+        after.push((near, picker.choice(store, &this, c, reason, then)?));
     }
     let mut before = Vec::with_capacity(came_from.len());
     for c in came_from {
-        let plans = worked_plans(store, folders, &c.other, PLANS, now)?;
+        let stop = stop_of(c.stopped_at, c.back_at);
+        let plans = worked_plans(store, &mut picker.search, &c.other, PLANS, stop, now)?;
         let reason = if may_have_a_reason(&c) {
-            let source = Source::of(store, folders, c.other.clone(), plans.first())?;
+            let source = Source::of(store, &mut picker.search, c.other.clone(), plans.first())?;
             source.went_on_in(store, &this, now)?
         } else {
             None
@@ -433,9 +452,17 @@ fn may_have_a_reason(c: &LinkCandidate) -> bool {
     c.near != Near::Elsewhere && c.back_at.is_none()
 }
 
+/// The earlier stop a link is of; `None` for the present one.
+fn stop_of(stopped_at: Millis, back_at: Option<Millis>) -> Option<EarlierStop> {
+    back_at.map(|back_at| EarlierStop {
+        stopped_at,
+        back_at,
+    })
+}
+
 /// What every choice of one answer needs.
 struct Picker<'a> {
-    folders: &'a platform::Folders,
+    search: PlanSearch<'a>,
     repositories: Repositories,
     /// Whether the team server knows the session the picker is for.
     in_team: bool,
@@ -464,7 +491,7 @@ impl Picker<'_> {
             in_team: self.in_team && self.repositories.in_team(store, other, now)?,
             other: self
                 .repositories
-                .end(store, self.folders, other, &this.repository_id, now),
+                .end(store, &mut self.search, other, &this.repository_id, now),
             plans: self.plans(plans),
         })
     }
@@ -490,7 +517,7 @@ impl Picker<'_> {
     fn plans(&mut self, plans: Vec<PlanFile>) -> Vec<LinkPlan> {
         let plan = |(project, file): PlanFile| {
             let title = self.titles.entry(file.id.clone()).or_insert_with(|| {
-                let text = read_plan_markdown(self.folders, &project, &file);
+                let text = read_plan_markdown(self.search.folders, &project, &file);
                 rules::project_file::plan_title(&file.path, text.as_deref())
             });
             LinkPlan {
@@ -519,10 +546,16 @@ pub fn decide(
         )));
     }
     let state = decision.decision.0;
+    let stopped_at = Millis(decision.stopped_at.0);
+    let back_at = decision.back_at.map(|t| Millis(t.0));
+    let mut search = PlanSearch::new(folders);
     let mut plans = Vec::new();
     if state == LinkState::Linked {
         match store.newest_session(decision.from.as_str(), now) {
-            Ok(from) => plans = worked_plans(store, folders, &from, PLANS, now)?,
+            Ok(from) => {
+                let stop = stop_of(stopped_at, back_at);
+                plans = worked_plans(store, &mut search, &from, PLANS, stop, now)?;
+            }
             // One of another machine: its plans are there.
             Err(e) if e.code() == Some(Code::NotFound) => {}
             Err(e) => return Err(e.into()),
@@ -538,12 +571,12 @@ pub fn decide(
     let said = LinkSaid {
         from: decision.from.as_str(),
         to: decision.to.as_str(),
-        stopped_at: Millis(decision.stopped_at.0),
-        back_at: decision.back_at.map(|t| Millis(t.0)),
+        stopped_at,
+        back_at,
         state,
         plan: chosen.map(|id| id.as_str()),
         first_plan: plans.first().map(|(_, f)| f.id.as_str()),
     };
     store.decide_link(&said, now)?;
-    session_links(store, folders, surface, now)
+    session_links(store, &mut search, surface, now)
 }
