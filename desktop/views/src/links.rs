@@ -244,8 +244,9 @@ fn picker_rows(
     (items, chosen)
 }
 
-/// The scroll of the lists: at the top after a new search, and at the chosen row when the
-/// choice moves, as the arrow keys do. After that the person has it.
+/// The scroll of the lists: at the top after a new search, and then as far as the chosen row
+/// needs to be in view, since Enter links it. The same when the choice moves, as the arrow keys
+/// do, or its row does. After that the person has it.
 fn picker_scroll(
     search: &str,
     chosen: Option<(usize, String)>,
@@ -254,15 +255,15 @@ fn picker_scroll(
 ) -> ScrollHandle {
     let handle = parts::search_scroll("link-picker-scroll", search, window, cx);
     let shown = window.use_keyed_state("link-picker-chosen", cx, |_, _| {
-        Rc::<RefCell<Option<String>>>::default()
+        Rc::<RefCell<(String, Option<(usize, String)>)>>::default()
     });
     let shown = shown.read(cx).clone();
-    let (ix, id) = chosen.unzip();
-    if *shown.borrow() != id {
-        if let Some(ix) = ix {
-            handle.scroll_to_item(ix);
+    let now = (search.to_owned(), chosen);
+    if *shown.borrow() != now {
+        if let Some((ix, _)) = &now.1 {
+            handle.scroll_to_item(*ix);
         }
-        *shown.borrow_mut() = id;
+        *shown.borrow_mut() = now;
     }
     handle
 }
