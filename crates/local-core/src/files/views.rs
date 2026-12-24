@@ -1163,7 +1163,8 @@ fn find_own_plans(
 ) -> Result<(), FilesError> {
     let saved = store.session_plan_file(&session.id)?;
     if let Some(f) = saved.filter(|f| f.on_disk)
-        && found.changed_at(store, &f, &session.id)?.is_some()
+        // Whoever changed it, or moved it to another project: it is this session's.
+        && (found.stop.is_none() || store.versions(&f.id)?.iter().any(|v| found.counts(v.at)))
         && let Ok(proj) = store.project(&f.project_id)
     {
         found.add((proj, f));

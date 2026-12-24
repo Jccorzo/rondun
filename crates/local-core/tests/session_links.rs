@@ -566,6 +566,20 @@ impl Place {
         })
     }
 
+    /// The person moves a file to a new project, "Docs".
+    fn moves_to_docs(&self, file: &str) {
+        let docs = self
+            .local
+            .with(|s, _| s.create_project("p-docs", "Docs", "docs").unwrap().id);
+        let (status, body) = self.ask_as(
+            Surface::App,
+            "local_project_file_move",
+            &[&self.project, file],
+            Some(json!({"target_project": docs})),
+        );
+        assert_eq!(status, 200, "{body}");
+    }
+
     /// The first step of the plan a session shows.
     fn step(&self, session: &str) -> String {
         let (_, plan) = self.ask_as(Surface::App, "local_session_plan", &[session], None);
@@ -720,16 +734,7 @@ fn a_linked_session_shows_the_plan_until_the_link_is_removed() {
     assert_eq!(p.plan().session.unwrap().as_str(), codex.id);
 
     // The plan moves to another project, and it is still theirs.
-    let docs = p
-        .local
-        .with(|s, _| s.create_project("p-docs", "Docs", "docs").unwrap().id);
-    let (status, body) = p.ask_as(
-        Surface::App,
-        "local_project_file_move",
-        &[&p.project, p.plan().file.as_str()],
-        Some(json!({"target_project": docs})),
-    );
-    assert_eq!(status, 200, "{body}");
+    p.moves_to_docs(p.plan().file.as_str());
     assert_eq!(p.shown_plan(&codex.id), PLAN);
     let moved = p.plan();
     assert_eq!(moved.project.name, "Docs");
@@ -1327,6 +1332,20 @@ fn a_plan_made_for_its_work_item_during_an_earlier_stop_is_the_other_sessions() 
             assert_eq!(p.turns_of(file), there_and_back);
         }
     }
+}
+
+#[test]
+fn a_saved_plan_moved_during_an_earlier_stop_is_still_the_one_of_that_stop() {
+    let p = Place::new();
+    let claude = p.says(Agent::ClaudeCode, "claude", "Fix the colours", 0);
+    let saved = p.saves_plan(&claude, "Choose them").expect("a new plan");
+    p.hits_limit(Agent::ClaudeCode, "claude", 2);
+    p.edits(Agent::Codex, "codex", "src/colours.rs", 20);
+    p.moves_to_docs(&saved);
+    p.says(Agent::ClaudeCode, "claude", "I am back", 200);
+    let (now, then) = p.plans_of_claude();
+    assert_eq!(now.len(), 1);
+    assert_eq!(then, now);
 }
 
 #[test]
