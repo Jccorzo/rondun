@@ -1,5 +1,5 @@
 //! Windows: renames of busy files, the user's SID, Credential Manager, the registry's machine
-//! id, processes with no console, and the named pipe open to this user only.
+//! id, processes with no window, and the named pipe open to this user only.
 //!
 //! Nothing here was run on Windows yet: it is checked with
 //! `cargo check -p platform --target x86_64-pc-windows-msvc` and tested by
@@ -15,7 +15,8 @@ use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND, GetLastError, HANDLE, HLOCAL, LocalFree,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
+    HLOCAL, LocalFree, SetHandleInformation,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -34,7 +35,7 @@ use windows_sys::Win32::System::Registry::{
     RegGetValueW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, GetCurrentProcess,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, GetCurrentProcess,
     OpenProcessToken,
 };
 
@@ -187,17 +188,36 @@ pub(crate) fn hardware_id() -> io::Result<String> {
     Ok(String::from_utf16_lossy(&buf[..len]))
 }
 
-/// No console, a process group of its own, and out of the hook's job object when the job allows
-/// it: otherwise a window would flash on every hook, or the process would end with the hook.
+/// A console without a window, a process group of its own, and out of the hook's job object when
+/// the job allows it, or the process would end with the hook. Not `DETACHED_PROCESS`: a process
+/// with no console gives each program it starts, such as git, a new one with a window.
 pub(crate) fn detach(cmd: &mut Command) -> io::Result<std::process::Child> {
-    cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
+    keep_own_output();
+    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
     match cmd.spawn() {
         // A job that doesn't allow breaking away refuses with "access denied".
         Err(e) if e.raw_os_error() == Some(5) => {
-            cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+            cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
             cmd.spawn()
         }
         other => other,
+    }
+}
+
+/// Keeps this process's own input and output out of the processes it starts. Windows hands on
+/// every handle that may be inherited, whatever the child's own output is, and who started this
+/// process waits until nobody has its output open any more. A child that is meant to have them
+/// still gets them: std makes a copy for it.
+fn keep_own_output() {
+    use std::os::windows::io::AsRawHandle as _;
+    let own = [
+        io::stdin().as_raw_handle(),
+        io::stdout().as_raw_handle(),
+        io::stderr().as_raw_handle(),
+    ];
+    for handle in own {
+        // SAFETY: a handle of this process, or none, which the call refuses.
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
     }
 }
 

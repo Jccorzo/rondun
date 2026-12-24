@@ -129,6 +129,9 @@ pub struct PassReport {
     pub late: bool,
     /// Why the pass stopped early, or sending stopped for the whole project.
     pub stopped: Option<Refusal>,
+    /// The program stopped in the middle of the pass ([`FilesError::CutShort`]): no error, and
+    /// nothing is written down for it.
+    pub cut_short: bool,
     /// The error that ended the pass, if one did. The project then reads as stopped
     /// (`ProjectRow.stopped`) until a pass runs through.
     pub failed: Option<PassFailure>,
@@ -257,6 +260,7 @@ pub(crate) async fn pass_with_list(
                 let _ = store.set_stopped(&project, None);
             }
         }
+        Err(FilesError::CutShort) => report.cut_short = true,
         Err(e) => {
             let failed = PassFailure {
                 path: at,
@@ -377,10 +381,11 @@ fn in_bucket(v: &ProjectFileView) -> bool {
 
 impl Pass<'_> {
     /// Something about one file alone went wrong: it waits for a later pass, with why, and the
-    /// pass goes on with the others. A store that fails is the whole pass's.
+    /// pass goes on with the others. A store that fails, and the program's stop, are the whole
+    /// pass's.
     fn skip(&mut self, path: &str, e: FilesError) -> Result<(), FilesError> {
-        if let FilesError::Store(e) = e {
-            return Err(FilesError::Store(e));
+        if matches!(e, FilesError::Store(_) | FilesError::CutShort) {
+            return Err(e);
         }
         self.report.left += 1;
         self.report.skipped.push(PassFailure {
@@ -1110,8 +1115,7 @@ impl Pass<'_> {
             tokio::task::spawn_blocking(move || {
                 scan::scan_with(&folder, &known, &blobs, depth, at, &big)
             })
-            .await
-            .map_err(|e| FilesError::Io(std::io::Error::other(e.to_string())))??
+            .await??
         };
         self.report.scanned += known.len().max(found.findings.len());
         if found.many_gone {

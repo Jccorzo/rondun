@@ -115,7 +115,9 @@ closed_list! {
         /// The project was only on this machine when the file was saved, and the team has the
         /// project again (`rules::project::ProjectHomeMove::BackInTeam`). Nobody said that the
         /// team may have the file: it waits for a person's share ([`SyncMove::Shared`]), also
-        /// when it is changed again ([`HeldBack::outlives_a_change`]).
+        /// when it is changed again ([`HeldBack::outlives_a_change`]). What is in it waits, not
+        /// its name: another file of the project with the same content waits too, unless the team
+        /// has that content in the project already.
         NotShared = "not_shared", "It was saved while the project was only on this machine",
     }
 }

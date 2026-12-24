@@ -191,9 +191,12 @@ mod tests {
     fn a_store_that_does_not_open_is_an_error_after_a_while() {
         let (dir, store) = file();
         drop(store);
-        // A folder where the file should be, and no connection to wait for.
+        // A folder where the file should be, and no connection to wait for. It is inside a folder of
+        // this test: opening makes the one around it private, and nobody may do that to `/tmp`.
+        let path = dir.join("folder");
+        std::fs::create_dir(&path).unwrap();
         let all = Connections {
-            path: Some(dir.clone()),
+            path: Some(path),
             idle: Mutex::new(None),
             given_back: Condvar::new(),
             wait: TRY_AGAIN,

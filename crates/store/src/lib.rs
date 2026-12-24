@@ -71,7 +71,7 @@ pub use takeovers::{PendingOldStop, Restated, TakeoverRow};
 pub use tallies::{LedgerFacts, StopFact};
 pub use team::TeamCopy;
 pub use team_cache::{SessionAccessRow, TeamCacheRow};
-pub use tool_process::ToolProcess;
+pub use tool_process::{SessionAbove, ToolProcess};
 
 use rules::Millis;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};

@@ -5,7 +5,6 @@
 //! fails a commit: whatever goes wrong, it exits 0 and changes nothing.
 
 use super::super::Exit;
-use rules::Millis;
 use std::path::Path;
 
 pub fn prepare_commit_msg(args: &[String]) -> Exit {
@@ -29,20 +28,8 @@ fn session_of_this_commit() -> Option<String> {
         return None;
     }
     let mut store = store::Store::open(&path).ok()?;
-    // A session's end that the store had no time for says whether it is live.
-    let _ = store.drain_spool(&folders.spool(), local_core::daemon::system_now());
-    let up: Vec<store::ToolProcess> = platform::ancestors(std::process::id())
-        .into_iter()
-        .map(|p| store::ToolProcess {
-            pid: p.pid,
-            started: p.started,
-        })
-        .collect();
-    let now = Millis(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_millis() as i64,
-    );
-    store.session_of_ancestors(&up, now).ok().flatten()
+    // Several sessions in one tool can't be told apart: the commit names none of them.
+    super::super::session_above(&mut store, &folders)
+        .ok()?
+        .one()
 }

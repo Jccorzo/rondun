@@ -67,6 +67,9 @@ pub enum FilesError {
     Refused(Refusal),
     Store(StoreError),
     Io(std::io::Error),
+    /// The program stops, and took away work this waited for. It says nothing of the project: the
+    /// next pass goes on from what is recorded.
+    CutShort,
 }
 
 impl FilesError {
@@ -82,6 +85,10 @@ impl FilesError {
             FilesError::Io(e) => Refusal::with_message(
                 Code::LocalStore,
                 format!("The project folder couldn't be changed: {e}"),
+            ),
+            FilesError::CutShort => Refusal::with_message(
+                Code::LocalStore,
+                "rondun is stopping on this computer. Try again in a moment.",
             ),
         }
     }
@@ -114,6 +121,16 @@ impl From<StoreError> for FilesError {
 impl From<std::io::Error> for FilesError {
     fn from(e: std::io::Error) -> FilesError {
         FilesError::Io(e)
+    }
+}
+
+/// Work on another thread that didn't come back. A runtime takes work away only when it stops.
+impl From<tokio::task::JoinError> for FilesError {
+    fn from(e: tokio::task::JoinError) -> FilesError {
+        match e.is_cancelled() {
+            true => FilesError::CutShort,
+            false => FilesError::Io(std::io::Error::other(e.to_string())),
+        }
     }
 }
 

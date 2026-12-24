@@ -123,6 +123,8 @@ ALTER TABLE message_deliveries ADD COLUMN for_session TEXT
 ///   (`rules::project::FolderGone`): with the project it joined, or, for one that was cleared, with
 ///   a repository that had left it. That one is known as long as the repository is;
 /// - `project_files` made again for the word `not_shared` (`rules::project_file::HeldBack`);
+/// - `waiting_contents`: what waits for a person's yes as `not_shared`, by its content, so that it
+///   waits under every name;
 /// - `repositories.became`: the same repository under its address, for one rondun first saw before
 ///   it had any (`path:…`), and `checkouts.git_made_at`, by which that is found out.
 ///
@@ -155,6 +157,14 @@ CREATE TABLE gone_folders (
   CHECK (how = '{cleared}' OR repository_id IS NULL)
 ) STRICT;
 CREATE INDEX gone_folders_project ON gone_folders (project_id);
+CREATE TABLE waiting_contents (
+  project_id TEXT NOT NULL REFERENCES projects ON DELETE CASCADE ON UPDATE CASCADE,
+  size INTEGER NOT NULL CHECK (size >= 0),
+  -- Null for a big file that was never read: only its size is known.
+  sha256 TEXT CHECK (length(sha256) > 0)
+) STRICT;
+CREATE UNIQUE INDEX waiting_contents_once
+  ON waiting_contents (project_id, size, coalesce(sha256, ''));
 ALTER TABLE checkouts ADD COLUMN git_made_at INTEGER;
 ALTER TABLE repositories ADD COLUMN became TEXT REFERENCES repositories ON DELETE SET NULL
   CHECK (became IS NULL OR became <> id);
@@ -2223,6 +2233,8 @@ INSERT INTO project_files (id, project_id, path, path_key, personal, disk, disk_
     changed_at)
   VALUES ('file-meanwhile', 'proj-team', 'meanwhile.mov', 'meanwhile.mov', 0, 'present', 90000000,
     'held_back', 'not_shared', 900);
+INSERT INTO waiting_contents (project_id, size) VALUES ('proj-team', 90000000);
+INSERT INTO waiting_contents (project_id, size, sha256) VALUES ('proj-team', 3, 'aa');
 UPDATE repositories SET became = 'repo-team' WHERE id = 'repo-here';",
         ),
         (

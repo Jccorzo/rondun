@@ -765,6 +765,10 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             list,
         )
         .await;
+        if r.cut_short {
+            // The core is going. The next one goes on from what is recorded.
+            return;
+        }
         if let (Some(team), Some(why)) = (&team, &r.stopped)
             && why.code == rules::Code::CloudEnded
         {

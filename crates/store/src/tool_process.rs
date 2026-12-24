@@ -1,7 +1,7 @@
 //! Which agent session a commit comes from (open question G1). Each hook event names the
 //! process of the tool it runs in (`platform::tool_process`, `Event::tool`), noted in the same
 //! write; a git hook walks its own ancestors and asks which live session's tool is among them.
-//! Exactly one, or none.
+//! A command that only a person may run asks the same ([`SessionAbove`]).
 
 use crate::sessions;
 use crate::{Result, Store};
@@ -14,6 +14,33 @@ use serde::{Deserialize, Serialize};
 pub struct ToolProcess {
     pub pid: u32,
     pub started: u64,
+}
+
+/// What runs a command: whether a live session's tool is among the processes above it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionAbove {
+    /// None is: a person runs it.
+    None,
+    /// The nearest that is holds this session.
+    One(String),
+    /// The nearest that is holds several, which can't be told apart. An agent of one of them runs
+    /// it, not a person.
+    Several,
+}
+
+impl SessionAbove {
+    /// Whether a person runs the command, and no agent.
+    pub fn is_a_person(&self) -> bool {
+        *self == SessionAbove::None
+    }
+
+    /// The session, where it is known which.
+    pub fn one(self) -> Option<String> {
+        match self {
+            SessionAbove::One(id) => Some(id),
+            SessionAbove::None | SessionAbove::Several => None,
+        }
+    }
 }
 
 /// Notes the process of the tool `session` runs in. The newest note wins.
@@ -44,14 +71,13 @@ impl Store {
         self.write(now, |tx| note(tx, session, tool, now))
     }
 
-    /// The live session whose tool is one of `ancestors` (a git hook's own, nearest first): the
-    /// nearest that matches. `None` when none does, or when one process holds more than one
-    /// live session (two conversations in one tool can't be told apart).
-    pub fn session_of_ancestors(
+    /// Whether a live session's tool is one of `ancestors` (a command's own, nearest first). The
+    /// nearest that is one decides.
+    pub fn session_above(
         &mut self,
         ancestors: &[ToolProcess],
         now: Millis,
-    ) -> Result<Option<String>> {
+    ) -> Result<SessionAbove> {
         self.read(now, |tx| {
             for p in ancestors {
                 let mut stmt = tx.prepare_cached(
@@ -62,26 +88,26 @@ impl Store {
                     .collect::<std::result::Result<_, _>>()?;
                 let mut live = Vec::new();
                 for id in ids {
-                    if sessions::find(tx, &id).is_ok_and(|s| s.state.is_open()) {
+                    if sessions::find(tx, &id)?.state.is_open() {
                         live.push(id);
                     }
                 }
-                match live.len() {
-                    0 => continue,
-                    1 => return Ok(live.pop()),
-                    _ => return Ok(None),
+                match (live.pop(), live.is_empty()) {
+                    (None, _) => continue,
+                    (Some(id), true) => return Ok(SessionAbove::One(id)),
+                    (Some(_), false) => return Ok(SessionAbove::Several),
                 }
             }
-            Ok(None)
+            Ok(SessionAbove::None)
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::ToolProcess;
     use crate::sessions::tests::event;
     use crate::test_support::*;
+    use crate::{SessionAbove, ToolProcess};
     use rules::session::HookEvent;
 
     #[test]
@@ -103,24 +129,38 @@ mod tests {
             started: 1,
         };
         // git ← shell ← the tool ← terminal: the agent's commit.
-        assert_eq!(
-            s.session_of_ancestors(&[shell, tool, terminal], T0)
-                .unwrap(),
-            Some(sess.id.clone())
-        );
-        // The person's own commit in another terminal: nothing.
-        assert_eq!(
-            s.session_of_ancestors(&[shell, terminal], T0).unwrap(),
-            None
-        );
+        let above = s.session_above(&[shell, tool, terminal], T0).unwrap();
+        assert_eq!(above, SessionAbove::One(sess.id.clone()));
+        assert!(!above.is_a_person());
+        assert_eq!(above.one(), Some(sess.id));
+        // The person's own commit in another terminal.
+        let above = s.session_above(&[shell, terminal], T0).unwrap();
+        assert_eq!(above, SessionAbove::None);
+        assert!(above.is_a_person());
         // The same id, reused by another process later: nothing.
         let reused = ToolProcess {
             pid: 4242,
             started: 8,
         };
-        assert_eq!(s.session_of_ancestors(&[reused], T0).unwrap(), None);
-        // Once the session ends, its tool's commits aren't the session's.
+        let above = s.session_above(&[reused], T0).unwrap();
+        assert_eq!(above, SessionAbove::None);
+        // A second session in the same tool: whose commit it is isn't known, but it is no person's.
+        let mut second = event(HookEvent::Start, 1);
+        second.external_id = "conv-second".into();
+        second.tool = Some(tool);
+        s.apply_event(&second, T0).unwrap();
+        let above = s.session_above(&[shell, tool, terminal], T0).unwrap();
+        assert_eq!(above, SessionAbove::Several);
+        assert!(!above.is_a_person());
+        assert_eq!(above.one(), None);
+        // Once a session ends, its tool's commits aren't the session's.
         s.apply_event(&event(HookEvent::End, 2), T0).unwrap();
-        assert_eq!(s.session_of_ancestors(&[tool], T0).unwrap(), None);
+        let above = s.session_above(&[tool], T0).unwrap();
+        assert!(matches!(above, SessionAbove::One(_)), "the second goes on");
+        second.event = api::Word(HookEvent::End);
+        second.seq = 2;
+        s.apply_event(&second, T0).unwrap();
+        let above = s.session_above(&[tool], T0).unwrap();
+        assert_eq!(above, SessionAbove::None);
     }
 }
