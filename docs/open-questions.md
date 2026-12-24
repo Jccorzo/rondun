@@ -2249,32 +2249,52 @@ Left open, each with what the code does:
 
 A notice to a session that another one had replaced was heard by nobody, and its sender read
 "Sent". Now a message to a session goes to the one that goes on with its work, once, and says for
-whom it was. Where nobody goes on with it, the sender is told that it didn't arrive. What becomes
-of a message is decided in one place, `rules::message::fate`, from who gets it
+whom it was. Where nobody heard it, the sender is told so, and told again when it was heard after
+all. What becomes of a message is decided in one place, `rules::message::fate`, from who gets it
 (`rules::message::way`), and `Fate::known` says which word a reader sees.
 
 | How the session came to its end | Who hears it | What the sender is told |
 |---|---|---|
 | Continued here, on another machine, or taken over by a teammate | the new session, or the one after it | that it goes there, once the team server has it |
-| The same conversation opened again after its end | the conversation's new session | that it goes there |
-| Ended, and not opened again within 15 minutes | nobody | that it didn't arrive |
-| Taken over, and which session did it isn't known here | nobody | the same, and to write to the item |
+| It ran here, and the same conversation is opened again | the conversation's new session | that it goes there |
+| It ran here, and is over for 15 minutes | nobody so far | that a notice didn't arrive, or that a question has no answer |
+| It ran on another machine, and is over | the conversation's new session, if it is opened again | when it is sent: that the session is over and may still hear it. After 15 minutes: that it wasn't heard yet |
+| Taken over, and which session did it isn't known here | nobody, by what is known | that it didn't arrive, and to write to the item |
 | Gone quiet | itself, if it comes back | after a day, that a notice didn't arrive; a question is overdue |
 | Its context was compacted | itself: the session stays the same | nothing |
 
 A new message to a replaced session is sent to the new one at once, and the answer of
-`sync_message` says so. One to a session that is over with nobody after it is refused.
+`sync_message` says so. One to a session of this machine that is over with nobody after it is
+refused. One to a session of another machine that is over is taken: see the next paragraph.
+
+**No machine knows the whole way.** That a conversation was closed and opened again is known only
+to the machine it runs on: the team server lists two sessions, and nothing says that they are one
+conversation. So a machine sends a message to the last session it knows on the way, also when that
+one is over, and that one's machine sees to it from there. It never says of a session of another
+machine that no other goes on with its work.
+
+**Given up is no end.** After its sender was told that nobody heard it, a message is followed for 30
+days more. When its conversation is opened again, or another session takes the work over, it goes
+there and the sender is told so. When it was heard, the sender is told that too, once. A machine
+hears of it by the feed, which has an event for each message that was shown, and reads only that
+one.
 
 **Heard once.** The work may go on more than once: continued twice, opened again, taken over and
 taken back. Each session on the way is asked about before the next one is given the message
 (`store::sent::heard`): this machine's own by what its hooks gave, another one by the team server.
 A message has one id for each session it is passed on to (`rules::message::passed_on_id`), so two
 machines that pass it on send one message, and the second one's refusal is no news for anybody.
+When a later session heard it, each machine on the way says to the team server that it counts as
+shown to its own (`store::deliveries::heard_later`). So "Shown" means: shown to the session it was
+sent to, or to one that went on with its work, and every board comes to say the same.
+
+An open question isn't done when it was heard: it goes to every other conversation that goes on with
+the work, but not again to one that was given it and was closed and opened since.
 
 **Who passes it on.** When both sessions are of one machine, that machine gives it to the new one.
-Otherwise the sender's machine passes it on, and so does the machine of either session: a sender in
-the web app, the connector or 0.2.19 follows nothing. The machine of the old session needs no open
-session for it.
+Otherwise the sender's machine passes it on, and so does the machine of each session on the way: a
+sender in the web app, the connector or 0.2.19 follows nothing. The machine of a session that is
+over needs no open session for it.
 
 **Its sender is told, also later.** What it is to be told waits in the message's row until a hook
 gives it, not in the session's one line, where the next thing to say replaced it. When the sender
@@ -2282,34 +2302,49 @@ is over by then, the session that goes on with its work is told, here or on anot
 "Not arrived" (`not_arrived`) becomes "told" once that was given.
 
 **Answers.** An answer goes to whoever goes on with the work of the one who asked, once, with the
-question. When that is on another machine, it is sent there as a notice.
+question, also when the question had been given up before. When that is on another machine, it is
+sent there as a notice.
 
 What this version needs of the team server, which mustn't change while these machines run:
 
 - A notice can't be taken back, and the refusal carries the notice as it is now. A closed question
   too. That is how a machine reads one message. It never asks this about a question that may be
   open, because that would take it back.
+- It takes a notice to a session that is over, lists it on the board of that one's person, and takes
+  a report that it was shown from the machine of that session, also when it is over. The first
+  report of a message makes a feed event with its id.
 - The board lists every open question, up to `rules::message::QUESTIONS_LISTED` (500). With so many
   or more, a question that isn't listed isn't taken for closed: its sender hears of the answer only
   when its own session is there.
 
 Left open, each with what the code does:
 
-1. **The team server says "Sent" for every notice.** So do the web app and the connector. On a
-   machine, `rondun board --json` says what became of it, and the agent that sent it is told
-   after its next hook. `sync_board` lists only the notices for its own session, and the
+1. **The team server says "Sent" for every notice until it was shown.** So do the web app and the
+   connector. On a machine, `rondun board --json` says what became of it, and the agent that sent
+   it is told after its next hook. `sync_board` lists only the notices for its own session, and the
    command's text and the desktop app list no messages. To do: the server uses `fate` too, and
    passes a message on itself, in one write.
 2. **There is no route that only reads a message.** See above how a machine reads one. To do: a
    route for it. Then the server may let a notice be taken back.
 3. **No machine of this version is there.** A message from the web app, the connector or 0.2.19 is
    passed on by the machine of the old session or of the new one. When both are off or older, it
-   waits. A cloud session hears only what the server lists for it. The board of somebody who is
-   neither its sender nor the person of one of the sessions says "Undeliverable" of a question,
-   also after it was passed on: the server doesn't list there the notice that did it.
+   waits. When the conversation was opened again on a machine with 0.2.19, a message to its earlier
+   session is heard by nobody. A cloud session hears only what the server lists for it. A machine
+   that sees a takeover but not whether anybody passed the message on says "Sent" or "Waiting for an
+   answer": of a question it may go on saying that, also after it was passed on, because the server
+   doesn't list there the notice that did it.
 4. **A sender that no machine follows isn't told.** In the web app and the connector nobody reads
    that a message didn't arrive. To do: the server's word, by `fate`.
 5. **Takeovers from before this version, or older than the team's feed.** Which session took over
    isn't known. The sender is told to write to the item.
 6. **A machine that follows a message is off.** It passes the message on, or tells the sender,
-   when it runs again. What a sender is to be told is forgotten after 30 days.
+   when it runs again. A message that was given up, and what a sender is to be told, is forgotten
+   after 30 days.
+7. **Heard twice, in the moment of a takeover.** The old session hears a notice, and another machine
+   gives it to the session that takes the work over before it knows of that. A hook that gave a
+   message has its core report it at once, so this takes a takeover in the second or so that the
+   report is on its way, or while the old machine doesn't reach the team server. It can't be closed
+   from the machines: only the server sees both. To do: the server passes the message on in the
+   write that knows whether it was shown.
+8. **The server doesn't know that two sessions are one conversation.** To do: the link in the API,
+   so every machine, the web app and the server follow the same way.

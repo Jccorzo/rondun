@@ -26,6 +26,7 @@ use rules::message::{
 use rules::session::SessionState;
 use rules::{ClosedList, Millis};
 use rusqlite::{OptionalExtension, Transaction, params};
+use std::collections::HashMap;
 
 /// How long a message that was given and reported is remembered.
 const KEEP: Millis = Millis::days(30);
@@ -161,6 +162,46 @@ pub(crate) fn wait_for(tx: &Transaction<'_>, session: &str, m: &MessageView) -> 
     Ok(())
 }
 
+/// A later session heard the message that was sent to `session` of this machine under the id
+/// `message`: it counts as shown to `session` too, and the team server is told so. Then everybody
+/// who asks about that one knows it: its sender, the web app, a machine that doesn't know who goes
+/// on with the work. `listed`: the team server says now that it wasn't shown, after it took the
+/// report of it.
+pub(crate) fn heard_later(
+    tx: &Transaction<'_>,
+    session: &str,
+    message: &str,
+    sent_at: Millis,
+    listed: bool,
+    now: Millis,
+) -> Result<()> {
+    // Given to the one that goes on with its work here, the row for that one says it.
+    let handed: Option<String> = tx
+        .prepare_cached(
+            "SELECT session_id FROM message_deliveries
+              WHERE for_session = ?1 AND message_id = ?2 AND state <> 'waiting' LIMIT 1",
+        )?
+        .query_row([session, message], |r| r.get(0))
+        .optional()?;
+    let row = handed.as_deref().unwrap_or(session);
+    let from = state(tx, row, message, now)?;
+    let mv = match from {
+        Some(DeliveryState::Reported) if listed => DeliveryMove::Listed,
+        _ => DeliveryMove::HasIt,
+    };
+    let Some(to) = delivery_step(from, mv) else {
+        return Ok(());
+    };
+    tx.execute(
+        "INSERT INTO message_deliveries (session_id, message_id, state, sent_at, given_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT DO UPDATE SET state = ?3, view = NULL, giving_until = NULL, given_at = ?5
+           WHERE state IN ('waiting', 'giving', 'reported')",
+        params![row, message, to.as_str(), sent_at.0, now.0],
+    )?;
+    Ok(())
+}
+
 /// Takes the server's list of what `session` hasn't been shown. `settled`: the reports the same
 /// answer deals with, so none of them is due again because of it.
 fn list(
@@ -290,6 +331,9 @@ fn drop_row(tx: &Transaction<'_>, session: &str, message: &str) -> Result<()> {
 struct Waits {
     /// The session it is for.
     to: String,
+    /// The session it is with: that one, or one of this machine that it was passed on to, for a
+    /// question that one heard as a notice.
+    with: String,
     message: MessageView,
     /// Its row here, when this machine had listed it for a session that is over.
     listed_for: Option<String>,
@@ -301,6 +345,7 @@ fn waiting(
     tx: &Transaction<'_>,
     repository: &str,
     board: &Board,
+    open: &OpenQuestions<'_>,
     now: Millis,
 ) -> Result<Vec<Waits>> {
     let listed: Vec<(String, String, Option<String>, String)> = tx
@@ -328,6 +373,7 @@ fn waiting(
                         .is_some_and(|s| s.as_str() == to) =>
             {
                 out.push(Waits {
+                    with: to.clone(),
                     to,
                     message,
                     listed_for: Some(session),
@@ -342,7 +388,57 @@ fn waiting(
         if let Some(to) = &m.to_session {
             out.push(Waits {
                 to: to.as_str().to_owned(),
+                with: to.as_str().to_owned(),
                 message: m.clone(),
+                listed_for: None,
+            });
+        }
+    }
+    out.extend(questions_passed_on(tx, repository, open)?);
+    Ok(out)
+}
+
+/// The open questions to a session, by what each has in common with the notices that pass it on
+/// ([`message_key`]).
+type OpenQuestions<'a> = HashMap<String, (&'a str, &'a MessageView)>;
+
+fn open_questions(board: &Board) -> OpenQuestions<'_> {
+    let to_sessions = board.questions.iter().filter_map(|q| {
+        let to = q.to_session.as_ref()?.as_str();
+        Some((message_key(q.id.as_str(), to), (to, q)))
+    });
+    to_sessions.collect()
+}
+
+/// The questions of `open` that a session of this machine heard as a notice that passed them
+/// on, and that is over by now.
+fn questions_passed_on(
+    tx: &Transaction<'_>,
+    repository: &str,
+    open: &OpenQuestions<'_>,
+) -> Result<Vec<Waits>> {
+    if open.is_empty() {
+        return Ok(Vec::new());
+    }
+    let heard: Vec<(String, String)> = tx
+        .prepare_cached(&format!(
+            "SELECT DISTINCT d.message_id, coalesce(d.for_session, d.session_id)
+               FROM message_deliveries d JOIN sessions s ON s.id = d.session_id
+              WHERE s.repository_id = ?1 AND s.state NOT IN ({})
+                AND d.state IN ('given', 'reported')",
+            open_states()
+        ))?
+        .query_map([repository], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::new();
+    for (id, with) in heard {
+        if let Some((to, q)) = open.get(&message_key(&id, &with))
+            && *to != with
+        {
+            out.push(Waits {
+                to: (*to).to_owned(),
+                with,
+                message: (*q).clone(),
                 listed_for: None,
             });
         }
@@ -351,15 +447,19 @@ fn waiting(
 }
 
 /// Sees to what waits for sessions of `repository` that are over and whose work another one goes on
-/// with. When both are of this machine, the new one gets it here. When one of them is, this machine
-/// passes it on by the team server ([`sent::take_up`]): the machine of the new session can't say
-/// for the old one that it was shown, and the machine of the old one is the only one that surely
-/// sees it. `copy_seq`: the feed number of `board`. Repeating it changes nothing.
+/// with. When both are of this machine, the new one gets it here. When one of those on the way is,
+/// this machine passes it on by the team server ([`sent::take_up`]): the machine of the new session
+/// can't say for the old one that it was shown, and the machine of the old one is the only one that
+/// surely sees it. What a later session heard already counts as shown to the old one.
+///
+/// `copy_seq`: the feed number of `board`. `fresh`: it was read just now. Repeating it changes
+/// nothing.
 pub(crate) fn hand_on(
     tx: &Transaction<'_>,
     repository: &str,
     board: &Board,
     copy_seq: i64,
+    fresh: bool,
     now: Millis,
 ) -> Result<()> {
     let lines = Lines {
@@ -367,8 +467,9 @@ pub(crate) fn hand_on(
         board: Some(board),
     };
     drop_settled(tx, repository, board, now)?;
-    for w in waiting(tx, repository, board, now)? {
-        let done = hand_on_one(tx, &lines, &w, copy_seq, now)?;
+    let open = open_questions(board);
+    for w in waiting(tx, repository, board, &open, now)? {
+        let done = hand_on_one(tx, &lines, &w, &open, (copy_seq, fresh), now)?;
         if let (true, Some(session)) = (done, &w.listed_for) {
             drop_row(tx, session, w.message.id.as_str())?;
         }
@@ -381,28 +482,15 @@ fn hand_on_one(
     tx: &Transaction<'_>,
     lines: &Lines<'_>,
     w: &Waits,
-    copy_seq: i64,
+    open: &OpenQuestions<'_>,
+    (copy_seq, fresh): (i64, bool),
     now: Millis,
 ) -> Result<bool> {
     let (m, to) = (&w.message, w.to.as_str());
-    let way = lines.way(tx, to)?;
-    let next = match way.reach {
-        Reach::Successor(next) => next,
-        Reach::Itself => return Ok(true),
-        // Its conversation may be opened again, or another session take the work over: as long as
-        // the message is news.
-        Reach::Unknown | Reach::Nobody(_) => {
-            let since = m.answered_at.unwrap_or(m.created_at);
-            return Ok(now.0.saturating_sub(since.0) >= NEWS_FOR.0);
-        }
-    };
-    let (old_here, next_here) = (lines.here(tx, to)?, lines.here(tx, &next)?);
-    let own_words =
-        m.answer.is_none() && m.from_session.as_ref().is_some_and(|s| s.as_str() == next);
-    if own_words || !(old_here || next_here) {
+    let (id, way) = (m.id.as_str(), lines.way(tx, &w.with)?);
+    if matches!(way.reach, Reach::Itself | Reach::OverElsewhere(_)) {
         return Ok(true);
     }
-    let id = m.id.as_str();
     let key = message_key(id, to);
     // An answer that is passed on is a message of its own.
     let followed = match &m.answer {
@@ -412,33 +500,67 @@ fn hand_on_one(
         },
         None => sent::followed(tx, &key)?,
     };
-    if followed == Some(SentState::Heard) || (m.answer.is_some() && followed.is_some()) {
+    let old_here = lines.here(tx, to)?;
+    let notice = m.answer.is_none() && m.is_notice();
+    let heard = match notice {
+        true => sent::heard(tx, lines, (id, to), &way.through, &[], now)?,
+        false => Heard::No,
+    };
+    // Also by one that nothing here says is on the way from `to`. An open question goes on all the
+    // same: the notice that passes it on was heard, and it has no answer yet.
+    let by_another = notice && followed == Some(SentState::Heard) && !open.contains_key(&key);
+    if by_another || matches!(heard, Heard::By(_)) {
+        if old_here {
+            let listed = fresh && w.listed_for.is_none();
+            heard_later(tx, to, id, m.created_at.into(), listed, now)?;
+        }
+        return Ok(w.listed_for.as_deref() != Some(to));
+    }
+    let next = match way.reach {
+        Reach::Successor(next) => next,
+        Reach::Itself | Reach::OverElsewhere(_) => return Ok(true),
+        // Its conversation may be opened again, or another session take the work over: as long as
+        // the message is news, counted from the end of a session that didn't hear it before.
+        Reach::Unknown | Reach::Nobody(_) => {
+            let ended = match way.reach {
+                Reach::Nobody(since) => since,
+                _ => Millis::ZERO,
+            };
+            let since = Millis::from(m.answered_at.unwrap_or(m.created_at)).max(ended);
+            return Ok(now.0.saturating_sub(since.0) >= NEWS_FOR.0);
+        }
+    };
+    let mut ours = false;
+    for session in &way.through {
+        ours |= lines.here(tx, session)?;
+    }
+    let own_words =
+        m.answer.is_none() && m.from_session.as_ref().is_some_and(|s| s.as_str() == next);
+    if own_words || !ours {
         return Ok(true);
     }
-    let heard = if m.answer.is_some() {
+    if m.answer.is_some() && followed.is_some() {
+        return Ok(true);
+    }
+    let goes_on = if m.answer.is_some() {
         // Only this machine gives or sends it.
-        let mut heard = Heard::No;
+        let mut given = false;
         for session in &way.through {
-            if was_given(tx, session, &key, now)? {
-                heard = Heard::Yes;
-            }
+            given |= was_given(tx, session, &key, now)?;
         }
-        heard
-    } else if m.is_notice() {
-        sent::heard(tx, lines, (id, to), &way.through, &[], now)?
+        !given
     } else {
-        // An open question may go on to the next session, also when an earlier one read it.
-        Heard::No
+        notice || sent::question_goes_on(tx, &way.through, &next, &key, now)?
     };
     match heard {
-        Heard::Yes => {}
-        Heard::No if old_here && next_here => {
+        _ if !goes_on => {}
+        Heard::No if old_here && w.with == to && lines.here(tx, &next)? => {
             if same_message(tx, &next, &key, now)?.is_empty() {
                 give(tx, m, to, &next, now)?;
             }
         }
         // Whoever follows it asks the team server first.
-        Heard::No | Heard::Ask(_) => sent::take_up(tx, lines.repository, m, to, copy_seq)?,
+        _ => sent::take_up(tx, lines, m, (to, &w.with), copy_seq)?,
     }
     Ok(true)
 }
@@ -703,7 +825,7 @@ impl Store {
                 list(tx, s.session.as_str(), &s.messages, settled, now)?;
             }
             if let Some((board, seq)) = sent::copy(tx, repository)? {
-                hand_on(tx, repository, &board, seq, now)?;
+                hand_on(tx, repository, &board, seq, false, now)?;
             }
             tx.execute(
                 "DELETE FROM message_deliveries WHERE state = 'reported' AND given_at < ?1",

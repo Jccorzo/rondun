@@ -1413,6 +1413,10 @@ impl LocalRoutes {
             | "local_session_workspace" => self.facts.session_route(call).unwrap_or_else(|| {
                 refuse(Code::Unavailable, "This core keeps no project files.", None)
             }),
+            // The socket pokes the core after this request: its next round begins at once.
+            "local_sync" => ok(&api::local::LocalSyncAnswer {
+                server_time: (self.now)().into(),
+            }),
             "local_stops"
             | "local_stop_notified"
             | "local_stop_drop"

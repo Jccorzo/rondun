@@ -545,6 +545,20 @@ impl Local for StoreLocal {
             .map_err(local_err)
     }
 
+    fn sent_changed(
+        &self,
+        repo: &RepositoryId,
+        changed: Option<&[api::MessageId]>,
+    ) -> LocalResult<Vec<api::MessageId>> {
+        self.with(|s, now| s.sent_changed(repo.as_str(), changed, now))
+            .map_err(local_err)
+    }
+
+    fn sent_heard(&self, repo: &RepositoryId, read: &store::ReadMessages) -> LocalResult<()> {
+        self.with(|s, now| s.sent_heard(repo.as_str(), read, now))
+            .map_err(local_err)
+    }
+
     fn sent_to_read(&self, repo: &RepositoryId) -> LocalResult<Vec<api::MessageId>> {
         self.with(|s, now| s.sent_to_read(repo.as_str(), now))
             .map_err(local_err)

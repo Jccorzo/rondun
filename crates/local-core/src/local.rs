@@ -155,6 +155,21 @@ pub trait Local: Send + Sync {
         Ok(())
     }
 
+    /// The notices this machine follows of which only the team knows whether they were heard: those
+    /// among `changed`, or all of them for `None`.
+    fn sent_changed(
+        &self,
+        _repo: &RepositoryId,
+        _changed: Option<&[api::MessageId]>,
+    ) -> LocalResult<Vec<api::MessageId>> {
+        Ok(Vec::new())
+    }
+
+    /// Takes what the team says of the messages of [`Local::sent_changed`].
+    fn sent_heard(&self, _repo: &RepositoryId, _read: &store::ReadMessages) -> LocalResult<()> {
+        Ok(())
+    }
+
     /// The messages the team is asked about before [`Local::follow_sent`]: notices that may have
     /// been shown, and questions of this machine that are closed.
     fn sent_to_read(&self, _repo: &RepositoryId) -> LocalResult<Vec<api::MessageId>> {
