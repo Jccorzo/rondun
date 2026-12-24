@@ -14,8 +14,9 @@
 //!    given and read what this machine's sessions haven't been shown ([`api::delivery`]). The
 //!    hooks give them to the agents from the store. Messages never hold up the rest: when this
 //!    fails, the round goes on, and the next one asks again;
-//! 4. see to the messages this machine sent to sessions that are over or went quiet: pass them on
-//!    to the sessions that go on with their work, or tell who sent them (`rules::message::fate`).
+//! 4. see to the messages to sessions that are over or went quiet, those this machine sent and
+//!    those it found waiting: pass them on to the sessions that go on with their work, or tell who
+//!    sent them (`rules::message::fate`), and get the answer for a session that asked and is over.
 //!    Which session took over another's work, step 2 reads from the feed, before it saves the
 //!    copy that shows the old one closed.
 //!
@@ -436,8 +437,9 @@ impl<L: Local> Sync<L> {
         }
     }
 
-    /// Follows the messages this machine sent to sessions: the notices nobody may hear any more
-    /// are read first, so one that was shown goes nowhere else. What is passed on is sent now.
+    /// Follows messages to sessions: the notices nobody may hear any more are read first, so one
+    /// that was shown goes nowhere else, and the questions that are closed, for their answer. What
+    /// is passed on is sent now.
     async fn follow(&self, repo: &Repo, round: &mut Round) -> Result<Pulled, Stop> {
         let Some((team, repo_seg)) = repo.server_segments() else {
             return Ok(Pulled::Same);
@@ -451,8 +453,9 @@ impl<L: Local> Sync<L> {
         }
         let mut read = Vec::new();
         for id in self.local.sent_to_read(&repo.id)? {
-            // No route only reads a message. A notice can't be taken back, and the refusal says
-            // how it is now.
+            // No route only reads a message. A notice can't be taken back, nor a question that is
+            // closed, and the refusal says how it is now. The store names no question that may be
+            // open.
             let reply: Reply<One<MessageView>> = self
                 .server
                 .for_surface(Surface::Agent)
@@ -464,12 +467,12 @@ impl<L: Local> Sync<L> {
                 )
                 .await;
             match reply {
-                Reply::Done { answer, .. } => read.push((id, answer.view.shown_at.is_some())),
+                Reply::Done { answer, .. } => read.push((id, Some(answer.view))),
                 Reply::Refused { body, .. } if !is_cloud_ended(&body) => match body.current {
-                    Some(Current::Message(m)) => read.push((id, m.shown_at.is_some())),
+                    Some(Current::Message(m)) => read.push((id, Some(m))),
                     // The team doesn't have it: nobody heard it.
                     _ if body.error.code.known() == Some(rules::Code::NotFound) => {
-                        read.push((id, false));
+                        read.push((id, None));
                     }
                     _ => {}
                 },

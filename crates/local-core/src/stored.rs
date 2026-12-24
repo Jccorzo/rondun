@@ -550,11 +550,7 @@ impl Local for StoreLocal {
             .map_err(local_err)
     }
 
-    fn follow_sent(
-        &self,
-        repo: &RepositoryId,
-        read: &[(api::MessageId, bool)],
-    ) -> LocalResult<bool> {
+    fn follow_sent(&self, repo: &RepositoryId, read: &store::ReadMessages) -> LocalResult<bool> {
         self.with(|s, now| s.follow_sent(repo.as_str(), read, now))
             .map_err(local_err)
     }

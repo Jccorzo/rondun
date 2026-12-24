@@ -155,20 +155,16 @@ pub trait Local: Send + Sync {
         Ok(())
     }
 
-    /// The notices this machine sent to a session that are to be dealt with, unless they were
-    /// shown: whether they were, the team is asked first.
+    /// The messages the team is asked about before [`Local::follow_sent`]: notices that may have
+    /// been shown, and questions of this machine that are closed.
     fn sent_to_read(&self, _repo: &RepositoryId) -> LocalResult<Vec<api::MessageId>> {
         Ok(Vec::new())
     }
 
-    /// Passes on, or gives up, the messages this machine sent to sessions that don't hear them.
-    /// `read`: the notices the team was asked about, each with whether it was shown. Whether
-    /// something waits to be sent now.
-    fn follow_sent(
-        &self,
-        _repo: &RepositoryId,
-        _read: &[(api::MessageId, bool)],
-    ) -> LocalResult<bool> {
+    /// Passes on, or gives up, the messages to sessions that don't hear them. `read`: the messages
+    /// the team was asked about, each as it is there, or `None` when it isn't. Whether something
+    /// waits to be sent now.
+    fn follow_sent(&self, _repo: &RepositoryId, _read: &store::ReadMessages) -> LocalResult<bool> {
         Ok(false)
     }
 

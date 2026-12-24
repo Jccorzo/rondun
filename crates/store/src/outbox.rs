@@ -212,6 +212,21 @@ pub(crate) fn settle(
     let current: UploadState = word(
         &current.ok_or_else(|| Refusal::with_message(Code::NotFound, "No such outbox row."))?,
     )?;
+    let message = message_sent(tx, seq)?;
+    // Another machine passed the same message on first: it is there.
+    let (answer, refusal) = match (&message, refusal) {
+        (Some(id), Some(words)) if answer == UploadState::Refused => {
+            let code = serde_json::from_str::<api::ErrorBody>(words)
+                .ok()
+                .and_then(|b| b.error.code.known());
+            let there = code.is_some_and(rules::message::passed_on_already);
+            match there && crate::sent::passes_on(tx, id)? {
+                true => (UploadState::Accepted, None),
+                false => (answer, refusal),
+            }
+        }
+        _ => (answer, refusal),
+    };
     let to = upload_step(current, answer)?;
     if to == current {
         return Ok(());
@@ -230,22 +245,39 @@ pub(crate) fn settle(
     if n != 1 {
         return Err(Refusal::new(Code::Stale).into());
     }
-    let message: Option<String> = tx
+    let refused = match refusal.filter(|_| to == UploadState::Refused) {
+        Some(words) => refused_line(tx, seq, words)?,
+        None => None,
+    };
+    let told = match (&message, to) {
+        (Some(id), UploadState::Accepted) => {
+            crate::sent::answered(tx, id, crate::sent::Answered::Accepted)?
+        }
+        (Some(id), UploadState::Refused) => {
+            let line = refused.as_ref().map_or("", |(_, line)| line);
+            crate::sent::answered(tx, id, crate::sent::Answered::Refused(line))?
+        }
+        _ => false,
+    };
+    if to == UploadState::Refused {
+        if let (false, Some((session, line))) = (told, &refused) {
+            crate::sessions::warn(tx, session, line)?;
+        }
+        cancel_a_refused_join(tx, seq, refusal.unwrap_or_default())?;
+    }
+    Ok(())
+}
+
+/// The id of the message that an outbox row sends, if it sends one.
+fn message_sent(tx: &Transaction<'_>, seq: i64) -> Result<Option<String>> {
+    Ok(tx
         .query_row(
             "SELECT entity FROM outbox WHERE seq = ?1 AND kind = 'request'
                AND json_extract(body, '$.route') = 'message'",
             [seq],
             |r| r.get(0),
         )
-        .optional()?;
-    if let Some(message) = message {
-        crate::sent::answered(tx, &message, to == UploadState::Accepted)?;
-    }
-    if to == UploadState::Refused {
-        tell_the_agent(tx, seq, refusal.unwrap_or_default())?;
-        cancel_a_refused_join(tx, seq, refusal.unwrap_or_default())?;
-    }
-    Ok(())
+        .optional()?)
 }
 
 /// A join row the team refused: the join will never be answered, so the repository goes back to
@@ -279,28 +311,28 @@ fn cancel_a_refused_join(tx: &Transaction<'_>, seq: i64, refusal: &str) -> Resul
     Ok(())
 }
 
-/// An agent's queued write that the team refused: the session that asked hears it, with the
-/// refusal's words, in the context of its next hook event (`pending_warning`). It was told
-/// "waiting" when it asked, and must not go on believing the write took.
-fn tell_the_agent(tx: &Transaction<'_>, seq: i64, refusal: &str) -> Result<()> {
+/// An agent's queued write that the team refused: the session that asked, and what it hears in the
+/// context of its next hook event, with the refusal's words. It was told "waiting" when it asked,
+/// and must not go on believing the write took. `None`: no agent asked for it.
+fn refused_line(tx: &Transaction<'_>, seq: i64, refusal: &str) -> Result<Option<(String, String)>> {
     let (kind, body): (String, String) =
         tx.query_row("SELECT kind, body FROM outbox WHERE seq = ?1", [seq], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })?;
     if OutboxKind::parse(&kind)? != OutboxKind::Request {
-        return Ok(());
+        return Ok(None);
     }
     let row: serde_json::Value = serde_json::from_str(&body)?;
     let surface = row["surface"].as_str().unwrap_or(Surface::Agent.as_str());
     if surface != Surface::Agent.as_str() {
-        return Ok(());
+        return Ok(None);
     }
     let asked = &row["body"];
     let Some(session) = asked["session"]
         .as_str()
         .or_else(|| asked["from_session"].as_str())
     else {
-        return Ok(());
+        return Ok(None);
     };
     let words = serde_json::from_str::<api::ErrorBody>(refusal)
         .map(|b| b.error.message)
@@ -320,7 +352,7 @@ fn tell_the_agent(tx: &Transaction<'_>, seq: i64, refusal: &str) -> Result<()> {
         _ => "a change",
     };
     let line = format!("The team refused {what} this session asked for: {words}");
-    crate::sessions::warn(tx, session, &line)
+    Ok(Some((session.to_owned(), line)))
 }
 
 /// Refuses a write of a session that is over (taken over, revoked or ended) with

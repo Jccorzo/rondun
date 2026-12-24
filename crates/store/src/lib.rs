@@ -64,7 +64,7 @@ pub use project_files::{
 pub use projects::{ProjectRow, ShortcutRow};
 pub use repositories::{RepositoryRow, RepositorySpec};
 pub use save_nudge::SaveNudgeFacts;
-pub use sent::QueuedMessage;
+pub use sent::{QueuedMessage, ReadMessages};
 pub use sessions::{Event, EventAnswer, EventOutcome, SessionRow};
 pub use setup::SetupChangeRow;
 pub use takeovers::{PendingOldStop, Restated, TakeoverRow};

@@ -277,17 +277,39 @@ fn open_states() -> String {
         .join(",")
 }
 
-/// Leaves a line for the agent of an open session, for the context of its next hook event.
+/// Leaves a line for the agent of an open session, for the context of its next hook event, after
+/// what waits for it already. The same line isn't left twice.
 pub(crate) fn warn(tx: &Transaction<'_>, session: &str, line: &str) -> Result<()> {
     tx.execute(
         &format!(
             "UPDATE sessions SET pending_warning = CASE
-               WHEN pending_warning IS NULL THEN ?1 ELSE pending_warning || char(10) || ?1 END
+               WHEN pending_warning IS NULL THEN ?1
+               WHEN instr(char(10) || pending_warning || char(10), char(10) || ?1 || char(10)) > 0
+                 THEN pending_warning
+               ELSE pending_warning || char(10) || ?1 END
              WHERE id = ?2 AND state IN ({})",
             open_states()
         ),
         params![line, session],
     )?;
+    Ok(())
+}
+
+/// Gives what waits for the agent of `from`, a session that is over, to `to`, which goes on with
+/// its work.
+pub(crate) fn carry_warning(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
+    let waiting: Option<String> = tx.query_row(
+        "SELECT pending_warning FROM sessions WHERE id = ?1",
+        [from],
+        |r| r.get(0),
+    )?;
+    if let Some(line) = waiting {
+        warn(tx, to, &line)?;
+        tx.execute(
+            "UPDATE sessions SET pending_warning = NULL WHERE id = ?1",
+            [from],
+        )?;
+    }
     Ok(())
 }
 
@@ -385,24 +407,25 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
             (id, false)
         }
         None => {
-            let latest: Option<(i64, String, i64)> = tx
+            let latest: Option<(i64, String, i64, String)> = tx
                 .query_row(
-                    "SELECT generation, state, last_event_seq FROM sessions WHERE repository_id = ?1
+                    "SELECT generation, state, last_event_seq, id FROM sessions
+                      WHERE repository_id = ?1
                      AND agent = ?2 AND machine_id = ?3 AND external_id = ?4
                      ORDER BY generation DESC LIMIT 1",
                     params![repo.id, e.agent.0.as_str(), machine, e.external_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
             // A late event of a closed session doesn't start a new one.
-            if let Some((_, _, last)) = &latest
+            if let Some((_, _, last, _)) = &latest
                 && !rules::session::event_applies(Some(*last), e.seq)
             {
                 return Ok(EventAnswer::nothing(EventOutcome::Late, None));
             }
             let latest_state = latest
                 .as_ref()
-                .map(|(_, s, _)| word::<SessionState>(s))
+                .map(|(_, s, ..)| word::<SessionState>(s))
                 .transpose()?;
             // After a takeover, the old conversation's writes are refused (plan 01, 3.7).
             if let Err(refusal) = rules::session::closed_conversation_event(latest_state, e.event.0)
@@ -421,15 +444,17 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
                 return Ok(EventAnswer::nothing(EventOutcome::Ignored, None));
             }
             let generation = match &latest {
-                Some((g, _, _)) if rules::session::start_needs_new_generation(latest_state) => {
-                    g + 1
-                }
-                Some((g, _, _)) => *g,
+                Some((g, ..)) if rules::session::start_needs_new_generation(latest_state) => g + 1,
+                Some((g, ..)) => *g,
                 None => 1,
             };
             // Tools don't always send a start (rondun connected mid-conversation): the
             // first event of any kind starts the session.
-            (start(tx, &repo, &machine, e, generation)?, true)
+            let id = start(tx, &repo, &machine, e, generation)?;
+            if let Some((_, _, _, before)) = &latest {
+                carry_warning(tx, before, &id)?;
+            }
+            (id, true)
         }
     };
     let before = get(tx, &id)?;
@@ -528,15 +553,13 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
             if e.carries_context {
                 context = Some(reason);
             } else {
-                tx.execute(
-                    "UPDATE sessions SET pending_warning = ?1 WHERE id = ?2",
-                    params![reason, id],
-                )?;
+                warn(tx, &id, &reason)?;
             }
         }
     }
     if e.takes_waiting && context.is_none() {
-        // A warning that waited for an event whose answer the session's agent reads.
+        // A warning that waited for an event whose answer the session's agent reads, and what
+        // became of its messages.
         let waiting: Option<String> = tx.query_row(
             "SELECT pending_warning FROM sessions WHERE id = ?1",
             [&id],
@@ -547,8 +570,10 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
                 "UPDATE sessions SET pending_warning = NULL WHERE id = ?1",
                 [&id],
             )?;
-            context = waiting;
         }
+        let mut lines: Vec<String> = waiting.into_iter().collect();
+        lines.extend(crate::sent::take_lines(tx, &repo.id, &id)?);
+        context = (!lines.is_empty()).then(|| lines.join("\n"));
     }
 
     if repo.home != Home::Machine {
@@ -1160,6 +1185,50 @@ pub(crate) mod tests {
         // Said once.
         next.seq = 4;
         assert_eq!(s.apply_event(&next, T0).unwrap().context, None);
+    }
+
+    /// What waits already isn't lost to an edit's reason, and each reason is said once.
+    #[test]
+    fn a_warning_goes_after_what_waits_already() {
+        let mut s = store();
+        let mut other = event(HookEvent::AfterTools, 1);
+        other.external_id = "other".into();
+        other.paths = vec!["src/lib.rs".into(), "src/main.rs".into()];
+        s.apply_event(&other, T0).unwrap();
+        let me = session(s.apply_event(&event(HookEvent::Prompt, 2), T0).unwrap());
+        s.settle_save_nudge(&me.id, None, Some("Save the plan."), T0)
+            .unwrap();
+        let mut edit = event(HookEvent::BeforeEdit, 2);
+        edit.carries_context = false;
+        edit.takes_waiting = false;
+        for path in ["src/lib.rs", "src/main.rs", "src/lib.rs"] {
+            edit.seq += 1;
+            edit.paths = vec![path.into()];
+            assert_eq!(s.apply_event(&edit, T0).unwrap().context, None);
+        }
+        let told = s.apply_event(&event(HookEvent::Prompt, 9), T0).unwrap();
+        let told = told.context.unwrap();
+        for once in ["Save the plan.", "src/lib.rs", "src/main.rs"] {
+            assert_eq!(told.matches(once).count(), 1, "{once}: {told}");
+        }
+    }
+
+    /// The conversation is closed before its agent hears what waits, and opened again.
+    #[test]
+    fn what_waits_goes_to_the_conversation_opened_again() {
+        let mut s = store();
+        let me = session(s.apply_event(&event(HookEvent::Prompt, 1), T0).unwrap());
+        s.settle_save_nudge(&me.id, None, Some("Save the plan."), T0)
+            .unwrap();
+        let mut end = event(HookEvent::End, 2);
+        end.carries_context = false;
+        end.takes_waiting = false;
+        s.apply_event(&end, T0).unwrap();
+        let again = s.apply_event(&event(HookEvent::Start, 3), T0).unwrap();
+        assert_ne!(again.session.unwrap().id, me.id);
+        assert_eq!(again.context.as_deref(), Some("Save the plan."));
+        let next = s.apply_event(&event(HookEvent::Prompt, 4), T0).unwrap();
+        assert_eq!(next.context, None);
     }
 
     /// A subagent's own edit gets its reason, and takes nothing that waits for the session's agent.

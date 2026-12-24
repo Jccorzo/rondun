@@ -63,8 +63,8 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
 ///
 /// - `successors`: which session took over the work of another, from the team server's takeovers.
 ///   Those this machine takes part in are in `takeovers` too;
-/// - `sent_messages`: the messages this machine sent to a session, followed until one hears them
-///   or their sender is told (`rules::message::SentState`);
+/// - `sent_messages`: the messages that this machine follows until a session hears them or their
+///   sender is told (`rules::message::SentState`), and what the sender is still to be told;
 /// - `message_deliveries.for_session`: the session a message was for, when it is given to the one
 ///   that goes on with its work.
 ///
@@ -82,15 +82,24 @@ CREATE TABLE successors (
 CREATE TABLE sent_messages (
   -- As its sender sent it.
   id TEXT PRIMARY KEY,
+  -- What it and every notice that passes it on have in common (`rules::message::message_key`): a
+  -- message is followed once.
+  key TEXT NOT NULL UNIQUE,
   repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
+  why TEXT NOT NULL {why},
   kind TEXT NOT NULL {kind},
   from_session TEXT,
-  first_to TEXT NOT NULL,
+  -- Who sent it, as what passes it on says it.
+  from_whom TEXT,
+  -- The session its sender named, and the one it was sent to: another one when the first was
+  -- replaced by then. None of them: it is to an item or to everyone.
+  named TEXT,
+  first_to TEXT,
   state TEXT NOT NULL {state},
   -- The message that is with the team server now, and to whom: this one, or the notice that
   -- passes it on.
   under_id TEXT NOT NULL UNIQUE,
-  to_session TEXT NOT NULL,
+  to_session TEXT,
   -- Its own text, until nothing more is to be done.
   body TEXT,
   -- When the team server took it, by this machine's clock, and the feed number of the board's
@@ -98,15 +107,28 @@ CREATE TABLE sent_messages (
   sent_at INTEGER,
   taken_seq INTEGER,
   done_at INTEGER,
+  -- What the session that sent it is to be told, until a hook gave it to that one's agent or to
+  -- the one that goes on with its work.
+  line TEXT,
+  CHECK ((first_to IS NOT NULL) = (named IS NOT NULL)),
+  CHECK ((to_session IS NOT NULL) = (named IS NOT NULL)),
+  CHECK (named IS NOT NULL OR (why = 'sent' AND under_id = id)),
   CHECK ((body IS NOT NULL) = (state IN ('queued', 'under_way'))),
   CHECK ((sent_at IS NOT NULL) = (state = 'under_way')),
   CHECK ((taken_seq IS NOT NULL) = (state = 'under_way')),
-  CHECK ((done_at IS NOT NULL) = (state IN ('heard', 'not_arrived')))
+  CHECK ((done_at IS NOT NULL) = (state IN ('heard', 'not_arrived', 'told'))),
+  -- Only a session of this machine is told, and it always is when its message didn't arrive.
+  CHECK (line IS NULL OR (why = 'sent' AND from_session IS NOT NULL)),
+  CHECK (state <> 'not_arrived' OR line IS NOT NULL OR why = 'found' OR from_session IS NULL),
+  CHECK (state <> 'told' OR (line IS NULL AND why = 'sent' AND from_session IS NOT NULL))
 ) STRICT;
 CREATE INDEX sent_messages_under_way ON sent_messages (repository_id) WHERE state = 'under_way';
+-- Looked at by every hook event.
+CREATE INDEX sent_messages_to_tell ON sent_messages (repository_id) WHERE line IS NOT NULL;
 ALTER TABLE message_deliveries ADD COLUMN for_session TEXT
   CHECK (for_session IS NULL OR for_session <> session_id);
 "#,
+        why = check_in::<rules::message::Followed>("why"),
         kind = check_in::<rules::message::MessageKind>("kind"),
         state = check_in::<rules::message::SentState>("state"),
     )
@@ -2241,17 +2263,32 @@ UPDATE repositories SET became = 'repo-team' WHERE id = 'repo-here';",
             29,
             r#"INSERT INTO successors (session_id, repository_id, to_session)
   VALUES ('sess-elsewhere', 'repo-team', 'sess-working');
-INSERT INTO sent_messages (id, repository_id, kind, from_session, first_to, state, under_id,
-    to_session, body)
-  VALUES ('message-4', 'repo-team', 'notice', 'sess-working', 'sess-elsewhere', 'queued',
-    'message-4', 'sess-elsewhere', 'The tests moved.');
-INSERT INTO sent_messages (id, repository_id, kind, from_session, first_to, state, under_id,
-    to_session, body, sent_at, taken_seq)
-  VALUES ('message-5', 'repo-team', 'question', NULL, 'sess-elsewhere', 'under_way',
-    'message-6', 'sess-other', 'Which port?', 2700, 8);
-INSERT INTO sent_messages (id, repository_id, kind, first_to, state, under_id, to_session, done_at)
-  VALUES ('message-7', 'repo-team', 'notice', 'sess-elsewhere', 'heard', 'message-7',
-    'sess-elsewhere', 2800);
+INSERT INTO sent_messages (id, key, repository_id, why, kind, from_session, from_whom, named,
+    first_to, state, under_id, to_session, body)
+  VALUES ('message-4', 'message-4', 'repo-team', 'sent', 'notice', 'sess-working', 's_working',
+    'sess-elsewhere', 'sess-elsewhere', 'queued', 'message-4', 'sess-elsewhere',
+    'The tests moved.');
+INSERT INTO sent_messages (id, key, repository_id, why, kind, from_whom, named, first_to, state,
+    under_id, to_session, body, sent_at, taken_seq)
+  VALUES ('message-5', 'message-5', 'repo-team', 'found', 'question', 'Ana', 'sess-elsewhere',
+    'sess-elsewhere', 'under_way', 'message-6', 'sess-other', 'Which port?', 2700, 8);
+INSERT INTO sent_messages (id, key, repository_id, why, kind, named, first_to, state, under_id,
+    to_session, done_at)
+  VALUES ('message-7', 'message-7', 'repo-team', 'sent', 'notice', 'sess-elsewhere',
+    'sess-elsewhere', 'heard', 'message-7', 'sess-elsewhere', 2800);
+INSERT INTO sent_messages (id, key, repository_id, why, kind, from_session, named, first_to, state,
+    under_id, to_session, done_at, line)
+  VALUES ('message-9', 'message-9', 'repo-team', 'sent', 'notice', 'sess-working',
+    'sess-elsewhere', 'sess-elsewhere', 'not_arrived', 'message-9', 'sess-elsewhere', 2800,
+    'Your notice did not arrive.');
+INSERT INTO sent_messages (id, key, repository_id, why, kind, from_session, named, first_to, state,
+    under_id, to_session, done_at)
+  VALUES ('message-10', 'message-10', 'repo-team', 'sent', 'notice', 'sess-working',
+    'sess-elsewhere', 'sess-elsewhere', 'told', 'message-10', 'sess-elsewhere', 2800);
+INSERT INTO sent_messages (id, key, repository_id, why, kind, from_session, from_whom, state,
+    under_id, body, sent_at, taken_seq)
+  VALUES ('message-11', 'message-11', 'repo-team', 'sent', 'question', 'sess-working', 's_working',
+    'under_way', 'message-11', 'To the item: which port?', 2700, 8);
 INSERT INTO message_deliveries (session_id, message_id, state, view, sent_at, for_session)
   VALUES ('sess-working', 'message-8', 'waiting', '{}', 2003, 'sess-elsewhere');"#,
         ),

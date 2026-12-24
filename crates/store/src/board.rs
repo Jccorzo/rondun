@@ -142,13 +142,17 @@ impl Store {
                 };
                 let mut words = Vec::new();
                 for m in board.notices.iter().chain(&board.questions) {
-                    let reach = match (m.address(), &m.to_session) {
+                    let way = match (m.address(), &m.to_session) {
                         (rules::message::Address::Session, Some(s)) => {
-                            Some(lines.reach(tx, s.as_str())?)
+                            Some(lines.way(tx, s.as_str())?)
                         }
                         _ => None,
                     };
-                    words.push(m.word_now(reach, now));
+                    let passing = match &way {
+                        Some(w) => crate::sent::passing(tx, &lines, m, &w.through, now)?,
+                        None => rules::message::Passing::Nobody,
+                    };
+                    words.push(m.word_now(way.map(|w| w.reach), passing, now));
                 }
                 Ok(words)
             })?;
