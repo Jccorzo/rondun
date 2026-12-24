@@ -42,8 +42,8 @@ use rules::actions::Surface;
 use rules::message::{
     DeliveryState, Fate, Followed, Line, MessageKind, NotArrived, Passing, Reach, SentMove,
     SentState, Way, answer_for_successor, answer_id, fate, for_successor, goes_on,
-    heard_after_all_line, message_key, passed_on, passed_on_id, passed_on_line, send, sent_step,
-    unlisted_is_closed, waits_line, way,
+    heard_after_all_line, message_key, others_may_pass_on, passed_on, passed_on_id, passed_on_line,
+    send, sent_step, unlisted_is_closed, waits_line, way,
 };
 use rules::session::{SessionState, SessionWord, handle};
 use rules::{ClosedList, Code, Millis, Refusal};
@@ -123,6 +123,27 @@ impl Lines<'_> {
             self.way(tx, session)?.reach,
             Reach::OverElsewhere(_)
         ))
+    }
+
+    /// Whether this machine may pass a notice on that went `through` these sessions
+    /// ([`others_may_pass_on`]), all but the last of which were replaced.
+    fn may_pass_on(&self, tx: &Transaction<'_>, through: &[String], now: Millis) -> Result<bool> {
+        for session in through {
+            if self.here(tx, session)? {
+                continue;
+            }
+            let known_since: Option<i64> = tx
+                .prepare_cached(
+                    "SELECT coalesce(
+                       (SELECT known_at FROM successors WHERE session_id = ?1),
+                       (SELECT max(accepted_at) FROM takeovers WHERE from_session = ?1))",
+                )?
+                .query_row([session], |r| r.get(0))?;
+            if known_since.is_some_and(|since| !others_may_pass_on(Millis(since), now)) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Only sessions of this repository follow each other here: whoever may write to one may
@@ -228,8 +249,9 @@ pub(crate) enum Heard {
 /// `first_to`, or a notice that passed it on. The one definition, for who gives a message to a
 /// later one of them and for who passes it on.
 ///
-/// Of a session of this machine only its own hooks know. Of another one the board's copy says it,
-/// which has the notices to the sessions of this machine's person, or the team server (`read`).
+/// Of a session of this machine only its own hooks know. Of another one the team server says it
+/// (`read`). The board's copy, which has the notices to the sessions of this machine's person, is
+/// believed only when it says that one was shown: it may be some seconds old.
 pub(crate) fn heard(
     tx: &Transaction<'_>,
     lines: &Lines<'_>,
@@ -250,16 +272,13 @@ pub(crate) fn heard(
         let Some(under) = under(id, first_to, session) else {
             continue;
         };
-        let on_board = lines
-            .board
-            .and_then(|b| b.notices.iter().find(|m| m.id.as_str() == under));
-        let known = match on_board {
-            Some(m) if m.shown_at.is_some() => Some(true),
-            on_board => read
+        let was_shown = |m: &MessageView| m.id.as_str() == under && m.shown_at.is_some();
+        let known = match lines.board {
+            Some(b) if b.notices.iter().any(was_shown) => Some(true),
+            _ => read
                 .iter()
                 .find(|(id, _)| id.as_str() == under)
-                .map(|(_, m)| m.as_ref().is_some_and(|m| m.shown_at.is_some()))
-                .or(on_board.map(|_| false)),
+                .map(|(_, m)| m.as_ref().is_some_and(was_shown)),
         };
         match known {
             Some(true) => return Ok(Heard::By(session.clone())),
@@ -541,6 +560,11 @@ impl SentRow {
             Fate::Waits | Fate::HandOn(_) => Next::Waits,
             // Its sender knows that already, or will be told.
             Fate::NotArrived(_) if self.state.given_up() => Next::Waits,
+            Fate::PassOn(_)
+                if self.kind == MessageKind::Notice && !lines.may_pass_on(tx, &through, now)? =>
+            {
+                Next::Waits
+            }
             Fate::PassOn(_) | Fate::NotArrived(_) if !ask.is_empty() => Next::Ask(ask),
             Fate::PassOn(next) => Next::PassOn(next),
             Fate::NotArrived(why) => Next::GiveUp(why),
@@ -1267,8 +1291,9 @@ impl Store {
         self.write(now, |tx| {
             for (old, new) in pairs.iter().filter(|(old, new)| old != new) {
                 tx.execute(
-                    "INSERT INTO successors (session_id, repository_id, to_session)
-                     VALUES (?1, ?2, ?3) ON CONFLICT (session_id) DO NOTHING",
+                    "INSERT INTO successors (session_id, repository_id, to_session, known_at)
+                     VALUES (?1, ?2, ?3, (SELECT now FROM temp.clock))
+                     ON CONFLICT (session_id) DO NOTHING",
                     params![old.as_str(), repository, new.as_str()],
                 )?;
             }

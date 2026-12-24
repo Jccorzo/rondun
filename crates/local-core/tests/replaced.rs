@@ -18,7 +18,7 @@ use local_core::net::{NetConfig, Reply, Server, http_client};
 use local_core::stored::StoreLocal;
 use local_core::sync::Sync;
 use rules::Millis;
-use rules::message::MessageKind;
+use rules::message::{MessageKind, OWN_MACHINE_FIRST};
 use rules::session::{Agent, HookEvent, PauseReason};
 use rules::session_link::LinkState;
 use rules::takeover::TakeoverReason;
@@ -432,6 +432,8 @@ async fn a_notice_follows_every_takeover() {
     let second = bob.takes_over(&w.fake, &w.old, "second").await;
     bob.stops("second").await;
     w.ana.takes_over(&w.fake, &second, "third").await;
+    // The machine of the second doesn't look.
+    w.later(OWN_MACHINE_FIRST);
     heard_once(&w.ana, "third", &w.old, "The tests moved.").await;
     bob.round().await;
 }
@@ -702,9 +704,10 @@ async fn a_message_goes_on_from_a_conversation_that_was_opened_again() {
     desktop.takes_over(&w.fake, &third, "fourth").await;
     let mut heard = String::new();
     for _ in 0..4 {
-        w.ana.round().await;
         bob.round().await;
+        w.ana.round().await;
         heard += &desktop.listens("fourth").await;
+        w.later(OWN_MACHINE_FIRST);
     }
     assert_eq!(times(&heard, "> First."), 0, "{heard}");
     for body in ["> Second.", "> Third.", "> Which port?"] {
@@ -942,6 +945,25 @@ async fn a_notice_that_a_teammates_session_heard_is_not_given_when_the_work_come
     }
 }
 
+/// The old session's machine doesn't know of the takeover yet, and its hook gives the notice it had
+/// fetched. The new one's machine leaves it a while to say so.
+#[tokio::test]
+async fn a_notice_heard_right_after_the_takeover_is_not_given_again() {
+    let w = world().await;
+    let (desktop, web) = (w.anas_desktop().await, w.teammate("Dan").await);
+    web.old_sender(&w.fake, MessageKind::Notice, &w.old, "The tests moved.")
+        .await;
+    w.ana.round().await;
+    desktop.takes_over(&w.fake, &w.old, "new").await;
+    let all = desktop.listens("new").await;
+    assert_eq!(times(&all, "The tests moved."), 0, "{all}");
+    assert_eq!(times(&w.ana.hears("old"), "The tests moved."), 1);
+    w.ana.round().await;
+    w.later(OWN_MACHINE_FIRST);
+    let all = desktop.listens("new").await;
+    assert_eq!(times(&all, "The tests moved."), 0, "{all}");
+}
+
 /// The one in between ran on another machine of the same person, and the sender runs a rondun from
 /// before this: no other machine passes the message on.
 #[tokio::test]
@@ -953,6 +975,7 @@ async fn a_notice_heard_on_the_persons_other_machine_is_not_given_when_the_work_
         .await;
     // The machine of the old session doesn't look: the one of the new one sees to it.
     let second = desktop.takes_over(&w.fake, &w.old, "second").await;
+    w.later(OWN_MACHINE_FIRST);
     let text = desktop.listens("second").await;
     assert_eq!(times(&text, "The tests moved."), 1, "{text}");
     assert!(text.contains(&w.old.handle), "for whom it was: {text}");
@@ -1002,7 +1025,8 @@ async fn two_machines_that_pass_one_message_on_send_it_once() {
     cid.round().await;
     w.ana.stops("old").await;
     let new = bob.takes_over(&w.fake, &w.old, "new").await;
-    // Both decide before either has sent.
+    cid.round().await;
+    w.later(OWN_MACHINE_FIRST);
     w.ana.round().await;
     cid.round().await;
     let text = heard_once(&bob, "new", &w.old, "The tests moved.").await;
@@ -1162,6 +1186,7 @@ async fn a_sender_is_told_where_its_message_went_last() {
     w.ana.round().await;
     bob.stops("second").await;
     let third = w.ana.takes_over(&w.fake, &second, "third").await;
+    w.later(OWN_MACHINE_FIRST);
     w.ana.round().await;
     let told = w.ana.hears("other");
     assert_eq!(times(&told, "The tests moved."), 1, "{told}");

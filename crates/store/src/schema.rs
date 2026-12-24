@@ -40,7 +40,7 @@ pub const RELEASED: &[i64] = &[7, 8, 9, 10, 11, 14, 21, 24, 25, 26, 27];
 /// The [`mark`] of [`VERSION`] and its tables. A store has its own beside its number, in
 /// `PRAGMA application_id`, so one that is up to date is told without reading its tables, which
 /// every hook would wait for. The test `the_mark_is_of_the_newest_tables` says the new one.
-const MARK: i32 = -1_171_927_607;
+const MARK: i32 = 1_006_735_586;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -192,6 +192,9 @@ ALTER TABLE message_deliveries ADD COLUMN for_session TEXT
 ///
 /// A row of version 32 that was given up has no text any more, so it can't be followed further: it
 /// becomes `refused`, and what its sender is still to be told stays.
+///
+/// And `successors` made again with when this machine learned of each
+/// (`rules::message::others_may_pass_on`). Those of version 32 count as known for long.
 fn version_followed_further() -> String {
     let columns = "id, key, repository_id, why, kind, from_session, from_whom, named, first_to, \
         under_id, to_session, body, sent_at, taken_seq, done_at, line";
@@ -257,6 +260,19 @@ CREATE INDEX sent_messages_under ON sent_messages (under_id);
 CREATE INDEX sent_messages_followed ON sent_messages (repository_id) WHERE body IS NOT NULL;
 -- Looked at by every hook event.
 CREATE INDEX sent_messages_to_tell ON sent_messages (repository_id) WHERE line IS NOT NULL;
+CREATE TABLE successors_33 (
+  -- Any of the team's sessions, so none of them need be in `sessions`.
+  session_id TEXT PRIMARY KEY,
+  repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
+  to_session TEXT NOT NULL,
+  -- When this machine learned it, by its own clock.
+  known_at INTEGER NOT NULL,
+  CHECK (to_session <> session_id)
+) STRICT;
+INSERT INTO successors_33 (session_id, repository_id, to_session, known_at)
+  SELECT session_id, repository_id, to_session, 0 FROM successors;
+DROP TABLE successors;
+ALTER TABLE successors_33 RENAME TO successors;
 "#,
         why = check_in::<rules::message::Followed>("why"),
         kind = check_in::<rules::message::MessageKind>("kind"),
@@ -2584,7 +2600,9 @@ INSERT INTO message_deliveries (session_id, message_id, state, view, sent_at, fo
         ),
         (
             33,
-            r#"INSERT INTO sent_messages (id, key, repository_id, why, kind, from_session, named, first_to,
+            r#"INSERT INTO successors (session_id, repository_id, to_session, known_at)
+  VALUES ('sess-further', 'repo-team', 'sess-elsewhere', 2700);
+INSERT INTO sent_messages (id, key, repository_id, why, kind, from_session, named, first_to,
     since, state, under_id, to_session, body, sent_at, taken_seq, done_at, line)
   VALUES ('message-12', 'message-12', 'repo-team', 'sent', 'notice', 'sess-working',
     'sess-elsewhere', 'sess-elsewhere', 'sess-elsewhere', 'not_arrived', 'message-12',
@@ -2723,6 +2741,7 @@ INSERT INTO sent_messages (id, key, repository_id, why, kind, from_whom, named, 
         }
         conn.execute_batch(
             "INSERT INTO repositories(id,root_key,name) VALUES ('r','path:/shop','shop');
+             INSERT INTO successors(session_id,repository_id,to_session) VALUES ('a','r','b');
              INSERT INTO sent_messages(id,key,repository_id,why,kind,from_session,named,first_to,
                  state,under_id,to_session,body,sent_at,taken_seq,done_at,line)
                VALUES ('z','z','r','sent','notice','s','a','a','queued','z','a','T',NULL,NULL,NULL,NULL),
@@ -2761,6 +2780,15 @@ INSERT INTO sent_messages (id, key, repository_id, why, kind, from_whom, named, 
             ["i", "under_way", "", "", "Q"],
         ];
         assert_eq!(rows, want);
+        let known: (String, String, i64) = db
+            .conn()
+            .query_row(
+                "SELECT session_id, to_session, known_at FROM successors",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(known, ("a".into(), "b".into(), 0));
     }
 
     #[test]

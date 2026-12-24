@@ -2302,7 +2302,10 @@ the work, but not again to one that was given it and was closed and opened since
 **Who passes it on.** When both sessions are of one machine, that machine gives it to the new one.
 Otherwise the sender's machine passes it on, and so does the machine of each session on the way: a
 sender in the web app, the connector or 0.2.19 follows nothing. The machine of a session that is
-over needs no open session for it.
+over needs no open session for it. It passes a notice on first: until it knows of the takeover, its
+hooks may still give the notice to the old session, and nobody else knows that. The others wait ten
+seconds (`rules::message::OWN_MACHINE_FIRST`), ask the team server whether it was shown, and do it
+when that machine is off. A sender whose notice was heard by then is told nothing.
 
 **A link** is the third thing that says where the work went, after a takeover and after the same
 conversation opened again (`store::sent::Lines::line`). It counts only for a session that is over:
@@ -2358,12 +2361,13 @@ Left open, each with what the code does:
 6. **A machine that follows a message is off.** It passes the message on, or tells the sender,
    when it runs again. A message that was given up, and what a sender is to be told, is forgotten
    after 30 days.
-7. **Heard twice, in the moment of a takeover.** The old session hears a notice, and another machine
-   gives it to the session that takes the work over before it knows of that. A hook that gave a
-   message has its core report it at once, so this takes a takeover in the second or so that the
-   report is on its way, or while the old machine doesn't reach the team server. It can't be closed
-   from the machines: only the server sees both. To do: the server passes the message on in the
-   write that knows whether it was shown.
+7. **Heard twice, when the old machine doesn't reach the team server.** The old session's agent hears
+   a notice, and its machine can't say so. Ten seconds after another machine took the work over, the
+   notice is passed on and the new session hears it too. It is the same when that machine takes
+   longer than that to learn of the takeover, or runs 0.2.19, which gives the old session what it had
+   fetched. A hook that gave a message has its core report it at once, so nothing else opens this.
+   It can't be closed from the machines: only the server sees both. To do: the server passes the
+   message on in the write that knows whether it was shown, and lists it for one session only.
 8. **The server doesn't know that two sessions are one conversation.** To do: the link in the API,
    so every machine, the web app and the server follow the same way.
 9. **A sender on another machine, and a link.** It knows nothing of the link. When the linked

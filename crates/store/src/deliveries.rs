@@ -554,25 +554,22 @@ fn hand_on_one(
         Reach::Itself | Reach::OverElsewhere(_) => return Ok(true),
         // Its conversation may be opened again, or another session take the work over: as long as
         // the message is news, counted from the end of a session that didn't hear it before.
-        Reach::Unknown | Reach::Nobody(_) => {
-            let ended = match way.reach {
-                Reach::Nobody(since) => since,
-                _ => Millis::ZERO,
-            };
-            let since = Millis::from(m.answered_at.unwrap_or(m.created_at)).max(ended);
+        reach @ (Reach::Unknown | Reach::Nobody(_)) => {
+            let mut since = Millis::from(m.answered_at.unwrap_or(m.created_at));
+            if let Reach::Nobody(ended) = reach {
+                since = since.max(ended);
+            }
             return Ok(now.0.saturating_sub(since.0) >= NEWS_FOR.0);
         }
     };
-    let mut ours = false;
+    let mut one_is_here = false;
     for session in &way.through {
-        ours |= lines.here(tx, session)?;
+        one_is_here |= lines.here(tx, session)?;
     }
     let own_words =
         m.answer.is_none() && m.from_session.as_ref().is_some_and(|s| s.as_str() == next);
-    if own_words || !ours {
-        return Ok(true);
-    }
-    if m.answer.is_some() && followed.is_some() {
+    let answer_followed = m.answer.is_some() && followed.is_some();
+    if own_words || !one_is_here || answer_followed {
         return Ok(true);
     }
     let goes_on = if m.answer.is_some() {

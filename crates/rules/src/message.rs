@@ -391,6 +391,19 @@ pub fn fate<S>(
     }
 }
 
+/// How long the machine of a session that was replaced has a notice for itself, once another machine
+/// knows of the takeover: two rounds of its core. Until it knows of the takeover too, its hooks may
+/// still give the notice to the old session.
+pub const OWN_MACHINE_FIRST: Millis = Millis(10_000);
+
+/// Whether a machine passes a notice on now that was with a session of another machine. That one
+/// passes it on itself when it can, and only it knows whether the old session heard it a moment ago;
+/// this one does it when that machine is off. `known_since`: when this machine learned that the
+/// session was replaced, by a clock that may be ahead of `now`.
+pub fn others_may_pass_on(known_since: Millis, now: Millis) -> bool {
+    now.0.saturating_sub(known_since.0).saturating_abs() >= OWN_MACHINE_FIRST.0
+}
+
 /// Whether a message goes on to the next session although one before it on its way has it already.
 /// A notice that one of them heard was heard. An open question goes to every other conversation
 /// that goes on with the work, and never twice to the same one. `by_any`: one of the sessions heard
@@ -1124,6 +1137,17 @@ mod tests {
         assert_eq!(sent_step(UnderWay, M::Told), None);
         assert!(passed_on_already(Code::IdReused));
         assert!(!passed_on_already(Code::NotFound));
+    }
+
+    /// The old session's machine learns of the takeover some seconds later than the new one's.
+    #[test]
+    fn the_machine_of_the_old_session_passes_a_notice_on_first() {
+        let known = Millis(50_000);
+        assert!(!others_may_pass_on(known, known));
+        assert!(!others_may_pass_on(known, known + Millis(9_999)));
+        assert!(others_may_pass_on(known, known + OWN_MACHINE_FIRST));
+        // A clock that is far ahead holds nothing up.
+        assert!(others_may_pass_on(known + Millis::HOUR, known));
     }
 
     /// A notice is heard by one of them. A question needs an answer, so whoever goes on with the work
