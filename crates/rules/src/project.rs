@@ -945,14 +945,16 @@ pub const BRIEFING_LINE_MAX: usize = 700;
 /// `folder`: the project's folder, ending with `/`, as the agent should use it (a full path on a
 /// laptop, `.rondun/files/<project>/` in a sandbox); `project`: its name; `read_only`: the
 /// folders of active shortcuts, each ending with `/`. `tools`: the `sync_file_*` tools are there;
-/// `cloud`: a sandbox, where files are sent when each turn ends. With more than three shortcuts
-/// it lists three (fewer if the line would pass [`BRIEFING_LINE_MAX`]) and says how many more.
+/// `cloud`: a sandbox, where files are sent when each turn ends; `sending`: what the project does
+/// with what is new in it ([`sending`]). With more than three shortcuts it lists three (fewer if
+/// the line would pass [`BRIEFING_LINE_MAX`]) and says how many more.
 pub fn briefing_line(
     folder: &str,
     project: &str,
     read_only: &[String],
     tools: bool,
     cloud: bool,
+    sending: Option<Sending>,
 ) -> String {
     let mut first = format!("Project files (not in git): {folder}");
     if cloud {
@@ -972,8 +974,15 @@ pub fn briefing_line(
     if cloud {
         how.push_str("; they are sent to the team when each turn ends");
     }
+    how.push_str(". Files under personal/ are only your person's");
+    how.push_str(match sending {
+        Some(Sending::AsksFirst) => {
+            ". The repository left the team: what is new there waits here for your person's yes"
+        }
+        Some(Sending::ByItself) | None => "; the rest is shared with the team",
+    });
     how.push_str(
-        ". Files under personal/ are only your person's; the rest is shared with the team. Save your plan there as personal/plans/<name>.md, and any proposal, notes or other document for a person, before you say you are done; not in the repository. ",
+        ". Save your plan there as personal/plans/<name>.md, and any proposal, notes or other document for a person, before you say you are done; not in the repository. ",
     );
     how.push_str(if cloud {
         "Never `git add` anything under .rondun/."
@@ -1068,9 +1077,10 @@ pub fn briefing(
     read_only: &[String],
     tools: bool,
     cloud: bool,
+    sending: Option<Sending>,
     found: &Found,
 ) -> String {
-    let line = briefing_line(folder, project, read_only, tools, cloud);
+    let line = briefing_line(folder, project, read_only, tools, cloud, sending);
     match found_lines(found) {
         Some(more) => format!("{line}\n{more}"),
         None => line,
@@ -1754,7 +1764,7 @@ mod tests {
         let places: Vec<String> = (0..10)
             .map(|i| format!("/Users/ana/rondun/projects/brand-{i}/design/"))
             .collect();
-        let line = briefing_line(folder, "shop", &places, true, false);
+        let line = briefing_line(folder, "shop", &places, true, false, None);
         assert!(
             line.len() <= BRIEFING_LINE_MAX,
             "{} bytes:\n{line}",
@@ -1767,14 +1777,28 @@ mod tests {
         assert!(line.contains(
             "any proposal, notes or other document for a person, before you say you are done"
         ));
-        let alone = briefing_line(folder, "shop", &[], true, false);
+        let alone = briefing_line(folder, "shop", &[], true, false, None);
         assert_eq!(alone.lines().count(), 2);
+        let shared = "; the rest is shared with the team.";
+        assert!(alone.contains(shared), "{alone}");
+        let asks = briefing_line(
+            folder,
+            "shop",
+            &places,
+            true,
+            false,
+            Some(Sending::AsksFirst),
+        );
+        assert!(asks.contains("waits here for your person's yes."), "{asks}");
+        assert!(!asks.contains(shared), "{asks}");
+        assert!(asks.len() <= BRIEFING_LINE_MAX, "{} bytes", asks.len());
         let cloud = briefing_line(
             ".rondun/files/shop/",
             "shop",
             &[".rondun/files/brand/design/".into()],
             false,
             true,
+            Some(Sending::ByItself),
         );
         assert!(cloud.starts_with(
             "Project files (not in git): .rondun/files/shop/   (list: .rondun/files/README.md)\n"
@@ -1825,8 +1849,8 @@ mod tests {
             mentions: vec!["notes/csv-ideas.md".into()],
             recent: vec!["notes/rollout.md".into(), "scripts/deploy.sh".into()],
         };
-        let line = briefing(FOLDER, "shop", &[], true, false, &found);
-        let base = briefing_line(FOLDER, "shop", &[], true, false);
+        let line = briefing(FOLDER, "shop", &[], true, false, None, &found);
+        let base = briefing_line(FOLDER, "shop", &[], true, false, None);
         assert_eq!(
             line,
             format!(
@@ -1846,7 +1870,7 @@ mod tests {
             mentions: vec![],
             recent: vec!["notes/rollout.md".into()],
         };
-        let line = briefing(FOLDER, "shop", &[], true, false, &found);
+        let line = briefing(FOLDER, "shop", &[], true, false, None, &found);
         assert!(!line.contains("A plan for"), "{line}");
         assert!(
             line.ends_with("\nChanged lately: notes/rollout.md"),
@@ -1854,8 +1878,8 @@ mod tests {
         );
         // Nothing found: the line as before.
         assert_eq!(
-            briefing(FOLDER, "shop", &[], true, false, &Found::default()),
-            briefing_line(FOLDER, "shop", &[], true, false)
+            briefing(FOLDER, "shop", &[], true, false, None, &Found::default()),
+            briefing_line(FOLDER, "shop", &[], true, false, None)
         );
         assert_eq!(item_label(Some(7), "x"), "#7");
         assert_eq!(item_label(None, "Work in shop"), "\"Work in shop\"");
@@ -1871,8 +1895,8 @@ mod tests {
             mentions: (0..9).map(long).collect(),
             recent: (0..9).map(long).collect(),
         };
-        let base = briefing_line(FOLDER, "shop", &[], true, false);
-        let line = briefing(FOLDER, "shop", &[], true, false, &found);
+        let base = briefing_line(FOLDER, "shop", &[], true, false, None);
+        let line = briefing(FOLDER, "shop", &[], true, false, None, &found);
         assert!(line.len() <= base.len() + 1 + FOUND_MAX, "{}", line.len());
         assert!(
             line.contains("A plan for #42 exists"),
@@ -1887,7 +1911,7 @@ mod tests {
                 .chain((0..9).map(|i| format!("r{i}.md")))
                 .collect(),
         };
-        let line = briefing(FOLDER, "shop", &[], true, false, &found);
+        let line = briefing(FOLDER, "shop", &[], true, false, None, &found);
         assert_eq!(line.matches("personal/plans/p.md").count(), 1, "{line}");
         assert!(line.contains("m4.md") && !line.contains("m5.md"), "{line}");
         assert!(line.contains("r4.md") && !line.contains("r5.md"), "{line}");
