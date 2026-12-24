@@ -20,7 +20,8 @@ use desktop_views::brand;
 use desktop_views::{Action, Root, UiCallback};
 use gpui_kit::component::ThemeMode;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, AppContext as _, HeadlessAppContext, px, size};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Bounds, HeadlessAppContext, Pixels, px, size};
+use serde_json::{Value, json};
 
 use scenes::Scene;
 
@@ -904,46 +905,101 @@ fn link_picker_long() {
     }
 }
 
-/// Enter links the chosen session, so a new search, and a list that moved, leave it in view.
+/// Enter links the chosen session, so it is in view. Its row, and the lists it is in.
+fn choice_in_view(live: &mut Live, title: &str) -> [Bounds<Pixels>; 2] {
+    let rows = link_rows(&live.scene.borrow());
+    let chosen = rows.into_iter().find(|r| r.picked).expect("one is chosen");
+    assert_eq!(chosen.title, title);
+    let [lists, row] = live
+        .cx
+        .update_window(live.window, |_, w, _| {
+            ["link-picker-lists", &chosen.id].map(|id| w.find(id.to_owned()).bounds())
+        })
+        .unwrap();
+    assert!(
+        row.top() >= lists.top() && row.bottom() <= lists.bottom(),
+        "the chosen row is out of view: {row:?}, lists {lists:?}"
+    );
+    [row, lists]
+}
+
+/// The core was away, and answers with these choices once it is back.
+fn new_choices(live: &mut Live, change: impl FnOnce(&mut Value)) {
+    let mut scene = live.scene.borrow_mut();
+    change(scene.files.lock().unwrap().link_choices.as_mut().unwrap());
+    let now = scene.now;
+    scene.send(desktop_model::app::Msg::Connected {
+        core_version: "0.1.0".into(),
+        compatible: true,
+        now,
+    });
+    let search = scene.props().0.link_picker.expect("still open").search;
+    drop(scene);
+    // The same search again: only an action draws the window.
+    live.apply(Action::SetLinkSearch(search));
+}
+
+/// A new search, and a list that moved, leave the chosen session in view.
 fn link_picker_keeps_the_choice_in_view() {
     let mut live = Live::open(scenes::link_picker_long());
-    let in_view = |live: &mut Live, title: &str| {
-        let rows = link_rows(&live.scene.borrow());
-        let chosen = rows.into_iter().find(|r| r.picked).expect("one is chosen");
-        assert_eq!(chosen.title, title);
-        let [lists, row] = live
-            .cx
-            .update_window(live.window, |_, w, _| {
-                ["link-picker-lists", &chosen.id].map(|id| w.find(id.to_owned()).bounds())
-            })
-            .unwrap();
-        assert!(
-            row.top() >= lists.top() && row.bottom() <= lists.bottom(),
-            "the chosen row is out of view: {row:?}, lists {lists:?}"
-        );
-    };
     let far = link_rows(&live.scene.borrow()).swap_remove(30);
     live.apply(far.action);
-    in_view(&mut live, "Part 29 of the checkout work");
+    choice_in_view(&mut live, "Part 29 of the checkout work");
     live.keys("p a r t");
-    in_view(&mut live, "Part 29 of the checkout work");
+    choice_in_view(&mut live, "Part 29 of the checkout work");
 
     // The core lists its sessions in another order after it was away.
-    {
-        let mut scene = live.scene.borrow_mut();
-        let mut files = scene.files.lock().unwrap();
-        let choices = files.link_choices.as_mut().expect("the choices");
-        choices["went_on"].as_array_mut().unwrap().reverse();
-        drop(files);
-        let now = scene.now;
-        scene.send(desktop_model::app::Msg::Connected {
-            core_version: "0.1.0".into(),
-            compatible: true,
-            now,
-        });
+    new_choices(&mut live, |c| {
+        c["went_on"].as_array_mut().unwrap().reverse()
+    });
+    choice_in_view(&mut live, "Part 29 of the checkout work");
+}
+
+/// What takes room from the lists leaves the chosen session in view too, also at their bottom
+/// edge: the plan, who sees the link, a refused link, which keeps the choice, a lower window.
+fn link_picker_keeps_the_choice_in_lower_lists() {
+    let mut live = Live::open(scenes::link_picker_long());
+    for _ in 0..12 {
+        live.keys("down");
     }
-    live.apply(Action::SetLinkSearch("part".into()));
-    in_view(&mut live, "Part 29 of the checkout work");
+    let title = "Part 11 of the checkout work";
+    let [row, mut before] = choice_in_view(&mut live, title);
+    assert!(before.bottom() - row.bottom() < px(1.), "not at the edge");
+    let mut lower = |live: &mut Live, why: &str| {
+        let [_, lists] = choice_in_view(live, title);
+        assert!(lists.bottom() < before.bottom(), "{why} took no room");
+        before = lists;
+    };
+
+    new_choices(&mut live, |c| {
+        let plan = |n: u32, path: &str| {
+            json!({"project": scenes::PROJECT, "file": format!("f11e0000-0000-4000-8000-{n:012}"),
+                   "path": path, "title": path})
+        };
+        c["plans"] = json!([plan(4, "plans/checkout.md"), plan(5, "plans/refunds.md")]);
+    });
+    lower(&mut live, "the plan");
+
+    live.scene.borrow().files.lock().unwrap().repositories = Some(vec![scenes::shop_in_acme()]);
+    new_choices(&mut live, |_| ());
+    lower(&mut live, "who sees the link");
+
+    live.scene.borrow().files.lock().unwrap().link_decision = Some((
+        500,
+        json!({"error": {"code": "internal", "message": "Something went wrong here."}}),
+    ));
+    live.apply(Action::SendLink);
+    lower(&mut live, "the failure");
+
+    let (w, h) = live.scene.borrow().size();
+    live.cx
+        .update_window(live.window, |_, window, cx| {
+            window.resize(size(px(w), px(h - 100.)));
+            window.bounds_changed(cx);
+        })
+        .unwrap();
+    live.settle();
+    lower(&mut live, "the lower window");
 }
 
 /// The picker by its keys: it opens at the search, the arrows choose, Enter links, and Escape
@@ -2856,6 +2912,10 @@ const TESTS: &[(&str, fn())] = &[
     (
         "link_picker_keeps_the_choice_in_view",
         link_picker_keeps_the_choice_in_view,
+    ),
+    (
+        "link_picker_keeps_the_choice_in_lower_lists",
+        link_picker_keeps_the_choice_in_lower_lists,
     ),
     ("link_picker_plan", link_picker_plan),
     ("work_past_links", work_past_links),

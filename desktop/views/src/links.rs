@@ -246,22 +246,24 @@ fn picker_rows(
 
 /// The scroll of the lists: at the top after a new search, and then as far as the chosen row
 /// needs to be in view, since Enter links it. The same when the choice moves, as the arrow keys
-/// do, or its row does. After that the person has it.
+/// do, when its row does, and when something else takes room from the lists. After that the
+/// person has it.
 fn picker_scroll(
-    search: &str,
+    p: &LinkPickerProps,
     chosen: Option<(usize, String)>,
     window: &mut Window,
     cx: &mut App,
 ) -> ScrollHandle {
-    let handle = parts::search_scroll("link-picker-scroll", search, window, cx);
-    let shown = window.use_keyed_state("link-picker-chosen", cx, |_, _| {
-        Rc::<RefCell<(String, Option<(usize, String)>)>>::default()
-    });
+    let handle = parts::search_scroll("link-picker-scroll", &p.search, window, cx);
+    let shown =
+        window.use_keyed_state("link-picker-chosen", cx, |_, _| Rc::new(RefCell::new(None)));
     let shown = shown.read(cx).clone();
-    let now = (search.to_owned(), chosen);
+    let ix = chosen.as_ref().map(|(ix, _)| *ix);
+    let under = (p.plan.is_some(), p.team.clone(), p.failed.clone());
+    let now = Some((p.search.clone(), chosen, under, window.viewport_size()));
     if *shown.borrow() != now {
-        if let Some((ix, _)) = &now.1 {
-            handle.scroll_to_item(*ix);
+        if let Some(ix) = ix {
+            handle.scroll_to_item(ix);
         }
         *shown.borrow_mut() = now;
     }
@@ -306,7 +308,7 @@ pub(crate) fn picker(
     let x_cb = on_action.clone();
     let send_cb = on_action.clone();
     let (rows, chosen) = picker_rows(p, pal, on_action);
-    let scroll = picker_scroll(&p.search, chosen, window, cx);
+    let scroll = picker_scroll(p, chosen, window, cx);
     div()
         .id("link-picker-backdrop")
         .absolute()

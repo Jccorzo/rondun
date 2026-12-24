@@ -54,6 +54,8 @@ pub struct FakeFiles {
     pub links: Option<Value>,
     /// The sessions the picker offers.
     pub link_choices: Option<Value>,
+    /// Optional override for `POST /v0/local/links` `(status, body)`.
+    pub link_decision: Option<(u16, Value)>,
     /// The repository files a session changed, as the workspace answer lists them, and when
     /// the checkpoint their counts come from was saved.
     pub changed: Vec<Value>,
@@ -340,6 +342,9 @@ impl FakeFiles {
             && path == "/v0/local/links"
             && let (Some(links), Some(d)) = (&mut self.links, body)
         {
+            if self.link_decision.is_some() {
+                return self.link_decision.clone();
+            }
             decide_link(links, self.link_choices.as_ref(), d);
             let mut view = links.clone();
             view["server_time"] = now.into();
@@ -1355,6 +1360,17 @@ pub fn link_picker_earlier() -> Scene {
     s
 }
 
+/// The repository of the stopped session, in a team with others.
+pub fn shop_in_acme() -> Value {
+    json!({
+        "folder": "/Users/ana/Code/shop",
+        "is_git": true,
+        "checkouts": ["/Users/ana/Code/shop"],
+        "team": ACME_TEAM,
+        "repository": {"id": REPO, "name": "shop", "home": "team", "team": ACME_TEAM}
+    })
+}
+
 /// The picker of a session with two plans, in a team: which plan goes with the link, and who
 /// sees it.
 pub fn link_picker_plan() -> Scene {
@@ -1372,14 +1388,8 @@ pub fn link_picker_plan() -> Scene {
         ),
         plan(5, "plans/refunds.md", "Refunds"),
     ]);
-    let shop = json!({
-        "folder": "/Users/ana/Code/shop",
-        "is_git": true,
-        "checkouts": ["/Users/ana/Code/shop"],
-        "team": ACME_TEAM,
-        "repository": {"id": REPO, "name": "shop", "home": "team", "team": ACME_TEAM}
-    });
-    let mut s = moves_with(ana_signed_in(), Vec::new(), vec![shop], Section::Now);
+    let shop = vec![shop_in_acme()];
+    let mut s = moves_with(ana_signed_in(), Vec::new(), shop, Section::Now);
     let asked = link_suggestion(STOPPED, antigravity_end(), "same_plan");
     with_links(&mut s, json!([]), json!([asked]));
     s.send(Msg::SelectSession(api::SessionId::new(STOPPED)));
