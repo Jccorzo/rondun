@@ -32,6 +32,7 @@ mod projects;
 mod repositories;
 mod save_nudge;
 pub mod schema;
+mod sending;
 mod sent;
 mod session_links;
 mod sessions;

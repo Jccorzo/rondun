@@ -1120,7 +1120,7 @@ fn status_tells_of_files_that_wait_for_a_persons_yes() {
     let command = "rondun files share shop --team \"Acme\"";
     let said = status();
     for part in [
-        "Not sent: notes/rollout.md (It was saved while the project was only on this machine)",
+        "Not sent: notes/rollout.md (It waits for a person's yes)",
         "Team Acme doesn't have them.",
         command,
     ] {
@@ -1135,7 +1135,7 @@ fn status_tells_of_files_that_wait_for_a_persons_yes() {
     let put = w
         .run(&["files", "put", from, "notes/copy.md"], b"", &[])
         .out;
-    let why = "It was saved while the project was only on this machine";
+    let why = "It waits for a person's yes";
     assert!(put.contains(&format!("Not sent: {why}")), "{put}");
     let said = status();
     for part in [
@@ -1152,6 +1152,59 @@ fn status_tells_of_files_that_wait_for_a_persons_yes() {
     assert!(!said.contains("Not sent"), "{said}");
     assert!(!said.contains(command), "{said}");
     assert!(said.contains("2 waiting to send"), "{said}");
+}
+
+/// `rondun leave` says what becomes of the project's files, and what is saved from then on isn't
+/// sent: `rondun files status` says so, and what a person runs to share it again.
+#[test]
+fn leave_says_that_what_is_saved_later_waits() {
+    let w = World::new();
+    w.send(START, "conv-leaves");
+    let (mut store, folders) = local(&w);
+    let repo = store.repositories(now()).unwrap().remove(0).id;
+    let shop = store.project_of(&repo).unwrap().unwrap().id;
+    let team = in_a_team(&w);
+    // As a join and a share that the team answered leave them.
+    let db = rusqlite::Connection::open(folders.data().join(store::FILE_NAME)).unwrap();
+    for table in ["repositories", "projects"] {
+        let sql = format!("UPDATE {table} SET home = 'team', team_id = ?1");
+        assert_eq!(db.execute(&sql, [&team]).unwrap(), 1, "{table}");
+    }
+    let left = w.run(&["leave"], b"", &[]);
+    assert_eq!(left.code, 0, "{}{}", left.out, left.err);
+    let command = "rondun files share shop --team \"Acme\"";
+    let stays = "Its project shop stays in team Acme. What is saved or deleted in it on this \
+                 computer waits for your yes.";
+    for part in ["is at home on this machine again", stays, command] {
+        assert!(left.out.contains(part), "{}", left.out);
+    }
+
+    let status = || w.run(&["files", "status"], b"", &[]).out;
+    let said = status();
+    assert!(said.contains("left team Acme"), "{said}");
+    assert!(said.contains(command), "nothing waits yet: {said}");
+    let file = folders.projects().join("shop/notes/rollout.md");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "On Monday.").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(w.run(&["files", "sync"], b"", &[]).code, 0);
+    let said = status();
+    for part in [
+        "0 waiting to send, 1 not sent",
+        "Not sent: notes/rollout.md (It waits for a person's yes)",
+        command,
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+    assert_eq!(store.share_waiting(&shop).unwrap(), 1);
+    let said = status();
+    assert!(!said.contains(command), "{said}");
+    assert!(said.contains("1 waiting to send, 0 not sent"), "{said}");
 }
 
 /// What the last pass wrote about the files doesn't open. The start has its line all the same.

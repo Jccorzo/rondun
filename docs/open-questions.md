@@ -2167,6 +2167,14 @@ What it does:
 - A project the team has again, after this machine kept it as its own, is the team's again
   (`ProjectHomeMove::BackInTeam`). What was saved in between waits for the person's yes
   (`HeldBack::NotShared`): `rondun files status` and the app say so.
+- A repository leaves its team, by `rondun leave`, "Keep local only" in the app, or because the
+  team took the person out. Its project stays the team's, in its folder, and asks first from then
+  on (`rules::project::Sending::AsksFirst`, the store's `projects.sending`): what is saved, changed,
+  renamed or deleted in it here waits for the person's yes, whatever is in it, `personal/` too. The
+  team's changes still come. `rondun leave`, `rondun files status` and the app say so. The yes
+  (`rondun files share`, or the button) sends what waits, and what is saved later goes by itself
+  again. So does what is saved after the repository is back in the team; what waited until then
+  waits on.
 - What waits is the content, not the name (`waiting_contents` in the store). A file that waits can
   be renamed, copied, moved to another folder of the project, put back after it was away, or copied
   over a file the team has: it waits as before, and is told with the same command. A file that waits
@@ -2251,6 +2259,21 @@ Left open, each with what the code does:
     (`files::known`). When one program saved it between the two reads, and another made a new file
     of that name before it was moved back, the first text gets a name beside. If the file waits for
     a yes, that text doesn't. All of it has to happen within a few file operations.
+19. **A project with two repositories, and one of them leaves the team.** The files are the other
+    one's too, so they go on to the team, and `rondun leave` and the app name the one that keeps
+    them there. When the last one leaves, the project asks first.
+20. **A write that was on its way when the repository left** is finished: the team may have it
+    already. What was saved before that and wasn't on its way yet waits.
+21. **What counts is when rondun sees a change.** What is saved while the core is off, between
+    `rondun leave` and a new `rondun join`, is seen after the join and is sent.
+22. **A project whose repository left its team before 0.2.20** goes on as in 0.2.19: when its files
+    were shared, what is saved in it goes to the team. The store kept no trace of the leaving, and
+    one that a person shared without its repository looks the same. `rondun leave` in a repository
+    that is on this machine only says that it isn't shared, and changes nothing. To stop such a
+    project: join the team again and leave.
+23. **A repository that goes from the person's own workspace into a team that has it already** ("Work
+    on it in Acme"). Its old project stays in the workspace, which nobody else sees, and goes on
+    sending there. From one team into another, the old project asks first.
 
 ## A message to a session that is over (2026-12-24)
 
@@ -2444,8 +2467,8 @@ made on several branches. What was decided where they meet:
 1. **Decided: the store's number 28 belongs to the links.** Both branches had given it to their own
    tables, and no release had it. The links stay 28, and one project for a repository is 29. The
    settings' words (6) are 30, the contents that wait for a yes 31, the sessions that were replaced
-   32, and the messages that are followed further 33: a step each, in this order, whatever number a
-   branch had given them. A store of 28 is
+   32, the messages that are followed further 33, and whether a project asks before it sends 34: a
+   step each, in this order, whatever number a branch had given them. A store of 28 is
    compared with the tables a 28 has before it moves on (`store::schema::shape`). One that a build
    of the other branch made isn't changed: every command says so (`StoreError::OtherBuild`), and the
    person puts a copy from `backups` back or moves it away. The

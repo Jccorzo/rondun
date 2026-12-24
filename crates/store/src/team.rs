@@ -96,6 +96,9 @@ pub(crate) fn move_home(tx: &Transaction<'_>, repo: &RepositoryRow, mv: HomeMove
     if n != 1 {
         return Err(Refusal::new(Code::Stale).into());
     }
+    if to == Home::Team {
+        crate::sending::settle_of(tx, &repo.id)?;
+    }
     Ok(to)
 }
 
@@ -115,12 +118,24 @@ fn clear_copies(tx: &Transaction<'_>, repository: &str) -> Result<()> {
 }
 
 /// The repository goes back to this machine only, inside a write: a join under way is
-/// cancelled, copies of other people's data are deleted, own records stay.
-pub(crate) fn leave_in(tx: &Transaction<'_>, repository: &str) -> Result<RepositoryRow> {
+/// cancelled, copies of other people's data are deleted, own records stay. Its project stays where
+/// it is, and what is new in it asks first from now on ([`crate::sending::repository_left`]).
+/// `another`: the team that it goes to in the same write.
+pub(crate) fn leave_in(
+    tx: &Transaction<'_>,
+    repository: &str,
+    another: Option<&str>,
+) -> Result<RepositoryRow> {
     let mut repo = repositories::get(tx, repository)?;
+    let left = repo.team_id.clone();
     loop {
         let mv = match repo.home {
-            Home::Machine => return Ok(repo),
+            Home::Machine => {
+                if let Some(team) = &left {
+                    crate::sending::repository_left(tx, repository, team, another)?;
+                }
+                return Ok(repo);
+            }
             Home::Joining => HomeMove::CancelJoin,
             Home::Team => HomeMove::Leave,
             Home::Leaving => {
@@ -454,7 +469,7 @@ impl Store {
         self.write(now, |tx| {
             let body = api::ErrorBody::from_refusal(&Refusal::new(Code::NotMember), None);
             crate::moves::refuse_moves_of(tx, repository, &body, now)?;
-            leave_in(tx, repository)
+            leave_in(tx, repository, None)
         })
     }
 
@@ -467,7 +482,7 @@ impl Store {
         self.write(now, |tx| {
             let pending = crate::moves::pending_move_of(tx, repository)?.is_some();
             rules::repository::may_leave(pending)?;
-            leave_in(tx, repository)
+            leave_in(tx, repository, None)
         })
     }
 

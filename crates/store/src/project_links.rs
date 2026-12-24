@@ -98,7 +98,7 @@ pub(crate) fn put_by(
         "DELETE FROM left_projects WHERE repository_id = ?1 AND project_id = ?2",
         params![repository, project],
     )?;
-    Ok(())
+    crate::sending::settle(tx, project)
 }
 
 /// Moves `repository` into `to`, which this machine keeps, and remembers the project it left.
@@ -1012,7 +1012,7 @@ impl Store {
             )?;
             let body = api::ErrorBody::from_refusal(&rules::Refusal::new(rules::Code::Stale), None);
             crate::moves::refuse_moves_of(tx, former, &body, now)?;
-            crate::team::leave_in(tx, former)?;
+            crate::team::leave_in(tx, former, None)?;
             tx.execute(
                 "UPDATE repositories SET became = NULL, placing = 0, team_copy = NULL,
                    team_copy_answer = NULL WHERE id = ?1",
