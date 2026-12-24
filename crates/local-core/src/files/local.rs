@@ -347,8 +347,16 @@ fn went_on_elsewhere(
     now: Millis,
 ) -> Result<bool, FilesError> {
     let links = store.session_links(now)?;
-    let left = |l: &store::LinkRow| l.from.id == session && l.plan_file.as_deref() == Some(file);
-    Ok(links.iter().any(left) && store.linked_plan(session)?.as_deref() != Some(file))
+    // A link of an earlier stop: the plan came back with its session.
+    let left = |l: &store::LinkRow| {
+        l.from.id == session && l.back_at.is_none() && l.plan_file.as_deref() == Some(file)
+    };
+    if !links.iter().any(left) {
+        return Ok(false);
+    }
+    let came = store.linked_plans(session)?;
+    let last = came.iter().find(|(_, came_back)| !came_back);
+    Ok(last.is_none_or(|(plan, _)| plan != file))
 }
 
 /// The text of a plan's file as a session saved it last.

@@ -61,9 +61,19 @@ fn text(b: &[u8]) -> String {
 }
 
 fn start(s: &mut store::Store, root_key: &str, conv: &str, seq: i64) -> String {
+    started(s, root_key, "repo", conv, seq).handle
+}
+
+fn started(
+    s: &mut store::Store,
+    root_key: &str,
+    name: &str,
+    conv: &str,
+    seq: i64,
+) -> store::SessionRow {
     let e = store::Event {
         root_key: root_key.into(),
-        repository_name: "repo".into(),
+        repository_name: name.into(),
         agent: api::Word(Agent::ClaudeCode),
         external_id: conv.into(),
         parent_id: None,
@@ -83,7 +93,7 @@ fn start(s: &mut store::Store, root_key: &str, conv: &str, seq: i64) -> String {
         folder: None,
         limit_resets_at: None,
     };
-    s.apply_event(&e, now()).unwrap().session.unwrap().handle
+    s.apply_event(&e, now()).unwrap().session.unwrap()
 }
 
 #[test]
@@ -97,25 +107,37 @@ fn the_board_says_where_the_person_went_on() {
         let handle = start(&mut s, &repo.root_key, conversation, seq);
         ids.push(s.session(&handle, now()).unwrap());
     }
-    let linked = rules::session_link::LinkState::Linked;
-    s.decide_link(
-        &ids[0].id,
-        &ids[1].id,
-        ids[0].worked_at,
-        linked,
-        None,
-        now(),
-    )
-    .unwrap();
+    let api = started(&mut s, "path:/work/api", "api", "conv-3", 3);
+    let mut link = |from: &store::SessionRow, to: &store::SessionRow| {
+        let said = store::LinkSaid {
+            from: &from.id,
+            to: &to.id,
+            stopped_at: from.worked_at,
+            back_at: None,
+            state: rules::session_link::LinkState::Linked,
+            plan: None,
+            first_plan: None,
+        };
+        s.decide_link(&said, now()).unwrap();
+    };
+    link(&ids[0], &ids[1]);
+    link(&ids[1], &api);
     drop(s);
     let out = place.run("repo", &["board"], None);
     let board = text(&out.stdout);
     let line = |s: &store::SessionRow| {
         let line = board.lines().find(|l| l.contains(&s.handle));
-        line.unwrap_or_else(|| panic!("{board}")).to_owned()
+        line.unwrap_or_else(|| panic!("{board}"))
+            .trim_end()
+            .to_owned()
     };
-    assert!(line(&ids[0]).contains("Continued in another Claude Code conversation"));
-    assert!(!line(&ids[1]).contains("Continued"), "{board}");
+    let words = "Continued in another Claude Code conversation";
+    assert!(line(&ids[0]).ends_with(words), "{board}");
+    // The other repository is named.
+    assert!(
+        line(&ids[1]).ends_with(&format!("{words} (api)")),
+        "{board}"
+    );
 }
 
 #[test]

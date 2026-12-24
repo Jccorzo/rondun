@@ -8,9 +8,13 @@ use rules::{ClosedList, Code, Millis, Refusal, session::SessionState};
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::collections::HashSet;
 
-/// The most links and the most sessions of one list the store reads at once. Newest first.
+/// The most links the store reads at once, the newest first.
 const LINKS_LIMIT: i64 = 500;
-const CANDIDATES_LIMIT: usize = 50;
+/// The most sessions of one list the person chooses from, and the most rondun looks at to ask.
+const CANDIDATES_LIMIT: usize = 200;
+const ASKED_LIMIT: usize = 50;
+/// The most sessions kept for one earlier stop.
+const MEANWHILE_LIMIT: i64 = 20;
 
 /// A link the person made, with both sessions as they are now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,10 +23,48 @@ pub struct LinkRow {
     pub to: SessionRow,
     /// The last work of `from` when it was linked.
     pub from_at: Millis,
+    /// For a link of an earlier stop: when `from` worked again, so the work came back.
+    pub back_at: Option<Millis>,
     /// The plan `from` worked on: the work, and so the plan, went on in `to`.
     pub plan_file: Option<String>,
     /// `rules::session_link::is_current`, now.
     pub current: bool,
+}
+
+/// What the person said about a pair of sessions, for [`Store::decide_link`].
+#[derive(Clone, Copy, Debug)]
+pub struct LinkSaid<'a> {
+    pub from: &'a str,
+    pub to: &'a str,
+    /// The last work of `from` as the person saw it, or that of its earlier stop.
+    pub stopped_at: Millis,
+    /// For an earlier stop: when `from` worked again.
+    pub back_at: Option<Millis>,
+    pub state: LinkState,
+    /// The plan the person chose to go with the link.
+    pub plan: Option<&'a str>,
+    /// The plan that goes with a new link when they chose none.
+    pub first_plan: Option<&'a str>,
+}
+
+/// How near the repository of another session is, the nearest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Near {
+    SameRepository,
+    /// Another repository of the same project.
+    SameProject,
+    Elsewhere,
+}
+
+/// A session the person may choose in the picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkCandidate {
+    pub other: SessionRow,
+    pub near: Near,
+    /// The last work of the link's source when it stopped.
+    pub stopped_at: Millis,
+    /// For an earlier stop: when the source worked again.
+    pub back_at: Option<Millis>,
 }
 
 /// What a session did after another one's last work.
@@ -52,6 +94,53 @@ pub(crate) fn same(a: &str, b: &str) -> String {
         "{a}.repository_id = {b}.repository_id AND {a}.agent = {b}.agent
          AND {a}.machine_id = {b}.machine_id AND {a}.external_id = {b}.external_id"
     )
+}
+
+/// Whether `t` is `s`, or an earlier row of its conversation since rondun last continued that
+/// in another session: the work before that is no longer this conversation's.
+fn since_continued(t: &str, s: &str) -> String {
+    format!(
+        "{} AND {t}.generation <= {s}.generation AND NOT EXISTS (SELECT 1 FROM sessions o
+            WHERE {} AND o.generation >= {t}.generation AND o.generation < {s}.generation AND {})",
+        same(t, s),
+        same("o", s),
+        is_taken_over("o")
+    )
+}
+
+/// A session's mark (`rules::session_link`), and the time of that work.
+fn mark(s: &str) -> String {
+    format!("coalesce({s}.worked_seq, {s}.last_event_seq)")
+}
+
+fn worked_at(s: &str) -> String {
+    format!("coalesce({s}.worked_at, {s}.last_event_at)")
+}
+
+/// [`Near`] as a number, of the repository of `s` to the one in the parameter `this`.
+fn near(s: &str, this: &str) -> String {
+    format!(
+        "CASE WHEN {s}.repository_id = {this} THEN 0
+              WHEN {s}.repository_id IN ({}) THEN 1 ELSE 2 END",
+        project_of(this)
+    )
+}
+
+/// The repositories of the project of the repository in the parameter `this`.
+fn project_of(this: &str) -> String {
+    format!(
+        "SELECT b.repository_id FROM project_repositories a
+         JOIN project_repositories b ON b.project_id = a.project_id
+         WHERE a.repository_id = {this}"
+    )
+}
+
+fn near_of(n: i64) -> Near {
+    match n {
+        0 => Near::SameRepository,
+        1 => Near::SameProject,
+        _ => Near::Elsewhere,
+    }
 }
 
 /// Whether rondun continued this session: a takeover closed it, or one was accepted from it
@@ -112,7 +201,7 @@ fn went_on(tx: &Transaction<'_>, from: &SessionRow, to: &SessionRow) -> Result<b
 /// stop first.
 fn linked(tx: &Transaction<'_>, from: Option<&SessionRow>) -> Result<Vec<LinkRow>> {
     let mut stmt = tx.prepare_cached(&format!(
-        "SELECT from_session, to_session, from_at, to_mark, plan_file FROM session_links
+        "SELECT from_session, to_session, from_at, to_mark, plan_file, back_at FROM session_links
          WHERE state = 'linked' AND (?1 IS NULL OR from_session IN (
            SELECT f.id FROM sessions s JOIN sessions f ON {} WHERE s.id = ?1))
          ORDER BY from_at DESC, from_session LIMIT ?2",
@@ -127,6 +216,7 @@ fn linked(tx: &Transaction<'_>, from: Option<&SessionRow>) -> Result<Vec<LinkRow
             from_at: Millis(r.get(2)?),
             current: link::is_current(taken_over(tx, &from)?, from.mark, r.get(3)?),
             plan_file: r.get(4)?,
+            back_at: r.get::<_, Option<i64>>(5)?.map(Millis),
             from,
             to,
         });
@@ -155,44 +245,211 @@ pub(crate) fn continued(tx: &Transaction<'_>) -> Result<HashSet<String>> {
         .collect())
 }
 
-/// The sessions `this` may be linked to: `after`, those that worked after it, none once its work
-/// went on somewhere; or those that didn't and whose work is still theirs. One of each
-/// conversation, the newest. `until`: only conversations that had started by then.
+/// The link that stands while `from`'s conversation has this mark, by its row, and the session it
+/// says the work went on in.
+fn link_at(
+    tx: &Transaction<'_>,
+    from: &SessionRow,
+    mark: i64,
+) -> Result<Option<(i64, SessionRow)>> {
+    let row: Option<(i64, String)> = tx
+        .prepare_cached(&format!(
+            "SELECT l.rowid, l.to_session FROM sessions s JOIN sessions f ON {}
+             JOIN session_links l ON l.from_session = f.id
+             WHERE s.id = ?1 AND l.state = 'linked' AND l.from_mark <= ?2 AND l.to_mark > ?2
+             ORDER BY l.from_mark DESC LIMIT 1",
+            since_continued("f", "s")
+        ))?
+        .query_row(params![from.id, mark], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    row.map(|(id, to)| Ok((id, newest(tx, &to)?))).transpose()
+}
+
+/// The sessions `this` may be linked to at its present stop: `after`, those that worked after
+/// it, none once its work went on somewhere; or those that didn't and whose work is still
+/// theirs. One of each conversation, the newest. The nearest repository first, then the one that
+/// worked last. `asked`: only in its project, and only conversations that had started by then.
 fn candidates(
     tx: &Transaction<'_>,
     this: &SessionRow,
     after: bool,
-    until: Option<Millis>,
-) -> Result<Vec<SessionRow>> {
+    asked: Option<Millis>,
+) -> Result<Vec<LinkCandidate>> {
     if after && (taken_over(tx, this)? || is_continued(tx, this)?) {
         return Ok(Vec::new());
     }
+    let (only_near, most) = match asked {
+        Some(_) => (
+            format!(
+                "AND s.repository_id IN (SELECT ?1 UNION ALL {})",
+                project_of("?1")
+            ),
+            ASKED_LIMIT,
+        ),
+        None => (String::new(), CANDIDATES_LIMIT),
+    };
     let mut stmt = tx.prepare_cached(&format!(
-        "SELECT {} FROM temp.session_now
-         WHERE repository_id = ?1 AND (coalesce(worked_seq, last_event_seq) > ?2) = ?3
-           AND NOT EXISTS (SELECT 1 FROM main.sessions t
-             WHERE {conversation} AND t.generation > session_now.generation)
-           AND (?4 IS NULL OR EXISTS (SELECT 1 FROM main.sessions t
-             WHERE {conversation} AND t.started_at <= ?4))
-         ORDER BY coalesce(worked_seq, last_event_seq) DESC, id",
-        sessions::COLUMNS,
-        conversation = same("t", "session_now")
+        "SELECT s.id, {near} AS near FROM sessions s
+         WHERE {mark} <> ?2 AND ({mark} > ?2) = ?3 AND s.parent_external_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM sessions t
+             WHERE {conversation} AND t.generation > s.generation)
+           AND EXISTS (SELECT 1 FROM sessions t WHERE {conversation} AND t.started_at <= ?4)
+           AND (?3 OR NOT {is_taken_over}) {only_near}
+         ORDER BY near, {mark} DESC, s.id",
+        near = near("s", "?1"),
+        mark = mark("s"),
+        conversation = same("t", "s"),
+        is_taken_over = is_taken_over("s"),
     ))?;
-    let until = until.map(|t| t.0);
-    let mut rows = stmt.query(params![this.repository_id, this.mark, after, until])?;
+    let mut rows = stmt.query(params![
+        this.repository_id,
+        this.mark,
+        after,
+        asked.map_or(i64::MAX, |t| t.0)
+    ])?;
     let mut out = Vec::new();
     while let Some(r) = rows.next()?
-        && out.len() < CANDIDATES_LIMIT
+        && out.len() < most
     {
-        let s = sessions::from_row(r)?;
-        if link::may_pair(&end(this), &end(&s)).is_ok()
-            && s.mark != this.mark
-            && (after || !(taken_over(tx, &s)? || is_continued(tx, &s)?))
+        let other = sessions::get(tx, &r.get::<_, String>(0)?)?;
+        if link::may_pair(&end(this), &end(&other)).is_ok() && (after || !is_continued(tx, &other)?)
         {
-            out.push(s);
+            out.push(LinkCandidate {
+                near: near_of(r.get(1)?),
+                stopped_at: if after { this } else { &other }.worked_at,
+                back_at: None,
+                other,
+            });
         }
     }
     Ok(out)
+}
+
+/// The earlier stops that no link stands for: those of `this` conversation (`its_own`), with the
+/// sessions that worked meanwhile; or those of other ones that this one worked in. In the order
+/// of [`candidates`], the newest stop first.
+fn earlier_candidates(
+    tx: &Transaction<'_>,
+    this: &SessionRow,
+    its_own: bool,
+) -> Result<Vec<LinkCandidate>> {
+    let (mine, other) = if its_own {
+        ("session_id", "other_session")
+    } else {
+        ("other_session", "session_id")
+    };
+    let mut stmt = tx.prepare_cached(&format!(
+        "SELECT o.id, {near} AS near, e.at, e.back_at
+         FROM sessions s JOIN sessions t ON {this_one}
+         JOIN earlier_stops e ON e.{mine} = t.id
+         JOIN sessions o ON o.id = e.{other}
+         JOIN sessions stopped ON stopped.id = e.session_id
+         WHERE s.id = ?1 AND NOT EXISTS (SELECT 1 FROM sessions f
+             JOIN session_links l ON l.from_session = f.id
+             WHERE {conversation} AND l.state = 'linked'
+               AND l.from_mark <= e.mark AND l.to_mark > e.mark)
+         ORDER BY near, e.mark DESC, e.other_mark DESC, o.id LIMIT ?3",
+        near = near("o", "?2"),
+        this_one = since_continued("t", "s"),
+        conversation = same("f", "stopped"),
+    ))?;
+    let mut rows = stmt.query(params![
+        this.id,
+        this.repository_id,
+        CANDIDATES_LIMIT as i64
+    ])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        let other = newest(tx, &r.get::<_, String>(0)?)?;
+        if link::may_pair(&end(this), &end(&other)).is_ok() {
+            out.push(LinkCandidate {
+                other,
+                near: near_of(r.get(1)?),
+                stopped_at: Millis(r.get(2)?),
+                back_at: Some(Millis(r.get(3)?)),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Keeps the stop that a prompt ends, when the person may link it later
+/// (`rules::session_link::ends_a_stop`), with the sessions that worked meanwhile. `before`: the
+/// session as it was; `back`: the prompt's number, and its time.
+pub(crate) fn keep_ended_stop(
+    tx: &Transaction<'_>,
+    before: &SessionRow,
+    back: (i64, Millis),
+) -> Result<()> {
+    // Opened again and not worked in since: its mark is from before.
+    let reopened = before.started_at.is_after(before.worked_at);
+    if before.is_child || !link::ends_a_stop(before.state, before.word, reopened) {
+        return Ok(());
+    }
+    tx.prepare_cached(&format!(
+        "INSERT INTO earlier_stops (session_id, mark, at, back_mark, back_at,
+                                    other_session, other_mark, other_at)
+         SELECT s.id, {this}, {this_at}, ?2, ?3, o.id, min({mark}, ?2), min({worked_at}, ?3)
+         FROM sessions s JOIN sessions o ON {mark} > {this} AND NOT ({same_one})
+         WHERE s.id = ?1 AND o.attended = 1 AND o.parent_external_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM sessions t
+             WHERE {conversation} AND t.generation > o.generation)
+           -- One that rondun continued went on there.
+           AND NOT EXISTS (SELECT 1 FROM sessions t
+             WHERE {earlier} AND {its_mark} = {this} AND {is_taken_over})
+         -- Those of its own repository first: work elsewhere never pushes them out.
+         ORDER BY o.repository_id <> s.repository_id, {mark} DESC, o.id LIMIT ?4",
+        this = mark("s"),
+        this_at = worked_at("s"),
+        mark = mark("o"),
+        worked_at = worked_at("o"),
+        same_one = same("o", "s"),
+        conversation = same("t", "o"),
+        earlier = same("t", "s"),
+        its_mark = mark("t"),
+        is_taken_over = is_taken_over("t"),
+    ))?
+    .execute(params![before.id, back.0, back.1.0, MEANWHILE_LIMIT])?;
+    Ok(())
+}
+
+/// The two ends of a link as it is kept: the rows of the sessions, and their marks when `from`
+/// stopped and when `to` had worked last.
+struct Stop {
+    from: String,
+    mark: i64,
+    to: String,
+    to_mark: i64,
+}
+
+/// The earlier stop of `from`'s conversation that ended at `back_at`, with `to`'s work meanwhile.
+fn earlier_stop(
+    tx: &Transaction<'_>,
+    from: &SessionRow,
+    to: &SessionRow,
+    at: Millis,
+    back_at: Millis,
+) -> Result<Option<Stop>> {
+    Ok(tx
+        .prepare_cached(&format!(
+            "SELECT e.session_id, e.mark, e.other_session, e.other_mark
+             FROM sessions a JOIN sessions s ON {}
+             JOIN earlier_stops e ON e.session_id = s.id
+             JOIN sessions t ON t.id = e.other_session
+             JOIN sessions b ON {}
+             WHERE a.id = ?1 AND b.id = ?2 AND e.at = ?3 AND e.back_at = ?4 LIMIT 1",
+            since_continued("s", "a"),
+            same("t", "b")
+        ))?
+        .query_row(params![from.id, to.id, at.0, back_at.0], |r| {
+            Ok(Stop {
+                from: r.get(0)?,
+                mark: r.get(1)?,
+                to: r.get(2)?,
+                to_mark: r.get(3)?,
+            })
+        })
+        .optional()?)
 }
 
 fn end(s: &SessionRow) -> link::End<'_> {
@@ -246,21 +503,12 @@ impl Store {
 
     /// Keeps what the person said about a pair: the work of `from` went on in `to`, or it
     /// didn't. Both are conversations: said about an older session of one, it is kept for the
-    /// newest. `stopped_at`: the last work of `from` as the person saw it. `plan_file`: the plan
-    /// `from` works on, kept with a new link. The same thing said twice changes nothing.
-    pub fn decide_link(
-        &mut self,
-        from: &str,
-        to: &str,
-        stopped_at: Millis,
-        decision: LinkState,
-        plan_file: Option<&str>,
-        now: Millis,
-    ) -> Result<()> {
+    /// newest. The same thing said twice changes nothing, but another plan chosen for a link
+    /// that stands.
+    pub fn decide_link(&mut self, said: &LinkSaid<'_>, now: Millis) -> Result<()> {
         self.write(now, |tx| {
-            let (from, to) = (newest(tx, from)?, newest(tx, to)?);
-            let seen = from.worked_at == stopped_at;
-            if decision == LinkState::Dismissed {
+            let (from, to) = (newest(tx, said.from)?, newest(tx, said.to)?);
+            if said.state == LinkState::Dismissed {
                 link::may_pair(&end(&from), &end(&to))?;
                 // A link of the past is taken back by the time it was made for.
                 let changed = tx.execute(
@@ -273,51 +521,75 @@ impl Store {
                              JOIN sessions t ON {conversation} WHERE s.id = ?2)",
                         conversation = same("t", "s")
                     ),
-                    params![from.id, to.id, stopped_at.0, decision.as_str(), now.0],
+                    params![
+                        from.id,
+                        to.id,
+                        said.stopped_at.0,
+                        said.state.as_str(),
+                        now.0
+                    ],
                 )?;
                 if changed > 0 {
                     return Ok(());
                 }
-                if !seen {
-                    return Err(Refusal::new(Code::Stale).into());
-                }
-            } else {
-                let current = current(tx, &from)?;
-                if current.as_ref().is_some_and(|l| l.to.id == to.id) {
+            }
+            let stale = || Refusal::new(Code::Stale);
+            let stop = match said.back_at {
+                Some(back_at) => Some(
+                    earlier_stop(tx, &from, &to, said.stopped_at, back_at)?.ok_or_else(stale)?,
+                ),
+                None => (from.worked_at == said.stopped_at).then(|| Stop {
+                    from: from.id.clone(),
+                    mark: from.mark,
+                    to: to.id.clone(),
+                    to_mark: to.mark,
+                }),
+            };
+            if said.state == LinkState::Linked {
+                let mark = stop.as_ref().map_or(from.mark, |s| s.mark);
+                let stands = link_at(tx, &from, mark)?;
+                if let Some((row, linked)) = &stands
+                    && linked.id == to.id
+                {
+                    if let Some(plan) = said.plan {
+                        tx.execute(
+                            "UPDATE session_links SET plan_file = ?2 WHERE rowid = ?1",
+                            params![row, plan],
+                        )?;
+                    }
                     return Ok(());
                 }
-                link::may_link(
-                    &end(&from),
-                    &end(&to),
-                    seen,
-                    taken_over(tx, &from)?,
-                    current.map(|l| l.to.agent),
-                )?;
+                let linked_to = stands.map(|(_, to)| to.agent);
+                if said.back_at.is_some() {
+                    link::may_link_earlier(&end(&from), &end(&to), linked_to)?;
+                } else {
+                    let taken_over = taken_over(tx, &from)?;
+                    let seen = stop.is_some();
+                    link::may_link(&end(&from), &end(&to), seen, taken_over, linked_to)?;
+                }
             }
-            let kept = tx.execute(
+            let stop = stop.ok_or_else(stale)?;
+            tx.execute(
                 "INSERT INTO session_links (from_session, from_mark, from_at, to_session, to_mark,
-                                            state, plan_file, at)
-                 SELECT f.id, ?2, ?3, t.id, ?5, ?6, ?7, ?8 FROM sessions f, sessions t
-                 WHERE f.id = ?1 AND coalesce(f.worked_seq, f.last_event_seq) = ?2
-                   AND t.id = ?4 AND coalesce(t.worked_seq, t.last_event_seq) = ?5
+                                            state, plan_file, at, back_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT (from_session, from_mark, to_session) DO UPDATE
                    SET state = excluded.state, to_mark = excluded.to_mark,
-                       plan_file = excluded.plan_file, at = excluded.at",
+                       plan_file = excluded.plan_file, at = excluded.at,
+                       back_at = excluded.back_at",
                 params![
-                    from.id,
-                    from.mark,
-                    from.worked_at.0,
-                    to.id,
-                    to.mark,
-                    decision.as_str(),
-                    plan_file,
-                    now.0
+                    stop.from,
+                    stop.mark,
+                    said.stopped_at.0,
+                    stop.to,
+                    stop.to_mark,
+                    said.state.as_str(),
+                    said.plan.or(said.first_plan),
+                    now.0,
+                    said.back_at.map(|t| t.0)
                 ],
             )?;
-            if kept != 1 {
-                return Err(Refusal::new(Code::Stale).into());
-            }
-            if decision == LinkState::Linked {
+            if said.state == LinkState::Linked && said.back_at.is_none() {
                 // The stop stays as it is, hidden while the link is current. The person knows of
                 // it, so taking the link back doesn't notify them hours later.
                 tx.execute(
@@ -330,52 +602,54 @@ impl Store {
         })
     }
 
-    /// The sessions a person may link this one to: those that worked after its last work, and
-    /// those that didn't, each newest work first. Another conversation of the same repository,
-    /// open or ended; never a subagent. Of the second, none whose work went on already.
+    /// The sessions a person may choose for this one, open or ended, of every repository of this
+    /// machine; never a subagent. The first list: where its work may have gone on, after its last
+    /// work and then while an earlier stop lasted. The second one: where its work may have come
+    /// from, those that did nothing since, and then those that worked again. Each the nearest
+    /// repository first, then the newest.
     pub fn link_candidates(
         &mut self,
         session: &str,
         now: Millis,
-    ) -> Result<(Vec<SessionRow>, Vec<SessionRow>)> {
+    ) -> Result<(Vec<LinkCandidate>, Vec<LinkCandidate>)> {
         self.read(now, |tx| {
             let this = sessions::get(tx, session)?;
-            Ok((
-                candidates(tx, &this, true, None)?,
-                candidates(tx, &this, false, None)?,
-            ))
+            let mut went_on = candidates(tx, &this, true, None)?;
+            went_on.extend(earlier_candidates(tx, &this, true)?);
+            let mut came_from = candidates(tx, &this, false, None)?;
+            came_from.extend(earlier_candidates(tx, &this, false)?);
+            Ok((went_on, came_from))
         })
     }
 
-    /// Of [`Store::link_candidates`], the ones that worked after this session and had started
-    /// by `until`.
+    /// The sessions rondun may ask about for this one: in its repository and the others of its
+    /// project, those that worked after it and had started by `until`.
     pub fn worked_after(
         &mut self,
         session: &SessionRow,
         until: Millis,
         now: Millis,
     ) -> Result<Vec<SessionRow>> {
-        self.read(now, |tx| candidates(tx, session, true, Some(until)))
+        let found = self.read(now, |tx| candidates(tx, session, true, Some(until)))?;
+        Ok(found.into_iter().map(|c| c.other).collect())
     }
 
-    /// The plan that came to a session, or to an earlier one of its conversation, with the
-    /// newest link to it. It stays the session's plan until the person takes the link back, or
-    /// rondun continues the conversation in another session.
-    pub fn linked_plan(&mut self, to: &str) -> Result<Option<String>> {
+    /// The plans that came to a session, or to an earlier one of its conversation, with the
+    /// links to it, the newest link first. Each stays the session's until the person takes the
+    /// link back, or rondun continues the conversation in another session. `true`: the link is of
+    /// an earlier stop, so the work and its plan went back since.
+    pub fn linked_plans(&mut self, to: &str) -> Result<Vec<(String, bool)>> {
         self.read(Millis::ZERO, |tx| {
             let mut stmt = tx.prepare_cached(&format!(
-                "SELECT l.plan_file FROM sessions s
-                 JOIN sessions t ON {} AND t.generation <= s.generation
+                "SELECT l.plan_file, l.back_at IS NOT NULL FROM sessions s
+                 JOIN sessions t ON {}
                  JOIN session_links l ON l.to_session = t.id
                  WHERE s.id = ?1 AND l.state = 'linked' AND l.plan_file IS NOT NULL
-                   AND NOT EXISTS (SELECT 1 FROM sessions o WHERE {}
-                     AND o.generation >= t.generation AND o.generation < s.generation AND {})
-                 ORDER BY l.from_at DESC, l.from_session LIMIT 1",
-                same("t", "s"),
-                same("o", "s"),
-                is_taken_over("o")
+                 ORDER BY l.from_at DESC, l.from_session LIMIT ?2",
+                since_continued("t", "s")
             ))?;
-            Ok(stmt.query_row([to], |r| r.get(0)).optional()?)
+            let rows = stmt.query_map(params![to, LINKS_LIMIT], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 
@@ -562,14 +836,36 @@ mod tests {
 
     fn link(s: &mut Store, from: &SessionRow, to: &SessionRow, minute: i64) -> Result<()> {
         let from = s.session(&from.id, at(minute)).unwrap();
-        s.decide_link(
-            &from.id,
-            &to.id,
-            from.worked_at,
-            LinkState::Linked,
-            None,
-            at(minute),
-        )
+        say(s, &from, to, from.worked_at, LinkState::Linked, minute)
+    }
+
+    /// What the person says about a pair, for the stop after `from`'s work at `stopped_at`.
+    fn say(
+        s: &mut Store,
+        from: &SessionRow,
+        to: &SessionRow,
+        stopped_at: Millis,
+        state: LinkState,
+        minute: i64,
+    ) -> Result<()> {
+        s.decide_link(&said(from, to, stopped_at, state), at(minute))
+    }
+
+    fn said<'a>(
+        from: &'a SessionRow,
+        to: &'a SessionRow,
+        stopped_at: Millis,
+        state: LinkState,
+    ) -> LinkSaid<'a> {
+        LinkSaid {
+            from: &from.id,
+            to: &to.id,
+            stopped_at,
+            back_at: None,
+            state,
+            plan: None,
+            first_plan: None,
+        }
     }
 
     fn current(s: &mut Store, minute: i64) -> Vec<(String, String)> {
@@ -606,15 +902,7 @@ mod tests {
                 let same = s.session(&old.id, at(11)).unwrap();
                 assert_eq!((same.state, same.mark), (old.state, old.mark));
 
-                s.decide_link(
-                    &old.id,
-                    &new.id,
-                    old.worked_at,
-                    LinkState::Dismissed,
-                    None,
-                    at(12),
-                )
-                .unwrap();
+                say(&mut s, &old, &new, old.worked_at, LinkState::Dismissed, 12).unwrap();
                 assert!(current(&mut s, 12).is_empty());
                 let stops = s.open_stops(at(12)).unwrap();
                 assert_eq!(stops.len(), 1, "{a} {b}");
@@ -759,17 +1047,18 @@ mod tests {
         apply(&mut s, &ev(Agent::ClaudeCode, "old", HookEvent::Prompt, 11));
         for decision in [LinkState::Linked, LinkState::Dismissed] {
             assert_eq!(
-                code(s.decide_link(&old.id, &new.id, old.worked_at, decision, None, at(12))),
+                code(say(&mut s, &old, &new, old.worked_at, decision, 12)),
                 Code::Stale
             );
         }
         assert_eq!(rows(&s, "SELECT count(*) FROM session_links"), 0);
         // The other one did nothing after this one's last work.
         assert_eq!(code(link(&mut s, &old, &new, 12)), Code::WrongState);
-        assert_eq!(
-            code(s.decide_link("nobody", &new.id, at(1), LinkState::Linked, None, at(12))),
-            Code::NotFound
-        );
+        let nobody = LinkSaid {
+            from: "nobody",
+            ..said(&old, &new, at(1), LinkState::Linked)
+        };
+        assert_eq!(code(s.decide_link(&nobody, at(12))), Code::NotFound);
     }
 
     #[test]
@@ -811,22 +1100,53 @@ mod tests {
         assert_eq!(code(link(&mut s, &old, &third, 13)), Code::WrongState);
     }
 
+    /// A prompt in a session of another repository.
+    fn elsewhere(id: &str, root_key: &str, minute: i64) -> Event {
+        let mut e = ev(Agent::Codex, id, HookEvent::Prompt, minute);
+        e.root_key = root_key.into();
+        e.folder = Some(root_key.trim_start_matches("path:").into());
+        e
+    }
+
+    fn names(list: &[LinkCandidate]) -> Vec<&str> {
+        list.iter().map(|c| c.other.external_id.as_str()).collect()
+    }
+
     #[test]
-    fn the_candidates_are_other_conversations_of_the_repository() {
+    fn the_candidates_are_other_conversations_the_nearest_repository_first() {
         let mut s = store();
         let (old, new) = stopped_and_gone_on(&mut s, Agent::ClaudeCode, Agent::Codex);
         let mut child = ev(Agent::OpenCode, "child", HookEvent::Prompt, 11);
         child.parent_id = Some("new".into());
         apply(&mut s, &child);
-        let mut elsewhere = ev(Agent::Codex, "elsewhere", HookEvent::Prompt, 11);
-        elsewhere.root_key = "path:/work/other".into();
-        apply(&mut s, &elsewhere);
-        let names = |list: &[SessionRow]| -> Vec<String> {
-            list.iter().map(|s| s.external_id.clone()).collect()
-        };
+        // Two of other repositories worked later: one of the same project, and one of none.
+        let sister = apply(&mut s, &elsewhere("sister", "path:/work/web", 11));
+        let elsewhere = apply(&mut s, &elsewhere("elsewhere", "path:/work/other", 12));
+        s.conn()
+            .execute_batch(&format!(
+                "INSERT INTO projects (id, name, folder) VALUES ('p', 'app', 'app');
+                 INSERT INTO project_repositories VALUES ('{}', 'p'), ('{}', 'p');",
+                old.repository_id, sister.repository_id
+            ))
+            .unwrap();
         let (went_on, came_from) = s.link_candidates(&old.id, at(12)).unwrap();
-        assert_eq!(names(&went_on), ["new"]);
+        assert_eq!(names(&went_on), ["new", "sister", "elsewhere"]);
+        let near: Vec<Near> = went_on.iter().map(|c| c.near).collect();
+        assert_eq!(
+            near,
+            [Near::SameRepository, Near::SameProject, Near::Elsewhere]
+        );
         assert!(came_from.is_empty());
+        // rondun asks only about those of the project.
+        let asked = s.worked_after(&old, at(60), at(12)).unwrap();
+        let asked: Vec<&str> = asked.iter().map(|s| s.external_id.as_str()).collect();
+        assert_eq!(asked, ["new", "sister"]);
+        s.conn()
+            .execute(
+                "DELETE FROM sessions WHERE id IN (?1, ?2)",
+                [&sister.id, &elsewhere.id],
+            )
+            .unwrap();
         let (went_on, came_from) = s.link_candidates(&new.id, at(12)).unwrap();
         assert!(went_on.is_empty());
         assert_eq!(names(&came_from), ["old"]);
@@ -851,11 +1171,9 @@ mod tests {
         let old = apply(&mut s, &ev(Agent::ClaudeCode, "old", HookEvent::End, 2));
         let new = apply(&mut s, &ev(Agent::Codex, "new", HookEvent::Prompt, 10));
         let third = apply(&mut s, &ev(Agent::Cursor, "third", HookEvent::Prompt, 11));
-        let (said, dismissed) = (LinkState::Linked, LinkState::Dismissed);
-        s.decide_link(&old.id, &third.id, old.worked_at, dismissed, None, at(12))
-            .unwrap();
-        s.decide_link(&old.id, &new.id, old.worked_at, said, None, at(12))
-            .unwrap();
+        let (linked, dismissed) = (LinkState::Linked, LinkState::Dismissed);
+        say(&mut s, &old, &third, old.worked_at, dismissed, 12).unwrap();
+        say(&mut s, &old, &new, old.worked_at, linked, 12).unwrap();
         let new = apply(&mut s, &limit(Agent::Codex, "new", 20));
 
         // Opened again only to read it: no work, so the link stays and nothing came back.
@@ -876,18 +1194,16 @@ mod tests {
         let l = &s.session_links(at(22)).unwrap()[0];
         assert_eq!((&l.from.id, &l.to.id), (&again.id, &new.id));
         let last = apply(&mut s, &ev(Agent::Cursor, "third", HookEvent::Prompt, 30));
-        let said_twice = s.decide_link(&old.id, &last.id, at(1), said, None, at(30));
+        let said_twice = say(&mut s, &old, &last, at(1), linked, 30);
         assert_eq!(code(said_twice), Code::Stale);
         let (_, came_from) = s.link_candidates(&last.id, at(30)).unwrap();
-        let ids: Vec<_> = came_from.iter().map(|s| s.id.clone()).collect();
+        let ids: Vec<_> = came_from.iter().map(|c| c.other.id.clone()).collect();
         assert_eq!(ids, [again.id.clone(), new.id.clone()]);
         // Said about the old session and its present stop, it is kept for the new one.
-        s.decide_link(&old.id, &last.id, at(22), said, None, at(30))
-            .unwrap();
+        say(&mut s, &old, &last, at(22), linked, 30).unwrap();
         let now = s.session_links(at(30)).unwrap();
         assert_eq!((now[0].current, &now[0].from.id), (true, &again.id));
-        s.decide_link(&old.id, &last.id, at(22), dismissed, None, at(31))
-            .unwrap();
+        say(&mut s, &old, &last, at(22), dismissed, 31).unwrap();
         assert!(current(&mut s, 31).is_empty());
     }
 
@@ -902,8 +1218,8 @@ mod tests {
         assert_eq!(s.open_stops(at(10)).unwrap().len(), 1);
         let (_, came_from) = s.link_candidates(&new.id, at(10)).unwrap();
         assert_eq!(came_from.len(), 1);
-        assert_eq!(came_from[0].id, again.id);
-        link(&mut s, &came_from[0], &new, 10).unwrap();
+        assert_eq!(came_from[0].other.id, again.id);
+        link(&mut s, &came_from[0].other, &new, 10).unwrap();
         assert!(s.open_stops(at(10)).unwrap().is_empty());
     }
 
@@ -925,12 +1241,14 @@ mod tests {
         s.conn().execute("PRAGMA foreign_keys = OFF", []).unwrap();
         s.conn()
             .execute(
-                "INSERT INTO session_links VALUES (?1, 1, 1, ?2, 2, 'linked', 'plan', 1)",
+                "INSERT INTO session_links (from_session, from_mark, from_at, to_session, to_mark,
+                                            state, plan_file, at)
+                 VALUES (?1, 1, 1, ?2, 2, 'linked', 'plan', 1)",
                 [&next.id, &old.id],
             )
             .unwrap();
-        assert_eq!(s.linked_plan(&old.id).unwrap().as_deref(), Some("plan"));
-        assert_eq!(s.linked_plan(&again.id).unwrap(), None);
+        assert_eq!(s.linked_plans(&old.id).unwrap(), [("plan".into(), false)]);
+        assert_eq!(s.linked_plans(&again.id).unwrap(), []);
     }
 
     #[test]
@@ -1029,5 +1347,277 @@ mod tests {
         let opened = apply(&mut s, &ev(Agent::ClaudeCode, "old", HookEvent::Start, 3));
         assert_eq!((opened.mark, opened.worked_at), (old.mark, old.worked_at));
         assert_eq!(opened.last_event_at, at(3));
+    }
+
+    #[test]
+    fn sessions_of_other_repositories_never_push_out_the_ones_here() {
+        let mut s = store();
+        let (old, _) = stopped_and_gone_on(&mut s, Agent::ClaudeCode, Agent::Codex);
+        for i in 0..CANDIDATES_LIMIT as i64 + 5 {
+            let mut e = elsewhere(&format!("busy-{i}"), &format!("path:/work/{}", i % 7), 11);
+            e.seq += i;
+            apply(&mut s, &e);
+        }
+        let (went_on, _) = s.link_candidates(&old.id, at(12)).unwrap();
+        assert_eq!(went_on.len(), CANDIDATES_LIMIT);
+        assert_eq!(went_on[0].other.external_id, "new");
+        // Nor when they stop being the present ones: of an earlier stop only a few are kept.
+        apply(&mut s, &ev(Agent::ClaudeCode, "old", HookEvent::Prompt, 20));
+        let (went_on, _) = s.link_candidates(&old.id, at(20)).unwrap();
+        assert_eq!(went_on.len() as i64, MEANWHILE_LIMIT);
+        assert_eq!(went_on[0].other.external_id, "new");
+    }
+
+    #[test]
+    fn sessions_of_two_repositories_are_linked_like_any_other() {
+        let mut s = store();
+        let (old, _) = stopped_and_gone_on(&mut s, Agent::ClaudeCode, Agent::Codex);
+        let other = apply(&mut s, &elsewhere("other", "path:/work/other", 12));
+        link(&mut s, &old, &other, 13).unwrap();
+        assert_eq!(current(&mut s, 13), [("old".into(), "other".into())]);
+        assert!(s.open_stops(at(13)).unwrap().is_empty());
+        // The same chat, in another repository, is the same conversation.
+        let mut again = elsewhere("old", "path:/work/other", 14);
+        again.agent = Word(Agent::ClaudeCode);
+        let again = apply(&mut s, &again);
+        assert_ne!(again.repository_id, old.repository_id);
+        assert_eq!(code(link(&mut s, &old, &again, 15)), Code::BadInput);
+        let offered = s.link_candidates(&other.id, at(15)).unwrap().0;
+        assert_eq!(names(&offered), ["old"]);
+    }
+
+    fn earlier(c: &LinkCandidate) -> (&str, i64, i64) {
+        let minute = |at: Millis| (at.0 - T0.0) / MIN;
+        let back_at = c.back_at.expect("an earlier stop");
+        (&c.other.external_id, minute(c.stopped_at), minute(back_at))
+    }
+
+    /// Links `from`'s stop after `stopped_at` that ended at `back_at`.
+    fn link_earlier(
+        s: &mut Store,
+        (from, to): (&SessionRow, &SessionRow),
+        (stopped_at, back_at): (i64, i64),
+        minute: i64,
+    ) -> Result<()> {
+        let said = LinkSaid {
+            back_at: Some(at(back_at)),
+            ..said(from, to, at(stopped_at), LinkState::Linked)
+        };
+        s.decide_link(&said, at(minute))
+    }
+
+    #[test]
+    fn a_stop_the_session_worked_past_may_be_linked_as_history() {
+        let mut s = store();
+        let (_, new) = stopped_and_gone_on(&mut s, Agent::ClaudeCode, Agent::Codex);
+        apply(&mut s, &limit(Agent::Codex, "new", 12));
+        // The person is back before they linked anything, and both go on: then it stops again.
+        apply(&mut s, &ev(Agent::ClaudeCode, "old", HookEvent::Prompt, 20));
+        apply(&mut s, &ev(Agent::Codex, "new", HookEvent::Prompt, 25));
+        let old = apply(&mut s, &limit(Agent::ClaudeCode, "old", 30));
+        let (went_on, came_from) = s.link_candidates(&old.id, at(31)).unwrap();
+        assert_eq!(names(&went_on), ["new", "new"], "now, and before");
+        assert_eq!(went_on[0].back_at, None);
+        assert_eq!(earlier(&went_on[1]), ("new", 1, 20));
+        // The other one stopped at 12 and worked again at 25; `old` was at work then.
+        assert_eq!(names(&came_from), ["new"]);
+        assert_eq!(earlier(&came_from[0]), ("new", 10, 25));
+        let (_, came_from) = s.link_candidates(&new.id, at(31)).unwrap();
+        let last = came_from.last().unwrap();
+        assert_eq!(earlier(last), ("old", 1, 20));
+
+        // Without the word that it is an earlier stop, the person looked at something old.
+        assert_eq!(
+            code(say(&mut s, &old, &new, at(1), LinkState::Linked, 31)),
+            Code::Stale
+        );
+        assert_eq!(
+            code(link_earlier(&mut s, (&old, &new), (1, 21), 31)),
+            Code::Stale
+        );
+        link_earlier(&mut s, (&old, &new), (1, 20), 31).unwrap();
+        link_earlier(&mut s, (&old, &new), (1, 20), 32).unwrap();
+        let links = s.session_links(at(32)).unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!((links[0].current, links[0].back_at), (false, Some(at(20))));
+        // The present stop asks as before, with its own notification.
+        let stops = s.open_stops(at(32)).unwrap();
+        let mine = stops.iter().find(|x| x.session.as_str() == old.id);
+        assert_eq!(mine.expect("still a stop").notified_at, None);
+        let (went_on, _) = s.link_candidates(&old.id, at(32)).unwrap();
+        assert_eq!(went_on.len(), 1, "only the present stop");
+        // And it is linked on its own.
+        link(&mut s, &old, &new, 33).unwrap();
+        assert_eq!(current(&mut s, 33).len(), 1);
+        assert_eq!(s.session_links(at(33)).unwrap().len(), 2);
+
+        // Taken back, the earlier stop is offered again.
+        say(&mut s, &old, &new, at(1), LinkState::Dismissed, 34).unwrap();
+        assert_eq!(s.session_links(at(34)).unwrap().len(), 1);
+        let (went_on, _) = s.link_candidates(&old.id, at(34)).unwrap();
+        assert_eq!(earlier(&went_on[0]), ("new", 1, 20));
+        link_earlier(&mut s, (&old, &new), (1, 20), 35).unwrap();
+        assert_eq!(s.session_links(at(35)).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn one_link_stands_for_each_stop_of_a_conversation() {
+        let mut s = store();
+        apply(&mut s, &edit(Agent::ClaudeCode, "old", "src/a.rs", 1));
+        let first = apply(&mut s, &ev(Agent::ClaudeCode, "old", HookEvent::End, 2));
+        let new = apply(&mut s, &ev(Agent::Codex, "new", HookEvent::Prompt, 10));
+        let third = apply(&mut s, &ev(Agent::Cursor, "third", HookEvent::Prompt, 11));
+        link(&mut s, &first, &new, 12).unwrap();
+        // Closed, and opened again in a new row: the stop is one it worked past, and linked.
+        let again = apply(&mut s, &ev(Agent::ClaudeCode, "old", HookEvent::Prompt, 20));
+        assert_ne!(again.id, first.id);
+        assert!(s.link_candidates(&again.id, at(21)).unwrap().0.is_empty());
+        let refused = link_earlier(&mut s, (&again, &third), (1, 20), 21);
+        assert_eq!(code(refused), Code::WrongState);
+        // The same thing said again, of the stop as the person sees it now.
+        link_earlier(&mut s, (&again, &new), (1, 20), 21).unwrap();
+        assert_eq!(rows(&s, "SELECT count(*) FROM session_links"), 1);
+        say(&mut s, &again, &new, at(1), LinkState::Dismissed, 22).unwrap();
+        let offered = s.link_candidates(&again.id, at(22)).unwrap().0;
+        let offered: Vec<_> = offered.iter().map(earlier).collect();
+        assert_eq!(offered, [("third", 1, 20), ("new", 1, 20)]);
+        link_earlier(&mut s, (&again, &third), (1, 20), 23).unwrap();
+        let links = s.session_links(at(23)).unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!((&links[0].from.id, &links[0].to.id), (&again.id, &third.id));
+    }
+
+    #[test]
+    fn only_a_stop_in_the_middle_with_work_elsewhere_is_kept_for_later() {
+        // The sessions kept for the stops of `id`, the newest stop first.
+        let kept = |s: &Store, id: &str| -> String {
+            let sql = "SELECT coalesce(group_concat(name, ' '), '') FROM (
+                SELECT o.external_id AS name FROM earlier_stops e
+                  JOIN sessions s ON s.id = e.session_id JOIN sessions o ON o.id = e.other_session
+                WHERE s.external_id = ?1 ORDER BY e.mark DESC, e.other_mark DESC)";
+            s.conn().query_row(sql, [id], |r| r.get(0)).unwrap()
+        };
+        let a = Agent::ClaudeCode;
+        // A turn that ended is no stop, however long ago, and nor is one nobody worked in.
+        let mut s = store();
+        apply(&mut s, &edit(a, "old", "src/a.rs", 1));
+        apply(&mut s, &ev(a, "old", HookEvent::TurnDone, 2));
+        apply(&mut s, &ev(Agent::Codex, "new", HookEvent::Prompt, 10));
+        apply(&mut s, &ev(a, "old", HookEvent::Prompt, 300));
+        apply(&mut s, &limit(a, "old", 301));
+        apply(&mut s, &ev(a, "old", HookEvent::Prompt, 302));
+        assert_eq!(kept(&s, "old"), "");
+        // Silence during a turn. Unattended sessions and subagents are no place to go on.
+        for (id, attended, parent) in [
+            ("script", Some(false), None),
+            ("child", None, Some("new")),
+            ("watched", None, None),
+        ] {
+            let mut e = ev(Agent::OpenCode, id, HookEvent::Prompt, 310);
+            (e.attended, e.parent_id) = (attended, parent.map(Into::into));
+            apply(&mut s, &e);
+        }
+        apply(&mut s, &ev(a, "old", HookEvent::Prompt, 900));
+        assert_eq!(kept(&s, "old"), "watched");
+        // A subagent's own stop is its parent's.
+        apply(
+            &mut s,
+            &ev(Agent::OpenCode, "child", HookEvent::Prompt, 1800),
+        );
+        assert_eq!(kept(&s, "child"), "");
+        // Opened again, a conversation goes on where it was closed.
+        apply(&mut s, &ev(a, "old", HookEvent::End, 1801));
+        apply(&mut s, &ev(Agent::Codex, "new", HookEvent::Prompt, 1802));
+        apply(&mut s, &ev(a, "old", HookEvent::Start, 1803));
+        assert_eq!(kept(&s, "old"), "watched", "only opened");
+        let again = apply(&mut s, &ev(a, "old", HookEvent::Prompt, 1804));
+        assert_eq!(kept(&s, "old"), "new watched");
+        assert_eq!(again.generation, 2);
+    }
+
+    #[test]
+    fn a_stop_that_rondun_continued_is_not_one_to_link() {
+        let mut s = store();
+        let old = apply(&mut s, &edit(Agent::ClaudeCode, "old", "src/a.rs", 1));
+        let next = apply(&mut s, &ev(Agent::Codex, "next", HookEvent::Prompt, 2));
+        let item = s.held_claim(&old.id, at(2)).unwrap().unwrap().item_id;
+        let limit = rules::takeover::TakeoverReason::Limit;
+        let offer = s.offer_takeover(&item, &old.id, limit, at(2)).unwrap();
+        apply(&mut s, &ev(Agent::ClaudeCode, "old", HookEvent::End, 2));
+        s.accept_takeover(&offer.id, &next.id, None, at(3)).unwrap();
+        let again = apply(&mut s, &ev(Agent::ClaudeCode, "old", HookEvent::Prompt, 4));
+        assert_ne!(again.id, old.id);
+        assert_eq!(rows(&s, "SELECT count(*) FROM earlier_stops"), 0);
+    }
+
+    /// The prompt came late, from the spool: what the other session did after it is not
+    /// what it did meanwhile, and the link is still one of the past.
+    #[test]
+    fn an_earlier_stop_is_never_where_the_work_is_now() {
+        let mut s = store();
+        apply(&mut s, &edit(Agent::ClaudeCode, "old", "src/a.rs", 1));
+        let old = apply(&mut s, &limit(Agent::ClaudeCode, "old", 2));
+        let new = apply(&mut s, &ev(Agent::Codex, "new", HookEvent::Prompt, 40));
+        s.apply_event(&ev(Agent::ClaudeCode, "old", HookEvent::Prompt, 20), at(41))
+            .unwrap();
+        link_earlier(&mut s, (&old, &new), (1, 20), 42).unwrap();
+        assert!(current(&mut s, 42).is_empty());
+    }
+
+    #[test]
+    fn another_plan_chosen_for_a_link_replaces_it_and_a_repeat_keeps_it() {
+        let mut s = store();
+        s.conn().execute("PRAGMA foreign_keys = OFF", []).unwrap();
+        let (old, new) = stopped_and_gone_on(&mut s, Agent::ClaudeCode, Agent::Codex);
+        let say = |s: &mut Store, plan, first_plan, minute| {
+            let said = LinkSaid {
+                plan,
+                first_plan,
+                ..said(&old, &new, old.worked_at, LinkState::Linked)
+            };
+            s.decide_link(&said, at(minute)).unwrap();
+            s.linked_plans(&new.id).unwrap()
+        };
+        assert_eq!(say(&mut s, None, Some("a"), 11), [("a".into(), false)]);
+        assert_eq!(say(&mut s, Some("b"), Some("a"), 12), [("b".into(), false)]);
+        assert_eq!(say(&mut s, None, Some("a"), 13), [("b".into(), false)]);
+        // The link is still from when it was made.
+        assert_eq!(
+            s.ledger_facts(at(0), "", None, at(13)).unwrap().links,
+            [at(11)]
+        );
+    }
+
+    #[test]
+    fn a_link_counts_when_it_was_made_for_the_repository_that_stopped() {
+        let mut s = store();
+        let (old, new) = stopped_and_gone_on(&mut s, Agent::ClaudeCode, Agent::Codex);
+        let other = apply(&mut s, &elsewhere("other", "path:/work/other", 12));
+        let stopped = apply(&mut s, &limit(Agent::Cursor, "stopped", 3));
+        link(&mut s, &old, &other, 20).unwrap();
+        link(&mut s, &stopped, &new, 21).unwrap();
+        let mut made = |since, repository: Option<&str>| {
+            let facts = s.ledger_facts(at(since), "", repository, at(22)).unwrap();
+            let mut links = facts.links;
+            links.sort();
+            links
+        };
+        assert_eq!(made(0, None), [at(20), at(21)]);
+        assert_eq!(made(21, None), [at(21)]);
+        assert_eq!(made(0, Some(&old.repository_id)), [at(20), at(21)]);
+        assert_eq!(made(0, Some(&other.repository_id)), []);
+        say(
+            &mut s,
+            &old,
+            &other,
+            old.worked_at,
+            LinkState::Dismissed,
+            23,
+        )
+        .unwrap();
+        assert_eq!(
+            s.ledger_facts(at(0), "", None, at(23)).unwrap().links,
+            [at(21)]
+        );
     }
 }

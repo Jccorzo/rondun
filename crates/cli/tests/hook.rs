@@ -1062,22 +1062,26 @@ fn work_that_stopped_in_any_tool_is_linked_to_the_one_it_went_on_in() {
     };
     for from in &old {
         let session = db.session(from, now).unwrap();
+        let mut link = |to: &String, state| {
+            let said = store::LinkSaid {
+                from,
+                to,
+                stopped_at: session.worked_at,
+                back_at: None,
+                state,
+                plan: None,
+                first_plan: None,
+            };
+            db.decide_link(&said, now)
+                .unwrap_or_else(|e| panic!("{} to {to}: {e}", session.agent));
+            stops(&mut db)
+        };
         for to in &new {
             for (state, hidden) in [(LinkState::Linked, true), (LinkState::Dismissed, false)] {
-                db.decide_link(from, to, session.worked_at, state, None, now)
-                    .unwrap_or_else(|e| panic!("{} to {to}: {e}", session.agent));
-                assert_eq!(!stops(&mut db).contains(from), hidden, "{}", session.agent);
+                assert_eq!(!link(to, state).contains(from), hidden, "{}", session.agent);
             }
         }
-        db.decide_link(
-            from,
-            &new[0],
-            session.worked_at,
-            LinkState::Linked,
-            None,
-            now,
-        )
-        .unwrap();
+        link(&new[0], LinkState::Linked);
     }
     assert!(stops(&mut db).is_empty());
     for tool in ["claude-code", "codex", "grok"] {

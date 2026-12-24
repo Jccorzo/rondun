@@ -52,7 +52,7 @@ pub use deliveries::{DeliveriesDue, TakenMessages};
 pub use error::StoreError;
 pub use items::ItemRow;
 pub use launches::Launch;
-pub use links::{LinkRow, WorkAfter};
+pub use links::{LinkCandidate, LinkRow, LinkSaid, Near, WorkAfter};
 pub use loops::ToolDigest;
 pub use machine::MachineCheck;
 pub use moves::MoveRow;

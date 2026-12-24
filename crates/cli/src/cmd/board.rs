@@ -135,8 +135,14 @@ fn word<T: ClosedList>(w: &api::OpenWord<T>) -> String {
     }
 }
 
-/// `links`: the sessions the person linked. One whose work went on elsewhere says where.
-fn print_board(b: &api::requests::Board, links: &[store::LinkRow], now: Millis) {
+/// `links`: the sessions the person linked. One whose work went on elsewhere says where, with
+/// the name among `repositories` when that is another one.
+fn print_board(
+    b: &api::requests::Board,
+    links: &[store::LinkRow],
+    repositories: &[store::RepositoryRow],
+    now: Millis,
+) {
     println!("{} ({})", b.repository.name, word(&b.repository.home));
     if let Some(at) = b.as_of {
         println!("The team's state as of {} ago.", minutes(now.0 - at.0));
@@ -187,7 +193,16 @@ fn print_board(b: &api::requests::Board, links: &[store::LinkRow], now: Millis) 
             let went_on = links
                 .iter()
                 .find(|l| l.current && l.from.id == s.id.as_str())
-                .map(|l| rules::session_link::continued_in(l.to.agent, l.from.agent));
+                .map(|l| {
+                    let text = rules::session_link::continued_in(l.to.agent, l.from.agent);
+                    let other = repositories
+                        .iter()
+                        .find(|r| r.id == l.to.repository_id && r.id != l.from.repository_id);
+                    match other {
+                        Some(r) => format!("{text} ({})", r.name),
+                        None => text,
+                    }
+                });
             println!(
                 "  {:<9} {:<12} {:<16} {item}",
                 s.handle.as_str(),
@@ -211,7 +226,8 @@ fn run_inner(cmd: Command) -> Result<(), Stop> {
                 );
             } else {
                 let links = store.session_links(now).map_err(fail)?;
-                print_board(&board, &links, now);
+                let repositories = store.repositories(now).map_err(fail)?;
+                print_board(&board, &links, &repositories, now);
             }
         }
         Command::Claim {

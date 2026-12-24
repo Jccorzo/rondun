@@ -22,7 +22,7 @@ use api::local::{
     SetupPreviewRequest, SetupPreviewView,
 };
 use api::requests::{One, ToolsAnswer};
-use api::views::{RepositoryRef, TeamView, ToolView};
+use api::views::{TeamView, ToolView};
 use api::{Current, ErrorBody, RepositoryId};
 use rules::actions::Surface;
 use rules::item::ItemStatus;
@@ -217,12 +217,7 @@ fn local_repo_view(
         refused,
         moving_to: s.moving_to(&r.id, now)?.map(api::TeamId::new),
         team_copy: r.team_copy.clone().filter(|_| r.team_copy_answer.is_none()),
-        repository: RepositoryRef {
-            id: RepositoryId::new(r.id),
-            name: r.name,
-            home: r.home.into(),
-            team: r.team_id.map(api::TeamId::new),
-        },
+        repository: crate::files::views::repository_ref(r),
     })
 }
 
@@ -973,7 +968,7 @@ fn session_answer(
     };
     let param = |name: &str| matched.param(name).unwrap_or_default().to_owned();
     let result = match matched.route.name {
-        "local_sessions_summary" => views::sessions_summary(s, folders, now)
+        "local_sessions_summary" => views::sessions_summary(s, folders, call.surface, now)
             .map(|v| serde_json::to_value(v).unwrap_or_default()),
         "local_plans" => {
             views::plans(s, folders, now).map(|v| serde_json::to_value(v).unwrap_or_default())

@@ -42,6 +42,15 @@ fn actor(surface: Surface) -> Actor {
     }
 }
 
+pub(crate) fn repository_ref(r: store::RepositoryRow) -> RepositoryRef {
+    RepositoryRef {
+        id: api::RepositoryId::new(r.id),
+        name: r.name,
+        home: r.home.into(),
+        team: r.team_id.map(api::TeamId::new),
+    }
+}
+
 /// One file as the app shows it. `blobs`: where to read a held secret's kind from.
 pub fn file_view(store: &mut Store, blobs: &Blobs, f: &FileRow) -> LocalFileView {
     let secret = match (f.held, &f.disk_sha256) {
@@ -188,12 +197,7 @@ pub fn project_view(
             cloud_agents,
             refused,
         });
-        repositories.push(RepositoryRef {
-            id: api::RepositoryId::new(r.id),
-            name: r.name,
-            home: r.home.into(),
-            team: r.team_id.map(api::TeamId::new),
-        });
+        repositories.push(repository_ref(r));
     }
     let stopped = p.stopped.as_ref().and_then(|v| {
         Some(ErrorDetail {
@@ -895,7 +899,7 @@ pub fn delete_project(
     Ok(view)
 }
 
-fn read_plan_markdown(
+pub(super) fn read_plan_markdown(
     folders: &platform::Folders,
     project: &ProjectRow,
     file: &FileRow,
@@ -999,17 +1003,40 @@ impl NamedIn {
     }
 }
 
-fn find_plan_in_prompts(
+/// A plan file, with its project.
+pub(super) type PlanFile = (ProjectRow, FileRow);
+
+/// The plans found for a session, each once, until there are enough.
+struct Found {
+    plans: Vec<PlanFile>,
+    most: usize,
+}
+
+impl Found {
+    fn enough(&self) -> bool {
+        self.plans.len() >= self.most
+    }
+
+    fn add(&mut self, plan: PlanFile) {
+        if !self.enough() && !self.plans.iter().any(|(_, f)| f.id == plan.1.id) {
+            self.plans.push(plan);
+        }
+    }
+}
+
+/// The plans the person named in a session, those of the newest message first.
+fn find_plans_in_prompts(
     store: &mut Store,
     folders: &platform::Folders,
     session: &store::SessionRow,
     now: Millis,
-) -> Result<Option<(ProjectRow, FileRow)>, FilesError> {
+    found: &mut Found,
+) -> Result<(), FilesError> {
     let mut prompts = store.prompts(&session.id, now)?;
     // Most messages name no file: the projects are read only for one that may name a plan.
     prompts.retain(|p| p.to_ascii_lowercase().contains(".md"));
     if prompts.is_empty() {
-        return Ok(None);
+        return Ok(());
     }
     let own_project = store.project_of(&session.repository_id)?;
     let own_id = own_project.as_ref().map(|p| p.id.clone());
@@ -1034,66 +1061,99 @@ fn find_plan_in_prompts(
     for prompt in prompts.iter().rev() {
         let prompt = normalize_slashes(prompt);
         for (project, named, files) in &files_of {
-            if let Some(f) = files.iter().find(|f| named.names(&prompt, &f.path)) {
-                return Ok(Some((project.clone(), f.clone())));
+            let mut longer: Vec<&str> = Vec::new();
+            for f in files.iter().filter(|f| named.names(&prompt, &f.path)) {
+                let end = format!("/{}", f.path);
+                if !longer.iter().any(|p| p.ends_with(&end)) {
+                    longer.push(&f.path);
+                    found.add((project.clone(), f.clone()));
+                }
+                if found.enough() {
+                    return Ok(());
+                }
             }
         }
     }
-    Ok(None)
+    Ok(())
 }
 
-/// The plan a session works on, from what the session did: the plan it saved, the plan of its
-/// work item, the one it opened or wrote last, or one its person named, in this order.
-fn find_own_plan(
+/// The plans a session worked on, from what the session did: the plan it saved, those of its
+/// work item, the ones it opened or wrote, the last one first, and the ones its person named, in
+/// this order.
+fn find_own_plans(
     store: &mut Store,
     folders: &platform::Folders,
     session: &store::SessionRow,
     now: Millis,
-) -> Result<Option<(ProjectRow, FileRow)>, FilesError> {
+    found: &mut Found,
+) -> Result<(), FilesError> {
     if let Some(f) = store.session_plan_file(&session.id)?
         && let Ok(proj) = store.project(&f.project_id)
     {
-        return Ok(Some((proj, f)));
+        found.add((proj, f));
     }
-    if let Some(claim) = store.held_claim(&session.id, now)?
+    if !found.enough()
+        && let Some(claim) = store.held_claim(&session.id, now)?
         && let Some(proj) = store.project_of(&session.repository_id)?
     {
         let blobs = Blobs::new(folders);
         let _ = super::find::read_plan_items(store, &blobs, &proj.id);
-        if let Some(f) = store
-            .item_plans(&proj.id, &claim.item_id)?
-            .into_iter()
-            .next()
-        {
-            return Ok(Some((proj, f)));
+        for f in store.item_plans(&proj.id, &claim.item_id)? {
+            found.add((proj.clone(), f));
         }
     }
-    for row in store.session_access(&session.id)? {
-        if row.source != store::BRIEFING
-            && let Some(found) = plan_at(store, &row)?
-        {
-            return Ok(Some(found));
+    if !found.enough() {
+        for row in store.session_access(&session.id)? {
+            if row.source != store::BRIEFING
+                && let Some(plan) = plan_at(store, &row)?
+            {
+                found.add(plan);
+            }
+            if found.enough() {
+                break;
+            }
         }
     }
-    find_plan_in_prompts(store, folders, session, now)
+    if !found.enough() {
+        find_plans_in_prompts(store, folders, session, now, found)?;
+    }
+    Ok(())
 }
 
 /// The plan file an access row names, while it is on disk.
 fn plan_at(
     store: &mut Store,
     row: &store::SessionAccessRow,
-) -> Result<Option<(ProjectRow, FileRow)>, FilesError> {
+) -> Result<Option<PlanFile>, FilesError> {
     if !is_plan_path(&row.path) {
         return Ok(None);
     }
     let Ok(project) = store.project(&row.project_id) else {
         return Ok(None);
     };
-    let file = store
-        .files(&project.id)?
-        .into_iter()
-        .find(|f| f.on_disk && f.path == row.path);
-    Ok(file.map(|f| (project, f)))
+    let file = store.file_at(&project.id, &row.path)?;
+    Ok(file
+        .filter(|f| f.on_disk && f.path == row.path)
+        .map(|f| (project, f)))
+}
+
+/// The plans on disk that came to a session with a link, the newest link first. `earlier`: with
+/// a link of an earlier stop, so the work and its plan went back since.
+fn linked_plans(
+    store: &mut Store,
+    session: &str,
+    earlier: bool,
+) -> Result<Vec<PlanFile>, FilesError> {
+    let mut out = Vec::new();
+    for (id, came_back) in store.linked_plans(session)? {
+        if came_back == earlier
+            && let Some(file) = store.file(&id).ok().filter(|f| f.on_disk)
+            && let Ok(project) = store.project(&file.project_id)
+        {
+            out.push((project, file));
+        }
+    }
+    Ok(out)
 }
 
 /// The session, then the ones it continues by a takeover, newest first. One that rondun gave no
@@ -1140,27 +1200,69 @@ fn lineage(
     Ok(out)
 }
 
-/// The plan a session works on, by a person's word or by what it did: the plan that came with a
-/// link to it, its own ([`find_own_plan`]), or that of the session it continues, or of its
-/// conversation before the tool closed it and opened it again.
-pub(super) fn find_worked_plan(
+/// The plans a session has, by a person's word or by what it did, the one it works on first:
+/// the plan that came with the newest link to it, its own ([`find_own_plans`]) and those of
+/// older links, and then those of the session it continues, or of its conversation before the
+/// tool closed it and opened it again (`line`: its [`whole_lineage`]).
+fn own_plans(
+    store: &mut Store,
+    folders: &platform::Folders,
+    line: &[store::SessionRow],
+    most: usize,
+    now: Millis,
+) -> Result<Vec<PlanFile>, FilesError> {
+    let mut found = Found {
+        plans: Vec::new(),
+        most,
+    };
+    for s in line {
+        let mut linked = linked_plans(store, &s.id, false)?.into_iter();
+        if let Some(plan) = linked.next() {
+            found.add(plan);
+        }
+        if !found.enough() {
+            find_own_plans(store, folders, s, now, &mut found)?;
+        }
+        linked.for_each(|plan| found.add(plan));
+        if found.enough() {
+            break;
+        }
+    }
+    Ok(found.plans)
+}
+
+/// Every plan a session worked on, up to `most`: the ones it has ([`own_plans`]), and after them
+/// those it had only while the session they belong to was stopped.
+pub(super) fn worked_plans(
+    store: &mut Store,
+    folders: &platform::Folders,
+    session: &store::SessionRow,
+    most: usize,
+    now: Millis,
+) -> Result<Vec<PlanFile>, FilesError> {
+    let line = whole_lineage(store, session, now)?;
+    let mut found = Found {
+        plans: own_plans(store, folders, &line, most, now)?,
+        most,
+    };
+    if !found.enough() {
+        for s in &line {
+            for plan in linked_plans(store, &s.id, true)? {
+                found.add(plan);
+            }
+        }
+    }
+    Ok(found.plans)
+}
+
+/// The plan a session works on: the first of [`worked_plans`].
+fn find_worked_plan(
     store: &mut Store,
     folders: &platform::Folders,
     session: &store::SessionRow,
     now: Millis,
-) -> Result<Option<(ProjectRow, FileRow)>, FilesError> {
-    for s in whole_lineage(store, session, now)? {
-        if let Some(id) = store.linked_plan(&s.id)?
-            && let Some(file) = store.file(&id).ok().filter(|f| f.on_disk)
-            && let Ok(project) = store.project(&file.project_id)
-        {
-            return Ok(Some((project, file)));
-        }
-        if let Some(found) = find_own_plan(store, folders, &s, now)? {
-            return Ok(Some(found));
-        }
-    }
-    Ok(None)
+) -> Result<Option<PlanFile>, FilesError> {
+    Ok(worked_plans(store, folders, session, 1, now)?.pop())
 }
 
 /// The plan a session shows: the one it works on ([`find_worked_plan`]), or else one rondun
@@ -1170,10 +1272,19 @@ fn find_plan_for_session(
     folders: &platform::Folders,
     session: &store::SessionRow,
     now: Millis,
-) -> Result<Option<(ProjectRow, FileRow)>, FilesError> {
-    if let Some(found) = find_worked_plan(store, folders, session, now)? {
-        return Ok(Some(found));
+) -> Result<Option<PlanFile>, FilesError> {
+    match find_worked_plan(store, folders, session, now)? {
+        Some(found) => Ok(Some(found)),
+        None => briefed_plan(store, session, now),
     }
+}
+
+/// The plan rondun named to a session when it started, or to one it continues.
+fn briefed_plan(
+    store: &mut Store,
+    session: &store::SessionRow,
+    now: Millis,
+) -> Result<Option<PlanFile>, FilesError> {
     for s in lineage(store, session, now)? {
         for row in store.session_access(&s.id)? {
             if row.source == store::BRIEFING
@@ -1541,7 +1652,13 @@ pub fn plans(
     }
     let mut plan_of: BTreeMap<&str, String> = BTreeMap::new();
     for (sid, s) in &known {
-        if let Some((_, file)) = find_plan_for_session(store, folders, s, now)? {
+        // The plan it had only while another session was stopped is that one's again.
+        let line = whole_lineage(store, s, now)?;
+        let plan = match own_plans(store, folders, &line, 1, now)?.pop() {
+            Some(plan) => Some(plan),
+            None => briefed_plan(store, s, now)?,
+        };
+        if let Some((_, file)) = plan {
             sessions_of
                 .entry(file.id.clone())
                 .or_default()
@@ -1557,11 +1674,20 @@ pub fn plans(
             .get(l.from.id.as_str())
             .filter(|f| plan_of.get(l.to.id.as_str()) == Some(f));
         if let Some(file) = l.plan_file.as_ref().or(same) {
-            moves_of.entry(file.clone()).or_default().push(Moved {
-                from: &l.from.id,
-                to: &l.to.id,
+            let moves = moves_of.entry(file.clone()).or_default();
+            let (from, to) = (l.from.id.as_str(), l.to.id.as_str());
+            moves.push(Moved {
+                from,
+                to,
                 at: l.from_at,
             });
+            if let Some(back_at) = l.back_at {
+                moves.push(Moved {
+                    from: to,
+                    to: from,
+                    at: back_at,
+                });
+            }
         }
     }
     for (from, to, at) in &takeovers {
@@ -1595,6 +1721,17 @@ pub fn plans(
             && !links
                 .iter()
                 .any(|l| l.current && l.to.id == id && l.plan_file.as_ref() == Some(file))
+    };
+
+    // The work came back from a session that it went to while an earlier stop lasted, unless that
+    // one worked on after it, on this plan.
+    let gave_back = |s: &store::SessionRow, file: &String| {
+        let to_it = |l: &&store::LinkRow| {
+            now_in.get(&s.id) == Some(&l.to.id) && l.plan_file.as_ref() == Some(file)
+        };
+        let back_at = links.iter().find(to_it).and_then(|l| l.back_at);
+        back_at
+            .is_some_and(|at| plan_of.get(s.id.as_str()) != Some(file) || !s.worked_at.is_after(at))
     };
 
     let mut plans = Vec::new();
@@ -1670,7 +1807,9 @@ pub fn plans(
                             || edited.contains(&s.id)
                             || wrote.contains(&(s.id.clone(), p.id.clone(), f.path.clone()))
                     }),
-                    moved_on: moved_on(&s.id) || (!moves.is_empty() && has_another(&s.id, &f.id)),
+                    moved_on: moved_on(&s.id)
+                        || (!moves.is_empty() && has_another(&s.id, &f.id))
+                        || gave_back(s, &f.id),
                     started_at: started(s),
                     last_event_at: s.last_event_at,
                 })
@@ -1722,6 +1861,7 @@ pub fn plans(
 pub fn sessions_summary(
     store: &mut Store,
     folders: &platform::Folders,
+    surface: Surface,
     now: Millis,
 ) -> Result<LocalSessionsSummary, FilesError> {
     let mut writes_by_session: BTreeMap<String, Vec<ProjectRef>> = BTreeMap::new();
@@ -1767,7 +1907,7 @@ pub fn sessions_summary(
         server_time: Time(now.0),
         sessions,
         asides: card_asides(store, now)?,
-        links: Some(super::links::session_links(store, folders, now)?),
+        links: Some(super::links::session_links(store, folders, surface, now)?),
     })
 }
 
