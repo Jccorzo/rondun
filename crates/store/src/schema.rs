@@ -35,7 +35,7 @@ pub const VERSION: i64 = 35;
 /// store that a build of one of them made looks like the other's by its number. The tables of such
 /// a store are compared with those of its version each time it is opened ([`version_of`]). A store
 /// that a release made is never asked.
-pub const RELEASED: &[i64] = &[7, 8, 9, 10, 11, 14, 21, 24, 25, 26, 27];
+pub const RELEASED: &[i64] = &[7, 8, 9, 10, 11, 14, 21, 24, 25, 26, 27, 35];
 
 /// The [`mark`] of [`VERSION`] and its tables. A store has its own beside its number, in
 /// `PRAGMA application_id`, so one that is up to date is told without reading its tables, which
