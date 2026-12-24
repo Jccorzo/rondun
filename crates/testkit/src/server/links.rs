@@ -209,7 +209,9 @@ impl World {
             let role = self.role(&team(f), reader);
             let linked = l.state == LinkState::Linked;
             let is_here = &f.repository == repo || &t.repository == repo;
-            let sees_both = role.is_some() && self.role(&team(t), reader).is_some();
+            let sees_both = role.is_some()
+                && self.role(&team(t), reader).is_some()
+                && ![&from, &to].iter().any(|s| self.is_hidden(s, reader));
             let is_listed =
                 (now - link::LISTED_FOR).0 < l.said_at.0 || (linked && f.state.is_open());
             let may_pair =

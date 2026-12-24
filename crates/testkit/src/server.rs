@@ -12,7 +12,8 @@
 //! - `POST /batch` answers once per change id, and applies a session event only when the
 //!   machine's number is higher than the last one applied to that session;
 //! - claims, takeovers, messages and checkpoints move only by `rules`' step functions;
-//! - every change adds a numbered feed event;
+//! - every change adds a numbered feed event; the change of a session that is only its person's
+//!   ([`FakeServer::make_private`]) is left out for everyone else, and its number still counts;
 //! - project files: a write says the version it saw; a late one becomes a conflict copy, and
 //!   the answer is 409 `stale` (`files`);
 //! - links between sessions: the last word about a pair stands, one stop has one link, only the
@@ -247,6 +248,11 @@ impl FakeServer {
     /// The team a repository is in now.
     pub fn repository_team(&self, repository: &RepositoryId) -> Option<TeamId> {
         self.with(|w| w.repositories.get(repository).map(|r| r.team.clone()))
+    }
+
+    /// Only its own person sees this session from now on, as one a move or a join kept theirs.
+    pub fn make_private(&self, session: &SessionId) {
+        self.with(|w| w.private.insert(session.clone()));
     }
 
     /// Whether a join carried the session (it was closed when it came).
@@ -567,6 +573,8 @@ struct World {
     /// `(machine, local id) → shared id`.
     mappings: HashMap<(MachineId, ItemId), ItemId>,
     sessions: HashMap<SessionId, Session>,
+    /// Set by [`FakeServer::make_private`].
+    private: HashSet<SessionId>,
     claims: HashMap<ClaimId, Claim>,
     takeovers: HashMap<TakeoverId, Takeover>,
     messages: HashMap<MessageId, Message>,
@@ -656,6 +664,7 @@ impl World {
             items: HashMap::new(),
             mappings: HashMap::new(),
             sessions: HashMap::new(),
+            private: HashSet::new(),
             claims: HashMap::new(),
             takeovers: HashMap::new(),
             messages: HashMap::new(),
@@ -745,6 +754,10 @@ impl World {
                 at: now.into(),
             });
         }
+    }
+
+    fn is_hidden(&self, session: &SessionId, reader: &UserId) -> bool {
+        self.private.contains(session) && &self.sessions[session].user != reader
     }
 
     fn allowed(&self, s: &Session) -> bool {
@@ -1002,7 +1015,7 @@ impl World {
         let mut sessions: Vec<&SessionId> = self
             .sessions
             .iter()
-            .filter(|(_, s)| &s.repository == repo)
+            .filter(|(id, s)| &s.repository == repo && !self.is_hidden(id, reader))
             .map(|(id, _)| id)
             .collect();
         sessions.sort();
@@ -1434,7 +1447,7 @@ fn route(
             &SessionId::new(m.query_value("session").unwrap_or("")),
             now,
         ),
-        "feed" => feed(w, &repo, m.query_value("after"), now),
+        "feed" => feed(w, &repo, &caller.user, m.query_value("after"), now),
         "claim" => claim(w, &repo, ClaimId::new(p("claim")), tri!(parse(body)), now),
         "claim_release" => release(w, &repo, &ClaimId::new(p("claim")), tri!(parse(body)), now),
         "takeover_offer" => takeover_offer(
@@ -2175,15 +2188,26 @@ fn apply_change(
     }
 }
 
-fn feed(w: &World, repo: &RepositoryId, after: Option<&str>, now: Millis) -> Answer {
+fn feed(
+    w: &World,
+    repo: &RepositoryId,
+    reader: &UserId,
+    after: Option<&str>,
+    now: Millis,
+) -> Answer {
     let after: i64 = after.and_then(|a| a.parse().ok()).unwrap_or(0);
     let r = &w.repositories[repo];
     let last_seq = r.events.len() as i64;
+    let is_shown = |e: &&api::feed::FeedEvent| {
+        e.seq > after
+            && (e.kind.known() != Some(api::feed::FeedKind::Session)
+                || !w.is_hidden(&SessionId::new(&e.entity), reader))
+    };
     (
         200,
         json(&api::feed::FeedAnswer {
             server_time: now.into(),
-            events: r.events.iter().filter(|e| e.seq > after).cloned().collect(),
+            events: r.events.iter().filter(is_shown).cloned().collect(),
             last_seq,
             reset: after > last_seq,
         }),
