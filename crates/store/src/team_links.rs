@@ -614,10 +614,10 @@ pub(crate) fn decide(tx: &Transaction<'_>, said: &LinkSaid<'_>, now: Millis) -> 
     let (from_id, to_id) = (from_end.session, to_end.session);
     tx.execute(
         "INSERT INTO team_links (repository_id, from_session, to_session, from_at, to_at, state,
-                                 at, view)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                                 at, view, sent)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?6)
          ON CONFLICT (repository_id, from_session, from_at, to_session) DO UPDATE
-           SET to_at = excluded.to_at, view = excluded.view",
+           SET to_at = excluded.to_at, view = excluded.view, sent = excluded.sent",
         params![
             from.repository_id(),
             from_id,
@@ -646,7 +646,8 @@ pub(crate) fn decide(tx: &Transaction<'_>, said: &LinkSaid<'_>, now: Millis) -> 
     Ok(())
 }
 
-/// What the person says here about a link of the team, on every board that lists it.
+/// What the person says here about a link of the team, on every board that lists it. Only the
+/// row that `decide` made knows what was sent, so the link counts once.
 fn say(
     tx: &Transaction<'_>,
     from: &str,
@@ -656,7 +657,7 @@ fn say(
     now: Millis,
 ) -> Result<()> {
     tx.execute(
-        "UPDATE team_links SET state = ?4, at = ?5, sent = ?4
+        "UPDATE team_links SET state = ?4, at = ?5, sent = iif(sent IS NULL, NULL, ?4)
          WHERE from_session = ?1 AND to_session = ?2 AND from_at = ?3",
         params![from, to, stopped_at.0, state.as_str(), now.0],
     )?;
@@ -1493,5 +1494,18 @@ mod tests {
         // Neither board brings it back while the server doesn't know.
         shows(&mut s, &api, Some(vec![link()]), vec![]);
         assert!(s.team_links(at(13)).unwrap().is_empty());
+        // Both list it as taken back. Linked again here, it counts once.
+        accept_all(&mut s, &app);
+        let taken_back = || {
+            let mut l = link();
+            (l.state, l.said_at) = (LinkState::Dismissed.into(), at(13).into());
+            l
+        };
+        let desk = vec![elsewhere("desk-1", "ana", Some(10))];
+        shows(&mut s, &app, Some(vec![taken_back()]), vec![]);
+        shows(&mut s, &api, Some(vec![taken_back()]), desk);
+        say(&mut s, (&old.id, "desk-1"), at(1), LinkState::Linked, 14).unwrap();
+        assert_eq!(s.team_links(at(14)).unwrap().len(), 1);
+        assert_eq!(s.ledger_facts(T0, "", None, T0).unwrap().links, [at(14)]);
     }
 }
