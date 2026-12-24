@@ -2055,7 +2055,7 @@ LK5. **Decided: a team sees the links.** Only the person of both sessions makes 
     machine was offline. An older server gets no links, and they wait until it knows them. A
     board lists a link for `LISTED_FOR` (30 days) after it was said, or while its first session is
     open. **Open:** a machine that was offline for longer than that never learns that a link it
-    made was taken back on another one.
+    made was taken back on another one, unless the board lists a later link of the same stop.
 LK6. **Decided: a link is between conversations.** A conversation closed and opened again has a
     new session row; the link, its question and its place in Plans are on the newest one. One
     that rondun continued elsewhere is the end of its own: opened again, it starts anew. Two
