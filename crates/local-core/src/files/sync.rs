@@ -18,7 +18,7 @@ use rules::project_media::{self as pm, PreviewSize, PreviewState};
 use rules::project_presence::{Presence, fetches_again_by_itself};
 use rules::repository::Home;
 use rules::{Code, Millis, Refusal};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -1109,6 +1109,7 @@ impl Pass<'_> {
             }
         }
         let rows = self.store.files(&p.id)?;
+        let waiting = self.store.waiting_files(&p.id)?;
         let elsewhere = |path: &str| self.elsewhere.iter().any(|left| left.path == path);
         let known: Vec<Known> = rows
             .iter()
@@ -1149,16 +1150,20 @@ impl Pass<'_> {
             // reads each whole: a hash cut short would start again, and never end.
             until: self.options.sandbox.then_some(self.options.deadline),
         };
+        let early = waiting.is_some();
         // Off the async threads: a big file's hash reads all of it.
         let found = {
             let (folder, known, blobs) = (folder.to_owned(), known.clone(), self.blobs.clone());
             let at = now();
             tokio::task::spawn_blocking(move || {
-                scan::scan_with(&folder, &known, &blobs, depth, at, &big)
+                scan::scan_with(&folder, &known, &blobs, depth, at, &big, early)
             })
             .await??
         };
         self.report.scanned += known.len().max(found.findings.len());
+        if let Some(waiting) = &waiting {
+            super::waits::beside(self.store, &p.id, &rows, waiting, &self.blobs, &found)?;
+        }
         if found.many_gone {
             if self.options.record_deletes {
                 self.store
@@ -1169,75 +1174,113 @@ impl Pass<'_> {
             self.put_back(&rows, folder)?;
         }
         for finding in found.findings {
-            let change = match finding {
-                Finding::Changed { path, seen, disk } => DiskChange {
-                    project: p.id.clone(),
-                    path,
-                    new_id: uuid::Uuid::new_v4().to_string(),
-                    content: Some(DiskStat {
-                        sha256: disk.sha256,
-                        size: disk.size,
-                        mtime_ns: disk.mtime_ns,
-                        executable: disk.executable,
-                    }),
-                    seen,
-                    made_by: VersionSource::Folder,
-                    session: None,
-                },
-                Finding::Gone { id, path } => {
-                    let Some(row) = rows.iter().find(|r| r.id == id) else {
-                        continue;
-                    };
-                    if !self.options.record_deletes {
-                        self.put_back(std::slice::from_ref(row), folder)?;
-                        continue;
-                    }
-                    DiskChange {
-                        project: p.id.clone(),
-                        path,
-                        new_id: uuid::Uuid::new_v4().to_string(),
-                        content: None,
-                        seen: row.disk_sha256.clone(),
-                        made_by: VersionSource::Folder,
-                        session: None,
-                    }
-                }
-                Finding::FinishPull { id, disk } => {
-                    let row = self.store.file(&id)?;
-                    self.at = Some(row.path.clone());
-                    let stat = DiskStat {
-                        sha256: disk.sha256.clone(),
-                        size: disk.size,
-                        mtime_ns: disk.mtime_ns,
-                        executable: disk.executable,
-                    };
-                    self.store.pulled(
-                        &id,
-                        row.head_version,
-                        disk.sha256.as_deref(),
-                        Some(&stat),
-                        None,
-                        now(),
-                    )?;
-                    self.report.fetched += 1;
-                    continue;
-                }
-            };
-            self.at = Some(change.path.clone());
-            match self.store.record_change(&change, now()) {
-                Ok(row) => {
-                    self.report.changed += 1;
-                    if row.sync == FileSync::HeldBack {
-                        self.report.held_back += 1;
-                    }
-                }
-                // A tool wrote the file since the rows were read: the next scan sees it.
-                Err(store::StoreError::Refused(r)) if r.code == Code::Stale => {}
-                Err(e) => return Err(e.into()),
-            }
+            self.record(p, folder, &rows, finding)?;
+        }
+        for e in found.early {
+            self.record_early(p, folder, &rows, waiting.as_ref(), e)?;
         }
         self.store.set_project_times(&p.id, Some(now()), None)?;
         Ok(true)
+    }
+
+    /// Another file still being written that holds what waits for a yes is written down now, so
+    /// that what is saved in it next waits too. Any other is for the next scan.
+    fn record_early(
+        &mut self,
+        p: &ProjectRow,
+        folder: &Path,
+        rows: &[FileRow],
+        waiting: Option<&HashSet<String>>,
+        e: scan::Early,
+    ) -> Result<(), FilesError> {
+        let row = rows.iter().find(|r| r.on_disk && r.path == e.path);
+        let waits_already = row.is_some_and(|r| waiting.is_some_and(|w| w.contains(&r.id)));
+        let sha256 = e.disk.sha256.as_deref();
+        if waits_already || !self.store.content_waits(&p.id, e.disk.size, sha256)? {
+            return Ok(());
+        }
+        if sha256.is_some() {
+            self.blobs.put(&e.bytes)?;
+        }
+        let (path, seen, disk) = (e.path, e.seen, e.disk);
+        self.record(p, folder, rows, Finding::Changed { path, seen, disk })
+    }
+
+    /// Writes down one thing a scan of `rows` found.
+    fn record(
+        &mut self,
+        p: &ProjectRow,
+        folder: &Path,
+        rows: &[FileRow],
+        finding: Finding,
+    ) -> Result<(), FilesError> {
+        let change = match finding {
+            Finding::Changed { path, seen, disk } => DiskChange {
+                project: p.id.clone(),
+                path,
+                new_id: uuid::Uuid::new_v4().to_string(),
+                content: Some(DiskStat {
+                    sha256: disk.sha256,
+                    size: disk.size,
+                    mtime_ns: disk.mtime_ns,
+                    executable: disk.executable,
+                }),
+                seen,
+                made_by: VersionSource::Folder,
+                session: None,
+            },
+            Finding::Gone { id, path } => {
+                let Some(row) = rows.iter().find(|r| r.id == id) else {
+                    return Ok(());
+                };
+                if !self.options.record_deletes {
+                    self.put_back(std::slice::from_ref(row), folder)?;
+                    return Ok(());
+                }
+                DiskChange {
+                    project: p.id.clone(),
+                    path,
+                    new_id: uuid::Uuid::new_v4().to_string(),
+                    content: None,
+                    seen: row.disk_sha256.clone(),
+                    made_by: VersionSource::Folder,
+                    session: None,
+                }
+            }
+            Finding::FinishPull { id, disk } => {
+                let row = self.store.file(&id)?;
+                self.at = Some(row.path.clone());
+                let stat = DiskStat {
+                    sha256: disk.sha256.clone(),
+                    size: disk.size,
+                    mtime_ns: disk.mtime_ns,
+                    executable: disk.executable,
+                };
+                self.store.pulled(
+                    &id,
+                    row.head_version,
+                    disk.sha256.as_deref(),
+                    Some(&stat),
+                    None,
+                    now(),
+                )?;
+                self.report.fetched += 1;
+                return Ok(());
+            }
+        };
+        self.at = Some(change.path.clone());
+        match self.store.record_change(&change, now()) {
+            Ok(row) => {
+                self.report.changed += 1;
+                if row.sync == FileSync::HeldBack {
+                    self.report.held_back += 1;
+                }
+            }
+            // A tool wrote the file since the rows were read: the next scan sees it.
+            Err(store::StoreError::Refused(r)) if r.code == Code::Stale => {}
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
     }
 
     // ---- 4. Send (5.5) ----

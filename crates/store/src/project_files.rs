@@ -21,6 +21,7 @@ use rules::project_media::{FileKind, PreviewState};
 use rules::project_presence::{FetchFailure, Presence, PresenceMove, presence_step};
 use rules::{ClosedList, Code, Millis, Refusal};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
+use std::collections::HashSet;
 
 /// A file of a project on this machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -539,6 +540,17 @@ fn waits_in_place_of(tx: &Transaction<'_>, row: &FileRow) -> Result<bool> {
         && (row.held.is_some_and(HeldBack::outlives_a_change) || row_waits(tx, row)?))
 }
 
+/// Whether something of `project` waits for a person's yes. In most projects nothing does.
+fn something_waits(tx: &Transaction<'_>, project: &str) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM waiting_contents WHERE project_id = ?1)
+             OR EXISTS (SELECT 1 FROM project_files WHERE project_id = ?1
+                         AND sync = 'held_back' AND held = 'not_shared')",
+        [project],
+        |r| r.get(0),
+    )?)
+}
+
 /// [`Store::wait_along`], inside a write.
 fn wait_along(
     tx: &Transaction<'_>,
@@ -547,13 +559,17 @@ fn wait_along(
     was: Option<&str>,
     contents: &[(i64, Option<&str>)],
 ) -> Result<()> {
-    let file_waits = match at_path(tx, project, path)? {
-        Some(row) => waits_in_place_of(tx, &row)?,
+    let there = at_path(tx, project, path)?;
+    let file_waits = match &there {
+        Some(row) => waits_in_place_of(tx, row)?,
         None => false,
     };
     if file_waits || (was.is_some() && content_waits(tx, project, None, was)?) {
         for (size, sha256) in contents {
-            wait_for_a_yes_to(tx, project, *size, *sha256)?;
+            // The team's version of that file, put back.
+            if !there.as_ref().is_some_and(|row| is_its_base(row, *sha256)) {
+                wait_for_a_yes_to(tx, project, *size, *sha256)?;
+            }
         }
     }
     Ok(())
@@ -1765,21 +1781,43 @@ impl Store {
         was: Option<&str>,
         contents: &[(i64, Option<&str>)],
     ) -> Result<()> {
-        // Nothing waits in most projects. Then no lock is waited for.
-        let any: bool = self.read(Millis::ZERO, |tx| {
-            Ok(tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM waiting_contents WHERE project_id = ?1)
-                     OR EXISTS (SELECT 1 FROM project_files WHERE project_id = ?1
-                                 AND sync = 'held_back' AND held = 'not_shared')",
-                [project],
-                |r| r.get(0),
-            )?)
-        })?;
-        if !any {
+        // Then no lock is waited for.
+        if !self.read(Millis::ZERO, |tx| something_waits(tx, project))? {
             return Ok(());
         }
         self.write(Millis::ZERO, |tx| {
             wait_along(tx, project, path, was, contents)
+        })
+    }
+
+    /// The files of `project` on disk, by id, that wait for a person's yes ([`HeldBack::NotShared`]):
+    /// what takes the place of their content waits too. `None`: nothing of the project waits,
+    /// neither a file nor a content.
+    pub fn waiting_files(&mut self, project: &str) -> Result<Option<HashSet<String>>> {
+        self.read(Millis::ZERO, |tx| {
+            if !something_waits(tx, project)? {
+                return Ok(None);
+            }
+            let mut waiting = HashSet::new();
+            for row in query(tx, "f.project_id = ?1 AND f.disk = 'present'", [project])? {
+                if waits_in_place_of(tx, &row)? {
+                    waiting.insert(row.id);
+                }
+            }
+            Ok(Some(waiting))
+        })
+    }
+
+    /// Whether this content of `project` (its SHA-256: none for one that wasn't read) waits for a
+    /// person's yes, whatever file it is in.
+    pub fn content_waits(
+        &mut self,
+        project: &str,
+        size: i64,
+        sha256: Option<&str>,
+    ) -> Result<bool> {
+        self.read(Millis::ZERO, |tx| {
+            content_waits(tx, project, Some(size), sha256)
         })
     }
 

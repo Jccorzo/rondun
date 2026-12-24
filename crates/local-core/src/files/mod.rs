@@ -46,6 +46,7 @@ pub mod sync;
 pub mod tools;
 pub mod upload;
 pub mod views;
+mod waits;
 
 pub use marker::{MARKER, Marker};
 

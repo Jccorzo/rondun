@@ -251,9 +251,14 @@ impl Laptop {
                     .filter(|path| !path.ends_with(".tmp"))
                     .for_each(|path| settle(&folder.join(path)));
             }
-            self.core.round(&mut Backoff::default()).await;
-            self.core.files_round().await;
+            self.look().await;
         }
+    }
+
+    /// One look of the core, which leaves a file that changed a moment ago for the next.
+    async fn look(&self) {
+        self.core.round(&mut Backoff::default()).await;
+        self.core.files_round().await;
     }
 
     /// The folder of the repository's project here.
@@ -924,6 +929,81 @@ async fn what_waits_for_a_yes_waits_under_another_name() {
     ]);
     assert_eq!(there(&fake, &first), all);
     assert_eq!(files_in(&folder), all);
+}
+
+/// A file that waits for a person's yes changes twice between two looks of the core, or is still
+/// being saved at the look. Its copy, and the file itself under a new name, wait whatever text of it
+/// they hold. What never waited goes to the team at the same look.
+#[tokio::test]
+async fn what_waits_waits_while_it_is_being_saved() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let first = on_another_machine(&fake, &ana, &workspace).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    mini.rounds().await;
+    let checkout = mini.repository("app", Some(APP));
+    let (repo, _) = mini.hook(&checkout);
+    mini.rounds().await;
+    let folder = mini.folder(&repo);
+    save(&folder.join("plans/team.md"), "the team has this plan");
+    mini.rounds().await;
+    let leave = rules::project::ProjectHomeMove::Leave;
+    mini.store
+        .project_home(first.as_str(), leave, None)
+        .unwrap();
+    let names = ["saved", "twice", "script", "renamed", "going"];
+    for name in names {
+        let text = format!("{name} waits here");
+        save(&folder.join(format!("plans/{name}.md")), &text);
+    }
+    for _ in 0..2 {
+        mini.rounds().await;
+    }
+    assert_eq!(mini.view(first.as_str())["counts"]["held_back"], 5);
+
+    let at = |name: &str| folder.join(format!("plans/{name}.md"));
+    // Saved again and again with one text, and copied.
+    save(&at("saved-copy"), "saved: quite another text");
+    std::fs::write(at("saved"), "saved: quite another text").unwrap();
+    // Copied between two edits.
+    save(&at("twice-copy"), "twice waits here, two");
+    std::fs::write(at("twice"), "twice waits here, two and three").unwrap();
+    // A script that keeps the last text beside each of its edits, as `sed -i.orig` does.
+    save(
+        &folder.join("plans/script.md.orig"),
+        "script waits here 1 2",
+    );
+    save(&at("script"), "script waits here 1 2 3");
+    // Another name and another text at once, and one more edit after the look.
+    std::fs::remove_file(at("renamed")).unwrap();
+    save(&at("renamed-2"), "renamed waits here, under another name");
+    std::fs::remove_file(at("going")).unwrap();
+    std::fs::write(at("going-2"), "going waits here, still written").unwrap();
+    // Work that never waited.
+    save(&at("new"), "a plan of today that nobody has yet");
+    save(&at("team"), "the team has this plan and its second part");
+    mini.look().await;
+    std::fs::write(at("going-2"), "nothing of the first is left").unwrap();
+    mini.rounds().await;
+
+    let sent = texts(&[
+        ("plans/first.md", "first"),
+        ("plans/new.md", "a plan of today that nobody has yet"),
+        (
+            "plans/team.md",
+            "the team has this plan and its second part",
+        ),
+    ]);
+    assert_eq!(there(&fake, &first), sent);
+    for (name, text) in files_in(&folder) {
+        let went = fake.any_body_holds(text.as_bytes());
+        assert!(!went || sent.contains_key(&name), "{name}");
+    }
+    assert_eq!(mini.view(first.as_str())["counts"]["held_back"], 8);
+
+    mini.share(first.as_str(), &workspace);
+    mini.rounds().await;
+    assert_eq!(there(&fake, &first), files_in(&folder));
 }
 
 /// Where the two edits of [`what_waits_waits_in_the_copy_that_rondun_makes`] are.

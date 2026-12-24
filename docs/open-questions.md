@@ -2174,6 +2174,11 @@ What it does:
   puts under another name (`Store::wait_along`): the second text of a file that was changed in two
   places at once, what an agent still wrote into an old place, or the new file a session's plan goes
   on in. The yes is for all of it.
+- The core looks at the folder every few seconds. A file that waits can change twice between two
+  looks, or still be written at one. So what it holds waits from the look that sees it, also while
+  it is still being written. And at a look that finds such a file changed or gone, each other file
+  that is new or changed is compared with its text (`files::waits`): when at least half of the words
+  of one are in the other, it is the same text, and waits.
 - A repository that gets a remote has a second key in the store. It is taken for the same one when
   its `.git` folder says so (`files::identity`), never by its name.
 
@@ -2213,12 +2218,9 @@ Left open, each with what the code does:
 11. **Files that differ only in the case of their names** (`Plan.md`, `plan.md`) are held back for
     that reason (`bad_name`), also in a project that is the team's again. The person renames one,
     and then it waits for the yes as the others do.
-12. **Somebody gives a file that waits for a yes another name and another content at once.** Nothing
-    says then that it is the same file, so it is a new one of the team's project, and it is sent
-    without a yes. "At once" means between two looks of the core at the folder, which are seconds
-    apart; while no core runs, it is the whole time. The same goes for a file that is deleted, and
-    one with another content that takes its name after the core saw it gone. When the core sees the
-    new name first and the change later, the file waits. To do, if it matters: ask before anything
+12. **A changed copy of a file that waits is sent without a yes** when it had its change already at
+    the first look that saw it, and the file itself neither changed nor went between that look and
+    the one before, or the two have little text in common. To do, if it matters: ask before anything
     new is sent from a project in which something waits.
 13. **A file that waits is moved into the folder of another project.** It is that project's file
     then, and goes where its files go: a person or an agent put it there.
