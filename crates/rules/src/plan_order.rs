@@ -281,7 +281,7 @@ impl OnIt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stand {
     pub place: Place,
-    /// It is started, or a session works on it, or one of its parts has begun.
+    /// It is started, or a session works on it, or one of its parts has begun or was marked done.
     pub begun: bool,
     /// Its whole waits, so it does too.
     pub held: bool,
@@ -584,8 +584,10 @@ impl Order {
         let sessions: Vec<Option<OnIt>> = (0..self.placed.len()).map(on_it).collect();
         let session = |plan: usize| sessions[plan].as_ref();
         let needs_you = |plan| session(plan).is_some_and(|s| s.group == SessionGroup::NeedsYou);
+        // A plan without steps has done all of its work once a person marks it done.
+        let worked = |p: &Placed| p.started || p.by_hand.is_some();
         let begun_itself: Vec<bool> = (0..self.placed.len())
-            .map(|p| self.placed[p].started || needs_you(p) || session(p).is_some_and(OnIt::live))
+            .map(|p| worked(&self.placed[p]) || needs_you(p) || session(p).is_some_and(OnIt::live))
             .collect();
         let begun: Vec<bool> = (self.placed.iter().zip(&begun_itself))
             .map(|(at, itself)| *itself || at.parts.iter().any(|p| begun_itself[*p]))
@@ -940,7 +942,7 @@ mod tests {
         assert_eq!(row(&order, &stands, 4).tag, None);
         assert_eq!(state(&order, &stands, 0), "In progress, 2 of 6 done");
         assert_eq!(state(&order, &stands, 8), "In progress");
-        assert_eq!(state(&order, &stands, 2), "Needs you, 3 of 6 done");
+        assert_eq!(state(&order, &stands, 2), "Needs you");
         assert_eq!(state(&order, &stands, 4), "Not started");
         assert_eq!(state(&order, &stands, 6), "Done");
     }

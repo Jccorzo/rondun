@@ -164,9 +164,9 @@ pub fn row(order: &Order, stands: &[Stand], plan: usize) -> Row {
         // A note only stands where its whole does.
         (Place::NeedsYou, _) if at.note && !stand.begun => Button::None,
         (Place::NeedsYou, _) => Button::ContinueNow,
-        (Place::Waits, _) => match first_said(at) {
-            Some(wait) if wait.ring.is_some() => Button::DoThisFirst(order.to_end(wait)),
-            _ => Button::None,
+        (Place::Waits, _) => match at.waits.iter().find(|w| w.ring.is_some()) {
+            Some(wait) => Button::DoThisFirst(order.to_end(wait)),
+            None => Button::None,
         },
         (Place::InProgress, _) if stand.begun && on_it.is_none() => Button::Continue,
         (Place::CanStart | Place::NotStarted, _) if !at.note => Button::Start,
@@ -197,17 +197,20 @@ fn works_on(order: &Order, stands: &[Stand], plan: usize) -> Option<usize> {
 /// The sentence of a plan that has not begun and has no open wait of its own.
 fn free(order: &Order, stand: &Stand, plan: usize) -> Option<Sentence> {
     let at = &order.placed[plan];
+    let under = |template, whole| {
+        let name = called(order, whole, None);
+        Some(Sentence::of(template, &[("name", name)]))
+    };
+    // Why it waits comes before a file that is not there, which holds nothing back.
+    if let Some(whole) = at.whole.filter(|_| stand.place == Place::Waits) {
+        return under(WAITS_WITH, whole);
+    }
     if let Some(gone) = at.missing.first() {
         let warning = fill(SHOULD_WAIT, &[("path", &gone.path)]);
         return Some(Piece::Warning(warning).into());
     }
     if let Some(whole) = at.whole {
-        let with = stand.place == Place::Waits && stand.held;
-        let template = if with { WAITS_WITH } else { PART_OF };
-        return Some(Sentence::of(
-            template,
-            &[("name", called(order, whole, None))],
-        ));
+        return under(PART_OF, whole);
     }
     if stand.place != Place::CanStart {
         return None;
@@ -245,6 +248,7 @@ fn first_said(at: &Placed) -> Option<&OpenWait> {
 
 /// "Waits for Order online, 2 of 6 done", from the lines of the plan's own file. `None` when
 /// nothing in it is open. `whole`: the sentence stands under this plan, whose name its parts lose.
+/// A circle is always said: a person must choose, whatever else the plan waits for.
 fn waits_for(
     order: &Order,
     stands: &[Stand],
@@ -252,11 +256,21 @@ fn waits_for(
     far: Far,
     whole: Option<usize>,
 ) -> Option<Sentence> {
-    let first = first_said(&order.placed[plan])?;
+    let at = &order.placed[plan];
+    let first = first_said(at)?;
     let on = &order.plans[plan].on;
     let plans = || names(order, on, whole);
     let name = |text: &str| Sentence::from(Piece::Name(text.to_owned()));
     let person = |who: &str| Sentence::from(Piece::Person(who.to_owned()));
+    let in_a_circle = |wait: &OpenWait| {
+        let which = match wait.ring? {
+            Ring::ThisOne => WHICH_WAITS_FOR_THIS,
+            Ring::APartOfIt => WHICH_WAITS_FOR_PART,
+        };
+        let mut out = called(order, wait.plan()?, whole);
+        out.push(Piece::Warning(which.to_owned()));
+        Some(out)
+    };
     let mut out = match &first.on {
         On::You(what) => Sentence::of(WAITS_FOR_YOU, &[("what", name(what))]),
         On::Person { who, what } => {
@@ -274,18 +288,8 @@ fn waits_for(
         }
         On::Words(words) if words.is_empty() => Sentence::of(WAITS_FOR_NOTHING_SAID, &[]),
         On::Words(words) => Sentence::of(WAITS_FOR, &[("names", name(words))]),
-        On::Plan(to) => match (first.ring, on.as_slice()) {
-            (Some(ring), _) => {
-                let mut out = Sentence::of(WAITS_FOR, &[("names", called(order, *to, whole))]);
-                out.push(Piece::Warning(
-                    match ring {
-                        Ring::ThisOne => WHICH_WAITS_FOR_THIS,
-                        Ring::APartOfIt => WHICH_WAITS_FOR_PART,
-                    }
-                    .to_owned(),
-                ));
-                out
-            }
+        On::Plan(_) => match (in_a_circle(first), on.as_slice()) {
+            (Some(name), _) => return Some(Sentence::of(WAITS_FOR, &[("names", name)])),
             (None, [to]) if far == Far::Said && stands[*to].begun => {
                 let far = Piece::Plain(how_far(order, *to)).into();
                 let values = [("name", called(order, *to, whole)), ("far", far)];
@@ -295,8 +299,9 @@ fn waits_for(
         },
     };
     let and_plans = matches!(first.on, On::You(_) | On::Person { .. } | On::Words(_));
-    if and_plans && !on.is_empty() {
-        out.append(Sentence::of(AND_FOR, &[("names", plans())]));
+    let circle = at.waits.iter().find_map(in_a_circle);
+    if let Some(names) = circle.or_else(|| (and_plans && !on.is_empty()).then(plans)) {
+        out.append(Sentence::of(AND_FOR, &[("names", names)]));
     }
     Some(out)
 }
@@ -481,7 +486,9 @@ fn part_named(order: &Order, stands: &[Stand], part: usize, whole: usize, alone:
     });
     // The tag says all that is known of a part without steps while somebody works on it.
     let tag_says_it = alone && live.is_some() && order.plans[part].total == 0;
-    let state = if at.done {
+    let state = if part_place(order, stands, part) == PartPlace::Note {
+        None
+    } else if at.done {
         Some(plain(PART_DONE.to_owned()))
     } else if let Some(worked_on) = worked_on.filter(|_| !alone) {
         Some(plain(worked_on))
@@ -673,11 +680,11 @@ fn beside(order: &Order, stands: &[Stand], plan: usize) -> Vec<usize> {
 }
 
 /// Where a plan stands, as the picker and the box say it under its name: "In progress, 2 of 6
-/// done".
+/// done". Only in progress it says how far.
 pub fn state(order: &Order, stands: &[Stand], plan: usize) -> String {
     let (p, stand) = (&order.plans[plan], &stands[plan]);
     let group = stand.place.label();
-    if !stand.begun || p.done == 0 || stand.place == Place::Done {
+    if stand.place != Place::InProgress || p.done == 0 {
         return group.to_owned();
     }
     fill(

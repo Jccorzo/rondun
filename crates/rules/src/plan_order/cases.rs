@@ -248,12 +248,12 @@ fn wrong(text: &str) -> (usize, Vec<String>) {
 #[test]
 fn each_case_of_the_file_is_shown_as_it_says() {
     let (cases, wrong) = wrong(include_str!("cases.txt"));
-    assert_eq!(cases, 114);
+    assert_eq!(cases, 117);
     assert!(
         wrong.is_empty(),
-        "{} are different. The first:\n{}",
+        "{} are different.\n{}",
         wrong.len(),
-        wrong[0]
+        wrong.join("\n")
     );
 }
 

@@ -615,7 +615,7 @@ Waits 2 | [!Some wait for each other. Choose which goes first.]
   Send a mail when the order is ready | Waits for **Order online**[!, which waits for this one] | Do this first: Order online
 
 == A circle and a thing of another person
-# The person is said first; the other plan of the circle has the button.
+# The person is said first, then the plan of the circle; each plan of it has the button.
 Order online | plans/orders.md | 0 0 2 | shop | -
     Waits for: @Luis: order two scanners
     Waits for: plans/mails.md
@@ -625,8 +625,46 @@ Send a mail when the order is ready | plans/mails.md | 0 0 2 | shop | -
 2 plans
 Can start 0 | Nothing now.
 Waits 2 | [!Some wait for each other. Choose which goes first.]
-  Order online | Waits for **@Luis**: **order two scanners**, and for **Send a mail when the order is ready** | -
+  Order online | Waits for **@Luis**: **order two scanners**, and for **Send a mail when the order is ready**[!, which waits for this one] | Do this first: Send a mail when the order is ready
   Send a mail when the order is ready | Waits for **Order online**[!, which waits for this one] | Do this first: Order online
+
+== A circle, a thing that you do, and one more wait
+Order online | personal/plans/orders.md | 0 0 2 | shop | -
+    Waits for: plans/stock.md
+    Waits for: the owner: buy the card reader
+    Waits for: personal/plans/mails.md
+Send a mail when the order is ready | personal/plans/mails.md | 0 0 2 | shop | -
+    Waits for: the price table
+    Waits for: personal/plans/orders.md
+Count the stock | plans/stock.md | 0 0 1 | shop | -
+--
+3 plans · 1 needs you · [1 can start]
+Needs you 1
+  Order online | Waits for you: **buy the card reader**, and for **Send a mail when the order is ready**[!, which waits for this one] | I did it: buy the card reader
+    -> After this: **Send a mail when the order is ready**
+Can start 1
+  Count the stock | - | Start
+    -> After this: **Order online**, then 1 more
+Waits 1 | [!Some wait for each other. Choose which goes first.]
+  Send a mail when the order is ready | Waits for **the price table**, and for **Order online**[!, which waits for this one] | Do this first: Order online
+
+== A circle beside a private plan and a name of two files
+Order online | plans/orders.md | 0 0 2 | shop | -
+    Waits for: @Ana: a private plan
+    Waits for: plans/mails.md
+Send a mail when the order is ready | plans/mails.md | 0 0 2 | shop | -
+    Waits for: readme.md
+    Waits for: plans/orders.md
+The shop | plans/shop/readme.md | 0 0 1 | shop | -
+The till | plans/till/readme.md | 0 0 1 | shop | -
+--
+4 plans · [2 can start]
+Can start 2 | Neither waits for the other.
+  The shop | - | Start
+  The till | - | Start
+Waits 2 | [!Some wait for each other. Choose which goes first.]
+  Order online | Waits for **@Ana**: a private plan, and for **Send a mail when the order is ready**[!, which waits for this one] | Do this first: Send a mail when the order is ready
+  Send a mail when the order is ready | Waits for **readme.md**, but 2 plans have this name, and for **Order online**[!, which waits for this one] | Do this first: Order online
 
 == Two circles at one plan
 # "Do this first" takes away the wait that the sentence names, here the one for the mails.
@@ -1204,6 +1242,27 @@ Done 1
   (Spring launch: ideas: Done)
   (Spring launch: photos of the products: Done)
 
+== A whole waits, and its part names a file that is not there
+# Why it stands under Waits comes first. That the file is missing is in the opened plan.
+Order online | plans/orders.md | 0 0 1 | shop | -
+Spring launch | plans/spring.md | 0 0 1 | shop | -
+    Waits for: plans/orders.md
+Spring launch: the home page | plans/home.md | 0 0 1 | shop | -
+    Part of: plans/spring.md
+    Waits for: plans/gone.md
+-- plans/home.md
+1 plan
+Waits 1
+  Spring launch: the home page | Waits with **Spring launch** | -
+-- plans/home.md
+Spring launch: the home page | Waits
+  Waits for
+    **plans/gone.md** [Remove wait]
+      [!It is not there.]
+  Part of
+    **Spring launch** [Remove]
+      It waits with that plan.
+
 == Somebody waits for a note
 # The wait means the whole.
 Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
@@ -1215,7 +1274,7 @@ Spring launch: ideas | plans/ideas.md | 0 0 0 | shop | -
 2 plans · [1 can start]
 Can start 1
   Spring launch | - | Start
-    Part: **Ideas** (can start)
+    Part: **Ideas**
     -> After this: **Send a mail when the order is ready**
 Waits 1
   Send a mail when the order is ready | Waits for **Spring launch** | -
@@ -1295,7 +1354,7 @@ Can start 3 | None waits for another.
   Opening hours on holidays | - | Start
     -> After this: **Send a mail when the order is ready**
   Spring launch | - | Start
-    Parts: **The home page** (can start), **Ideas** (can start)
+    Parts: **The home page** (can start), **Ideas**
   Spring launch: the home page | Part of **Spring launch** | Start
 Waits 1
   Send a mail when the order is ready | Waits for **Opening hours on holidays** | -
@@ -1567,9 +1626,9 @@ Spring launch: the home page | plans/home.md | 0 0 0 | shop | -
 Spring launch: photos of the products | plans/photos.md | 0 0 2 | shop | -
     Part of: plans/spring.md
 --
-1 plan
-Not started 1
-  Spring launch | - | Start
+1 plan · 1 in progress
+In progress 1
+  Spring launch | - | Continue
     Parts: **The home page** (done), **Photos of the products**
   (Spring launch: the home page: Done)
   (Spring launch: photos of the products: Not started)
@@ -2238,7 +2297,7 @@ Spring launch: the home page | Waits
     **Spring launch** [Remove]
 
 == A whole waits for what waits for its part, and that part has begun
-# The part goes on, so in the end nothing stands still. The words are true all the same.
+# The part goes on, so nothing stands still and nobody must choose.
 Spring launch | plans/spring.md | 0 0 1 | shop | -
     Waits for: plans/cards.md
 Spring launch: the home page | plans/home.md | 1 0 1 | shop | -
@@ -2249,7 +2308,7 @@ Take cards online | plans/cards.md | 0 0 1 | shop | -
 2 plans · 1 in progress
 In progress 1 | 1 waits for another plan.
   Spring launch | - | Continue
-    Begun, though it waits for **Take cards online**[!, which waits for a part of this one]
+    Begun, though it waits for **Take cards online**
     Part: **The home page** (1 of 2 done)
     -> After this: **Take cards online**
 Can start 0 | Nothing now.
@@ -2259,8 +2318,11 @@ Waits 1
 -- plans/spring.md
 Spring launch | In progress
   Waits for
-    **Take cards online** [Do this first]
-      [!It waits for a part of this one.]
+    **Take cards online** [Remove wait]
+      Waits
+      First **Spring launch: the home page**
+  After this
+    **Take cards online**
   Part
     **The home page** (1 of 2 done)
 

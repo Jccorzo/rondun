@@ -709,26 +709,21 @@ fn mark_rings(order: &mut Order) {
         })
         .collect();
     let circle = graph::circles(&needs);
-    let needed_by = graph::turned(&needs);
     let mut rings: Vec<(usize, Vec<Option<Ring>>)> = Vec::new();
     for (i, at) in placed.iter().enumerate() {
         if open_waits(i).is_empty() {
             continue;
         }
-        let open = at.parts.iter().copied().filter(|p| !placed[*p].done);
-        let (begun, held): (Vec<usize>, Vec<usize>) = open.partition(|p| placed[*p].started);
         // A part that has not begun waits for what its whole waits for, so it stands in the same
-        // circle. One that has begun needs nothing: only the way to it counts.
-        let held: HashSet<usize> = held.into_iter().map(|p| circle[p]).collect();
-        let to_begun = begun
-            .iter()
-            .any(|p| !needed_by[*p].is_empty())
-            .then(|| graph::led_to(&needed_by, begun));
+        // circle. One that has begun goes on, and whoever waits for it comes after it.
+        let held = at.parts.iter().filter(|p| !placed[**p].done);
+        let held = held.filter(|p| !placed[**p].started);
+        let held: HashSet<usize> = held.map(|p| circle[*p]).collect();
         let ring = |wait: &OpenWait| {
             let to = wait.plan()?;
             if circle[to] == circle[i] {
                 Some(Ring::ThisOne)
-            } else if held.contains(&circle[to]) || to_begun.as_ref().is_some_and(|b| b[to]) {
+            } else if held.contains(&circle[to]) {
                 Some(Ring::APartOfIt)
             } else {
                 None
