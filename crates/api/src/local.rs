@@ -383,7 +383,9 @@ pub struct LinkChoice {
     /// The team server gets a link with it: both sessions are in a team's repository.
     #[serde(default)]
     pub in_team: bool,
-    /// In `came_from`: the plans of the other session, as in [`LinkChoices::plans`].
+    /// The plans that may go with this link, when they aren't [`LinkChoices::plans`]: those of the
+    /// other session in `came_from`. For an earlier stop (`back_at`), in both lists, only those
+    /// its source had by then; none: no plan goes with the link.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plans: Vec<LinkPlan>,
 }
@@ -403,7 +405,7 @@ pub struct LinkDecision {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub back_at: Option<Time>,
     pub decision: Word<LinkState>,
-    /// The plan that goes with the link ([`LinkPlan::file`]). Left out: the first one.
+    /// The plan that goes with the link ([`LinkPlan::file`]). Left out: the first one that may.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<ProjectFileId>,
 }

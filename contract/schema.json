@@ -6147,7 +6147,7 @@
           "$ref": "#/$defs/LinkEnd"
         },
         "plans": {
-          "description": "In `came_from`: the plans of the other session, as in [`LinkChoices::plans`].",
+          "description": "The plans that may go with this link, when they aren't [`LinkChoices::plans`]: those of the\nother session in `came_from`. For an earlier stop (`back_at`), in both lists, only those\nits source had by then; none: no plan goes with the link.",
           "items": {
             "$ref": "#/$defs/LinkPlan"
           },
@@ -6255,7 +6255,7 @@
               "type": "null"
             }
           ],
-          "description": "The plan that goes with the link ([`LinkPlan::file`]). Left out: the first one."
+          "description": "The plan that goes with the link ([`LinkPlan::file`]). Left out: the first one that may."
         },
         "stopped_at": {
           "$ref": "#/$defs/Time"
@@ -13666,7 +13666,7 @@
               "type": "null"
             }
           ],
-          "description": "For an earlier stop: when `session` worked again."
+          "description": "When `session` worked again, for an earlier stop, or when it had before this was sent."
         },
         "plan": {
           "anyOf": [

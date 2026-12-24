@@ -320,7 +320,7 @@ pub struct SessionLinkPut {
     /// The last work of `to` when the person said it, or when `session` worked again, for an
     /// earlier stop.
     pub to_worked_at: Time,
-    /// For an earlier stop: when `session` worked again.
+    /// When `session` worked again, for an earlier stop, or when it had before this was sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub back_at: Option<Time>,
     pub state: Word<LinkState>,
