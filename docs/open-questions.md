@@ -2285,3 +2285,10 @@ The two sections above were made on two branches. What was decided where they me
 5. **Open: an edit that went to the spool** says nothing about project files: the spooled event has
    no files ("Known and left for after 0.2.20", 10). A plan written by that edit alone leads to no
    question.
+6. **Decided: version 30 makes the table of this machine's settings again.** SQLite can't change a
+   CHECK in place, so a table keeps the words of the release that made it. A store from 0.1.11 to
+   0.2.16 refused "Continue with OpenCode". The stores of all 34 releases were compared with a new
+   one, each release's own and one that every release opened in turn: no other table lists fewer
+   words. The test `a_store_that_every_release_opened_has_the_tables_of_a_new_one` finds the next
+   one. **Open:** it knows the tables as 0.2.19 left them. A list that grows and is only in tables
+   made after 0.2.19 is found once the sample is made again from a later release.

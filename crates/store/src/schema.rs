@@ -23,7 +23,7 @@ use rules::sql::{
 use rusqlite::Connection;
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 29;
+pub const VERSION: i64 = 30;
 
 /// The newest version a release of rondun has made (0.2.19). A number above it belongs to nobody
 /// before the release: two branches can give the same one to different tables, and a store that a
@@ -64,7 +64,41 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (27, version_message_deliveries),
     (28, version_session_links),
     (29, version_one_project),
+    (30, version_settings_words),
 ];
+
+/// `machine_settings` made again as it is since version 21, for its CHECKs to list the words of
+/// today. One from before OpenCode could be chosen (releases 0.1.11 to 0.2.16) kept the words of its
+/// day, and refused "Continue with OpenCode".
+fn version_settings_words() -> String {
+    use rules::settings::{ContinueWith, NewRepositories, PilotPhase, ShareCounts, TeamFeatures};
+    let columns = "id, continue_with, team_features, share_counts, pilot_phase, version, \
+        pilot_id, new_repositories";
+    format!(
+        r#"
+CREATE TABLE machine_settings_30 (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  continue_with TEXT NOT NULL {tool},
+  team_features TEXT NOT NULL {team},
+  share_counts TEXT NOT NULL {share},
+  pilot_phase TEXT NOT NULL {phase},
+  version INTEGER NOT NULL CHECK (version >= 0),
+  pilot_id TEXT CHECK (pilot_id IS NULL OR length(pilot_id) = 36),
+  new_repositories TEXT NOT NULL DEFAULT '{default}' {new},
+  CHECK (pilot_id IS NOT NULL OR (share_counts = 'off' AND pilot_phase = 'none'))
+) STRICT;
+INSERT INTO machine_settings_30 ({columns}) SELECT {columns} FROM machine_settings;
+DROP TABLE machine_settings;
+ALTER TABLE machine_settings_30 RENAME TO machine_settings;
+"#,
+        tool = check_in::<ContinueWith>("continue_with"),
+        team = check_in::<TeamFeatures>("team_features"),
+        share = check_in::<ShareCounts>("share_counts"),
+        phase = check_in::<PilotPhase>("pilot_phase"),
+        default = NewRepositories::default(),
+        new = check_in::<NewRepositories>("new_repositories"),
+    )
+}
 
 /// What one repository needs to be in one project on this machine:
 ///
@@ -2125,6 +2159,7 @@ INSERT INTO launches (id,takeover_id,agent,folder,fenced,state,socket,started_at
   VALUES ('launch-1','take-1','codex','/work',1,'preparing','socket',500);
 INSERT INTO tallies VALUES ('2026-W53','repo-team','edit_warning',2);
 INSERT INTO fence_probes VALUES ('codex','1','test','refused','probe_failed',500);
+UPDATE machine_settings SET continue_with = 'codex', team_features = 'on', version = 3;
 "#,
         ),
         (
@@ -2251,6 +2286,10 @@ INSERT INTO project_files (id, project_id, path, path_key, personal, disk, disk_
   VALUES ('file-meanwhile', 'proj-team', 'meanwhile.mov', 'meanwhile.mov', 0, 'present', 90000000,
     'held_back', 'not_shared', 900);
 UPDATE repositories SET became = 'repo-team' WHERE id = 'repo-here';",
+        ),
+        (
+            30,
+            "UPDATE machine_settings SET continue_with = 'opencode', version = version + 1;",
         ),
     ];
 
@@ -2398,6 +2437,11 @@ UPDATE repositories SET became = 'repo-team' WHERE id = 'repo-here';",
     /// opens at the newest and keeps every row.
     #[test]
     fn a_store_of_each_earlier_version_moves_to_the_newest_and_keeps_its_rows() {
+        use rules::settings::{
+            ContinueWith,
+            ShareCounts::{Off, On},
+            TeamFeatures,
+        };
         for at in 1..=VERSION {
             let dir = std::env::temp_dir().join(format!("as-migrate-{}-{at}", crate::new_id()));
             std::fs::create_dir_all(&dir).unwrap();
@@ -2512,6 +2556,34 @@ UPDATE repositories SET became = 'repo-team' WHERE id = 'repo-here';",
                     rules::settings::NewRepositories::Cloud
                 }
             );
+            // The person's choices stay, and every tool of today may be chosen.
+            let was = store.settings(now).unwrap();
+            let was = (
+                was.continue_with.known().unwrap(),
+                was.team_features.known().unwrap(),
+                was.share_counts.known().unwrap(),
+                was.version,
+            );
+            let sharing = if at >= 14 { On } else { Off };
+            let chosen = match at {
+                ..10 => (ContinueWith::Ask, TeamFeatures::Off, sharing, 0),
+                10..30 => (ContinueWith::Codex, TeamFeatures::On, sharing, 3),
+                _ => (ContinueWith::OpenCode, TeamFeatures::On, sharing, 4),
+            };
+            assert_eq!(was, chosen, "from {at}");
+            for (n, tool) in (was.3..).zip(ContinueWith::ALL) {
+                let change = api::local::MachineSettingsChange {
+                    seen_version: n,
+                    continue_with: (*tool).into(),
+                    team_features: was.1.into(),
+                    share_counts: was.2.into(),
+                    new_repositories: None,
+                };
+                let saved = store
+                    .change_settings(&change, now)
+                    .unwrap_or_else(|e| panic!("from {at}: {tool}: {e}"));
+                assert_eq!(saved.unwrap().continue_with.known(), Some(*tool));
+            }
             // Every card of today may be put aside, whatever version the store was made at.
             store
                 .put_aside(
@@ -2570,5 +2642,60 @@ UPDATE repositories SET became = 'repo-team' WHERE id = 'repo-here';",
             drop(store);
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    /// The SQL of each table and index, by name, without comments and white space.
+    fn texts(conn: &Connection) -> Vec<(String, String)> {
+        let of = |sql: &str| -> String {
+            sql.lines()
+                .map(|line| line.split("--").next().unwrap_or_default())
+                .flat_map(str::split_whitespace)
+                .collect()
+        };
+        conn.prepare("SELECT name, sql FROM main.sqlite_schema WHERE sql IS NOT NULL ORDER BY name")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, of(&r.get::<_, String>(1)?))))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    /// SQLite can't change a CHECK in place, so a table keeps the words of the release that made
+    /// it. When a list of `rules` gets a word, a step has to make every table again that has the
+    /// list, or older stores refuse the word: this test says which. The store is one that every
+    /// release from 0.1.1 to 0.2.19 opened in turn, as they left its tables.
+    #[test]
+    fn a_store_that_every_release_opened_has_the_tables_of_a_new_one() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("released-0.2.19.sql"))
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO machine (one, id, name) VALUES (1, 'mach-1', 'ana-mac');
+             INSERT INTO repositories (id, root_key, name) VALUES ('r', 'github:1001', 'shop');
+             INSERT INTO machine_settings (id, continue_with, team_features, share_counts,
+                 pilot_phase, version, pilot_id, new_repositories)
+               VALUES (1, 'cursor', 'on', 'on', 'continue', 12,
+                 '00000000-0000-4000-8000-000000000001', 'machine');
+             PRAGMA user_version = 27;",
+        )
+        .unwrap();
+        let settings = |conn: &Connection| -> String {
+            conn.query_row(
+                "SELECT json_array(id, continue_with, team_features, share_counts, pilot_phase,
+                     version, pilot_id, new_repositories) FROM machine_settings",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let before = settings(&conn);
+        let moved = Store::setup(conn).unwrap();
+        assert_eq!(settings(moved.conn()), before);
+        let new = Store::open_in_memory().unwrap();
+        let (moved, new) = (texts(moved.conn()), texts(new.conn()));
+        for (moved, new) in moved.iter().zip(&new) {
+            assert_eq!(moved, new, "a step has to make {} again", new.0);
+        }
+        assert_eq!(moved.len(), new.len());
     }
 }
