@@ -60,7 +60,7 @@ pub struct SessionAccessRow {
 const ACCESS_MEETS: &str = "ON CONFLICT (session_id, project_id, path, access) DO UPDATE
    -- What a briefing named counts from when the session opened it by itself.
    SET first_at = CASE WHEN session_project_access.source = ?1
-                       THEN excluded.first_at
+                       THEN coalesce(excluded.first_at, excluded.at)
                        ELSE min(coalesce(session_project_access.first_at,
                                          session_project_access.at),
                                 coalesce(excluded.first_at, excluded.at)) END,

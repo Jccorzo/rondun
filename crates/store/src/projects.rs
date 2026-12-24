@@ -1480,6 +1480,39 @@ mod tests {
         assert_eq!(s.shortcuts(&web.id).unwrap()[0].source_project_id, "p-next");
     }
 
+    /// A row from before the store kept when a file was first opened has only its last time. A file
+    /// a session opened in the one project, and a later briefing named to it in the other, counts
+    /// from when the session opened it: not from the briefing, which is only the row's last time.
+    #[test]
+    fn an_opening_without_a_first_time_counts_from_when_it_was_not_from_a_briefing() {
+        use crate::sessions::tests::event;
+        use rules::session::HookEvent;
+        let mut s = store();
+        s.create_project("p-own", "own", "own").unwrap();
+        s.create_project("p-team", "team", "team").unwrap();
+        let session = s
+            .apply_event(&event(HookEvent::Start, 1), T0)
+            .unwrap()
+            .session
+            .unwrap();
+        let later = |ms| rules::Millis(T0.0 + ms);
+        s.record_session_access(&session.id, "p-own", "a.md", "read", "tool", later(5))
+            .unwrap();
+        s.conn()
+            .execute("UPDATE session_project_access SET first_at = NULL", [])
+            .unwrap();
+        let briefing = crate::BRIEFING;
+        s.record_session_access(&session.id, "p-team", "a.md", "read", briefing, later(10))
+            .unwrap();
+        s.adopt_project("p-own", "p-team").unwrap();
+        let read = s.session_access(&session.id).unwrap();
+        let read: Vec<_> = read
+            .iter()
+            .map(|a| (&*a.source, a.first_at.0 - T0.0, a.at.0 - T0.0))
+            .collect();
+        assert_eq!(read, [("tool", 5, 10)]);
+    }
+
     /// The team's list of shortcuts replaces this machine's copy. One made again has a new id
     /// and the same repository, project and folder as the one it replaces: the old one goes
     /// first, or the index that allows one active shortcut of a kind refuses the new one.
