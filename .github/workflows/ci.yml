@@ -142,6 +142,19 @@ jobs:
         with:
           tool: cargo-nextest
       - uses: hushrun/hushrun/action/setup@ecc3b12f18d0a1f0e27e316c298d96fa8a4e4619 # main, 2026-12-20: extracts the Windows zip without unzip
+      # Windows Update and Defender work on the system's disk of a build machine while the tests run,
+      # and forcing a file out takes a tenth of a second and more then. The disk of the work folder
+      # stays quiet, so the tests' files go there.
+      # Only this user, the system and administrators may open the folder, as in the user's own
+      # temporary folder: tests look whether a secret written there is private.
+      - name: Keep the tests' files on the work disk
+        run: |
+          $tests = "$env:RUNNER_TEMP\tests"
+          New-Item -ItemType Directory -Force $tests | Out-Null
+          icacls $tests /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "TEMP=$tests" >> $env:GITHUB_ENV
+          "TMP=$tests" >> $env:GITHUB_ENV
       - run: hushrun run --scope platform platform-test-windows -- cargo nextest run -p platform --locked
       - if: ${{ !cancelled() }}
         run: hushrun run --scope platform platform-clippy-windows -- cargo clippy -p platform --all-targets --locked -- -D warnings
