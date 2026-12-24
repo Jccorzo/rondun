@@ -1,7 +1,7 @@
 //! The weekly counts ("Saved"): numbers only, made on read from the store's stops and tallies.
 
 use crate::stored::StoreLocal;
-use api::requests::{MinuteCount, WeekCountsPut};
+use api::requests::MinuteCount;
 use api::views::{ContinueCounts, LedgerWeek};
 use rules::ledger::{RestatementGrade, TallyKind, week_of};
 use rules::repository::Home;
@@ -147,21 +147,8 @@ pub fn queue_counts(local: &StoreLocal) -> bool {
             continue;
         };
         for w in &names {
-            let counts = week(&f, w);
-            let minutes = minute_counts(&f, w);
-            let key = serde_json::json!({ "counts": counts, "minutes": minutes }).to_string();
-            let made = local.with(|s, t| {
-                let body = |machine: &str| {
-                    serde_json::to_value(WeekCountsPut {
-                        machine: api::MachineId::new(machine),
-                        sent_at: t.into(),
-                        counts: counts.clone(),
-                        minutes: minutes.clone(),
-                    })
-                    .unwrap_or_default()
-                };
-                s.queue_week_counts(&r.id, w, &key, body, t)
-            });
+            let (counts, minutes) = (week(&f, w), minute_counts(&f, w));
+            let made = local.with(|s, t| s.queue_week_counts(&r.id, &counts, &minutes, t));
             queued |= made.unwrap_or(false);
         }
     }

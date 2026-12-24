@@ -236,6 +236,7 @@ impl CloudState {
             &read_only,
             false,
             true,
+            Some(rules::project::Sending::ByItself),
             found,
         ))
     }

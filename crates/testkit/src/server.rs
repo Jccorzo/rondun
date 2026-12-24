@@ -18,6 +18,7 @@
 //!   the answer is 409 `stale` (`files`);
 //! - links between sessions: the last word about a pair stands, one stop has one link, only the
 //!   caller's own sessions, and boards list them (`links`);
+//! - the week's counts of a machine: the last ones sent stand (`weeks`);
 //! - a cloud key acts as an agent of its maker, on its repository's project and shortcuts only
 //!   (`cloud`);
 //! - 401 for an unknown token, 403 `not_member` for someone not in the team;
@@ -69,6 +70,7 @@ mod files;
 mod links;
 mod me_feed;
 mod people;
+mod weeks;
 pub use big_files::{BucketRequest, ServerUpload};
 pub use files::ServerFile;
 pub use me_feed::FeedBody;
@@ -610,6 +612,7 @@ struct World {
     /// Each person's live feed (`me_feed`).
     me_feeds: me_feed::MeFeeds,
     links: links::Links,
+    weeks: weeks::Weeks,
 }
 
 /// Who calls: the machine and its person. A cloud key calls as an agent of its maker, limited
@@ -686,6 +689,7 @@ impl World {
             invites: people::People::default(),
             me_feeds: me_feed::MeFeeds::default(),
             links: links::Links::default(),
+            weeks: weeks::Weeks::default(),
         }
     }
 
@@ -1463,6 +1467,7 @@ fn route(
             tri!(parse(body)),
             now,
         ),
+        "team_week_counts_put" => weeks::put(w, &caller, &repo, &p("week"), body, now),
         "briefing" => briefing(
             w,
             &SessionId::new(m.query_value("session").unwrap_or("")),
@@ -2831,10 +2836,9 @@ fn checkpoint_begin(
             state: c.state,
             same_manifest: c.manifest == req.manifest_sha256,
         });
-    let may_write = w
-        .session_status(&session)
-        .is_some_and(SessionStatus::may_write);
-    let begin_session = if may_write {
+    // As the server: a session that stopped at a limit takes no new work, and still saves.
+    let is_open = w.sessions.get(&session).is_some_and(|s| s.state.is_open());
+    let begin_session = if is_open && w.session_status(&session) != Some(SessionStatus::Lapsed) {
         rules::checkpoint::BeginSession::Open
     } else {
         let s = w.sessions.get(&session);

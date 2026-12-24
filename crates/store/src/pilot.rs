@@ -4,7 +4,10 @@
 //! and only sent, while sharing is on. A team repository's week counts go through the outbox
 //! instead ([`Store::queue_week_counts`]).
 use crate::{Result, Store};
-use rules::ledger::{RestatementGrade, TallyKind};
+use api::MachineId;
+use api::requests::{MinuteCount, WeekCountsPut};
+use api::views::LedgerWeek;
+use rules::ledger::{REFUSED_WEEK_AGAIN, RestatementGrade, TallyKind};
 use rules::settings::PilotPhase;
 use rules::{ClosedList, Code, Millis, Refusal};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -140,15 +143,16 @@ impl Store {
         })
     }
 
-    /// Queues a team repository's week in the outbox (`team_week_counts_put`), only when its
-    /// numbers changed since the last time and the repository is in a team. `body(machine)` makes
-    /// the request. `false`: nothing queued.
+    /// Queues a team repository's week in the outbox (`team_week_counts_put`), only when the
+    /// repository is in a team, and its numbers changed since the last time or were refused then
+    /// ([`REFUSED_WEEK_AGAIN`]). The number of links goes only to a server that knows links: an
+    /// older one refuses the whole week. It is a changed number once the server's board has them.
+    /// `false`: nothing queued.
     pub fn queue_week_counts(
         &mut self,
         repository: &str,
-        week: &str,
-        counts: &str,
-        body: impl FnOnce(&str) -> serde_json::Value,
+        counts: &LedgerWeek,
+        minutes: &[MinuteCount],
         now: Millis,
     ) -> Result<bool> {
         self.write(now, |tx| {
@@ -163,24 +167,47 @@ impl Store {
             if !team {
                 return Ok(false);
             }
+            let mut counts = counts.clone();
+            if !crate::team_links::server_knows_links(tx, repository)? {
+                counts.links = 0;
+            }
+            let week = counts.week.clone();
+            let entity = format!("week:{week}");
+            let numbers = serde_json::json!({ "counts": counts, "minutes": minutes }).to_string();
             let n = tx.execute(
                 "INSERT INTO week_sends (repository_id, week, counts, at) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (repository_id, week) DO UPDATE
                    SET counts = excluded.counts, at = excluded.at
-                   WHERE excluded.counts != week_sends.counts AND excluded.at > week_sends.at",
-                params![repository, week, counts, now.0],
+                   WHERE excluded.at > week_sends.at
+                     AND (excluded.counts != week_sends.counts
+                       OR (excluded.at >= week_sends.at + ?5
+                         AND (SELECT upload FROM outbox WHERE entity = ?6 AND repository_id = ?1
+                              ORDER BY seq DESC LIMIT 1) = 'refused'))",
+                params![
+                    repository,
+                    week,
+                    numbers,
+                    now.0,
+                    REFUSED_WEEK_AGAIN.0,
+                    entity
+                ],
             )?;
             if n == 0 {
                 return Ok(false);
             }
-            let machine = crate::machine::id(tx)?;
+            let body = WeekCountsPut {
+                machine: MachineId::new(crate::machine::id(tx)?),
+                sent_at: now.into(),
+                counts,
+                minutes: minutes.to_vec(),
+            };
             crate::outbox::enqueue_request(
                 tx,
                 repository,
                 "team_week_counts_put",
-                &[week],
-                &body(&machine),
-                &format!("week:{week}"),
+                &[&week],
+                &serde_json::to_value(body)?,
+                &entity,
                 rules::actions::Surface::Command,
                 now,
             )?;
@@ -287,7 +314,10 @@ pub fn graded(kind: TallyKind) -> Option<RestatementGrade> {
 #[cfg(test)]
 mod tests {
     use crate::test_support::*;
+    use api::views::LedgerWeek;
     use rules::Millis;
+    use rules::ledger::REFUSED_WEEK_AGAIN;
+    use rules::repository::UploadState;
     use rules::settings::{ContinueWith, PilotPhase, ShareCounts, TeamFeatures};
 
     const PILOT: &str = "9f1e0000-0000-4000-8000-000000000001";
@@ -384,12 +414,16 @@ mod tests {
         use rules::repository::HomeMove;
         let mut db = store();
         let r = repo(&mut db);
-        let body = |m: &str| serde_json::json!({ "machine": m });
+        let queue = |db: &mut crate::Store, warnings: u32, at: Millis| {
+            let week = LedgerWeek {
+                week: "2026-W51".into(),
+                warnings,
+                ..Default::default()
+            };
+            db.queue_week_counts(&r.id, &week, &[], at).unwrap()
+        };
         // This machine only: nothing goes to a team.
-        assert!(
-            !db.queue_week_counts(&r.id, "2026-W51", "a", body, T0)
-                .unwrap()
-        );
+        assert!(!queue(&mut db, 1, T0));
         db.move_home(&r.id, HomeMove::ConfirmJoin, Some(("t", "tr")), T0)
             .unwrap();
         db.move_home(
@@ -408,23 +442,31 @@ mod tests {
                 .filter(|o| o.entity == "week:2026-W51")
                 .count()
         };
-        assert!(
-            db.queue_week_counts(&r.id, "2026-W51", "a", body, T0)
-                .unwrap()
-        );
-        assert!(
-            !db.queue_week_counts(&r.id, "2026-W51", "a", body, T0 + Millis(1))
-                .unwrap()
-        );
+        assert!(queue(&mut db, 1, T0));
+        assert!(!queue(&mut db, 1, T0 + Millis(1)));
         assert_eq!(rows(&mut db), 1);
-        assert!(
-            db.queue_week_counts(&r.id, "2026-W51", "b", body, T0 + Millis(2))
-                .unwrap()
-        );
+        assert!(queue(&mut db, 2, T0 + Millis(2)));
         assert_eq!(rows(&mut db), 2);
         let row = db.pending(&r.id, 50, T0).unwrap().pop().unwrap();
         assert_eq!(row.body["route"], "team_week_counts_put");
         assert_eq!(row.body["params"], serde_json::json!(["2026-W51"]));
         assert!(row.body["body"]["machine"].is_string());
+
+        // The server refused it for good. The same numbers go once more a day later, and no more
+        // once it takes them.
+        let settle = |db: &mut crate::Store, to: UploadState, at: Millis| {
+            let words = (to == UploadState::Refused).then_some("http_422");
+            for row in db.pending(&r.id, 50, at).unwrap() {
+                db.settle(row.seq, to, words, at).unwrap();
+            }
+        };
+        settle(&mut db, UploadState::Refused, T0 + Millis(3));
+        let day = T0 + Millis(2) + REFUSED_WEEK_AGAIN;
+        assert!(!queue(&mut db, 2, day - Millis(1)));
+        assert!(queue(&mut db, 2, day));
+        assert!(!queue(&mut db, 2, day + Millis(1)));
+        assert_eq!(rows(&mut db), 1);
+        settle(&mut db, UploadState::Accepted, day);
+        assert!(!queue(&mut db, 2, day + REFUSED_WEEK_AGAIN));
     }
 }
