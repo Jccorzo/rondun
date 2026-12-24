@@ -2170,7 +2170,9 @@ What it does:
 - What waits is the content, not the name (`waiting_contents` in the store). A file that waits can
   be renamed, copied, moved to another folder of the project, put back after it was away, or copied
   over a file the team has: it waits as before, and is told with the same command. A file that waits
-  and is changed goes on waiting, and then the new content does too. The yes is for all of it.
+  and is changed goes on waiting, and then the new content does too. So does what rondun itself
+  puts under another name (`Store::wait_along`): the second text of a file that was changed in two
+  places at once, or what an agent still wrote into an old place. The yes is for all of it.
 - A repository that gets a remote has a second key in the store. It is taken for the same one when
   its `.git` folder says so (`files::identity`), never by its name.
 
@@ -2210,17 +2212,35 @@ Left open, each with what the code does:
 11. **Files that differ only in the case of their names** (`Plan.md`, `plan.md`) are held back for
     that reason (`bad_name`), also in a project that is the team's again. The person renames one,
     and then it waits for the yes as the others do.
-12. **A file that waits for a yes gets another name and another content at once.** Nothing says then
-    that it is the same file, so it is a new one of the team's project, and it is sent without a
-    yes. "At once" means between two looks of the core at the folder, which are seconds apart; while
-    no core runs, it is the whole time. The same goes for a file that is deleted, and one with
-    another content that takes its name after the core saw it gone. When the core sees the new name
-    first and the change later, the file waits. To do, if it matters: ask before anything new is sent
-    from a project in which something waits.
+12. **Somebody gives a file that waits for a yes another name and another content at once.** Nothing
+    says then that it is the same file, so it is a new one of the team's project, and it is sent
+    without a yes. "At once" means between two looks of the core at the folder, which are seconds
+    apart; while no core runs, it is the whole time. The same goes for a file that is deleted, and
+    one with another content that takes its name after the core saw it gone. When the core sees the
+    new name first and the change later, the file waits. To do, if it matters: ask before anything
+    new is sent from a project in which something waits.
 13. **A file that waits is moved into the folder of another project.** It is that project's file
     then, and goes where its files go: a person or an agent put it there.
 14. **A big file that was never read is known by its size** (`waiting_contents`). Another one of
     exactly the same size waits too, until the yes. While a project is only on this machine, files
     over 1 MiB aren't read.
 15. **What the team has already needs no yes.** A file of the project that the team can see has the
-    same content as one that waits: a further copy of it is sent.
+    same content as one that waits: a further copy of it is sent. When a file that waits is copied
+    over a file of the team by mistake, that one waits, until it is put back as it was. Then it is
+    the team's again. A file that the team never had goes on waiting, whatever is saved in it.
+16. **An empty file.** Every new file is empty for a moment, so an empty content never makes another
+    file wait. A file that was empty when the others began to wait does wait, under its own name.
+    Renamed before the yes, it is a new empty file, and is sent.
+17. **Who says the yes.** A command that decides something for the person is refused when an agent's
+    session runs above it, and when whoever started it has ended: an agent sends it to the
+    background, and its shell ends (`platform::is_orphan`). On Windows such a command is still taken
+    for a person's, because the system doesn't say there that the starter ended. So is one in a
+    container whose first process is a shell, and one that an agent starts in a terminal of its own,
+    or by a program that goes on without the agent. And a person's own command is refused when it
+    runs from a job of the system (launchd, a systemd unit) with nothing but shells between: they
+    run it in a terminal instead.
+18. **An old copy is saved twice while rondun deletes it.** rondun deletes a copy in a project's old
+    place when its content is kept elsewhere, and reads it once more after it moved it away
+    (`files::known`). When one program saved it between the two reads, and another made a new file
+    of that name before it was moved back, the first text gets a name beside. If the file waits for
+    a yes, that text doesn't. All of it has to happen within a few file operations.
