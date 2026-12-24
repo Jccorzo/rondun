@@ -1227,6 +1227,49 @@ impl World {
     }
 }
 
+/// The message counts as shown once the core reported it, and until then another machine may give it
+/// to a session that takes the work over. So a hook that gave one asks the core for a round at
+/// once, and one that gave none doesn't.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_that_gave_a_message_asks_the_core_to_report_it() {
+    if platform::Os::current() == platform::Os::Windows {
+        return;
+    }
+    let (w, me) = with_a_message("wake", "claude-code");
+    let vars = platform::Vars {
+        rondun_home: Some(w.home.clone()),
+        home: Some(w.dir.clone()),
+        ..Default::default()
+    };
+    let folders = platform::Folders::resolve(platform::Os::current(), &vars).unwrap();
+    folders.create().unwrap();
+    let lock = platform::CoreLock::try_acquire(&folders).unwrap().unwrap();
+    let mut listener = platform::socket::CoreListener::bind(folders.core_address(), &lock).unwrap();
+    let core = tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let mut stream = listener.accept().await.unwrap();
+        let mut line = String::new();
+        let mut asked = BufReader::new(&mut stream);
+        asked.read_line(&mut line).await.unwrap();
+        let hello: api::socket::Hello = serde_json::from_str(&line).unwrap();
+        assert_eq!(hello.client, "command");
+        line.clear();
+        asked.read_line(&mut line).await.unwrap();
+        let _ = stream.write_all(b"{}\n{}\n").await;
+        serde_json::from_str::<api::socket::SocketRequest>(&line).unwrap()
+    });
+    assert_eq!(w.tool("claude-code/post-tool-batch-subagent", |_| {}), "");
+    assert_eq!(w.given(&me), 0);
+    assert!(!core.is_finished(), "nothing to report");
+    assert!(w.prompt("claude-code", "s-1").contains("The tests moved."));
+    // Noted before it asks, so the round finds it.
+    let request = tokio::time::timeout(Duration::from_secs(20), core).await;
+    let request = request.expect("the hook asks the core").unwrap();
+    assert_eq!(w.given(&me), 1);
+    let route = api::routes::find(request.method, &request.path).unwrap();
+    assert_eq!(route.route.name, "local_sync");
+}
+
 const BATCH: &str = "claude-code/post-tool-batch-write";
 
 /// An agent that works for hours in one turn gets no prompt: a message is given after its next
