@@ -152,6 +152,24 @@ impl Place {
         })
     }
 
+    /// A new conversation takes over the work of one that stopped, as `rondun continue` does it.
+    fn continues(
+        &self,
+        old: &store::SessionRow,
+        agent: Agent,
+        id: &str,
+        minute: i64,
+    ) -> store::SessionRow {
+        let new = self.does(agent, id, HookEvent::Start, minute, |_| {});
+        self.local.with(|s, now| {
+            let item = s.held_claim(&old.id, now).unwrap().unwrap().item_id;
+            let limit = rules::takeover::TakeoverReason::Limit;
+            let offer = s.offer_takeover(&item, &old.id, limit, now).unwrap();
+            s.accept_takeover(&offer.id, &new.id, None, now).unwrap();
+        });
+        new
+    }
+
     fn id(&self, conversation: &str) -> String {
         let repository = self.repository.clone();
         self.local.with(|s, now| {
@@ -504,6 +522,71 @@ fn a_conversation_opened_again_keeps_its_plan_and_its_place() {
 }
 
 #[test]
+fn a_plan_stays_where_it_was_when_its_conversation_goes_on_to_another_plan() {
+    let other = "personal/plans/colours.md";
+    let has_it = |p: &Place| p.plan().session.unwrap().as_str().to_owned();
+    // Taken over, and the new one is closed and opened again for something else.
+    let p = Place::new();
+    let claude = p.claude_stops_on_the_plan();
+    let codex = p.continues(&claude, Agent::Codex, "codex", 5);
+    p.edits(Agent::Codex, "codex", "src/login.rs", 6);
+    p.does(Agent::Codex, "codex", HookEvent::End, 7, |_| {});
+    p.does(Agent::Codex, "codex", HookEvent::Start, 60, |_| {});
+    p.writes_file("codex", other, "# Colours\n\n- [ ] Choose them\n");
+    p.edits(Agent::Codex, "codex", "src/colours.rs", 61);
+    assert_eq!(has_it(&p), codex.id);
+
+    // Linked, and the first one goes on to something else, in the same session or a new one.
+    for closes in [false, true] {
+        let p = Place::new();
+        let claude = p.claude_stops_on_the_plan();
+        let codex = p.says(Agent::Codex, "codex", &format!("Go on with {PLAN}"), 9);
+        assert_eq!(p.decide(&claude, &codex.id, "linked").0, 200);
+        p.does(Agent::Codex, "codex", HookEvent::End, 20, |_| {});
+        if closes {
+            p.says(Agent::ClaudeCode, "claude", "Thanks", 30);
+            p.does(Agent::ClaudeCode, "claude", HookEvent::TurnDone, 31, |_| {});
+            p.does(Agent::ClaudeCode, "claude", HookEvent::End, 32, |_| {});
+        }
+        p.says(Agent::ClaudeCode, "claude", "Now the colours", 60);
+        p.writes_file("claude", other, "# Colours\n\n- [ ] Choose them\n");
+        assert_eq!(has_it(&p), codex.id, "closed: {closes}");
+    }
+}
+
+#[test]
+fn a_conversation_opened_again_keeps_its_title_and_its_saved_plan() {
+    let p = Place::new();
+    p.says(Agent::ClaudeCode, "claude", "Fix the colours", 1);
+    let text = |session: &store::SessionRow, step: &str| {
+        let who = format!("Session {}, Claude Code.", session.handle);
+        format!("# Plan\n\n{who}\n\n## Plan (approved)\n\n- [ ] {step}\n")
+    };
+    let saves = |session: &store::SessionRow, step: &str| {
+        let text = text(session, step);
+        p.local.with(|s, now| {
+            local_core::files::save_session_plan(s, &p.folders, &session.id, &text, now).unwrap()
+        })
+    };
+    let first = p.does(Agent::ClaudeCode, "claude", HookEvent::TurnDone, 2, |_| {});
+    let plan = saves(&first, "Choose them").expect("a new plan");
+    p.does(Agent::ClaudeCode, "claude", HookEvent::End, 3, |_| {});
+    let codex = p.says(Agent::Codex, "codex", "Go on", 10);
+    let again = p.does(Agent::ClaudeCode, "claude", HookEvent::Start, 20, |_| {});
+
+    // It has no title of its own yet, and its transcript still holds the plan.
+    let choices: LinkChoices = p.read("local_session_links", &[&codex.id]);
+    let mut from = choices.came_from.iter();
+    let claude = from.find(|c| c.other.session.as_str() == again.id).unwrap();
+    assert_eq!(claude.other.title.as_deref(), Some("Fix the colours"));
+    assert!(saves(&again, "Choose them").is_none(), "nothing new");
+    // Once it changes the plan, it is the same file.
+    let changed = saves(&again, "Choose them again").expect("a change");
+    assert_eq!(changed.file, plan.file);
+    assert!(saves(&again, "Choose them again").is_none());
+}
+
+#[test]
 fn a_conversation_is_asked_about_once_and_not_for_being_opened_again() {
     let p = Place::new();
     let claude = p.claude_stops_on_the_plan();
@@ -553,22 +636,12 @@ fn a_plan_whose_work_moved_goes_to_the_next_session_that_works_on_it() {
 #[test]
 fn a_takeover_moves_the_plan_both_worked_on_and_not_one_the_new_session_made() {
     let p = Place::new();
-    let continues = |old: &store::SessionRow, agent: Agent, id: &str, minute: i64| {
-        let new = p.does(agent, id, HookEvent::Start, minute, |_| {});
-        p.local.with(|s, now| {
-            let item = s.held_claim(&old.id, now).unwrap().unwrap().item_id;
-            let limit = rules::takeover::TakeoverReason::Limit;
-            let offer = s.offer_takeover(&item, &old.id, limit, now).unwrap();
-            s.accept_takeover(&offer.id, &new.id, None, now).unwrap();
-        });
-        new
-    };
     let tools = |plan: &LocalPlanView| -> Vec<Agent> {
         let turns = plan.turns.iter();
         turns.map(|t| t.agent.known().unwrap()).collect()
     };
     let claude = p.claude_stops_on_the_plan();
-    let codex = continues(&claude, Agent::Codex, "codex", 5);
+    let codex = p.continues(&claude, Agent::Codex, "codex", 5);
     let plan = p.plan();
     assert_eq!(plan.session.as_ref().unwrap().as_str(), codex.id);
     assert_eq!(tools(&plan).last(), Some(&Agent::Codex));
@@ -577,7 +650,7 @@ fn a_takeover_moves_the_plan_both_worked_on_and_not_one_the_new_session_made() {
     // No plan at all, until the second one writes its own.
     p.edits(Agent::OpenCode, "no-plan", "src/colours.rs", 6);
     let old = p.hits_limit(Agent::OpenCode, "no-plan", 7);
-    continues(&old, Agent::Cursor, "writer", 8);
+    p.continues(&old, Agent::Cursor, "writer", 8);
     let own = "plans/colours.md";
     p.writes_file("writer", own, "# Colours\n\n- [ ] Choose them\n");
     let plans: LocalPlans = p.read("local_plans", &[]);

@@ -250,7 +250,8 @@ pub(crate) fn hold_secret(
 /// Writes this session's plan into its repository's project folder, as one personal file
 /// (plan 07, 7.4). Does nothing when the text equals what was saved last, whoever changed the file
 /// since: the session has nothing new to say. A saved plan someone else edited is never
-/// overwritten: the session's next change of it goes on in a new file, `…-2.md`.
+/// overwritten: the session's next change of it goes on in a new file, `…-2.md`. A conversation
+/// the tool closed and opened again goes on with the plan it had.
 pub fn save_session_plan(
     store: &mut Store,
     folders: &platform::Folders,
@@ -263,7 +264,22 @@ pub fn save_session_plan(
     let folder = folder_of(folders, &project);
     let sha = sha256_hex(text.as_bytes());
     let mut path = None;
-    if let Some(f) = store.session_plan_file(&s.id)? {
+    let mut plan = store.session_plan_file(&s.id)?;
+    if plan.is_none() {
+        // The tool's transcript still holds what was planned before.
+        for f in store.earlier_plan_files(&s.id)? {
+            if last_saved(store, folders, &f)?.is_some_and(|old| is_same_plan(&old, text)) {
+                return Ok(None);
+            }
+        }
+        for earlier in store.earlier_sessions(&s, now)? {
+            plan = store.session_plan_file(&earlier.id)?;
+            if plan.is_some() {
+                break;
+            }
+        }
+    }
+    if let Some(f) = plan {
         let last = store
             .versions(&f.id)?
             .into_iter()
@@ -287,6 +303,7 @@ pub fn save_session_plan(
                 Some(&s.id),
                 now,
             )?;
+            store.set_session_plan_file(&s.id, &row.id)?;
             return Ok(Some(saved(&folder, &project.id, row)));
         }
         // The person edited it, or removed it: the plan goes on in a new file.
@@ -326,6 +343,30 @@ pub fn save_session_plan(
     )?;
     store.set_session_plan_file(&s.id, &row.id)?;
     Ok(Some(saved(&folder, &project.id, row)))
+}
+
+/// The text of a plan's file as a session saved it last.
+fn last_saved(
+    store: &mut Store,
+    folders: &platform::Folders,
+    file: &FileRow,
+) -> Result<Option<String>, FilesError> {
+    let mut versions = store.versions(&file.id)?.into_iter();
+    let last = versions.find(|v| v.made_by == VersionSource::Plan);
+    let bytes = last
+        .and_then(|v| v.sha256)
+        .and_then(|sha| Blobs::new(folders).get(&sha).ok());
+    Ok(bytes.and_then(|b| String::from_utf8(b).ok()))
+}
+
+/// Whether two saved plans say the same: all but the line that names the session, its item and
+/// the time (`checkpoint::session_plan::render`).
+fn is_same_plan(a: &str, b: &str) -> bool {
+    let said = |text: &str| -> Vec<String> {
+        let lines = text.lines().filter(|l| !l.starts_with("Session s_"));
+        lines.map(str::to_owned).collect()
+    };
+    said(a) == said(b)
 }
 
 fn saved(folder: &std::path::Path, project: &str, row: FileRow) -> SavedPlan {

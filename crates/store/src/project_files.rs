@@ -1753,6 +1753,19 @@ impl Store {
         })
     }
 
+    /// The saved plans of the sessions this conversation had before the tool closed it and
+    /// opened it again.
+    pub fn earlier_plan_files(&mut self, session: &str) -> Result<Vec<FileRow>> {
+        self.read(Millis::ZERO, |tx| {
+            let earlier = format!(
+                "f.plan_of_session IN (SELECT t.id FROM sessions s JOIN sessions t ON {}
+                   AND t.generation < s.generation WHERE s.id = ?1)",
+                crate::links::same("t", "s")
+            );
+            query(tx, &earlier, [session])
+        })
+    }
+
     /// Makes `file` this session's saved plan. A session has one: another file that was its
     /// plan stops being it.
     pub fn set_session_plan_file(&mut self, session: &str, file: &str) -> Result<()> {
