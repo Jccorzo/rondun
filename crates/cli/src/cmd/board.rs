@@ -5,6 +5,8 @@
 //! `RONDUN_SESSION`, else the only open session of that repository on this machine.
 
 use super::Exit;
+use api::views::SessionLink;
+use local_core::files::links::links;
 use rules::actions::Surface;
 use rules::{ClosedList, Millis};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -62,8 +64,8 @@ fn wrong_use(message: &str) -> Stop {
     Stop(Exit::WrongUse)
 }
 
-/// The store, and this folder's repository in it.
-fn open() -> Result<(Store, store::RepositoryRow), Stop> {
+/// The store, this folder's repository in it, and rondun's folders.
+fn open() -> Result<(Store, store::RepositoryRow, platform::Folders), Stop> {
     let cwd = std::env::current_dir().map_err(|e| {
         eprintln!("rondun: {e}");
         Stop(Exit::Unexpected)
@@ -85,7 +87,7 @@ fn open() -> Result<(Store, store::RepositoryRow), Stop> {
             now(),
         )
         .map_err(fail)?;
-    Ok((store, repo))
+    Ok((store, repo, folders))
 }
 
 /// The session this command acts for.
@@ -135,14 +137,9 @@ fn word<T: ClosedList>(w: &api::OpenWord<T>) -> String {
     }
 }
 
-/// `links`: the sessions the person linked. One whose work went on elsewhere says where, with
-/// the name among `repositories` when that is another one.
-fn print_board(
-    b: &api::requests::Board,
-    links: &[store::LinkRow],
-    repositories: &[store::RepositoryRow],
-    now: Millis,
-) {
+/// `links`: the sessions a person linked. One whose work went on elsewhere says where, with the
+/// names of the repository, the person and the machine that are others.
+fn print_board(b: &api::requests::Board, links: &[SessionLink], now: Millis) {
     println!("{} ({})", b.repository.name, word(&b.repository.home));
     if let Some(at) = b.as_of {
         println!("The team's state as of {} ago.", minutes(now.0 - at.0));
@@ -192,17 +189,8 @@ fn print_board(
                 .unwrap_or_default();
             let went_on = links
                 .iter()
-                .find(|l| l.current && l.from.id == s.id.as_str())
-                .map(|l| {
-                    let text = rules::session_link::continued_in(l.to.agent, l.from.agent);
-                    let other = repositories
-                        .iter()
-                        .find(|r| r.id == l.to.repository_id && r.id != l.from.repository_id);
-                    match other {
-                        Some(r) => format!("{text} ({})", r.name),
-                        None => text,
-                    }
-                });
+                .find(|l| l.current && l.from.session == s.id)
+                .map(went_on);
             println!(
                 "  {:<9} {:<12} {:<16} {item}",
                 s.handle.as_str(),
@@ -213,8 +201,29 @@ fn print_board(
     }
 }
 
+fn went_on(l: &SessionLink) -> String {
+    let text = match (l.to.agent.known(), l.from.agent.known()) {
+        (Some(to), Some(from)) => rules::session_link::continued_in(to, from),
+        // A tool this version doesn't know.
+        _ => rules::session::SessionWord::TakenOver.label().to_owned(),
+    };
+    let names: Vec<&str> = [
+        l.to.repository.as_ref().map(|r| r.name.as_str()),
+        l.to.person.as_ref().map(|p| p.name.as_str()),
+        l.to.machine.as_ref().map(|m| m.name.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if names.is_empty() {
+        text
+    } else {
+        format!("{text} ({})", names.join(", "))
+    }
+}
+
 fn run_inner(cmd: Command) -> Result<(), Stop> {
-    let (mut store, repo) = open()?;
+    let (mut store, repo, folders) = open()?;
     let now = now();
     match cmd {
         Command::Board { json } => {
@@ -225,9 +234,11 @@ fn run_inner(cmd: Command) -> Result<(), Stop> {
                     serde_json::to_string_pretty(&board).expect("a board is JSON")
                 );
             } else {
-                let links = store.session_links(now).map_err(fail)?;
-                let repositories = store.repositories(now).map_err(fail)?;
-                print_board(&board, &links, &repositories, now);
+                let links = links(&mut store, &folders, Surface::Command, now).map_err(|e| {
+                    eprintln!("rondun: {e}");
+                    Stop(Exit::Unexpected)
+                })?;
+                print_board(&board, &links, now);
             }
         }
         Command::Claim {
@@ -273,5 +284,32 @@ pub fn run(cmd: Command) -> Exit {
     match run_inner(cmd) {
         Ok(()) => Exit::Done,
         Err(Stop(exit)) => exit,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn where_the_work_went_on_names_what_is_another_one() {
+        let mut link: SessionLink = serde_json::from_value(serde_json::json!({
+            "from": {"session": "s-1", "agent": "claude-code"},
+            "to": {"session": "s-2", "agent": "codex"},
+            "stopped_at": 1, "current": true, "actions": []
+        }))
+        .unwrap();
+        assert_eq!(went_on(&link), "Continued in Codex");
+        link.to.machine = Some(api::MachineRef {
+            id: api::MachineId::new("m-2"),
+            name: "desk".into(),
+        });
+        link.to.person = Some(api::PersonRef {
+            id: api::UserId::new("u-2"),
+            name: "Bo".into(),
+        });
+        assert_eq!(went_on(&link), "Continued in Codex (Bo, desk)");
+        link.to.agent = serde_json::from_value("a-new-tool".into()).unwrap();
+        assert!(went_on(&link).starts_with("Continued elsewhere"));
     }
 }
