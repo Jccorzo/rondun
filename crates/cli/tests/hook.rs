@@ -989,8 +989,9 @@ fn a_limit_stays_visible_after_the_tool_shuts_down() {
     }
 }
 
-/// With each tool's real events: work stops on a limit in one tool and goes on in any other. The
-/// events tell rondun which session worked after which, and closing the old one changes nothing.
+/// With each tool's recorded hook input, and for OpenCode what its plugin sends, written here:
+/// work stops on a limit in one tool and goes on in any other. The events tell rondun which
+/// session worked after which, and closing the old one changes nothing.
 #[test]
 fn work_that_stopped_in_any_tool_is_linked_to_the_one_it_went_on_in() {
     use rules::session_link::LinkState;
@@ -1013,7 +1014,8 @@ fn work_that_stopped_in_any_tool_is_linked_to_the_one_it_went_on_in() {
         ("opencode", ""),
     ];
     let prompt = |tool: &str, session: &str| match tool {
-        "opencode" => open_code(session, "UserPromptSubmit", json!({"prompt": "Go on."})),
+        // Its plugin sends no text.
+        "opencode" => open_code(session, "UserPromptSubmit", json!({})),
         "antigravity" => drop(w.send("antigravity/pre-invocation-first", session)),
         _ => drop(w.prompt(tool, session)),
     };
