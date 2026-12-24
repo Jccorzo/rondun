@@ -19,16 +19,13 @@ use crate::project_file::{Visibility, is_plan_path, visibility};
 pub fn plan_order(plans: &[PlanFacts<'_>], me: Option<&str>) -> Order {
     let files = Files::of(plans);
     let (whole, parts) = wholes(&files);
-    let mut titles: HashMap<(&str, String), usize> = HashMap::new();
     let mut made: Vec<Plan> = Vec::with_capacity(plans.len());
     for p in plans {
-        let title = without_front(p.title, p.project_name);
-        *titles.entry((p.project, title.clone())).or_default() += 1;
         made.push(Plan {
             project: p.project.to_owned(),
-            file: name_of(p.path).to_owned(),
-            title,
-            twice: false,
+            title: without_front(p.title, p.project_name),
+            short: String::new(),
+            told_by: None,
             private: is_private(p.path),
             done: p.done,
             total: p.done + p.doing + p.left,
@@ -37,9 +34,7 @@ pub fn plan_order(plans: &[PlanFacts<'_>], me: Option<&str>) -> Order {
             on: Vec::new(),
         });
     }
-    for (plan, p) in made.iter_mut().zip(plans) {
-        plan.twice = titles.get(&(p.project, plan.title.clone())) > Some(&1);
-    }
+    tell_apart(&mut made, plans, &whole);
 
     let placed = plans.iter().enumerate().map(|(i, p)| Placed {
         started: p.done + p.doing > 0,
@@ -75,6 +70,52 @@ pub fn plan_order(plans: &[PlanFacts<'_>], me: Option<&str>) -> Order {
         plan.ordered = ordered.contains(p.project);
     }
     order
+}
+
+/// Finds what each plan is called in a sentence, so that no two of a project are called the same.
+fn tell_apart(made: &mut [Plan], plans: &[PlanFacts<'_>], whole: &[Option<usize>]) {
+    let mut titles: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+    for (i, plan) in made.iter().enumerate() {
+        let title = (plans[i].project, plan.title.as_str());
+        titles.entry(title).or_default().push(i);
+    }
+    let mut told_by = vec![None; made.len()];
+    for same in titles.values().filter(|same| same.len() > 1) {
+        let mut files: HashMap<&str, usize> = HashMap::new();
+        for i in same {
+            *files.entry(name_of(plans[*i].path)).or_default() += 1;
+        }
+        for i in same {
+            let file = name_of(plans[*i].path);
+            let by = if files[file] > 1 {
+                plans[*i].path
+            } else {
+                file
+            };
+            told_by[*i] = Some(by.to_owned());
+        }
+    }
+    // A part without the name of its whole, and which titles are left of so much.
+    let short = |(i, whole): (usize, &Option<usize>)| {
+        whole.map(|whole| (whole, without_front(&made[i].title, &made[whole].title)))
+    };
+    let short: Vec<Option<(usize, String)>> = whole.iter().enumerate().map(short).collect();
+    let mut left_of: HashMap<&(usize, String), HashSet<&str>> = HashMap::new();
+    for (plan, short) in made.iter().zip(&short) {
+        if let Some(short) = short {
+            left_of.entry(short).or_default().insert(&plan.title);
+        }
+    }
+    let short = short.iter().enumerate().map(|(i, short)| {
+        let alone = short.as_ref().filter(|short| {
+            left_of[short].len() == 1 && !titles.contains_key(&(plans[i].project, &short.1))
+        });
+        alone.map_or_else(|| made[i].title.clone(), |(_, short)| short.clone())
+    });
+    let short: Vec<String> = short.collect();
+    for ((plan, short), told_by) in made.iter_mut().zip(short).zip(told_by) {
+        (plan.short, plan.told_by) = (short, told_by);
+    }
 }
 
 /// Whether the lines of `plan` may become `new`. `picked` is the plan that was chosen, to wait

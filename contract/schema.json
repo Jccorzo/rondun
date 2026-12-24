@@ -10420,9 +10420,9 @@
         "done": "Mark done",
         "no_wait": "Remove wait",
         "not_done": "Not done after all",
-        "not_part_of": "Remove from its plan",
-        "part_of": "Make it part of",
-        "wait_for": "Add a wait"
+        "not_part_of": "Remove",
+        "part_of": "Make it part of…",
+        "wait_for": "Add a wait…"
       }
     },
     "PlanComputer": {
@@ -19508,7 +19508,7 @@
       "type": "PlanChange",
       "words": [
         {
-          "label": "Add a wait",
+          "label": "Add a wait…",
           "word": "wait_for"
         },
         {
@@ -19520,11 +19520,11 @@
           "word": "did_it"
         },
         {
-          "label": "Make it part of",
+          "label": "Make it part of…",
           "word": "part_of"
         },
         {
-          "label": "Remove from its plan",
+          "label": "Remove",
           "word": "not_part_of"
         },
         {
@@ -21858,9 +21858,14 @@
       "text": "Connect GitHub in settings to do this."
     },
     {
-      "doc": "The name of a plan when another one of its project has the same title; {file} is its file's name",
+      "doc": "The name of a plan when another one of its project has the same title; {file} is its file's name, or its path when that is the same too",
       "name": "plan_name_with_file",
       "text": "{title} ({file})"
+    },
+    {
+      "doc": "The name of a wait when another one of the same plan has it too",
+      "name": "plan_one_of",
+      "text": "{name} ({n} of {all})"
     },
     {
       "doc": "Two names in a sentence",
@@ -22616,76 +22621,6 @@
       "doc": "An agent asked for a change that only a person makes here",
       "name": "plan_only_a_person",
       "text": "An agent writes these lines in the plan's file."
-    },
-    {
-      "doc": "sync_file_write: a new wait; {waits} is its sentence, in small letters",
-      "name": "plan_told_waits",
-      "text": "It {waits}."
-    },
-    {
-      "doc": "sync_file_write: a new wait for the person whose plan it is",
-      "name": "plan_told_owner",
-      "text": "It waits for the owner of the plan: {what}. Don't do it yourself."
-    },
-    {
-      "doc": "sync_file_write: a new wait for words",
-      "name": "plan_told_words",
-      "text": "It waits for {what}, which names no plan here."
-    },
-    {
-      "doc": "sync_file_write: a wait of the old text is gone",
-      "name": "plan_told_gone",
-      "text": "The text no longer says `Waits for: {written}`. If the plan still waits, write the line again."
-    },
-    {
-      "doc": "sync_file_write: a wait for a person is gone",
-      "name": "plan_told_person_gone",
-      "text": "The text no longer says `Waits for: {written}`. Only a person ends this wait."
-    },
-    {
-      "doc": "sync_file_write: the plan it names is not there",
-      "name": "plan_told_not_there",
-      "text": "{path} is not on this machine, so the plan does not wait for it."
-    },
-    {
-      "doc": "sync_file_write: a name that fits several plans",
-      "name": "plan_told_several",
-      "text": "{n} plans are called {file}: write the whole path."
-    },
-    {
-      "doc": "sync_file_write: a circle",
-      "name": "plan_told_circle",
-      "text": "These wait for each other: {names}. One must go first."
-    },
-    {
-      "doc": "sync_file_write: both stand in the text",
-      "name": "plan_told_nothing_beside",
-      "text": "`Waits for: nothing` does not count beside another wait."
-    },
-    {
-      "doc": "sync_file_write: a line Done: without a day",
-      "name": "plan_told_done_day",
-      "text": "`Done:` needs a day, such as 2026-12-24."
-    },
-    {
-      "doc": "sync_file_write: a line Done: in a plan with steps",
-      "name": "plan_told_done_steps",
-      "text": "`Done:` is ignored: the steps say {done} of {total}."
-    },
-    {
-      "doc": "sync_file_write: a line Part of: that names no plan",
-      "name": "plan_told_no_whole",
-      "text": "`Part of: {written}` names no plan here."
-    },
-    {
-      "doc": "sync_file_write: `the owner:` in a shared plan",
-      "name": "plan_told_name_them",
-      "text": "In a shared plan, name the person: `Waits for: @name: …`."
-    },
-    {
-      "doc": "sync_file_write refuses a new line that names a private plan",
-      "name": "plan_told_private_refused",
-      "text": "A shared plan can't name a private one. Write `Waits for: @name: a private plan`, with your person's first name."
     }
   ],
   "tools": [

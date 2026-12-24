@@ -149,25 +149,22 @@ pub fn header(order: &Order, stands: &[Stand], found: Option<&[usize]>) -> Heade
 /// What the list says about one plan.
 pub fn row(order: &Order, stands: &[Stand], plan: usize) -> Row {
     let (at, stand) = (&order.placed[plan], &stands[plan]);
-    let for_you = at.waits.iter().find(|w| matches!(w.on, On::You(_)));
     let on_it = works_on(order, stands, plan);
     let sentence = match stand.place {
         Place::Done => None,
-        _ if for_you.is_some() || !stand.begun => {
+        _ if order.waits_for_reader(plan) || !stand.begun => {
             waits_for(order, stands, plan, Far::Said, None).or_else(|| free(order, stand, plan))
         }
         _ => None,
     };
-    let button = match (stand.place, for_you) {
+    let wait = |which: fn(&OpenWait) -> bool| order.wait_to_end(plan, which);
+    let button = match (stand.place, wait(|w| matches!(w.on, On::You(_)))) {
         (Place::Done, _) => Button::None,
-        (_, Some(wait)) => Button::DidIt(order.to_end(wait)),
+        (_, Some(wait)) => Button::DidIt(wait),
         // A note only stands where its whole does.
         (Place::NeedsYou, _) if at.note && !stand.begun => Button::None,
         (Place::NeedsYou, _) => Button::ContinueNow,
-        (Place::Waits, _) => match at.waits.iter().find(|w| w.ring.is_some()) {
-            Some(wait) => Button::DoThisFirst(order.to_end(wait)),
-            None => Button::None,
-        },
+        (Place::Waits, _) => wait(|w| w.ring.is_some()).map_or(Button::None, Button::DoThisFirst),
         (Place::InProgress, _) if stand.begun && on_it.is_none() => Button::Continue,
         (Place::CanStart | Place::NotStarted, _) if !at.note => Button::Start,
         (Place::InProgress | Place::CanStart | Place::NotStarted, _) => Button::None,
@@ -206,8 +203,8 @@ fn free(order: &Order, stand: &Stand, plan: usize) -> Option<Sentence> {
         return under(WAITS_WITH, whole);
     }
     if let Some(gone) = at.missing.first() {
-        let warning = fill(SHOULD_WAIT, &[("path", &gone.path)]);
-        return Some(Piece::Warning(warning).into());
+        let path = Piece::Name(gone.path.clone()).into();
+        return Some(Sentence::of(SHOULD_WAIT, &[("path", path)]).warning());
     }
     if let Some(whole) = at.whole {
         return under(PART_OF, whole);
@@ -619,13 +616,11 @@ fn waits_in_the_box(order: &Order, stands: &[Stand], plan: usize) -> Vec<BoxItem
                 let words = fill(BOX_PERSON, &[("who", who), ("what", what)]);
                 (name(words), Vec::new())
             }
-            On::Private { mine: true, .. } => (name(BOX_YOUR_PRIVATE.to_owned()), Vec::new()),
-            On::Private { who: Some(who), .. } => {
-                let says = fill(ONLY_THEY_SEE, &[("name", who.trim_start_matches('@'))]);
-                let words = fill(BOX_PRIVATE_OF, &[("who", who)]);
-                (name(words), vec![plain(says)])
+            On::Private { who, .. } => {
+                let who = who.as_deref().map(|w| w.trim_start_matches('@'));
+                let says = who.map(|who| plain(fill(ONLY_THEY_SEE, &[("name", who)])));
+                (name(large_first(&to_end.name)), Vec::from_iter(says))
             }
-            On::Private { who: None, .. } => (name(BOX_PRIVATE.to_owned()), Vec::new()),
             On::Several { name: file, count } => {
                 let says = fill(BOX_SEVERAL, &[("n", &count.to_string())]);
                 (name(file.clone()), vec![plain(says)])

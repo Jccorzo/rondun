@@ -78,9 +78,9 @@ fn marked(sentence: &Sentence) -> String {
     let pieces = sentence.0.iter().map(|p| match p {
         Piece::Plain(t) => t.clone(),
         Piece::Name(t) | Piece::Person(t) => format!("**{t}**"),
-        Piece::Warning(t) => format!("[!{t}]"),
+        Piece::Warning(t) | Piece::WarningName(t) => format!("[!{t}]"),
     });
-    pieces.collect()
+    pieces.collect::<String>().replace("][!", "")
 }
 
 fn session(on: &OnIt) -> String {
@@ -600,6 +600,25 @@ fn items_that_mean_one_plan_are_one_wait_with_all_their_texts() {
     let all = at.waits.iter().map(|w| w.written.clone());
     let all = all.chain(at.missing.iter().map(|m| m.written.clone()));
     assert!(ends.eq(all));
+    // One who removes a wait sees which of two with one name it is.
+    let two = [
+        "Waits for: personal/plans/x.md, personal/plans/y.md",
+        "Waits for: @Luis: order paper",
+        "Waits for: @Ana: order paper",
+    ];
+    let (order, stands) = both(&[Made::new("plans/a.md", "A", (0, 0, 1), &two)]);
+    let names = order.waits_to_end(0).into_iter().map(|w| w.name);
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        [
+            "a private plan (1 of 2)",
+            "a private plan (2 of 2)",
+            "order paper (1 of 2)",
+            "order paper (2 of 2)",
+        ]
+    );
+    let opened = shown_box(&order, &stands, 0);
+    assert!(opened.contains("**A private plan (2 of 2)** [Remove wait]"));
     // Two private plans are two, though they are called the same.
     let shared = "Waits for: personal/plans/x.md, personal/plans/y.md";
     let private = "private, None, mine: false";

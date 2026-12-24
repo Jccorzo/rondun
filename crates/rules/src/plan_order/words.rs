@@ -6,9 +6,15 @@
 
 use crate::words::Template;
 
+macro_rules! constants {
+    ($($name:ident $text:literal, $doc:literal;)+) => {
+        $(#[doc = $doc] pub const $name: &str = $text;)+
+    };
+}
+
 macro_rules! sentences {
     ($($name:ident $key:literal $text:literal, $doc:literal;)+) => {
-        $(#[doc = $doc] pub const $name: &str = $text;)+
+        constants! { $($name $text, $doc;)+ }
 
         pub(crate) fn templates() -> Vec<Template> {
             vec![$(Template { name: $key, text: $name, doc: $doc }),+]
@@ -18,7 +24,8 @@ macro_rules! sentences {
 
 sentences! {
     // Names and numbers.
-    NAME_WITH_FILE "plan_name_with_file" "{title} ({file})", "The name of a plan when another one of its project has the same title; {file} is its file's name";
+    NAME_WITH_FILE "plan_name_with_file" "{title} ({file})", "The name of a plan when another one of its project has the same title; {file} is its file's name, or its path when that is the same too";
+    ONE_OF "plan_one_of" "{name} ({n} of {all})", "The name of a wait when another one of the same plan has it too";
     TWO_NAMES "plan_two_names" "{a} and {b}", "Two names in a sentence";
     MORE_NAMES "plan_more_names" "{a}, {b} and {n} more", "Three names or more in a sentence";
     STEPS_DONE "plan_steps_done" "{done} of {total} done", "How far a plan is";
@@ -188,20 +195,25 @@ sentences! {
     ONE_LINE_ONLY "plan_one_line_only" "Write what must be done in one line of at most 200 characters.", "What a person does is empty, too long, or not one line";
     NOT_READ_BACK "plan_not_read_back" "rondun would read that line as something else. Write it in other words.", "The changed text would not say what was asked";
     ONLY_A_PERSON "plan_only_a_person" "An agent writes these lines in the plan's file.", "An agent asked for a change that only a person makes here";
+}
 
-    // What the answer of sync_file_write says to an agent. Names stand in quotes.
-    TOLD_WAITS "plan_told_waits" "It {waits}.", "sync_file_write: a new wait; {waits} is its sentence, in small letters";
-    TOLD_OWNER "plan_told_owner" "It waits for the owner of the plan: {what}. Don't do it yourself.", "sync_file_write: a new wait for the person whose plan it is";
-    TOLD_WORDS "plan_told_words" "It waits for {what}, which names no plan here.", "sync_file_write: a new wait for words";
-    TOLD_GONE "plan_told_gone" "The text no longer says `Waits for: {written}`. If the plan still waits, write the line again.", "sync_file_write: a wait of the old text is gone";
-    TOLD_PERSON_GONE "plan_told_person_gone" "The text no longer says `Waits for: {written}`. Only a person ends this wait.", "sync_file_write: a wait for a person is gone";
-    TOLD_NOT_THERE "plan_told_not_there" "{path} is not on this machine, so the plan does not wait for it.", "sync_file_write: the plan it names is not there";
-    TOLD_SEVERAL "plan_told_several" "{n} plans are called {file}: write the whole path.", "sync_file_write: a name that fits several plans";
-    TOLD_CIRCLE "plan_told_circle" "These wait for each other: {names}. One must go first.", "sync_file_write: a circle";
-    TOLD_NOTHING_BESIDE "plan_told_nothing_beside" "`Waits for: nothing` does not count beside another wait.", "sync_file_write: both stand in the text";
-    TOLD_DONE_DAY "plan_told_done_day" "`Done:` needs a day, such as 2026-12-24.", "sync_file_write: a line Done: without a day";
-    TOLD_DONE_STEPS "plan_told_done_steps" "`Done:` is ignored: the steps say {done} of {total}.", "sync_file_write: a line Done: in a plan with steps";
-    TOLD_NO_WHOLE "plan_told_no_whole" "`Part of: {written}` names no plan here.", "sync_file_write: a line Part of: that names no plan";
-    TOLD_NAME_THEM "plan_told_name_them" "In a shared plan, name the person: `Waits for: @name: …`.", "sync_file_write: `the owner:` in a shared plan";
-    TOLD_PRIVATE_REFUSED "plan_told_private_refused" "A shared plan can't name a private one. Write `Waits for: @name: a private plan`, with your person's first name.", "sync_file_write refuses a new line that names a private plan";
+// What the answer of sync_file_write says to an agent. No screen shows these, so the lists have none
+// of them. Names come from files that others may have written: fill with `Sentence::of`, and read with
+// `Sentence::quoted`.
+constants! {
+    TOLD_WAITS "It {waits}.", "sync_file_write: a new wait; {waits} is its sentence, in small letters";
+    TOLD_OWNER "It waits for the owner of the plan: {what}. Don't do it yourself.", "sync_file_write: a new wait for the person whose plan it is";
+    TOLD_WORDS "It waits for {what}, which names no plan here.", "sync_file_write: a new wait for words";
+    TOLD_GONE "The text no longer says `Waits for: {written}`. If the plan still waits, write the line again.", "sync_file_write: a wait of the old text is gone";
+    TOLD_PERSON_GONE "The text no longer says `Waits for: {written}`. Only a person ends this wait.", "sync_file_write: a wait for a person is gone";
+    TOLD_NOT_THERE "{path} is not on this machine, so the plan does not wait for it.", "sync_file_write: the plan it names is not there";
+    TOLD_SEVERAL "{n} plans are called {file}: write the whole path.", "sync_file_write: a name that fits several plans";
+    TOLD_CIRCLE "These wait for each other: {names}. One must go first.", "sync_file_write: a circle";
+    TOLD_NOTHING_BESIDE "`Waits for: nothing` does not count beside another wait.", "sync_file_write: both stand in the text";
+    TOLD_DONE_DAY "`Done:` needs a day, such as 2026-12-24.", "sync_file_write: a line Done: without a day";
+    TOLD_DONE_STEPS "`Done:` is ignored: the steps say {done} of {total}.", "sync_file_write: a line Done: in a plan with steps";
+    TOLD_NO_WHOLE "`Part of: {written}` names no plan here.", "sync_file_write: a line Part of: that names no plan";
+    TOLD_NAME_THEM "In a shared plan, name the person: `Waits for: @name: …`.", "sync_file_write: `the owner:` in a shared plan";
+    TOLD_NAMES_PRIVATE "Everyone who gets this file can read the name of your person's private plan.", "sync_file_write: a shared plan names a private one, as it did before";
+    TOLD_PRIVATE_REFUSED "A shared plan can't name a private one. Write `Waits for: @name: a private plan`, with your person's first name.", "sync_file_write refuses a new line that names a private plan";
 }
