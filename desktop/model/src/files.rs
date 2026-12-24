@@ -1161,10 +1161,8 @@ impl Files {
                     current_step: counts.current_step,
                 })
             });
-            let is_plan = !not_text
-                && (path.starts_with("plans/")
-                    || path.starts_with("personal/plans/")
-                    || plan_progress.is_some());
+            let is_plan =
+                !not_text && (rules::project_file::is_plan_path(&path) || plan_progress.is_some());
             HistoryProps {
                 file: h.file.as_str().to_owned(),
                 path,

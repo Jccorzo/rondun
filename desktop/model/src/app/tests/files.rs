@@ -1078,6 +1078,30 @@ fn open_text(m: &AppModel) -> Option<String> {
         .and_then(|c| c.text.clone())
 }
 
+/// The same files as in the list of plans, at any depth.
+#[test]
+fn an_open_file_is_a_plan_where_the_rules_say_so() {
+    for (path, is_plan) in [
+        ("plans/a.md", true),
+        ("personal/plans/a.md", true),
+        ("till/Plans/A.md", true),
+        ("notes/a.md", false),
+        ("plans/prices.csv", false),
+    ] {
+        let mut m = with_open_file();
+        let out = m.update(Msg::FilesChanged {
+            project: api::ProjectId::new("p1"),
+            now: T0,
+        });
+        let mut versions = testkit::example("local.file_versions");
+        versions["file"]["path"] = path.into();
+        answer(&mut m, &ask_for(&out, "/f-0/versions"), versions);
+        answer(&mut m, &ask_for(&out, "/f-0/content"), content_of("Text."));
+        let open = m.files_props(T0).open.unwrap().history.unwrap();
+        assert_eq!((open.path.as_str(), open.is_plan), (path, is_plan));
+    }
+}
+
 #[test]
 fn a_files_event_reads_the_open_files_text_again() {
     let mut m = with_open_file();
