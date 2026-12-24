@@ -71,6 +71,11 @@ pub fn week(facts: &LedgerFacts, week: &str) -> LedgerWeek {
     let mut out = LedgerWeek {
         week: week.to_owned(),
         median_minutes_to_work: median(&minute_counts(facts, week)),
+        links: facts
+            .links
+            .iter()
+            .filter(|at| week_of(**at) == week)
+            .count() as u32,
         ..Default::default()
     };
     for s in facts.stops.iter().filter(|s| week_of(s.stopped_at) == week) {
@@ -323,10 +328,22 @@ mod tests {
                 stop(Agent::Codex),
             ],
             tallies: Vec::new(),
+            links: Vec::new(),
         };
         let counts = serde_json::to_value(week(&facts, &week_of(T)).continues_by_tool).unwrap();
         assert_eq!(counts["opencode"], 2, "{counts}");
         assert_eq!(counts["codex"], 1, "{counts}");
+    }
+
+    #[test]
+    fn a_link_counts_in_the_week_the_person_made_it() {
+        let before = T - Millis::minutes(8 * 24 * 60);
+        let facts = LedgerFacts {
+            links: vec![before, T, T + Millis::minutes(1)],
+            ..LedgerFacts::default()
+        };
+        assert_eq!(week(&facts, &week_of(T)).links, 2);
+        assert_eq!(week(&facts, &week_of(before)).links, 1);
     }
 
     #[test]
