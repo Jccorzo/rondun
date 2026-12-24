@@ -2028,35 +2028,47 @@ without administrator rights, Git for Windows with its installer's defaults, so
 ## Links between sessions (2026-12-24)
 
 A person stops in one tool and goes on in another one that rondun didn't start. They can say so:
-a link from the first session to the second, on this machine. The states, the reasons and the
-words are `rules::session_link`; the rows are `session_links` in the store.
+a link from the first session to the second. The states, the reasons and the words are
+`rules::session_link`; the store keeps them in `session_links`, and in `team_links` when one of
+the two sessions is on another machine. In a team the server keeps them too, and the boards list
+them.
 
 LK1. **Decided: a link is not a takeover.** It writes no takeover, claim, item or stop move, and
     starts or stops nothing. The first session keeps its own state, and while the link is current
     (`rules::session_link::is_current`) the app shows it as continued. The link is history once
     the first session works again or rondun continues it.
 LK2. **Decided: rondun asks, only the person links.** A question needs something a hook saw in
-    another attended session of the same repository after the stop: it wrote the same plan (or
+    another attended session of the same project after the stop: it wrote the same plan (or
     read it and then edited files), claimed the same item, or is the one the work came from. The
     same folder or a near time alone asks nothing. It asks only when work stopped in the middle:
     a limit, an error, a pause, or silence during a turn. A session whose turn had ended, or
-    that was opened again only to read it, is linked by hand.
+    that was opened again only to read it, is linked by hand. So is one on another machine:
+    rondun asks only about what the hooks of this machine saw.
 LK3. **Open: the two windows.** `SUGGEST_WITHIN` (24 hours after the stop) and `SUGGEST_UNTIL`
     (7 days) are guesses. No real use has been measured yet.
-LK4. **Open: a switch for the questions.** There is none. If they turn out to be wrong often, a
-    machine setting is the next step; linking by hand would stay.
-LK5. **Open: teams and other machines.** A link stays on this machine. A teammate, the web app
-    and the person's other machine still see both sessions as before. Showing it there needs a
-    server table, a sync kind and a rule for who may link whose session. The picker says "Only
-    this computer shows the link" for a team's repository.
+LK4. **Decided: a switch for the questions.** A machine setting
+    (`rules::settings::LinkQuestions`), on by default. Off, rondun asks nothing; linking by hand
+    stays, and the picker still says what it saw.
+LK5. **Decided: a team sees the links.** Only the person of both sessions makes a link or takes it
+    back. A reader sees one when they see both sessions, so a link with a private session stays
+    its person's own. What the person said last stands, by the time they said it, also when a
+    machine was offline. An older server gets no links, and they wait until it knows them. A
+    board lists a link for `LISTED_FOR` (30 days) after it was said, or while its first session is
+    open. **Open:** a machine that was offline for longer than that never learns that a link it
+    made was taken back on another one.
 LK6. **Decided: a link is between conversations.** A conversation closed and opened again has a
     new session row; the link, its question and its place in Plans are on the newest one. One
-    that rondun continued elsewhere is the end of its own: opened again, it starts anew. **Open:**
-    a conversation used in two repositories has a session in each. Each is linked on its own, and
-    sessions of two repositories can't be linked.
-LK7. **Open: work that stopped before the session's last work.** A link starts at the last work
-    of the first session. If the person came back to it before linking, the earlier stop can't be
-    linked any more.
+    that rondun continued elsewhere is the end of its own: opened again, it starts anew. Two
+    repositories can be linked; rondun asks only when they are in one project. A conversation used
+    in two repositories still has a session in each, and those two can't be linked with each other.
+LK7. **Decided: an earlier stop can be linked.** When a prompt comes to a session that had stopped
+    in the middle, or was opened again, the store keeps which other sessions worked meanwhile
+    (`earlier_stops`, at most 20 for a stop). The picker lists them as "Continued in, before you
+    came back". Such a link is history from the start. It moves no plan and hides no stop. A
+    pause between two turns that ended normally is not kept, and stops from before this version
+    aren't either. Neither are the runs of an unattended script, or a conversation that was only
+    opened. A conversation whose only work is one event without a prompt's text or an edited file
+    counts as only opened until it works again.
 LK8. **Open: edit warnings.** Files the first session edited still warn others while it counts
     as open, linked or not. The link says nothing about who may edit.
 LK9. **Open: a stop the app forgets.** A session stopped at a limit reads as quiet once its lease
@@ -2073,10 +2085,24 @@ LK11. **Not proven: what each tool really sends.** The tests replay the recorded
     OpenCode sends no text of a prompt and no title, so a prompt that names the plan can't lead
     to a question there. A plan it writes, or opens through rondun before it edits files, the
     same item, or going back to it can.
-LK12. **Open: the plan of a linked session.** The second session shows the plan that came with
+LK12. **Decided: the plan goes with the link.** The second session shows the plan that came with
     the link, even after it opens or writes another one, until the person takes the link back.
-    A person can't choose the plan in the picker.
+    When the first session worked on two or more plans, the picker lets the person choose which
+    one goes along. For an earlier stop these are the plans it had by then, and with none no plan
+    goes along. **Open:** to a session on another machine no plan goes in Plans; only the
+    server's history of the plan has it. A plan that was moved to another project after the person
+    came back isn't offered for the earlier stop: its file there starts with the move.
 LK13. **Decided: no approval asked after a link.** A plan that waits for approval has a card in the
     session that has it now, also after rondun handed it over. After a link it has none: the
     person already went on with it in another tool. Plans still says "Not approved". The session
     that made the plan asks again when the work comes back to it.
+LK14. **Decided: the weekly count.** `LedgerWeek.links` counts the links the person made on this
+    machine that week and didn't take back, from the rows when it is read. **Open:** no screen of
+    the desktop app shows this machine's weekly counts, so the number shows only in a team's weekly
+    report on the web. A machine that joined the pilot before this version sends it too, and the
+    text its person read then didn't have it. A link taken back and made again on another machine
+    may count on both.
+LK15. **Open: one bad event in the spool stops every later hook.** `Store::drain_spool` leaves the
+    file and gives up on an error other than a refused or busy one, and each hook reads the spool
+    before its own event. The one such error known, from the earlier stops, was fixed before any
+    release. Another would stop the hooks of that machine again, and they fail without a word.
