@@ -250,8 +250,8 @@ pub(crate) fn hold_secret(
 /// Writes this session's plan into its repository's project folder, as one personal file
 /// (plan 07, 7.4). Does nothing when the text equals what was saved last, whoever changed the file
 /// since: the session has nothing new to say. A saved plan someone else edited is never
-/// overwritten: the session's next change of it goes on in a new file, `…-2.md`. A conversation
-/// the tool closed and opened again goes on with the plan it had.
+/// overwritten: the session's next change of it goes on in a new file, `…-2.md`. Nor is one that
+/// went on in another session by a link: that session works on it.
 pub fn save_session_plan(
     store: &mut Store,
     folders: &platform::Folders,
@@ -264,18 +264,12 @@ pub fn save_session_plan(
     let folder = folder_of(folders, &project);
     let sha = sha256_hex(text.as_bytes());
     let mut path = None;
-    let mut plan = store.session_plan_file(&s.id)?;
+    let plan = store.session_plan_file(&s.id)?;
     if plan.is_none() {
-        // The tool's transcript still holds what was planned before.
+        // A conversation opened again: the tool's transcript still holds what was planned before.
         for f in store.earlier_plan_files(&s.id)? {
             if last_saved(store, folders, &f)?.is_some_and(|old| is_same_plan(&old, text)) {
                 return Ok(None);
-            }
-        }
-        for earlier in store.earlier_sessions(&s, now)? {
-            plan = store.session_plan_file(&earlier.id)?;
-            if plan.is_some() {
-                break;
             }
         }
     }
@@ -291,7 +285,7 @@ pub fn save_session_plan(
         if disk.is_some() && last.as_deref() == Some(sha.as_str()) {
             return Ok(None);
         }
-        if disk.is_some() && disk == last {
+        if disk.is_some() && disk == last && !went_on_elsewhere(store, &s.id, &f.id, now)? {
             let row = write_text(
                 store,
                 folders,
@@ -303,10 +297,10 @@ pub fn save_session_plan(
                 Some(&s.id),
                 now,
             )?;
-            store.set_session_plan_file(&s.id, &row.id)?;
             return Ok(Some(saved(&folder, &project.id, row)));
         }
-        // The person edited it, or removed it: the plan goes on in a new file.
+        // The person edited it, or removed it, or it went on in another session: the plan goes
+        // on in a new file.
         path = Some(next_free(store, &project.id, &f.path, &folder)?);
     }
     let path = match path {
@@ -343,6 +337,18 @@ pub fn save_session_plan(
     )?;
     store.set_session_plan_file(&s.id, &row.id)?;
     Ok(Some(saved(&folder, &project.id, row)))
+}
+
+/// Whether a link took this plan from the session to another one, and none brought it back.
+fn went_on_elsewhere(
+    store: &mut Store,
+    session: &str,
+    file: &str,
+    now: Millis,
+) -> Result<bool, FilesError> {
+    let links = store.session_links(now)?;
+    let left = |l: &store::LinkRow| l.from.id == session && l.plan_file.as_deref() == Some(file);
+    Ok(links.iter().any(left) && store.linked_plan(session)?.as_deref() != Some(file))
 }
 
 /// The text of a plan's file as a session saved it last.

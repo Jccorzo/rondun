@@ -554,22 +554,31 @@ fn a_plan_stays_where_it_was_when_its_conversation_goes_on_to_another_plan() {
     }
 }
 
+impl Place {
+    /// What a checkpoint saves of a session's plan.
+    fn saves_plan(&self, session: &store::SessionRow, step: &str) -> Option<String> {
+        let who = format!("Session {}, Claude Code.", session.handle);
+        let text = format!("# Plan\n\n{who}\n\n## Plan (approved)\n\n- [ ] {step}\n");
+        self.local.with(|s, now| {
+            let id = &session.id;
+            let plan = local_core::files::save_session_plan(s, &self.folders, id, &text, now);
+            plan.unwrap().map(|p| p.file)
+        })
+    }
+
+    /// The first step of the plan a session shows.
+    fn step(&self, session: &str) -> String {
+        let (_, plan) = self.ask_as(Surface::App, "local_session_plan", &[session], None);
+        plan["steps"][0]["text"].as_str().unwrap().to_owned()
+    }
+}
+
 #[test]
-fn a_conversation_opened_again_keeps_its_title_and_its_saved_plan() {
+fn a_conversation_opened_again_keeps_its_title_and_saves_its_plan_once() {
     let p = Place::new();
     p.says(Agent::ClaudeCode, "claude", "Fix the colours", 1);
-    let text = |session: &store::SessionRow, step: &str| {
-        let who = format!("Session {}, Claude Code.", session.handle);
-        format!("# Plan\n\n{who}\n\n## Plan (approved)\n\n- [ ] {step}\n")
-    };
-    let saves = |session: &store::SessionRow, step: &str| {
-        let text = text(session, step);
-        p.local.with(|s, now| {
-            local_core::files::save_session_plan(s, &p.folders, &session.id, &text, now).unwrap()
-        })
-    };
     let first = p.does(Agent::ClaudeCode, "claude", HookEvent::TurnDone, 2, |_| {});
-    let plan = saves(&first, "Choose them").expect("a new plan");
+    let plan = p.saves_plan(&first, "Choose them").expect("a new plan");
     p.does(Agent::ClaudeCode, "claude", HookEvent::End, 3, |_| {});
     let codex = p.says(Agent::Codex, "codex", "Go on", 10);
     let again = p.does(Agent::ClaudeCode, "claude", HookEvent::Start, 20, |_| {});
@@ -579,11 +588,36 @@ fn a_conversation_opened_again_keeps_its_title_and_its_saved_plan() {
     let mut from = choices.came_from.iter();
     let claude = from.find(|c| c.other.session.as_str() == again.id).unwrap();
     assert_eq!(claude.other.title.as_deref(), Some("Fix the colours"));
-    assert!(saves(&again, "Choose them").is_none(), "nothing new");
-    // Once it changes the plan, it is the same file.
-    let changed = saves(&again, "Choose them again").expect("a change");
-    assert_eq!(changed.file, plan.file);
-    assert!(saves(&again, "Choose them again").is_none());
+    assert_eq!(p.saves_plan(&again, "Choose them"), None, "nothing new");
+    assert_eq!(p.step(&again.id), "Choose them");
+    // Another plan is another file.
+    let other = p.saves_plan(&again, "Paint the door").expect("a new plan");
+    assert_ne!(other, plan);
+    assert_eq!(p.saves_plan(&again, "Paint the door"), None);
+}
+
+#[test]
+fn a_new_plan_never_replaces_the_one_that_went_on_in_another_session() {
+    for closes in [false, true] {
+        let p = Place::new();
+        let claude = p.says(Agent::ClaudeCode, "claude", "Fix the colours", 1);
+        let plan = p.saves_plan(&claude, "Choose them").expect("a new plan");
+        let mut claude = p.does(Agent::ClaudeCode, "claude", HookEvent::TurnDone, 2, |_| {});
+        if closes {
+            p.does(Agent::ClaudeCode, "claude", HookEvent::End, 3, |_| {});
+        }
+        let codex = p.says(Agent::Codex, "codex", "Go on", 10);
+        assert_eq!(p.decide(&claude, &codex.id, "linked").0, 200);
+        assert_eq!(p.step(&codex.id), "Choose them");
+
+        claude = p.says(Agent::ClaudeCode, "claude", "Now the door", 20);
+        let other = p.saves_plan(&claude, "Paint it").expect("a new plan");
+        assert_ne!(other, plan, "closed: {closes}");
+        assert_eq!(p.step(&codex.id), "Choose them");
+        assert_eq!(p.step(&claude.id), "Paint it");
+        // From here on that one is its plan, and changes in place.
+        assert_eq!(p.saves_plan(&claude, "Paint it red"), Some(other));
+    }
 }
 
 #[test]
