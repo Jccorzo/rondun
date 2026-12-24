@@ -94,6 +94,7 @@ struct LastSynced {
     new_plan_steps: String,
     new_project_name: String,
     new_project_search: String,
+    link_search: String,
     /// One for each field of `Inputs::launch_models`.
     launch_models: Vec<String>,
 }
@@ -114,11 +115,13 @@ struct Inputs {
     new_plan_steps: Entity<TextareaState>,
     new_project_name: Entity<InputState>,
     new_project_search: Entity<InputState>,
+    link_search: Entity<InputState>,
     /// The field for each provider's model: the provider's word and its field.
     launch_models: Vec<(String, Entity<InputState>)>,
     last_synced: LastSynced,
     was_new_plan_open: bool,
     was_new_project_open: bool,
+    was_link_picker_open: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -195,6 +198,7 @@ impl Root {
         });
         let new_project_name = make("e.g. Mobile App", window, cx);
         let new_project_search = make("Search repositories…", window, cx);
+        let link_search = make("Search sessions…", window, cx);
         let launch_models: Vec<(String, Entity<InputState>)> =
             desktop_model::launch::model_fields()
                 .into_iter()
@@ -397,6 +401,15 @@ impl Root {
             window,
             cx,
         );
+        bind(
+            &mut subs,
+            &link_search,
+            Action::SetLinkSearch,
+            None,
+            self.on_action.clone(),
+            window,
+            cx,
+        );
 
         for (tool, field) in &launch_models {
             let cb = self.on_action.clone();
@@ -430,6 +443,7 @@ impl Root {
             new_plan_steps,
             new_project_name,
             new_project_search,
+            link_search,
             last_synced: LastSynced {
                 launch_models: vec![String::new(); launch_models.len()],
                 ..LastSynced::default()
@@ -437,6 +451,7 @@ impl Root {
             launch_models,
             was_new_plan_open: false,
             was_new_project_open: false,
+            was_link_picker_open: false,
             _subs: subs,
         });
     }
@@ -630,6 +645,16 @@ impl Root {
             });
         }
         inputs.was_new_project_open = is_new_project_open;
+        sync(
+            &inputs.link_search,
+            &mut inputs.last_synced.link_search,
+            self.shell
+                .link_picker
+                .as_ref()
+                .map_or("", |p| p.search.as_str()),
+            window,
+            cx,
+        );
         // A model's field follows the model only where its provider's picks are in view.
         for (i, (tool, field)) in inputs.launch_models.iter().enumerate() {
             if let Some(want) = launch_model_text(&self.shell, &self.screen, tool) {
@@ -704,6 +729,19 @@ impl Render for Root {
         self.ensure_inputs(window, cx);
         self.sync_inputs(window, cx);
         let focus = self.focus.get_or_insert_with(|| cx.focus_handle()).clone();
+        let link_picker = self.shell.link_picker.as_ref();
+        if let Some(inputs) = &mut self.inputs
+            && inputs.was_link_picker_open != link_picker.is_some()
+        {
+            inputs.was_link_picker_open = link_picker.is_some();
+            // The picker opens at its search. Closed, the field is drawn nowhere and would keep
+            // every key: the window's own handle takes the focus again.
+            let to = match link_picker {
+                Some(_) => inputs.link_search.read(cx).focus_handle(cx),
+                None => focus.clone(),
+            };
+            window.defer(cx, move |window, cx| to.focus(window, cx));
+        }
         let mut slots = UiSlots::new();
         if let Some(inputs) = &self.inputs {
             slots = slots
@@ -818,6 +856,14 @@ impl Render for Root {
                         .small()
                         .w_full()
                         .into_any_element(),
+                )
+                .with(
+                    "link-search",
+                    Input::new(&inputs.link_search)
+                        .h(gpui_kit::px(30.))
+                        .cleanable(true)
+                        .w_full()
+                        .into_any_element(),
                 );
         }
         if let Some(inputs) = &self.inputs {
@@ -856,25 +902,25 @@ impl Render for Root {
             || shell.new_project.is_some()
             || shell.move_list.is_some()
             || shell.link_picker.is_some();
-        let search = self
-            .inputs
-            .as_ref()
-            .filter(|_| !overlay)
-            .and_then(|i| match &self.screen {
-                ScreenProps::Plans(p) if !p.groups.is_empty() || !p.search.is_empty() => Some((
-                    i.plans_search.clone(),
-                    Action::SetPlansSearch(String::new()),
-                )),
-                ScreenProps::Files(p)
-                    if p.open.is_none() && (!p.projects.is_empty() || !p.search.is_empty()) =>
-                {
-                    Some((
-                        i.projects_search.clone(),
-                        Action::SetProjectsSearch(String::new()),
-                    ))
-                }
-                _ => None,
-            });
+        let search = self.inputs.as_ref().and_then(|i| match &self.screen {
+            _ if shell.link_picker.is_some() => {
+                Some((i.link_search.clone(), Action::SetLinkSearch(String::new())))
+            }
+            _ if overlay => None,
+            ScreenProps::Plans(p) if !p.groups.is_empty() || !p.search.is_empty() => Some((
+                i.plans_search.clone(),
+                Action::SetPlansSearch(String::new()),
+            )),
+            ScreenProps::Files(p)
+                if p.open.is_none() && (!p.projects.is_empty() || !p.search.is_empty()) =>
+            {
+                Some((
+                    i.projects_search.clone(),
+                    Action::SetProjectsSearch(String::new()),
+                ))
+            }
+            _ => None,
+        });
         let clear_cb = key_cb.clone();
         let text_fields: Vec<FocusHandle> = self.inputs.as_ref().map_or(Vec::new(), |i| {
             let mut fields = vec![
@@ -893,6 +939,7 @@ impl Render for Root {
                 i.new_plan_steps.read(cx).focus_handle(cx),
                 i.new_project_name.read(cx).focus_handle(cx),
                 i.new_project_search.read(cx).focus_handle(cx),
+                i.link_search.read(cx).focus_handle(cx),
             ];
             fields.extend(
                 i.launch_models
@@ -901,6 +948,14 @@ impl Render for Root {
             );
             fields
         });
+        // The picker's own keys: whether [Link sessions] is on, and where Enter means it. On a
+        // button of the picker, Enter is that button's.
+        let picker_can_send = shell.link_picker.as_ref().map(|p| p.can_send);
+        let picker_focus = self
+            .inputs
+            .as_ref()
+            .map(|i| i.link_search.read(cx).focus_handle(cx));
+        let own_focus = focus.clone();
         // Nothing has the focus at first: the window's own handle takes it, so keys arrive.
         if window.focused(cx).is_none() {
             focus.focus(window, cx);
@@ -927,8 +982,20 @@ impl Render for Root {
                 }
             })
             .on_key_down(move |ev: &KeyDownEvent, window, cx| {
-                if ev.keystroke.key == "escape" {
+                let key = ev.keystroke.key.as_str();
+                if key == "escape" {
                     key_cb.emit(Action::DismissOverlay, window, cx);
+                } else if let Some(can_send) = picker_can_send
+                    && matches!(key, "up" | "down" | "enter")
+                {
+                    let in_list = own_focus.is_focused(window)
+                        || picker_focus.as_ref().is_some_and(|f| f.is_focused(window));
+                    if key != "enter" {
+                        let down = key == "down";
+                        key_cb.emit(Action::StepLink { down }, window, cx);
+                    } else if can_send && in_list {
+                        key_cb.emit(Action::SendLink, window, cx);
+                    }
                 } else if let Some(key) = sessions_key(&ev.keystroke)
                     && (on_sessions || (on_projects && key == SessionsKey::Undo))
                 {

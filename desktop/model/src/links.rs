@@ -3,12 +3,12 @@
 //! went on and where it came from. The states, the reasons and the words are
 //! `rules::session_link`'s; what may be linked is decided by the core.
 
-use api::SessionId;
 use api::local::{
-    LinkChoice, LinkChoices, LinkDecision, LinkEnd, LinkSuggestion, LocalPlanView, SessionLink,
-    SessionLinks,
+    LinkChoice, LinkChoices, LinkDecision, LinkEnd, LinkPlan, LinkSuggestion, LocalPlanView,
+    SessionLink, SessionLinks,
 };
 use api::requests::One;
+use api::{ProjectFileId, SessionId, TeamId, Time};
 use hot_ui::HotValue;
 use rules::session::Agent;
 use rules::session_link::{self as words, LinkReason, LinkState};
@@ -19,24 +19,37 @@ use crate::app::{AppModel, Msg, Out, Screen, Section, Target};
 use crate::clock::when;
 use crate::load::{Failure, Load};
 use crate::now::{Row, agent_name, went_on_in};
-use crate::props::Action;
+use crate::props::{Action, matches_list};
 use crate::sessions::AnswerProps;
 use crate::undo::{Done, UndoEvent};
 use crate::work::{Continue, ContinueMove};
 
-/// At most this many sessions the work came from are named on one session.
-const CAME_FROM_SHOWN: usize = 3;
+/// At most this many past links are named on one session, each way.
+const PAST_SHOWN: usize = 3;
 
 /// The one picker that links two sessions, open for `session`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinkPicker {
     pub session: SessionId,
     pub choices: Load<LinkChoices>,
-    /// The session chosen, and whether the work went on there (or came from there). Nothing is
-    /// chosen for the person.
-    pub picked: Option<(bool, SessionId)>,
+    /// What the person searches the lists for.
+    pub search: String,
+    /// Nothing is chosen for the person. A choice the lists don't show is no longer chosen.
+    pub picked: Option<LinkPick>,
+    /// The plan the person chose to go with the link. It counts while the choice offers it;
+    /// otherwise the first plan goes.
+    pub plan: Option<ProjectFileId>,
     /// Why the last link asked for here wasn't made.
     pub failed: Option<String>,
+}
+
+/// One choice of the picker. A session is in the lists once for each stop it may be linked at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkPick {
+    /// The work went on in `other`; `false`: it came from there.
+    pub went_on: bool,
+    pub other: SessionId,
+    pub stopped_at: Time,
 }
 
 /// A decision sent and not answered yet.
@@ -56,10 +69,14 @@ pub struct LinkLineProps {
     pub text: String,
     /// The other session's title, and when the first one stopped.
     pub detail: String,
-    /// [Open that session].
-    pub open: AnswerProps,
-    /// [Remove link].
-    pub remove: AnswerProps,
+    /// "shop-web · Mac mini": see [`place_of`].
+    pub place: String,
+    /// The work went on there once and isn't there any more: the line is history.
+    pub past: bool,
+    /// [Open that session]; `None` when no board the app has lists it.
+    pub open: Option<AnswerProps>,
+    /// [Remove link]; `None` for a link the reader may not take back.
+    pub remove: Option<AnswerProps>,
 }
 
 /// "Did you continue in Codex?", with why rondun asks and the answers.
@@ -78,19 +95,22 @@ pub struct LinkAskProps {
 pub struct LinkProps {
     pub lines: Vec<LinkLineProps>,
     pub ask: Option<LinkAskProps>,
-    /// [Link existing session]; `None` while the question has its own button for it.
+    /// [Link existing session]; `None` while the question has its own button for it, and for a
+    /// session of a teammate or another machine.
     pub offer: Option<AnswerProps>,
     /// Why the last answer given here didn't happen.
     pub failed: Option<String>,
 }
 
-/// One session in the picker.
+/// One choice in the picker.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct LinkRowProps {
+    pub id: String,
     pub session: String,
     pub agent_word: String,
     pub title: String,
-    /// "Codex · Working · last work 14:02 · /Users/ana/shop".
+    /// "Codex · Working · last work 14:02 · shop-web · Mac mini · /Users/ana/shop"; for an
+    /// earlier stop its times: "stopped 10:02, back 11:30".
     pub meta: String,
     /// "Worked on the same plan": why rondun would ask about it.
     pub reason: Option<String>,
@@ -99,12 +119,24 @@ pub struct LinkRowProps {
     pub spoken: String,
 }
 
-/// One of the picker's two lists.
+/// One of the picker's lists.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct LinkListProps {
-    /// "Continued in" or "Continued from".
+    /// "Continued in", "Continued in, before you came back" or "Continued from".
     pub heading: String,
     pub rows: Vec<LinkRowProps>,
+}
+
+/// The choice of the plan that goes with a link, when the source worked on two or more.
+#[derive(Clone, Debug, PartialEq, HotValue)]
+pub struct LinkPlanProps {
+    /// "Plan".
+    pub label: String,
+    /// The chosen plan's title and path.
+    pub title: String,
+    pub path: String,
+    /// Every plan, by title and path, with what choosing it does.
+    pub choices: Vec<(String, Action)>,
 }
 
 /// The picker.
@@ -114,12 +146,18 @@ pub struct LinkPickerProps {
     pub title: String,
     /// The title of the session it is open for.
     pub session: String,
+    pub search: String,
     pub loading: bool,
     pub lists: Vec<LinkListProps>,
-    /// Said instead of the lists when both are empty.
+    /// Said instead of the lists when the core offers no session.
     pub empty: Option<String>,
-    /// What a link does, and for a team's repository who sees it.
-    pub what: Vec<String>,
+    /// The search leaves none of the sessions.
+    pub no_match: bool,
+    /// What a link does.
+    pub what: String,
+    pub plan: Option<LinkPlanProps>,
+    /// Who sees the link, when a team with others in it may ask.
+    pub team: Option<String>,
     /// "Link sessions".
     pub button: String,
     pub can_send: bool,
@@ -130,6 +168,17 @@ pub struct LinkPickerProps {
 /// The title of a link's other end; its tool's name when it has none.
 fn title_of(end: &LinkEnd) -> String {
     end.title.clone().unwrap_or_else(|| agent_name(&end.agent))
+}
+
+/// The names that say where a link's other end is, those the core sent: its repository, its
+/// person and its machine. Empty for the person's own session in this repository, here.
+fn place_of(end: &LinkEnd) -> String {
+    let names = [
+        end.repository.as_ref().map(|r| r.name.as_str()),
+        end.person.as_ref().map(|p| p.name.as_str()),
+        end.machine.as_ref().map(|m| m.name.as_str()),
+    ];
+    names.into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
 fn button(id: String, label: &str, primary: bool, action: Action, enabled: bool) -> AnswerProps {
@@ -150,6 +199,7 @@ fn decide(on: &SessionId, d: LinkDecision) -> Action {
         from: d.from.0,
         to: d.to.0,
         stopped_at: d.stopped_at.0,
+        back_at: d.back_at.map(|t| t.0),
         decision: d.decision.0.as_str().into(),
     }
 }
@@ -181,7 +231,10 @@ fn ask_one(
             (Some(reason), Some(other)) => reason.line(other),
             _ => String::new(),
         },
-        detail: format!("{} · {at}", title_of(&s.to)),
+        detail: match place_of(&s.to) {
+            place if place.is_empty() => format!("{} · {at}", title_of(&s.to)),
+            place => format!("{} · {place} · {at}", title_of(&s.to)),
+        },
         answers: vec![button(
             "link-yes".into(),
             words::LINK_SESSIONS,
@@ -198,8 +251,8 @@ impl AppModel {
         self.sessions_summary.data()?.links.as_ref()
     }
 
-    /// The links, for a session that may have some: the person's own, on this machine.
-    fn links_of(&self, r: &Row) -> Option<&SessionLinks> {
+    /// The links, for a session the person may link: their own, on this machine.
+    fn links_from(&self, r: &Row) -> Option<&SessionLinks> {
         self.session_links()
             .filter(|l| r.person.is_none() && r.session_view.machine.id == l.machine)
     }
@@ -230,7 +283,7 @@ impl AppModel {
 
     /// The short question on the row of a session that has one.
     pub(crate) fn link_mark(&self, r: &Row) -> Option<String> {
-        Self::suggestions_for(self.links_of(r)?, &r.session)
+        Self::suggestions_for(self.links_from(r)?, &r.session)
             .next()
             .map(|_| words::ASK_WHICH.to_owned())
     }
@@ -244,52 +297,74 @@ impl AppModel {
 
     /// What a session shows about links.
     pub(crate) fn link_props(&self, r: &Row, now: Millis) -> Option<LinkProps> {
-        let links = self.links_of(r)?;
+        let links = self.session_links()?;
         let on = &r.session;
         let this = r.session_view.agent.known();
         let enabled = self.connection.may_write() && !self.link_busy(on);
-        let at = |t: api::Time| when(t.into(), now, self.offset);
-        // The work may have gone there and come back: two lines name one session, and each has
-        // buttons of its own.
-        let line = |id: &str, text: String, end: &LinkEnd, l: &SessionLink| LinkLineProps {
-            id: format!("link-{id}-{}", end.session.0),
-            agent_word: end.agent.as_str().to_owned(),
-            text,
-            detail: format!("{} · {}", title_of(end), at(l.stopped_at)),
-            open: button(
-                format!("link-{id}-open-{}", end.session.0),
-                words::OPEN_IT,
-                false,
-                Action::OpenWork(end.session.0.clone()),
-                true,
-            ),
-            remove: button(
-                format!("link-{id}-remove-{}", end.session.0),
-                rules::actions::Action::RemoveLink.label(),
-                false,
-                decide(
-                    on,
-                    LinkDecision {
-                        from: l.from.session.clone(),
-                        to: l.to.session.clone(),
-                        stopped_at: l.stopped_at,
-                        back_at: None,
-                        decision: LinkState::Dismissed.into(),
-                        plan: None,
-                    },
-                ),
-                enabled,
-            ),
+        let at = |t: Time| when(t.into(), now, self.offset);
+        // The work may have gone there and come back, more than once: several lines name one
+        // session, and each has buttons of its own.
+        let line = |way: &str, text: String, end: &LinkEnd, l: &SessionLink| {
+            let id = |what: &str| format!("link-{way}{what}-{}-{}", end.session.0, l.stopped_at.0);
+            let may_remove = l
+                .actions
+                .iter()
+                .any(|a| a.allowed && a.action.known() == Some(rules::actions::Action::RemoveLink));
+            LinkLineProps {
+                id: id(""),
+                agent_word: end.agent.as_str().to_owned(),
+                text,
+                detail: format!("{} · {}", title_of(end), at(l.stopped_at)),
+                place: place_of(end),
+                past: false,
+                open: self.repo_of(&end.session).map(|_| {
+                    button(
+                        id("-open"),
+                        words::OPEN_IT,
+                        false,
+                        Action::OpenWork(end.session.0.clone()),
+                        true,
+                    )
+                }),
+                remove: may_remove.then(|| {
+                    button(
+                        id("-remove"),
+                        rules::actions::Action::RemoveLink.label(),
+                        false,
+                        decide(
+                            on,
+                            LinkDecision {
+                                from: l.from.session.clone(),
+                                to: l.to.session.clone(),
+                                stopped_at: l.stopped_at,
+                                back_at: l.back_at,
+                                decision: LinkState::Dismissed.into(),
+                                plan: None,
+                            },
+                        ),
+                        enabled,
+                    )
+                }),
+            }
         };
         let mut lines: Vec<LinkLineProps> = Vec::new();
         if let Some(l) = &r.continued {
             lines.push(line("to", went_on_in(l), &l.to, l));
         }
+        // Then the links of the past, which say where the work once went.
+        let went = links.links.iter().filter(|l| &l.from.session == on);
+        for l in went.filter(|l| !l.current).take(PAST_SHOWN) {
+            let mut past = line("to", went_on_in(l), &l.to, l);
+            past.past = true;
+            if let Some(back) = l.back_at {
+                past.detail.push_str(&format!(", back {}", at(back)));
+            }
+            lines.push(past);
+        }
         // The newest link from each session the work came from, those of the past too.
         let mut from: Vec<&SessionLink> = Vec::new();
         for l in links.links.iter().filter(|l| &l.to.session == on) {
-            if from.len() < CAME_FROM_SHOWN && from.iter().all(|x| x.from.session != l.from.session)
-            {
+            if from.len() < PAST_SHOWN && from.iter().all(|x| x.from.session != l.from.session) {
                 from.push(l);
             }
         }
@@ -299,6 +374,20 @@ impl AppModel {
                 _ => format!("{} {}", words::CAME_FROM, agent_name(&l.from.agent)),
             };
             lines.push(line("from", text, &l.from, l));
+        }
+        let failed = self
+            .link_failed
+            .as_ref()
+            .filter(|(s, _)| s == on)
+            .map(|(_, why)| why.clone());
+        // A session of a teammate or another machine only says where its work went.
+        if self.links_from(r).is_none() {
+            return (!lines.is_empty() || failed.is_some()).then_some(LinkProps {
+                lines,
+                ask: None,
+                offer: None,
+                failed,
+            });
         }
         let asks: Vec<&LinkSuggestion> = Self::suggestions_for(links, on).collect();
         let choose = |label: &str, primary: bool| {
@@ -345,11 +434,7 @@ impl AppModel {
             lines,
             ask,
             offer,
-            failed: self
-                .link_failed
-                .as_ref()
-                .filter(|(s, _)| s == on)
-                .map(|(_, why)| why.clone()),
+            failed,
         })
     }
 
@@ -363,7 +448,9 @@ impl AppModel {
         self.link_picker = Some(LinkPicker {
             session,
             choices: Load::Idle,
+            search: String::new(),
             picked: None,
+            plan: None,
             failed: None,
         });
         self.read_link_choices(out, now);
@@ -397,9 +484,115 @@ impl AppModel {
             return;
         };
         p.choices = std::mem::take(&mut p.choices).answer(id, result.map(|o| o.view), now);
-        // A session that is no longer offered is no longer chosen.
-        if p.picked.is_some() && p.picked_choice().is_none() {
+        self.drop_hidden_pick();
+    }
+
+    /// The picker's lists as the search leaves them, in order: the heading, whether the work
+    /// went on there, and the choices.
+    fn link_lists<'a>(&self, p: &'a LinkPicker) -> Vec<(&'static str, bool, Vec<&'a LinkChoice>)> {
+        let Some(c) = p.choices.data() else {
+            return Vec::new();
+        };
+        // A choice names its repository and its machine only when they are others.
+        let here = self.rows().into_iter().find(|r| r.session == p.session);
+        let (repository, machine) = here.map_or_else(Default::default, |r| {
+            (r.repo_name, r.session_view.machine.name)
+        });
+        let query = p.search.to_lowercase();
+        let shown = |c: &&LinkChoice| {
+            let o = &c.other;
+            let fields = [
+                Some(&agent_name(&o.agent)),
+                o.title.as_ref(),
+                c.folder.as_ref(),
+                Some(o.repository.as_ref().map_or(&repository, |r| &r.name)),
+                Some(o.machine.as_ref().map_or(&machine, |m| &m.name)),
+            ];
+            matches_list(&query, fields.into_iter().flatten())
+        };
+        let went_on = |earlier: bool| {
+            let all = c.went_on.iter();
+            all.filter(move |c| c.back_at.is_some() == earlier)
+        };
+        [
+            (
+                words::WENT_ON_IN,
+                true,
+                went_on(false).filter(shown).collect(),
+            ),
+            (
+                words::WENT_ON_BEFORE,
+                true,
+                went_on(true).filter(shown).collect(),
+            ),
+            (
+                words::CAME_FROM,
+                false,
+                c.came_from.iter().filter(shown).collect(),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, _, choices): &(_, _, Vec<_>)| !choices.is_empty())
+        .collect()
+    }
+
+    /// Every choice the lists show, in order.
+    fn shown_picks(&self, p: &LinkPicker) -> Vec<LinkPick> {
+        self.link_lists(p)
+            .into_iter()
+            .flat_map(|(_, went_on, choices)| {
+                choices.into_iter().map(move |c| LinkPick::of(went_on, c))
+            })
+            .collect()
+    }
+
+    /// A choice that isn't offered any more, or that the search hides, is no longer chosen:
+    /// nothing is linked that the person doesn't see.
+    fn drop_hidden_pick(&mut self) {
+        let hidden = self.link_picker.as_ref().is_some_and(|p| {
+            let picked = p.picked.as_ref();
+            picked.is_some_and(|picked| !self.shown_picks(p).contains(picked))
+        });
+        if let Some(p) = self.link_picker.as_mut().filter(|_| hidden) {
             p.picked = None;
+        }
+    }
+
+    pub(crate) fn search_links(&mut self, text: String) {
+        if let Some(p) = &mut self.link_picker {
+            p.search = text;
+            self.drop_hidden_pick();
+        }
+    }
+
+    pub(crate) fn pick_link(&mut self, pick: LinkPick) {
+        if let Some(p) = &mut self.link_picker {
+            // The plan is one of the link's source.
+            let same_source = p.picked.as_ref().is_some_and(|old| {
+                old.went_on == pick.went_on && (pick.went_on || old.other == pick.other)
+            });
+            if !same_source {
+                p.plan = None;
+            }
+            p.picked = Some(pick);
+        }
+    }
+
+    /// The arrow keys: the choice above or below the chosen one, across the lists.
+    pub(crate) fn step_link(&mut self, down: bool) {
+        let Some(p) = &self.link_picker else {
+            return;
+        };
+        let mut all = self.shown_picks(p);
+        let at = all.iter().position(|x| p.picked.as_ref() == Some(x));
+        let next = match (at, down) {
+            (Some(i), true) => i + 1,
+            (Some(i), false) => i.wrapping_sub(1),
+            (None, true) => 0,
+            (None, false) => all.len().wrapping_sub(1),
+        };
+        if next < all.len() {
+            self.pick_link(all.swap_remove(next));
         }
     }
 
@@ -412,6 +605,7 @@ impl AppModel {
         let Some((went_on, c)) = p.picked_choice() else {
             return;
         };
+        let plan = p.chosen_plan().filter(|x| p.plans().first() != Some(x));
         let other = c.other.session.clone();
         let (from, to) = if went_on {
             (on.clone(), other)
@@ -422,9 +616,10 @@ impl AppModel {
             from,
             to,
             stopped_at: c.stopped_at,
-            back_at: None,
+            back_at: c.back_at,
             decision: LinkState::Linked.into(),
-            plan: None,
+            // The core takes the first one by itself.
+            plan: plan.map(|x| x.file.clone()),
         };
         self.decide_link(out, on, decision);
     }
@@ -449,17 +644,19 @@ impl AppModel {
         }
     }
 
-    /// Sends what the person said about a pair of sessions. The same pair waits for its answer.
+    /// Sends what the person said about a pair of sessions. The same stop of the same pair waits
+    /// for its answer.
     pub(crate) fn decide_link(
         &mut self,
         out: &mut Vec<Out>,
         on: SessionId,
         decision: LinkDecision,
     ) {
+        let key = |d: &LinkDecision| (d.from.clone(), d.to.clone(), d.stopped_at);
         let waits = self
             .link_sent
             .values()
-            .any(|s| s.decision.from == decision.from && s.decision.to == decision.to);
+            .any(|s| key(&s.decision) == key(&decision));
         if !self.connection.may_write() || waits {
             return;
         }
@@ -519,7 +716,8 @@ impl AppModel {
     }
 
     /// The person linked two sessions: the picker closes, the line with [Undo] shows, and the
-    /// selection follows the work.
+    /// selection follows the work. For an earlier stop there is nothing to follow: the work came
+    /// back, and the session goes on as before.
     fn linked(&mut self, out: &mut Vec<Out>, on: SessionId, d: &LinkDecision, now: Millis) {
         let mut newest = None;
         if self.link_picker.as_ref().is_some_and(|p| p.session == on) {
@@ -529,6 +727,7 @@ impl AppModel {
         // Nothing to hand over any more: a choice of a provider not yet made is over, and so is
         // the wait for one that never started.
         if let Screen::Work(w) = &self.screen
+            && d.back_at.is_none()
             && w.session == d.from
             && matches!(
                 w.cont,
@@ -546,15 +745,14 @@ impl AppModel {
             UndoEvent::Did(
                 Done::Linked {
                     on: on.clone(),
-                    from: d.from.clone(),
-                    to: d.to.clone(),
-                    stopped_at: d.stopped_at.into(),
+                    link: d.clone(),
                 },
                 words::LINKED.into(),
             ),
             now,
         );
-        let follows = self.screen == Screen::Section(Section::Now)
+        let follows = d.back_at.is_none()
+            && self.screen == Screen::Section(Section::Now)
             && self.selected.as_ref().is_some_and(|w| w.session == d.from);
         if follows {
             let rows = self.filtered_rows();
@@ -575,47 +773,72 @@ impl AppModel {
         }
     }
 
+    /// A team with others in it. The person's own workspace has nobody else.
+    fn has_others(&self, team: Option<TeamId>) -> bool {
+        team.is_some_and(|t| self.team_view(&t).is_none_or(|t| !t.is_personal))
+    }
+
+    /// Who sees the link of the chosen pair; `None` where nobody else could.
+    fn who_sees_it(&self, here: &Row, c: &LinkChoice) -> Option<&'static str> {
+        let here = self.has_others(self.repo_team(&here.repository));
+        let there = c.other.repository.as_ref().map_or(here, |r| {
+            self.has_others(self.repo_team(&r.id).or_else(|| r.team.clone()))
+        });
+        match c.in_team {
+            true => (here && there).then_some(words::TEAM_SEES_IT),
+            false => here.then_some(words::ONLY_HERE),
+        }
+    }
+
     /// The picker, while it is open.
     pub fn link_picker_props(&self, now: Millis) -> Option<LinkPickerProps> {
         let p = self.link_picker.as_ref()?;
         let row = self.rows().into_iter().find(|r| r.session == p.session);
         let busy = self.link_busy(&p.session);
-        let mut lists = Vec::new();
         let data = p.choices.data();
-        if let Some(c) = data {
-            for (went_on, heading, choices) in [
-                (true, words::WENT_ON_IN, &c.went_on),
-                (false, words::CAME_FROM, &c.came_from),
-            ] {
-                if !choices.is_empty() {
-                    lists.push(LinkListProps {
-                        heading: heading.into(),
-                        rows: choices
-                            .iter()
-                            .map(|c| self.link_row(p, went_on, c, now))
-                            .collect(),
-                    });
-                }
-            }
-        }
-        // The person's own workspace has nobody else in it.
+        let offered = data.map(|c| c.went_on.len() + c.came_from.len());
+        let lists: Vec<LinkListProps> = self
+            .link_lists(p)
+            .into_iter()
+            .map(|(heading, went_on, choices)| LinkListProps {
+                heading: heading.into(),
+                rows: choices
+                    .into_iter()
+                    .map(|c| self.link_row(p, went_on, c, now))
+                    .collect(),
+            })
+            .collect();
         let team = row
             .as_ref()
-            .and_then(|r| self.repo_team(&r.repository))
-            .is_some_and(|t| self.team_view(&t).is_none_or(|t| !t.is_personal));
-        let mut what = vec![words::WHAT_A_LINK_DOES.to_owned()];
-        if team {
-            what.push(words::ONLY_HERE.into());
-        }
+            .zip(p.picked_choice())
+            .and_then(|(r, (_, c))| self.who_sees_it(r, c));
         Some(LinkPickerProps {
             title: words::LINK_EXISTING.into(),
             session: row.map(|r| r.title).unwrap_or_default(),
+            search: p.search.clone(),
             loading: data.is_none() && p.choices.is_waiting(),
-            empty: (data.is_some() && lists.is_empty()).then(|| words::NOTHING_TO_LINK.into()),
+            empty: (offered == Some(0)).then(|| words::NOTHING_TO_LINK.into()),
+            no_match: lists.is_empty() && offered.is_some_and(|n| n > 0),
             lists,
-            what,
+            what: words::WHAT_A_LINK_DOES.into(),
+            plan: p.chosen_plan().map(|chosen| LinkPlanProps {
+                label: words::WHICH_PLAN.into(),
+                title: chosen.title.clone(),
+                path: chosen.path.clone(),
+                choices: p
+                    .plans()
+                    .iter()
+                    .map(|x| {
+                        (
+                            format!("{} · {}", x.title, x.path),
+                            Action::PickLinkPlan(x.file.0.clone()),
+                        )
+                    })
+                    .collect(),
+            }),
+            team: team.map(str::to_owned),
             button: words::LINK_SESSIONS.into(),
-            can_send: p.picked.is_some() && !busy && self.connection.may_write(),
+            can_send: p.picked_choice().is_some() && !busy && self.connection.may_write(),
             busy,
             failed: p
                 .failed
@@ -631,20 +854,32 @@ impl AppModel {
             .word
             .known()
             .map_or_else(|| c.word.as_str().to_owned(), |w| w.label().to_owned());
-        let mut meta = format!(
-            "{agent} · {word} · last work {}",
-            when(c.worked_at.into(), now, self.offset)
-        );
-        if let Some(folder) = &c.folder {
-            meta.push_str(" · ");
-            meta.push_str(folder);
+        let at = |t: Time| when(t.into(), now, self.offset);
+        let time = match c.back_at {
+            // One session is listed for each stop: only its times tell them apart.
+            Some(back) => format!("stopped {}, back {}", at(c.stopped_at), at(back)),
+            None => format!("last work {}", at(c.worked_at)),
+        };
+        let mut meta = format!("{agent} · {word} · {time}");
+        for more in [place_of(&c.other), c.folder.clone().unwrap_or_default()] {
+            if !more.is_empty() {
+                meta.push_str(" · ");
+                meta.push_str(&more);
+            }
         }
         let reason = c
             .reason
             .as_ref()
             .and_then(|r| r.known())
             .map(|r: LinkReason| r.label().to_owned());
+        let pick = LinkPick::of(went_on, c);
         LinkRowProps {
+            id: format!(
+                "link-row-{}-{}-{}",
+                if went_on { "to" } else { "from" },
+                pick.other.0,
+                pick.stopped_at.0
+            ),
             session: c.other.session.0.clone(),
             agent_word: c.other.agent.as_str().to_owned(),
             spoken: match &reason {
@@ -654,11 +889,22 @@ impl AppModel {
             title,
             meta,
             reason,
-            picked: p.picked.as_ref() == Some(&(went_on, c.other.session.clone())),
+            picked: p.picked.as_ref() == Some(&pick),
             action: Action::PickLink {
                 went_on,
-                other: c.other.session.0.clone(),
+                other: pick.other.0,
+                stopped_at: pick.stopped_at.0,
             },
+        }
+    }
+}
+
+impl LinkPick {
+    fn of(went_on: bool, c: &LinkChoice) -> LinkPick {
+        LinkPick {
+            went_on,
+            other: c.other.session.clone(),
+            stopped_at: c.stopped_at,
         }
     }
 }
@@ -666,11 +912,36 @@ impl AppModel {
 impl LinkPicker {
     /// The choice the person made, as the core listed it.
     fn picked_choice(&self) -> Option<(bool, &LinkChoice)> {
-        let (went_on, session) = self.picked.as_ref()?;
+        let picked = self.picked.as_ref()?;
         let c = self.choices.data()?;
-        let list = if *went_on { &c.went_on } else { &c.came_from };
+        let list = if picked.went_on {
+            &c.went_on
+        } else {
+            &c.came_from
+        };
         list.iter()
-            .find(|c| &c.other.session == session)
-            .map(|c| (*went_on, c))
+            .find(|c| &LinkPick::of(picked.went_on, c) == picked)
+            .map(|c| (picked.went_on, c))
+    }
+
+    /// The plans that may go with the link: those of its source. None when there is nothing to
+    /// choose, or when the other session is on another machine: no plan of this one moves there.
+    fn plans(&self) -> &[LinkPlan] {
+        let plans = match (self.picked_choice(), self.choices.data()) {
+            (Some((_, c)), _) if c.other.machine.is_some() => &[],
+            (Some((true, _)), Some(data)) => &data.plans[..],
+            (Some((false, c)), _) => &c.plans[..],
+            _ => &[],
+        };
+        if plans.len() < 2 { &[] } else { plans }
+    }
+
+    /// The plan that goes with the link, while there is a choice of plans.
+    fn chosen_plan(&self) -> Option<&LinkPlan> {
+        let plans = self.plans();
+        plans
+            .iter()
+            .find(|x| self.plan.as_ref() == Some(&x.file))
+            .or(plans.first())
     }
 }

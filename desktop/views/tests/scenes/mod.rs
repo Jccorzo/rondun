@@ -332,7 +332,7 @@ impl FakeFiles {
             && path == "/v0/local/links"
             && let (Some(links), Some(d)) = (&mut self.links, body)
         {
-            decide_link(links, d);
+            decide_link(links, self.link_choices.as_ref(), d);
             let mut view = links.clone();
             view["server_time"] = now.into();
             return Some((200, view));
@@ -529,8 +529,9 @@ impl FakeFiles {
     }
 }
 
-/// What the core does with a decision: a link made or taken back, and the question gone.
-fn decide_link(links: &mut Value, d: &Value) {
+/// What the core does with a decision: a link of a stop made or taken back, and the question
+/// gone.
+fn decide_link(links: &mut Value, choices: Option<&Value>, d: &Value) {
     let pair = |from: &Value, to: &Value| from == &d["from"] && to == &d["to"];
     let asked = links["suggestions"]
         .as_array_mut()
@@ -538,15 +539,21 @@ fn decide_link(links: &mut Value, d: &Value) {
         .extract_if(.., |s| pair(&s["from"], &s["to"]["session"]))
         .next();
     let list = links["links"].as_array_mut().expect("a list");
-    list.retain(|l| !pair(&l["from"]["session"], &l["to"]["session"]));
+    list.retain(|l| {
+        l["stopped_at"] != d["stopped_at"] || !pair(&l["from"]["session"], &l["to"]["session"])
+    });
     if d["decision"] == "linked" {
-        let asked = asked.expect("the scene links what the core asked about");
-        list.push(json!({
-            "from": {"session": d["from"], "agent": "claude-code", "title": "Checkout fails when the cart is empty"},
-            "to": asked["to"],
-            "stopped_at": d["stopped_at"],
-            "current": true
-        }));
+        let picked = choices
+            .and_then(|c| c["went_on"].as_array())
+            .and_then(|c| c.iter().find(|c| c["other"]["session"] == d["to"]))
+            .map(|c| c["other"].clone());
+        let to = asked.map(|s| s["to"].clone()).or(picked);
+        let to = to.expect("the scene links a session the core named");
+        let mut l = link(stopped_end(), to, 0);
+        l["stopped_at"] = d["stopped_at"].clone();
+        l["back_at"] = d["back_at"].clone();
+        l["current"] = d["back_at"].is_null().into();
+        list.push(l);
     }
 }
 
@@ -1118,16 +1125,44 @@ fn antigravity_end() -> Value {
     json!({"session": WORKING, "agent": "antigravity", "title": "Go on with the empty cart fix"})
 }
 
+fn stopped_end() -> Value {
+    json!({"session": STOPPED, "agent": "claude-code", "title": "Checkout fails when the cart is empty"})
+}
+
+/// The link of a stop `minutes_ago`, which the person may take back.
+fn link(from: Value, to: Value, minutes_ago: i64) -> Value {
+    json!({
+        "from": from,
+        "to": to,
+        "stopped_at": api::examples::NOW.0 - minutes_ago * 60_000,
+        "current": true,
+        "actions": [{"action": "remove_link", "allowed": true}]
+    })
+}
+
+/// [`link`] of a stop its source worked past, `back` minutes ago.
+fn earlier_link(from: Value, to: Value, minutes_ago: i64, back: i64) -> Value {
+    let mut l = link(from, to, minutes_ago);
+    l["back_at"] = (api::examples::NOW.0 - back * 60_000).into();
+    l["current"] = false.into();
+    l
+}
+
 /// [`now`] with a core that knows links, and `suggestions` to ask about.
 fn now_with_links(suggestions: Value) -> Scene {
     let mut s = now();
+    with_links(&mut s, json!([]), suggestions);
+    s
+}
+
+/// The core says these `links`, and asks about these `suggestions`.
+fn with_links(s: &mut Scene, links: Value, suggestions: Value) {
     s.files.lock().unwrap().links = Some(json!({
         "machine": "3ac40000-0000-4000-8000-000000000001",
-        "links": [],
+        "links": links,
         "suggestions": suggestions
     }));
     s.feed(api::feed::FeedKind::Session, STOPPED);
-    s
 }
 
 /// The stopped session, selected in a wide window: Antigravity worked on its plan after it
@@ -1202,10 +1237,30 @@ fn press_link(s: &mut Scene, label: &str) {
 /// The picker, opened from the question, with a session chosen.
 pub fn link_picker() -> Scene {
     let mut s = now_link_ask();
-    let now = s.now;
-    let at = |min: i64| now.0 - min * 60_000;
-    s.files.lock().unwrap().link_choices = Some(json!({
-        "server_time": now.0,
+    open_picker(&mut s, few_choices());
+    s
+}
+
+/// Opens the picker from the question, with `choices` in it and Antigravity's session chosen.
+fn open_picker(s: &mut Scene, choices: Value) {
+    s.files.lock().unwrap().link_choices = Some(choices);
+    press_link(s, "Choose another session");
+    pick_link(s, WORKING, 4);
+}
+
+/// Chooses `other` in the picker: the work went there after the stop `minutes_ago`.
+fn pick_link(s: &mut Scene, other: &str, minutes_ago: i64) {
+    s.send(Msg::PickLink(desktop_model::links::LinkPick {
+        went_on: true,
+        other: api::SessionId::new(other),
+        stopped_at: api::Time(api::examples::NOW.0 - minutes_ago * 60_000),
+    }));
+}
+
+pub fn few_choices() -> Value {
+    let at = |min: i64| api::examples::NOW.0 - min * 60_000;
+    json!({
+        "server_time": at(0),
         "session": STOPPED,
         "went_on": [
             {"other": antigravity_end(), "stopped_at": at(4), "word": "working", "worked_at": at(1),
@@ -1221,12 +1276,183 @@ pub fn link_picker() -> Scene {
             {"other": {"session": "5e55a1c0-0000-4000-8000-0000000000a7", "agent": "opencode"},
              "stopped_at": at(60 * 30), "word": "ended", "worked_at": at(60 * 30)}
         ]
-    }));
-    press_link(&mut s, "Choose another session");
-    s.send(Msg::PickLink {
-        went_on: true,
-        other: api::SessionId::new(WORKING),
+    })
+}
+
+/// [`link_picker`] in a window of the first size.
+pub fn link_picker_small() -> Scene {
+    let mut s = link_picker();
+    s.wide = false;
+    s
+}
+
+/// The picker with something typed: only what matches shows, and the chosen session with it.
+pub fn link_picker_search() -> Scene {
+    let mut s = link_picker();
+    s.send(Msg::SetLinkSearch("cart".into()));
+    s
+}
+
+pub fn link_picker_no_match() -> Scene {
+    let mut s = link_picker();
+    s.send(Msg::SetLinkSearch("missing".into()));
+    s
+}
+
+/// The picker with all it can hold: 200 sessions in each list, some at an earlier stop, some in
+/// another repository on another machine.
+pub fn link_picker_long() -> Scene {
+    let at = |min: i64| api::examples::NOW.0 - min * 60_000;
+    let choice = |list: usize, i: usize| {
+        let agent = ["claude-code", "codex", "antigravity", "opencode"][i % 4];
+        let min = 4 + i as i64 * 25;
+        let mut c = json!({
+            "other": {"session": format!("5e55a1c0-0000-4000-8{list:03}-{i:012}"), "agent": agent,
+                      "title": format!("Part {} of the checkout work", i + 1)},
+            "stopped_at": at(if list == 0 { 4 } else { min }),
+            "word": "ended", "worked_at": at(min), "folder": "/Users/ana/Code/shop"
+        });
+        if i % 5 == 2 {
+            c["other"]["machine"] =
+                json!({"id": "3ac40000-0000-4000-8000-000000000002", "name": "Mac mini"});
+            c["other"]["repository"] =
+                json!({"id": NOTES_REPO, "name": "notes", "home": "team", "team": null});
+        }
+        c
+    };
+    let mut c = few_choices();
+    for i in 0..198 {
+        c["went_on"].as_array_mut().unwrap().push(choice(0, i));
+        c["came_from"].as_array_mut().unwrap().push(choice(1, i));
+    }
+    c["went_on"].as_array_mut().unwrap().truncate(198);
+    // The same session at two earlier stops: the times tell them apart.
+    for (stopped, back) in [(95, 60), (200, 150)] {
+        let mut old = c["went_on"][0].clone();
+        old["stopped_at"] = at(stopped).into();
+        old["back_at"] = at(back).into();
+        old["reason"] = Value::Null;
+        c["went_on"].as_array_mut().unwrap().push(old);
+    }
+    let mut s = now_link_ask();
+    open_picker(&mut s, c);
+    s
+}
+
+/// [`link_picker_long`] in a window of the first size, with an earlier stop chosen.
+pub fn link_picker_earlier() -> Scene {
+    let mut s = link_picker_long();
+    s.wide = false;
+    pick_link(&mut s, WORKING, 200);
+    s
+}
+
+/// The picker of a session with two plans, in a team: which plan goes with the link, and who
+/// sees it.
+pub fn link_picker_plan() -> Scene {
+    let plan = |n: u32, path: &str, title: &str| {
+        json!({"project": PROJECT, "file": format!("f11e0000-0000-4000-8000-{n:012}"),
+               "path": path, "title": title})
+    };
+    let mut c = few_choices();
+    c["went_on"][0]["in_team"] = true.into();
+    c["plans"] = json!([
+        plan(
+            4,
+            "personal/plans/checkout-fails-when-the-cart-is-empty.md",
+            "Checkout fails when the cart is empty"
+        ),
+        plan(5, "plans/refunds.md", "Refunds"),
+    ]);
+    let shop = json!({
+        "folder": "/Users/ana/Code/shop",
+        "is_git": true,
+        "checkouts": ["/Users/ana/Code/shop"],
+        "team": ACME_TEAM,
+        "repository": {"id": REPO, "name": "shop", "home": "team", "team": ACME_TEAM}
     });
+    let mut s = moves_with(ana_signed_in(), Vec::new(), vec![shop], Section::Now);
+    let asked = link_suggestion(STOPPED, antigravity_end(), "same_plan");
+    with_links(&mut s, json!([]), json!([asked]));
+    s.send(Msg::SelectSession(api::SessionId::new(STOPPED)));
+    open_picker(&mut s, c);
+    s
+}
+
+/// A teammate's session whose work went on in another repository, on its own screen: the line
+/// says where, and there is nothing to link or take back.
+pub fn work_teammate_linked() -> Scene {
+    let mut s = now_team();
+    let speed = "5e55a1c0-0000-4000-8000-0000000000a4";
+    s.files
+        .lock()
+        .unwrap()
+        .people
+        .push((speed.into(), "Ben".into()));
+    let quiet = "5e55a1c0-0000-4000-8000-0000000000a2";
+    let bens = |mut end: Value| {
+        end["person"] = json!({"id": "0be50000-0000-4000-8000-000000000003", "name": "Ben"});
+        end["machine"] =
+            json!({"id": "3ac40000-0000-4000-8000-000000000003", "name": "Ben's MacBook"});
+        end
+    };
+    let mut to = bens(json!({"session": speed, "agent": "claude-code",
+                             "title": "Speed up the product search"}));
+    to["repository"] =
+        json!({"id": NOTES_REPO, "name": "landing-page", "home": "team", "team": null});
+    let from =
+        json!({"session": quiet, "agent": "antigravity", "title": "Rename the price helpers"});
+    let mut l = link(bens(from), to, 4);
+    l["actions"] = json!([{"action": "remove_link", "allowed": false,
+                           "reason": "Only the person of the sessions does."}]);
+    with_links(&mut s, json!([l]), json!([]));
+    s.send(Msg::OpenWork {
+        session: api::SessionId::new(quiet),
+    });
+    s
+}
+
+/// The same teammate's session in History, with the row's word.
+pub fn history_teammate_linked() -> Scene {
+    let mut s = work_teammate_linked();
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::History,
+        now,
+    });
+    s
+}
+
+/// The stopped session's own screen: its work is in Antigravity now, and went to other sessions
+/// before.
+pub fn work_past_links() -> Scene {
+    let mut s = now();
+    let mut elsewhere = json!({"session": "5e55a1c0-0000-4000-8000-0000000000b7",
+                               "agent": "opencode", "title": "Try the cart fix in the notes"});
+    elsewhere["machine"] =
+        json!({"id": "3ac40000-0000-4000-8000-000000000002", "name": "Mac mini"});
+    let links = json!([
+        link(stopped_end(), antigravity_end(), 4),
+        earlier_link(stopped_end(), antigravity_end(), 95, 60),
+        earlier_link(stopped_end(), elsewhere, 200, 150),
+    ]);
+    with_links(&mut s, links, json!([]));
+    s.send(Msg::OpenWork {
+        session: api::SessionId::new(STOPPED),
+    });
+    s
+}
+
+/// The same session, whose work came back: the past links show beside the list too.
+pub fn now_past_links() -> Scene {
+    let mut s = now();
+    let links = json!([
+        earlier_link(stopped_end(), antigravity_end(), 95, 60),
+        earlier_link(stopped_end(), antigravity_end(), 200, 150),
+    ]);
+    with_links(&mut s, links, json!([]));
+    s.wide = true;
+    s.send(Msg::SelectSession(api::SessionId::new(STOPPED)));
     s
 }
 
@@ -1266,17 +1492,10 @@ pub fn work_came_from() -> Scene {
 /// lines about one session.
 pub fn work_there_and_back() -> Scene {
     let mut s = now();
-    let at = api::examples::NOW.0 - 4 * 60_000;
-    let this = json!({"session": STOPPED, "agent": "claude-code", "title": "Checkout fails"});
-    s.files.lock().unwrap().links = Some(json!({
-        "machine": "3ac40000-0000-4000-8000-000000000001",
-        "links": [
-            {"from": this, "to": antigravity_end(), "stopped_at": at, "current": true},
-            {"from": antigravity_end(), "to": this, "stopped_at": at - 60_000, "current": false}
-        ],
-        "suggestions": []
-    }));
-    s.feed(api::feed::FeedKind::Session, STOPPED);
+    let mut back = link(antigravity_end(), stopped_end(), 5);
+    back["current"] = false.into();
+    let links = json!([link(stopped_end(), antigravity_end(), 4), back]);
+    with_links(&mut s, links, json!([]));
     s.wide = false;
     s.send(Msg::OpenWork {
         session: api::SessionId::new(STOPPED),
@@ -2182,6 +2401,16 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("now-link-which", now_link_which()),
         ("now-linked", now_linked()),
         ("link-picker", link_picker()),
+        ("link-picker-small", link_picker_small()),
+        ("link-picker-search", link_picker_search()),
+        ("link-picker-no-match", link_picker_no_match()),
+        ("link-picker-long", link_picker_long()),
+        ("link-picker-earlier", link_picker_earlier()),
+        ("link-picker-plan", link_picker_plan()),
+        ("now-past-links", now_past_links()),
+        ("work-past-links", work_past_links()),
+        ("work-teammate-linked", work_teammate_linked()),
+        ("history-teammate-linked", history_teammate_linked()),
         ("settings-link-questions", settings_link_questions()),
         ("work-link-ask", work_link_ask()),
         ("work-linked", work_linked()),

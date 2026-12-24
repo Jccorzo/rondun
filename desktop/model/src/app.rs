@@ -536,11 +536,16 @@ pub enum Msg {
         now: Millis,
     },
     CloseLinks,
-    /// A session chosen in the picker: the work went on there, or came from there.
-    PickLink {
-        went_on: bool,
-        other: SessionId,
+    /// What is typed in the picker's search.
+    SetLinkSearch(String),
+    /// A session chosen in the picker.
+    PickLink(crate::links::LinkPick),
+    /// An arrow key in the picker: the choice below the chosen one, or above it.
+    StepLink {
+        down: bool,
     },
+    /// The plan that goes with the link, chosen in the picker.
+    PickLinkPlan(api::ProjectFileId),
     /// [Link sessions] in the picker.
     SendLink,
     /// What the person said about a pair of sessions, on the session `on`.
@@ -3167,9 +3172,12 @@ impl AppModel {
                 self.open_links(&mut out, session, now);
             }
             Msg::CloseLinks => self.link_picker = None,
-            Msg::PickLink { went_on, other } => {
+            Msg::SetLinkSearch(text) => self.search_links(text),
+            Msg::PickLink(pick) => self.pick_link(pick),
+            Msg::StepLink { down } => self.step_link(down),
+            Msg::PickLinkPlan(file) => {
                 if let Some(p) = &mut self.link_picker {
-                    p.picked = Some((went_on, other));
+                    p.plan = Some(file);
                 }
             }
             Msg::SendLink => self.send_picked_link(&mut out),
@@ -4593,7 +4601,7 @@ impl AppModel {
         }
     }
 
-    fn repo_of(&self, session: &SessionId) -> Option<RepositoryId> {
+    pub(crate) fn repo_of(&self, session: &SessionId) -> Option<RepositoryId> {
         self.boards
             .iter()
             .find(|(_, l)| {

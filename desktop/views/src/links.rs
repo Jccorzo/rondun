@@ -1,20 +1,23 @@
 //! Links between sessions: the question on a session whose work may have gone on in another
 //! one, the lines that say where work went on and where it came from, and the picker.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use desktop_model::links::{
-    LinkAskProps, LinkLineProps, LinkListProps, LinkPickerProps, LinkProps, LinkRowProps,
+    LinkAskProps, LinkLineProps, LinkPickerProps, LinkPlanProps, LinkProps, LinkRowProps,
 };
 use desktop_model::props::Action;
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, FontWeight, IntoElement, ParentElement as _, Role, SharedString, Styled as _,
-    TestSupportExt as _, div, prelude::*, px,
+    AnyElement, App, FontWeight, IntoElement, ParentElement as _, Role, ScrollHandle, SharedString,
+    Styled as _, TestSupportExt as _, Window, div, prelude::*, px, relative,
 };
 
 use crate::brand::{self, Palette, color as c};
-use crate::hot_bridge::UiCallback;
+use crate::hot_bridge::{UiCallback, UiSlots};
 use crate::now::{answer, aside_button};
 use crate::parts;
 use crate::widgets::{ProviderIcon, UiIcon};
@@ -55,13 +58,25 @@ pub(crate) fn offer(
         .map(|a| aside_button(a, false, pal, on_action))
 }
 
-/// "Continued in Codex", the other session's title, [Open that session] and [Remove link].
+/// "Continued in Codex", the other session's title, where that session is when it isn't here,
+/// [Open that session] and [Remove link].
 fn line(l: &LinkLineProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+    let small = |text: &str| {
+        div()
+            .truncate()
+            .text_size(brand::TEXT_12)
+            .text_color(c(pal.ink_2))
+            .child(text.to_owned())
+    };
+    let mut spoken = format!("{}, {}", l.text, l.detail);
+    if !l.place.is_empty() {
+        spoken = format!("{spoken}, {}", l.place);
+    }
     h_flex()
         .id(SharedString::from(l.id.clone()))
         .test_support()
         .role(Role::Group)
-        .aria_label(SharedString::from(format!("{}, {}", l.text, l.detail)))
+        .aria_label(SharedString::from(spoken))
         .w_full()
         .flex_wrap()
         .gap_2()
@@ -75,23 +90,23 @@ fn line(l: &LinkLineProps, pal: &Palette, on_action: &UiCallback<Action>) -> Any
                     div()
                         .text_size(brand::TEXT_13)
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(c(pal.ink))
+                        // Only where the work is now stands out.
+                        .text_color(c(if l.past { pal.ink_2 } else { pal.ink }))
                         .child(l.text.clone()),
                 )
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(brand::TEXT_12)
-                        .text_color(c(pal.ink_2))
-                        .child(l.detail.clone()),
-                ),
+                .child(small(&l.detail))
+                .when(!l.place.is_empty(), |el| el.child(small(&l.place))),
         )
         // Together: in the narrow pane both go under the words.
         .child(
             h_flex()
                 .gap_2()
-                .child(answer(&l.open, false, pal, on_action))
-                .child(aside_button(&l.remove, false, pal, on_action)),
+                .children(l.open.as_ref().map(|a| answer(a, false, pal, on_action)))
+                .children(
+                    l.remove
+                        .as_ref()
+                        .map(|a| aside_button(a, false, pal, on_action)),
+                ),
         )
         .into_any_element()
 }
@@ -147,11 +162,12 @@ fn picker_row(r: &LinkRowProps, pal: &Palette, on_action: &UiCallback<Action>) -
     let cb = on_action.clone();
     let action = r.action.clone();
     h_flex()
-        .id(SharedString::from(format!("link-row-{}", r.session)))
+        .id(SharedString::from(r.id.clone()))
         .test_support()
         .role(Role::RadioButton)
         .aria_label(SharedString::from(r.spoken.clone()))
         .aria_selected(r.picked)
+        .flex_none()
         .w_full()
         .px_3()
         .py_2()
@@ -197,15 +213,81 @@ fn picker_row(r: &LinkRowProps, pal: &Palette, on_action: &UiCallback<Action>) -
         .into_any_element()
 }
 
-fn picker_list(l: &LinkListProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
-    v_flex()
-        .id(SharedString::from(l.heading.clone()))
-        .test_support()
-        .role(Role::RadioGroup)
-        .aria_label(SharedString::from(l.heading.clone()))
-        .gap_1()
-        .child(parts::heading(l.heading.clone(), pal))
-        .children(l.rows.iter().map(|r| picker_row(r, pal, on_action)))
+/// The lists under their headings, and the place of the chosen row among all of it. One choice
+/// is made across the lists, so together they are one group.
+fn picker_rows(
+    p: &LinkPickerProps,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> (Vec<AnyElement>, Option<(usize, String)>) {
+    let mut items: Vec<AnyElement> = Vec::new();
+    let mut chosen = None;
+    for l in &p.lists {
+        let first = items.is_empty();
+        items.push(
+            parts::heading(l.heading.clone(), pal)
+                .id(SharedString::from(l.heading.clone()))
+                .test_support()
+                .role(Role::Heading)
+                .aria_label(SharedString::from(l.heading.clone()))
+                .flex_none()
+                .when(!first, |el| el.pt_3())
+                .into_any_element(),
+        );
+        for r in &l.rows {
+            if r.picked {
+                chosen = Some((items.len(), r.id.clone()));
+            }
+            items.push(picker_row(r, pal, on_action));
+        }
+    }
+    (items, chosen)
+}
+
+/// The scroll of the lists: at the top after a new search, and at the chosen row when the
+/// choice moves, as the arrow keys do. After that the person has it.
+fn picker_scroll(
+    search: &str,
+    chosen: Option<(usize, String)>,
+    window: &mut Window,
+    cx: &mut App,
+) -> ScrollHandle {
+    let handle = parts::search_scroll("link-picker-scroll", search, window, cx);
+    let shown = window.use_keyed_state("link-picker-chosen", cx, |_, _| {
+        Rc::<RefCell<Option<String>>>::default()
+    });
+    let shown = shown.read(cx).clone();
+    let (ix, id) = chosen.unzip();
+    if *shown.borrow() != id {
+        if let Some(ix) = ix {
+            handle.scroll_to_item(ix);
+        }
+        *shown.borrow_mut() = id;
+    }
+    handle
+}
+
+/// The plan that goes with the link, and the menu with the others.
+fn picker_plan(p: &LinkPlanProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+    h_flex()
+        .flex_none()
+        .w_full()
+        .gap_3()
+        .items_center()
+        .child(parts::body(p.label.clone(), pal).flex_none())
+        .child(div().max_w(px(260.)).min_w_0().child(parts::menu(
+            "link-plan".into(),
+            &p.title,
+            p.choices.clone(),
+            true,
+            on_action,
+        )))
+        .child(
+            parts::quiet(p.path.clone(), pal)
+                .flex_1()
+                .min_w_0()
+                .truncate(),
+        )
         .into_any_element()
 }
 
@@ -214,11 +296,16 @@ fn picker_list(l: &LinkListProps, pal: &Palette, on_action: &UiCallback<Action>)
 pub(crate) fn picker(
     p: &LinkPickerProps,
     pal: &Palette,
+    slots: &mut UiSlots,
     on_action: &UiCallback<Action>,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     let close_cb = on_action.clone();
     let x_cb = on_action.clone();
     let send_cb = on_action.clone();
+    let (rows, chosen) = picker_rows(p, pal, on_action);
+    let scroll = picker_scroll(&p.search, chosen, window, cx);
     div()
         .id("link-picker-backdrop")
         .absolute()
@@ -236,6 +323,8 @@ pub(crate) fn picker(
                 .role(Role::Dialog)
                 .aria_label(SharedString::from(p.title.clone()))
                 .w(px(560.))
+                .max_w(relative(0.94))
+                .max_h(relative(0.92))
                 .rounded(brand::RADIUS_OVERLAY)
                 .bg(brand::floating_bg(pal.dark))
                 .border_1()
@@ -245,6 +334,7 @@ pub(crate) fn picker(
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(
                     h_flex()
+                        .flex_none()
                         .px_5()
                         .py_3()
                         .gap_3()
@@ -280,10 +370,20 @@ pub(crate) fn picker(
                 )
                 .child(
                     v_flex()
+                        .id("link-picker-body")
+                        .min_h_0()
+                        // Only in a very low window: the lists give way first.
+                        .overflow_y_scroll()
                         .px_5()
                         .py_4()
                         .gap_3()
-                        .children(p.what.iter().map(|w| parts::quiet(w.clone(), pal)))
+                        .child(parts::quiet(p.what.clone(), pal).flex_none())
+                        .child(
+                            div()
+                                .flex_none()
+                                .w_full()
+                                .children(slots.try_take("link-search")),
+                        )
                         .when(p.loading, |el| el.child(parts::loading_rows(3, pal)))
                         .when_some(p.empty.clone(), |el, text| {
                             el.child(
@@ -292,24 +392,50 @@ pub(crate) fn picker(
                                     .test_support(),
                             )
                         })
-                        .when(!p.lists.is_empty(), |el| {
+                        .when(p.no_match, |el| {
+                            let said = "No sessions match your search";
+                            let clear = Action::SetLinkSearch(String::new());
+                            el.child(
+                                div()
+                                    .id("link-picker-no-match")
+                                    .test_support()
+                                    .role(Role::Status)
+                                    .aria_label(said)
+                                    .child(parts::no_matches(said, clear, pal, on_action)),
+                            )
+                        })
+                        .when(!rows.is_empty(), |el| {
                             el.child(
                                 v_flex()
                                     .id("link-picker-lists")
-                                    .max_h(px(320.))
+                                    .test_support()
+                                    .role(Role::RadioGroup)
+                                    .aria_label("Sessions to link")
+                                    .min_h(px(110.))
                                     .overflow_y_scroll()
-                                    .gap_4()
-                                    .children(
-                                        p.lists.iter().map(|l| picker_list(l, pal, on_action)),
-                                    ),
+                                    .track_scroll(&scroll)
+                                    .gap_1()
+                                    .children(rows),
                             )
                         })
+                        .when_some(p.plan.as_ref(), |el, plan| {
+                            el.child(picker_plan(plan, pal, on_action))
+                        })
+                        .when_some(p.team.clone(), |el, text| {
+                            el.child(parts::quiet(text, pal).flex_none())
+                        })
                         .when_some(p.failed.as_ref(), |el, why| {
-                            el.child(parts::banner("link-picker-failed", why, Tone::Stop, pal))
+                            el.child(div().flex_none().child(parts::banner(
+                                "link-picker-failed",
+                                why,
+                                Tone::Stop,
+                                pal,
+                            )))
                         }),
                 )
                 .child(
                     h_flex()
+                        .flex_none()
                         .px_5()
                         .py_3()
                         .gap_2()

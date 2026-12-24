@@ -167,11 +167,21 @@ pub enum Action {
     /// The picker that links a session, by its id, to another one.
     OpenLinks(String),
     CloseLinks,
-    /// A session chosen in the picker: the work went on there, or came from there.
+    /// What is typed in the picker's search.
+    SetLinkSearch(String),
+    /// A session chosen in the picker: the work went on there, or came from there, after this
+    /// stop.
     PickLink {
         went_on: bool,
         other: String,
+        stopped_at: i64,
     },
+    /// An arrow key in the picker: the choice below the chosen one, or above it.
+    StepLink {
+        down: bool,
+    },
+    /// The plan that goes with the link: its file's id.
+    PickLinkPlan(String),
     /// [Link sessions] in the picker.
     SendLink,
     /// What the person said about a pair of sessions (`rules::session_link::LinkState`'s word),
@@ -181,6 +191,8 @@ pub enum Action {
         from: String,
         to: String,
         stopped_at: i64,
+        /// Set for an earlier stop, which the session worked past.
+        back_at: Option<i64>,
         decision: String,
     },
     /// [Dismiss] on the question where a session's work went on.
@@ -549,16 +561,25 @@ impl Action {
                 now,
             },
             Action::CloseLinks => Msg::CloseLinks,
-            Action::PickLink { went_on, other } => Msg::PickLink {
+            Action::SetLinkSearch(text) => Msg::SetLinkSearch(text),
+            Action::PickLink {
+                went_on,
+                other,
+                stopped_at,
+            } => Msg::PickLink(crate::links::LinkPick {
                 went_on,
                 other: api::SessionId::new(other),
-            },
+                stopped_at: api::Time(stopped_at),
+            }),
+            Action::StepLink { down } => Msg::StepLink { down },
+            Action::PickLinkPlan(file) => Msg::PickLinkPlan(api::ProjectFileId::new(file)),
             Action::SendLink => Msg::SendLink,
             Action::DecideLink {
                 on,
                 from,
                 to,
                 stopped_at,
+                back_at,
                 decision,
             } => Msg::DecideLink {
                 on: api::SessionId::new(on),
@@ -566,7 +587,7 @@ impl Action {
                     from: api::SessionId::new(from),
                     to: api::SessionId::new(to),
                     stopped_at: api::Time(stopped_at),
-                    back_at: None,
+                    back_at: back_at.map(api::Time),
                     decision: rules::session_link::LinkState::parse(&decision)?.into(),
                     plan: None,
                 },
