@@ -66,9 +66,9 @@ pub fn message_word<S>(
         (MessageKind::Notice, _, Fate::Heard) => MessageWord::Shown,
         (MessageKind::Notice, _, Fate::Waits) => MessageWord::Sent,
         (_, _, Fate::NotArrived(_)) => MessageWord::Undeliverable,
-        (MessageKind::Notice, _, Fate::PassOn(_)) => MessageWord::PassedOn,
+        (MessageKind::Notice, _, Fate::PassOn(_) | Fate::HandOn(_)) => MessageWord::PassedOn,
         _ if due_at.is_some_and(|due| !due.is_after(now)) => MessageWord::Overdue,
-        (_, _, Fate::PassOn(_)) => MessageWord::PassedOn,
+        (_, _, Fate::PassOn(_) | Fate::HandOn(_)) => MessageWord::PassedOn,
         _ => MessageWord::Waiting,
     }
 }
@@ -231,6 +231,9 @@ pub enum Line<S> {
     /// It is over, and this session goes on with its work: it took the work over, or it is the
     /// same conversation, opened again.
     Replaced(S),
+    /// It is over, and a person said on this machine that its work went on in this session
+    /// (`session_link::is_current`). The person can take that back: it is asked each time.
+    Linked(S),
     /// Another session took its work over; which one isn't known here.
     TakenOver,
     /// It is over since then, and nobody goes on with its work.
@@ -244,6 +247,9 @@ pub enum Reach<S> {
     Itself,
     /// The session that goes on with its work now.
     Successor(S),
+    /// The session that goes on with its work now, and only this machine knows it, by what a
+    /// person said ([`Line::Linked`]). The team server and other machines aren't told.
+    Linked(S),
     /// Some session goes on with its work, but which one isn't known here.
     Unknown,
     /// Nobody, since then.
@@ -268,19 +274,38 @@ pub fn way<S: Clone + PartialEq, E>(
     mut line: impl FnMut(&S) -> Result<Line<S>, E>,
 ) -> Result<Way<S>, E> {
     let mut through = vec![to.clone()];
+    let mut linked = false;
     let reach = loop {
         let at = &through[through.len() - 1];
-        match line(at)? {
+        let next = match line(at)? {
             Line::Open if through.len() == 1 => break Reach::Itself,
+            Line::Open if linked => break Reach::Linked(at.clone()),
             Line::Open => break Reach::Successor(at.clone()),
             Line::TakenOver => break Reach::Unknown,
             Line::Over(since) => break Reach::Nobody(since),
-            // Sessions that replaced each other in a circle: nobody knows who is left.
-            Line::Replaced(next) if through.contains(&next) => break Reach::Unknown,
-            Line::Replaced(next) => through.push(next),
+            Line::Replaced(next) => next,
+            Line::Linked(next) => {
+                linked = true;
+                next
+            }
+        };
+        // Sessions that replaced each other in a circle: nobody knows who is left.
+        if through.contains(&next) {
+            break Reach::Unknown;
         }
+        through.push(next);
     };
     Ok(Way { through, reach })
+}
+
+impl<S> Reach<S> {
+    /// The session that goes on with the work of the one that is over, however that is known.
+    pub fn goes_on(&self) -> Option<&S> {
+        match self {
+            Reach::Successor(s) | Reach::Linked(s) => Some(s),
+            Reach::Itself | Reach::Unknown | Reach::Nobody(_) => None,
+        }
+    }
 }
 
 /// How long a message waits for a session that is over: its tool may open the conversation again,
@@ -296,6 +321,9 @@ pub enum Fate<S> {
     Heard,
     /// It goes to this session, once something passes it on ([`Passing`]).
     PassOn(S),
+    /// It goes to this session ([`Reach::Linked`]): this machine gives it there itself, and sends
+    /// nothing.
+    HandOn(S),
     /// Nobody hears it, and its sender is told why.
     NotArrived(NotArrived),
 }
@@ -307,7 +335,8 @@ pub enum NotArrived {
     Over,
     /// Another session took its work over; which one isn't known here.
     Unknown,
-    /// The session isn't over, and in a day it heard nothing: it went quiet.
+    /// The session, or the one it is linked to, isn't over, and in a day it heard nothing: it went
+    /// quiet.
     Quiet,
     /// The team server didn't take it for the session that goes on with the work.
     Refused,
@@ -335,11 +364,12 @@ pub fn fate<S>(
             Fate::NotArrived(NotArrived::Over)
         }
         Some(Reach::Unknown) => Fate::NotArrived(NotArrived::Unknown),
-        Some(Reach::Itself)
+        Some(Reach::Itself | Reach::Linked(_))
             if kind == MessageKind::Notice && now.0.saturating_sub(sent_at.0) >= NEWS_FOR.0 =>
         {
             Fate::NotArrived(NotArrived::Quiet)
         }
+        Some(Reach::Linked(s)) => Fate::HandOn(s),
         Some(Reach::Itself | Reach::Nobody(_)) | None => Fate::Waits,
     }
 }
@@ -368,8 +398,10 @@ impl<S> Fate<S> {
             (Fate::NotArrived(why), _) => Fate::NotArrived(why),
             (_, Passing::GivenUp) => Fate::NotArrived(NotArrived::Over),
             (Fate::Waits, _) => Fate::Waits,
-            (Fate::PassOn(_), Passing::On | Passing::Heard) => Fate::PassOn(()),
-            (Fate::PassOn(_), Passing::Nobody) => Fate::NotArrived(NotArrived::Unknown),
+            (Fate::PassOn(_) | Fate::HandOn(_), Passing::On | Passing::Heard) => Fate::PassOn(()),
+            (Fate::PassOn(_) | Fate::HandOn(_), Passing::Nobody) => {
+                Fate::NotArrived(NotArrived::Unknown)
+            }
         }
     }
 }
@@ -833,6 +865,19 @@ mod tests {
         let circle = [(1, Replaced(2)), (2, Replaced(1))];
         assert_eq!(follow(&circle), Reach::Unknown);
         assert_eq!(whole(&circle).through, [1, 2]);
+        // A person's word for one step is all that is known of the whole way.
+        assert_eq!(follow(&[(1, Linked(2))]), Reach::Linked(2));
+        for way in [
+            [(1, Linked(2)), (2, Replaced(3))],
+            [(1, Replaced(2)), (2, Linked(3))],
+        ] {
+            assert_eq!(follow(&way), Reach::Linked(3));
+            assert_eq!(follow(&way).goes_on(), Some(&3));
+            assert_eq!(whole(&way).through, [1, 2, 3]);
+        }
+        let ended = [(1, Linked(2)), (2, Over(Millis(7)))];
+        assert_eq!(follow(&ended), Reach::Nobody(Millis(7)));
+        assert_eq!(follow(&[(1, Linked(1))]), Reach::Unknown);
     }
 
     /// That a session goes on with the work is no proof that the message went there.
@@ -850,6 +895,9 @@ mod tests {
             );
             assert_eq!(known(on(), Passing::On), Fate::PassOn(()), "{kind}");
             assert_eq!(known(on(), Passing::Heard), Fate::PassOn(()), "{kind}");
+            for passing in [Passing::Nobody, Passing::On, Passing::Heard] {
+                assert_eq!(known(Fate::HandOn(2), passing), known(on(), passing));
+            }
             assert_eq!(known(on(), Passing::GivenUp), gone(NotArrived::Over));
             for passing in [
                 Passing::Nobody,
@@ -885,6 +933,11 @@ mod tests {
                 at(kind, false, Some(Reach::Successor(2)), day),
                 Fate::PassOn(2)
             );
+            // Laid out for its agent here, and never sent anywhere.
+            assert_eq!(
+                at(kind, false, Some(Reach::Linked(2)), Millis(day.0 - 1)),
+                Fate::HandOn(2)
+            );
             // Its tool may open the conversation again.
             assert_eq!(
                 at(kind, false, over(), Millis(COMES_BACK.0 - 1)),
@@ -903,11 +956,14 @@ mod tests {
             // To an item or to everyone: it waits for whoever is there.
             assert_eq!(at(kind, false, None, day), Fate::Waits);
         }
-        assert_eq!(
-            at(Notice, false, Some(Reach::Itself), day),
-            Fate::NotArrived(NotArrived::Quiet)
-        );
-        assert_eq!(at(Question, false, Some(Reach::Itself), day), Fate::Waits);
+        for (reach, fate) in [
+            (Reach::Itself, Fate::Waits),
+            (Reach::Linked(2), Fate::HandOn(2)),
+        ] {
+            let quiet = Fate::NotArrived(NotArrived::Quiet);
+            assert_eq!(at(Notice, false, Some(reach.clone()), day), quiet);
+            assert_eq!(at(Question, false, Some(reach), day), fate);
+        }
     }
 
     #[test]
