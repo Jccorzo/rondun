@@ -151,10 +151,18 @@ impl LinkReason {
 
 /// Whether rondun may ask where a session's work went: it stopped in the middle of something
 /// (a limit, an error, a pause, or silence during a turn), and not too long ago. A session whose
-/// turn ended is the person's to answer; they can still link it by hand.
-pub fn may_ask(state: SessionState, word: SessionWord, worked_at: Millis, now: Millis) -> bool {
+/// turn ended is the person's to answer; they can still link it by hand. So is one that was
+/// closed and opened again only to read it: its last work is from before it started.
+pub fn may_ask(
+    state: SessionState,
+    word: SessionWord,
+    started_at: Millis,
+    worked_at: Millis,
+    now: Millis,
+) -> bool {
     matches!(state, SessionState::Paused | SessionState::Working)
         && matches!(word, SessionWord::Stopped | SessionWord::Quiet)
+        && !started_at.is_after(worked_at)
         && (worked_at + SUGGEST_UNTIL).is_after(now)
 }
 
@@ -294,7 +302,16 @@ pub fn plan_turns<'a>(sessions: &[PlanSession<'a>], moves: &[Moved<'a>]) -> Vec<
             turns.push((s.session, s.started_at.min(left.at).min(next)));
         }
     }
-    turns.extend(moves.iter().map(|m| (m.to, m.at)));
+    for (i, m) in moves.iter().enumerate() {
+        // It had handed the work on before, and nothing says how it came back: the person just
+        // went on there again.
+        let before = &moves[..i];
+        let left = before.iter().rposition(|x| x.from == m.from);
+        if left.is_some_and(|at| before[at..].iter().all(|x| x.to != m.from)) {
+            turns.push((m.from, m.at));
+        }
+        turns.push((m.to, m.at));
+    }
     turns.sort_by_key(|(_, at)| *at);
     let last = turns.last().map_or(Millis::ZERO, |(_, at)| *at);
     let now = plan_session(sessions, &moves).and_then(find);
@@ -478,15 +495,24 @@ mod tests {
         use SessionWord as W;
         let at = Millis(HOUR);
         let now = Millis(2 * HOUR);
-        assert!(may_ask(S::Paused, W::Stopped, at, now));
-        assert!(may_ask(S::Paused, W::Quiet, at, now));
-        assert!(may_ask(S::Working, W::Quiet, at, now));
+        assert!(may_ask(S::Paused, W::Stopped, Millis(1), at, now));
+        assert!(may_ask(S::Paused, W::Quiet, Millis(1), at, now));
+        assert!(may_ask(S::Working, W::Quiet, Millis(1), at, now));
         // A turn that ended, a live session, and a closed one.
-        assert!(!may_ask(S::Idle, W::Quiet, at, now));
-        assert!(!may_ask(S::Idle, W::Waiting, at, now));
-        assert!(!may_ask(S::Working, W::Working, at, now));
-        assert!(!may_ask(S::Ended, W::Ended, at, now));
-        assert!(!may_ask(S::Paused, W::Quiet, at, at + SUGGEST_UNTIL));
+        assert!(!may_ask(S::Idle, W::Quiet, Millis(1), at, now));
+        assert!(!may_ask(S::Idle, W::Waiting, Millis(1), at, now));
+        assert!(!may_ask(S::Working, W::Working, Millis(1), at, now));
+        assert!(!may_ask(S::Ended, W::Ended, Millis(1), at, now));
+        assert!(!may_ask(
+            S::Paused,
+            W::Quiet,
+            Millis(1),
+            at,
+            at + SUGGEST_UNTIL
+        ));
+        // Its first event may be its first work; one opened again only to read it did none.
+        assert!(may_ask(S::Working, W::Quiet, at, at, now));
+        assert!(!may_ask(S::Working, W::Quiet, Millis(HOUR + 1), at, now));
     }
 
     /// Another session that worked a little after the stop at one hour, in the same folder.
@@ -670,6 +696,28 @@ mod tests {
         let b = plan("b", SessionWord::Working, (30, 40));
         let there = [moved("a", "b", 20)];
         assert_eq!(names(&plan_turns(&[author, a, b], &there)), ["x", "a", "b"]);
+    }
+
+    #[test]
+    fn going_back_with_no_link_and_moving_on_again_keeps_the_turn_in_between() {
+        let a = gone(plan("a", SessionWord::Stopped, (1, 30)));
+        let b = plan("b", SessionWord::Quiet, (5, 20));
+        // a's work went on in b. The person went back to a, stopped there again, and then went
+        // on in c, or in b once more.
+        let c = plan("c", SessionWord::Working, (25, 40));
+        let to = |id: &'static str| [moved("a", "b", 10), moved("a", id, 30)];
+        assert_eq!(
+            names(&plan_turns(&[a, b, c], &to("c"))),
+            ["a", "b", "a", "c"]
+        );
+        assert_eq!(names(&plan_turns(&[a, b], &to("b"))), ["a", "b", "a", "b"]);
+        // With a link back there is nothing to add.
+        let all = [
+            moved("a", "b", 10),
+            moved("b", "a", 20),
+            moved("a", "c", 30),
+        ];
+        assert_eq!(names(&plan_turns(&[a, b, c], &all)), ["a", "b", "a", "c"]);
     }
 
     #[test]
