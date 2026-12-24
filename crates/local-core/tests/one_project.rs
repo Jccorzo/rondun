@@ -926,6 +926,85 @@ async fn what_waits_for_a_yes_waits_under_another_name() {
     assert_eq!(files_in(&folder), all);
 }
 
+/// Where the two edits of [`what_waits_waits_in_the_copy_that_rondun_makes`] are.
+#[derive(Clone, Copy, Debug)]
+enum Edited {
+    /// In the project's folder, and in its copy beside the checkout.
+    Folder,
+    /// In the copies beside two checkouts.
+    TwoCheckouts,
+    /// In the project's folder, and in the copy that an agent was told before its repository got
+    /// another project.
+    OldPlace,
+}
+
+/// A file that waits for a person's yes is edited in two places before rondun compared them. It
+/// keeps one text under the file's name and puts the other beside it, under a name of its own. Both
+/// wait. So does the edit of a copy whose file is gone from the folder.
+#[tokio::test]
+async fn what_waits_waits_in_the_copy_that_rondun_makes() {
+    for edited in [Edited::Folder, Edited::TwoCheckouts, Edited::OldPlace] {
+        let fake = FakeServer::start().await;
+        let (ana, workspace) = person(&fake).await;
+        let first = on_another_machine(&fake, &ana, &workspace).await;
+        let mut mini = Laptop::new(&fake, &ana);
+        mini.rounds().await;
+        let checkouts = ["app", "again"].map(|name| mini.repository(name, Some(APP)));
+        let (repo, _) = mini.hook(&checkouts[0]);
+        mini.rounds().await;
+        mini.hook(&checkouts[1]);
+        let folder = mini.folder(&repo);
+        let leave = rules::project::ProjectHomeMove::Leave;
+        mini.store
+            .project_home(first.as_str(), leave, None)
+            .unwrap();
+        for path in ["plans/x.md", "plans/away.md"] {
+            save(&folder.join(path), "waits");
+        }
+        mini.rounds().await;
+        assert_eq!(mini.project(&repo), (first.to_string(), Home::Team));
+        let beside = checkouts.map(|at| at.join(".rondun/files/app"));
+        for place in &beside {
+            assert_eq!(files_in(place)["plans/x.md"], "waits", "{edited:?}");
+        }
+
+        let places = match edited {
+            Edited::TwoCheckouts => [&beside[0], &beside[1]],
+            Edited::Folder | Edited::OldPlace => [&folder, &beside[0]],
+        };
+        let edits = [format!("one {edited:?}"), format!("two {edited:?}")];
+        for (place, text) in places.iter().zip(&edits) {
+            save(&place.join("plans/x.md"), text);
+        }
+        let away = format!("three {edited:?}");
+        std::fs::remove_file(folder.join("plans/away.md")).unwrap();
+        save(&beside[0].join("plans/away.md"), &away);
+        if let Edited::OldPlace = edited {
+            let second = fake.add_project(&workspace, "second");
+            fake.set_repository_project(&repository_there(&fake, APP_KEY), &second);
+        }
+        mini.rounds().await;
+
+        let mut here = files_in(&folder);
+        assert_eq!(here.remove("plans/first.md").unwrap(), "first");
+        assert_eq!(here.remove("plans/away.md").as_ref(), Some(&away));
+        let kept: Vec<&String> = here.values().collect();
+        assert_eq!(here.len(), 2, "{edited:?}: {here:?}");
+        assert!(here.contains_key("plans/x.md"), "{here:?}");
+        assert!(edits.iter().all(|text| kept.contains(&text)), "{here:?}");
+        let sent = texts(&[("plans/first.md", "first")]);
+        assert_eq!(there(&fake, &first), sent, "{edited:?}");
+        for text in edits.iter().chain([&away]) {
+            assert!(!fake.any_body_holds(text.as_bytes()), "{text}");
+        }
+        assert_eq!(mini.view(first.as_str())["counts"]["held_back"], 3);
+
+        mini.share(first.as_str(), &workspace);
+        mini.rounds().await;
+        assert_eq!(there(&fake, &first), files_in(&folder), "{edited:?}");
+    }
+}
+
 /// The other pair of the old version: only this machine's project, with nothing in it, and the
 /// team's never came here. One folder before and after, and it is the team's.
 #[tokio::test]

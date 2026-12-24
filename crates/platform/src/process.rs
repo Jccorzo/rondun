@@ -49,6 +49,24 @@ pub fn ancestors(pid: u32) -> Vec<ProcessInfo> {
     out
 }
 
+/// Whether whoever started `pid` has ended, so that nobody can tell who that was: a tool's shell
+/// sends a command to the background and ends, and the command belongs to the system's first
+/// process from then on. A shell that is left between the two says nothing either.
+///
+/// Only where the first process is seen to have it: a parent that can't be read, as the `login` of
+/// a Terminal window on macOS, may be anybody. So on Windows, where nobody takes an orphan over,
+/// this is always `false`.
+pub fn is_orphan(pid: u32) -> bool {
+    let above = ancestors(pid);
+    // On Linux a person's `systemd` can take over what is orphaned in their session.
+    let says_nothing = |p: &ProcessInfo| is_shell(&p.name) || p.name == "systemd";
+    let last = above.last().cloned().or_else(|| process_info(pid));
+    last.is_some_and(|p| p.parent == 1)
+        && above.iter().all(says_nothing)
+        // The first process of a container can be the shell of the person in it.
+        && !process_info(1).is_some_and(|first| is_shell(&first.name))
+}
+
 /// Whether a program name is a shell, which only runs what a tool asked for.
 pub fn is_shell(name: &str) -> bool {
     let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
@@ -323,6 +341,31 @@ mod tests {
     }
     use crate::test_dir::TestDir;
     use std::time::{Duration, Instant};
+
+    /// The shell of a command that was sent to the background has ended. A process that somebody
+    /// still waits for has whoever that is above it.
+    #[test]
+    fn a_command_sent_to_the_background_has_nobody_above_it() {
+        assert!(!is_orphan(std::process::id()));
+        let dir = TestDir::new("orphan");
+        for (name, command) in [
+            ("alone", "sleep 10 & echo $! > PID"),
+            ("in-a-shell", "(sleep 10; true) & echo $! > PID"),
+        ] {
+            let file = dir.path().join(name);
+            let command = command.replace("PID", &format!("'{}'", file.display()));
+            let mut shell = Command::new("/bin/sh");
+            shell.arg("-c").arg(command);
+            shell.stdout(Stdio::null()).stderr(Stdio::null());
+            assert!(shell.status().unwrap().success());
+            let pid = std::fs::read_to_string(&file).unwrap();
+            let pid: u32 = pid.trim().parse().unwrap();
+            let started = process_info(pid).expect("it runs").started;
+            let orphan = is_orphan(pid);
+            stop_process(pid, started, ProcessSignal::Terminate).unwrap();
+            assert!(orphan, "{name}");
+        }
+    }
 
     #[test]
     fn the_process_runs_on_after_the_call_returns() {

@@ -458,41 +458,111 @@ fn size_hold(why: HeldBack) -> bool {
     )
 }
 
+/// Whether the team has this content in `project`, in any file that it can see. What is in a
+/// person's own files there, the team doesn't have.
+fn team_has(tx: &Transaction<'_>, project: &str, sha256: Option<&str>) -> Result<bool> {
+    Ok(tx
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM project_files WHERE project_id = ?1 AND personal = 0
+                      AND head_sha256 = ?2)",
+        )?
+        .query_row(params![project, sha256], |r| r.get(0))?)
+}
+
 /// Whether a content of `project` waits for a person's yes ([`HeldBack::NotShared`]), whatever file
 /// it is in: the one place that says so. One that was never read (no `sha256`) is known by its
-/// size. What the team has in the project needs no yes; what is in a person's own files there, the
-/// team doesn't have.
+/// size; without a `size`, only by its `sha256`. What the team has needs no yes.
 fn content_waits(
     tx: &Transaction<'_>,
     project: &str,
     size: Option<i64>,
     sha256: Option<&str>,
 ) -> Result<bool> {
-    Ok(tx
+    let waits: bool = tx
         .prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM waiting_contents WHERE project_id = ?1 AND size = ?2
-                      AND (sha256 = ?3 OR sha256 IS NULL OR ?3 IS NULL))
-               AND NOT EXISTS (SELECT 1 FROM project_files WHERE project_id = ?1 AND personal = 0
-                      AND head_sha256 = ?3)",
+            "SELECT EXISTS (SELECT 1 FROM waiting_contents WHERE project_id = ?1
+                      AND (sha256 = ?3 AND coalesce(?2, size) = size
+                           OR size = ?2 AND (sha256 IS NULL OR ?3 IS NULL)))",
         )?
-        .query_row(params![project, size, sha256], |r| r.get(0))?)
+        .query_row(params![project, size, sha256], |r| r.get(0))?;
+    Ok(waits && !team_has(tx, project, sha256)?)
+}
+
+/// This content of `project` waits for a person's yes from now on, whatever file it is in. Not one
+/// that the team has, and never an empty one, which tells nobody anything: any new file is empty
+/// at first (`waiting_contents` takes none).
+fn wait_for_a_yes_to(
+    tx: &Transaction<'_>,
+    project: &str,
+    size: i64,
+    sha256: Option<&str>,
+) -> Result<()> {
+    if size > 0 && !team_has(tx, project, sha256)? {
+        tx.execute(
+            "INSERT OR IGNORE INTO waiting_contents (project_id, size, sha256) VALUES (?1, ?2, ?3)",
+            params![project, size, sha256],
+        )?;
+    }
+    Ok(())
+}
+
+/// Whether this content is the version of this file that the team server has, on which the next
+/// write is based.
+fn is_its_base(row: &FileRow, sha256: Option<&str>) -> bool {
+    sha256.is_some() && row.base_sha256.as_deref() == sha256
+}
+
+/// Whether this file is on disk exactly as in the version it is based on: changed, and put back.
+fn is_put_back(tx: &Transaction<'_>, row: &FileRow) -> Result<bool> {
+    let sha256 = row.disk_sha256.as_deref();
+    Ok(is_its_base(row, sha256)
+        && tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM project_file_versions WHERE file_id = ?1
+                      AND server_version = ?2 AND sha256 = ?3 AND executable = ?4)",
+            params![row.id, row.base_version, sha256, i64::from(row.executable)],
+            |r| r.get(0),
+        )?)
 }
 
 /// [`content_waits`] of what is on disk in this file.
 fn row_waits(tx: &Transaction<'_>, row: &FileRow) -> Result<bool> {
+    let sha256 = row.disk_sha256.as_deref();
     Ok(row.on_disk
-        && content_waits(
-            tx,
-            &row.project_id,
-            row.disk_size,
-            row.disk_sha256.as_deref(),
-        )?)
+        && !is_its_base(row, sha256)
+        && content_waits(tx, &row.project_id, row.disk_size, sha256)?)
+}
+
+/// Whether what takes the place of this file's content waits for a person's yes as that does:
+/// also in a file held back for another reason, or with a write on its way.
+fn waits_in_place_of(tx: &Transaction<'_>, row: &FileRow) -> Result<bool> {
+    Ok(row.sync != FileSync::Synced
+        && (row.held.is_some_and(HeldBack::outlives_a_change) || row_waits(tx, row)?))
+}
+
+/// [`Store::wait_along`], inside a write.
+fn wait_along(
+    tx: &Transaction<'_>,
+    project: &str,
+    path: &str,
+    was: Option<&str>,
+    contents: &[(i64, Option<&str>)],
+) -> Result<()> {
+    let file_waits = match at_path(tx, project, path)? {
+        Some(row) => waits_in_place_of(tx, &row)?,
+        None => false,
+    };
+    if file_waits || (was.is_some() && content_waits(tx, project, None, was)?) {
+        for (size, sha256) in contents {
+            wait_for_a_yes_to(tx, project, *size, *sha256)?;
+        }
+    }
+    Ok(())
 }
 
 /// What is in `project`, a project of this machine that is the team's from now on, waits for a
 /// person's yes ([`HeldBack::NotShared`]): each file on disk, and each content that was saved in it,
-/// under whatever name it comes back. A second file of a name (`bad_name`) waits already, for
-/// another name.
+/// under whatever name it comes back ([`wait_for_a_yes_to`]). A second file of a name (`bad_name`)
+/// waits already, for another name.
 pub(crate) fn wait_for_a_yes(tx: &Transaction<'_>, project: &str) -> Result<()> {
     for from in [FileSync::Pending, FileSync::HeldBack] {
         let to = file_sync_step(from, SyncMove::Hold(HeldBack::NotShared))?;
@@ -512,10 +582,10 @@ pub(crate) fn wait_for_a_yes(tx: &Transaction<'_>, project: &str) -> Result<()> 
         "INSERT OR IGNORE INTO waiting_contents (project_id, size, sha256)
          SELECT f.project_id, v.size, v.sha256
            FROM project_file_versions v JOIN project_files f ON f.id = v.file_id
-          WHERE f.project_id = ?1 AND v.sha256 IS NOT NULL AND v.size IS NOT NULL
+          WHERE f.project_id = ?1 AND v.sha256 IS NOT NULL AND v.size > 0
          UNION
          SELECT project_id, disk_size, disk_sha256 FROM project_files
-          WHERE project_id = ?1 AND disk = 'present' AND disk_size IS NOT NULL",
+          WHERE project_id = ?1 AND disk = 'present' AND disk_size > 0",
         [project],
     )?;
     Ok(())
@@ -630,13 +700,15 @@ fn record_change(tx: &Transaction<'_>, c: &DiskChange, now: Millis) -> Result<Fi
     let over_top = stat.size > TOP_FILE_BYTES;
     let sha = if over_top { None } else { stat.sha256.clone() };
     let too_large = sha.is_none();
-    // What takes the place of a content that waits for a yes waits too, also in a file held back
-    // for another reason, or with a write on its way.
+    // What takes the place of a content that waits for a yes waits too. But a file of the team that
+    // is put back to its version there is the team's again, and so is what is saved in it later. An
+    // empty one isn't taken for put back: some programs empty a file before they write it.
     let in_place_of_one = match &row {
-        Some(r) if r.sync != FileSync::Synced => {
-            r.held.is_some_and(HeldBack::outlives_a_change) || row_waits(tx, r)?
+        Some(r) => {
+            let put_back = stat.size > 0 && is_its_base(r, sha.as_deref());
+            !put_back && waits_in_place_of(tx, r)?
         }
-        _ => false,
+        None => false,
     };
     let id = match &row {
         Some(r) => {
@@ -739,13 +811,12 @@ fn record_change(tx: &Transaction<'_>, c: &DiskChange, now: Millis) -> Result<Fi
         )?;
     }
     if in_place_of_one {
-        tx.execute(
-            "INSERT OR IGNORE INTO waiting_contents (project_id, size, sha256) VALUES (?1, ?2, ?3)",
-            params![c.project, stat.size, sha],
-        )?;
+        wait_for_a_yes_to(tx, &c.project, stat.size, sha.as_deref())?;
     }
     let r = get(tx, &id)?;
-    let still = row.and_then(|r| r.held).filter(|h| h.outlives_a_change());
+    let still = row
+        .and_then(|r| r.held)
+        .filter(|h| in_place_of_one && h.outlives_a_change());
     if r.sync == FileSync::Pending
         && let Some(why) = match still {
             Some(why) => Some(why),
@@ -793,6 +864,21 @@ fn claim_write(tx: &Transaction<'_>, id: &str, new_write_id: &str) -> Result<Opt
              base_deleted = CASE WHEN base_version = 0 THEN 0 ELSE 1 END,
              base_version = CASE WHEN base_version = 0 THEN 0 ELSE head_version END",
             "AND write_id IS NULL AND disk = 'gone'",
+            &[],
+        )?;
+        return Ok(None);
+    }
+    if is_put_back(tx, &r)? {
+        // Nothing to send, and a write of what the team had before would only make a conflict copy
+        // when somebody saved the file there meanwhile.
+        move_sync(
+            tx,
+            &r,
+            SyncMove::Accepted {
+                disk_is_what_was_sent: true,
+            },
+            "changed_at = changed_at",
+            "AND write_id IS NULL AND disk_sha256 = base_sha256",
             &[],
         )?;
         return Ok(None);
@@ -1664,6 +1750,36 @@ impl Store {
         self.write(Millis::ZERO, |tx| share_waiting(tx, project))
     }
 
+    /// rondun itself is about to give `contents` (size and SHA-256; none for one that wasn't read)
+    /// a place in the folder of `project`: that of the file at `path`, or one beside it under a new
+    /// name. `was`: what they were made from, where that is known. When the file, or what they
+    /// were made from, waits for a person's yes ([`HeldBack::NotShared`]), they wait too, under
+    /// whatever name the next scan finds them. So this is asked before they are in the folder.
+    pub fn wait_along(
+        &mut self,
+        project: &str,
+        path: &str,
+        was: Option<&str>,
+        contents: &[(i64, Option<&str>)],
+    ) -> Result<()> {
+        // Nothing waits in most projects. Then no lock is waited for.
+        let any: bool = self.read(Millis::ZERO, |tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM waiting_contents WHERE project_id = ?1)
+                     OR EXISTS (SELECT 1 FROM project_files WHERE project_id = ?1
+                                 AND sync = 'held_back' AND held = 'not_shared')",
+                [project],
+                |r| r.get(0),
+            )?)
+        })?;
+        if !any {
+            return Ok(());
+        }
+        self.write(Millis::ZERO, |tx| {
+            wait_along(tx, project, path, was, contents)
+        })
+    }
+
     /// The write to send for a pending file. A write already claimed is returned as it is,
     /// byte for byte, until the server answers; else this one is claimed with what is on disk
     /// now, based on the base version. `None` when there is nothing to send.
@@ -2377,16 +2493,13 @@ mod tests {
         assert_eq!(save("plan.md", None, Some("ee")), bad_name);
     }
 
-    /// What waits for a person's yes is copied over a file that is on its way to the team. The
-    /// first write is finished, and what waits isn't sent after it. What the team has already
-    /// needs no yes.
-    #[test]
-    fn what_waits_is_not_sent_in_a_file_on_its_way_or_that_the_team_has() {
+    /// The project `p` of this machine with these files, and then the team has it: what is in them
+    /// waits for a person's yes.
+    fn waiting(files: &[(&str, &str)]) -> Store {
         let mut s = store();
         s.create_project("p", "app", "app").unwrap();
-        for (path, sha) in [("mine.md", "mm"), ("local.md", "tt")] {
-            s.record_change(&change("p", path, None, Some(sha)), T0)
-                .unwrap();
+        for (path, sha) in files {
+            s.record_change(&sized("p", path, None, sha), T0).unwrap();
         }
         let project = serde_json::from_value(serde_json::json!({
             "id": "p", "team": "team-1", "name": "app", "state": "active", "seq": 1,
@@ -2395,7 +2508,135 @@ mod tests {
         }))
         .unwrap();
         assert!(s.back_in_team(&project).unwrap());
-        let waits = (FileSync::HeldBack, Some(HeldBack::NotShared));
+        s
+    }
+
+    /// [`change`], where the content `empty` has no bytes.
+    fn sized(project: &str, path: &str, seen: Option<&str>, sha: &str) -> DiskChange {
+        let mut c = change(project, path, seen, Some(sha));
+        c.content.as_mut().unwrap().size = if sha == "empty" { 0 } else { 3 };
+        c
+    }
+
+    /// `path` of the project `p` holds `sha` now, and what becomes of it.
+    fn save(s: &mut Store, path: &str, sha: &str) -> (FileSync, Option<HeldBack>) {
+        let was = s.file_at("p", path).unwrap();
+        let seen = was.and_then(|f| f.disk_sha256);
+        let f = s
+            .record_change(&sized("p", path, seen.as_deref(), sha), T0)
+            .unwrap();
+        (f.sync, f.held)
+    }
+
+    const WAITS: (FileSync, Option<HeldBack>) = (FileSync::HeldBack, Some(HeldBack::NotShared));
+    const TO_SEND: (FileSync, Option<HeldBack>) = (FileSync::Pending, None);
+
+    /// Any new file is empty at first, and an empty one tells nobody anything. So it never makes a
+    /// new file wait. A file that waits goes on waiting while a program empties it to write it anew.
+    #[test]
+    fn an_empty_file_that_waits_makes_no_new_one_wait() {
+        let mut s = waiting(&[("keep.md", "empty"), ("notes.md", "aa")]);
+        assert_eq!(save(&mut s, "new.md", "empty"), TO_SEND);
+        assert_eq!(save(&mut s, "new.md", "bb"), TO_SEND);
+        assert_eq!(save(&mut s, "notes.md", "empty"), WAITS);
+        assert_eq!(save(&mut s, "new-too.md", "empty"), TO_SEND);
+        assert_eq!(save(&mut s, "notes.md", "a2"), WAITS);
+        assert_eq!(save(&mut s, "keep.md", "k1"), WAITS);
+        for (path, sha) in [("copy.md", "a2"), ("copy-too.md", "k1")] {
+            assert_eq!(save(&mut s, path, sha), WAITS, "{path}");
+        }
+    }
+
+    /// What waits is copied over a file of the team by mistake, and the person puts the file back:
+    /// it is the team's again, so what the team saves in it comes here, and what is saved here goes
+    /// there.
+    #[test]
+    fn a_file_put_back_to_what_the_team_has_waits_no_more() {
+        let mut s = waiting(&[("x.md", "xx")]);
+        for (id, path, sha) in [("f-1", "one.md", "t1"), ("f-2", "two.md", "t2")] {
+            s.record_head("p", &view(id, path, 1, Some(sha)), false)
+                .unwrap();
+            s.pulled(id, 1, Some(sha), Some(&stat(sha)), None, T0)
+                .unwrap();
+        }
+        let sent = |s: &mut Store, path: &str, sha: &str, n: i64| {
+            let id = s.file_at("p", path).unwrap().unwrap().id;
+            let write = format!("w-{path}-{n}");
+            let claimed = s.claim_write(&id, &write).unwrap().expect("a write");
+            assert_eq!(claimed.sha256.as_deref(), Some(sha));
+            let f = accepted(s, &write, &view(&id, path, n, Some(sha))).unwrap();
+            assert_eq!((f.sync, f.held), (FileSync::Synced, None));
+        };
+        let nothing_to_send = |s: &mut Store, id: &str| {
+            assert_eq!(s.claim_write(id, "w-none").unwrap(), None);
+            let f = s.file(id).unwrap();
+            assert_eq!((f.sync, f.held), (FileSync::Synced, None));
+        };
+        assert_eq!(save(&mut s, "one.md", "xx"), WAITS);
+        assert_eq!(save(&mut s, "one.md", "t1"), TO_SEND);
+        nothing_to_send(&mut s, "f-1");
+        assert_eq!(save(&mut s, "one.md", "t3"), TO_SEND);
+        sent(&mut s, "one.md", "t3", 2);
+        // Only its run bit is another one: that is sent.
+        let mut runs = change("p", "one.md", Some("t3"), Some("t3"));
+        runs.content.as_mut().unwrap().executable = true;
+        s.record_change(&runs, T0).unwrap();
+        sent(&mut s, "one.md", "t3", 3);
+        // The team saved the file meanwhile: what it had before is no news for it either, and its
+        // new version comes.
+        assert_eq!(save(&mut s, "two.md", "xx"), WAITS);
+        let newer = view("f-2", "two.md", 2, Some("t4"));
+        s.record_head("p", &newer, false).unwrap();
+        assert_eq!(save(&mut s, "two.md", "t2"), TO_SEND);
+        nothing_to_send(&mut s, "f-2");
+        let seen = s.record_head("p", &newer, false).unwrap();
+        assert!(matches!(seen, HeadSeen::Fetch(_)), "{seen:?}");
+        // That content never waited, and what waited still does.
+        assert_eq!(save(&mut s, "copy.md", "t2"), TO_SEND);
+        assert_eq!(save(&mut s, "x-copy.md", "xx"), WAITS);
+        // One that the team never had goes on waiting, whatever is in it. What the team has too
+        // needs no yes elsewhere.
+        for sha in ["t3", "x2"] {
+            assert_eq!(save(&mut s, "x.md", sha), WAITS, "{sha}");
+        }
+        assert_eq!(save(&mut s, "t3-copy.md", "t3"), TO_SEND);
+        assert_eq!(save(&mut s, "x2-copy.md", "x2"), WAITS);
+    }
+
+    /// rondun gives a content another name: in the place of a file that waits, beside it, or made
+    /// from what waits. The content waits then, before any scan saw it.
+    #[test]
+    fn what_rondun_puts_beside_a_file_that_waits_waits_too() {
+        let mut s = waiting(&[("x.md", "xx"), ("gone.md", "gg"), ("TWIN.md", "nn")]);
+        let mut along = |path: &str, was: Option<&str>, sha: &str| {
+            let contents = [(3, Some(sha)), (0, Some("empty"))];
+            s.wait_along("p", path, was, &contents).unwrap();
+            let kept = format!("{path} (conflict {sha}).md");
+            let is = save(&mut s, &kept, sha);
+            assert_eq!(save(&mut s, &format!("{path} {sha}.md"), "empty"), TO_SEND);
+            is
+        };
+        assert_eq!(along("x.md", None, "x1"), WAITS);
+        assert_eq!(along("X.md", None, "x2"), WAITS);
+        assert_eq!(along("elsewhere.md", Some("gg"), "g1"), WAITS);
+        assert_eq!(along("elsewhere.md", Some("g1"), "g2"), WAITS);
+        assert_eq!(along("elsewhere.md", Some("other"), "o1"), TO_SEND);
+        assert_eq!(along("elsewhere.md", None, "o2"), TO_SEND);
+
+        // After the yes nothing waits.
+        s.share_waiting("p").unwrap();
+        s.wait_along("p", "x.md", Some("xx"), &[(3, Some("x3"))])
+            .unwrap();
+        assert_eq!(save(&mut s, "late.md", "x3"), TO_SEND);
+    }
+
+    /// What waits for a person's yes is copied over a file that is on its way to the team. The
+    /// first write is finished, and what waits isn't sent after it. What the team has already
+    /// needs no yes.
+    #[test]
+    fn what_waits_is_not_sent_in_a_file_on_its_way_or_that_the_team_has() {
+        let mut s = waiting(&[("mine.md", "mm"), ("local.md", "tt")]);
+        let waits = WAITS;
         let is = |f: &FileRow| (f.sync, f.held);
         for (n, again) in ["mm", "m2"].into_iter().enumerate() {
             let path = format!("team-{n}.md");

@@ -311,6 +311,47 @@ pub(crate) fn disk_sha(path: &Path) -> std::io::Result<Option<String>> {
     }
 }
 
+/// Before the file at `at` gets a place in the folder of `project` that rondun chooses: that of the
+/// file `path`, or one beside it. When that one waits for a person's yes, so does this
+/// ([`Store::wait_along`]; `was` as there). A big file is known by its size: reading one takes long.
+pub(super) fn wait_along(
+    store: &mut Store,
+    project: &str,
+    path: &str,
+    was: Option<&str>,
+    at: &Path,
+) -> Result<(), FilesError> {
+    let size = at.symlink_metadata()?.len();
+    let sha256 = if size > pf::MAX_FILE_BYTES as u64 {
+        None
+    } else {
+        disk_sha(at)?
+    };
+    let content = (size as i64, sha256.as_deref());
+    Ok(store.wait_along(project, path, was, &[content])?)
+}
+
+/// A free name in `folder` for what is at `path` there and has to make room.
+pub(super) fn name_aside(folder: &Path, path: &str) -> String {
+    let taken = |path: &str| folder.join(path).symlink_metadata().is_ok();
+    pf::conflict_path(path, "this machine", now(), taken)
+}
+
+/// Moves the file `path` of `project` aside in `folder`, by a rename that never replaces another
+/// file, and returns its new name. What waits for a person's yes waits there too.
+pub(super) fn move_aside(
+    store: &mut Store,
+    project: &str,
+    folder: &Path,
+    path: &str,
+) -> Result<String, FilesError> {
+    let at = disk_path(folder, path);
+    let aside = name_aside(folder, path);
+    wait_along(store, project, path, None, &at)?;
+    platform::move_file(&at, &disk_path(folder, &aside))?;
+    Ok(aside)
+}
+
 pub(crate) fn stat_of(
     path: &Path,
     sha: Option<String>,
@@ -1937,13 +1978,12 @@ impl Pass<'_> {
                     // Pending: its send gets `stale` and a conflict copy.
                     return Ok(true);
                 }
-                let taken = |path: &str| folder.join(path).symlink_metadata().is_ok();
-                let aside = pf::conflict_path(&local.path, "this machine", now(), taken);
-                let from = disk_path(folder, &local.path);
-                let to = disk_path(folder, &aside);
-                if from.symlink_metadata().is_ok() {
-                    platform::move_file(&from, &to)?;
-                }
+                let is_there = disk_path(folder, &local.path).symlink_metadata().is_ok();
+                let aside = if is_there {
+                    move_aside(self.store, &p.id, folder, &local.path)?
+                } else {
+                    name_aside(folder, &local.path)
+                };
                 self.store.move_aside(&local.id, &aside)?;
                 Ok(!matches!(
                     self.store.record_head(&p.id, view, self.options.sandbox)?,
@@ -2039,7 +2079,7 @@ impl Pass<'_> {
             // The person changed it since the scan: the next scan records it, and it is sent.
             return Ok(());
         }
-        move_unsent_big_aside(folder, &f, &at)?;
+        move_unsent_big_aside(self.store, folder, &f)?;
         let sha = self.blobs.put(bytes)?;
         // A file open in another program on Windows can't be replaced: tried again next pass.
         if let Err(e) = write_whole(&at, bytes, executable) {
@@ -2072,7 +2112,7 @@ impl Pass<'_> {
         if !self.disk_is_as_scanned(&f, &at)? {
             return Ok(());
         }
-        move_unsent_big_aside(folder, &f, &at)?;
+        move_unsent_big_aside(self.store, folder, &f)?;
         if f.on_disk {
             match std::fs::remove_file(&at) {
                 Ok(()) => remove_empty_parents(folder, &at),
@@ -2215,14 +2255,12 @@ impl Pass<'_> {
 /// overwritten or removed: its bytes are too big for the blob folder, so it moves aside first,
 /// by a rename that never replaces another file. The next scan records the copy as this
 /// machine's.
-fn move_unsent_big_aside(folder: &Path, f: &FileRow, at: &Path) -> Result<(), FilesError> {
+fn move_unsent_big_aside(store: &mut Store, folder: &Path, f: &FileRow) -> Result<(), FilesError> {
     let big = f.on_disk && f.disk_size.is_some_and(|z| z > pf::MAX_FILE_BYTES as i64);
     if !big || !(f.unsent() || f.sync == FileSync::HeldBack) {
         return Ok(());
     }
-    let taken = |path: &str| folder.join(path).symlink_metadata().is_ok();
-    let aside = pf::conflict_path(&f.path, "this machine", now(), taken);
-    platform::move_file(at, &disk_path(folder, &aside))?;
+    move_aside(store, &f.project_id, folder, &f.path)?;
     Ok(())
 }
 
@@ -2250,5 +2288,38 @@ pub(crate) fn remove_empty_parents(folder: &Path, file: &Path) {
             break;
         }
         dir = d.parent();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::mirror::tests::{back_in_team, scan_one, setup};
+
+    /// A file that waits for a person's yes makes room for the team's of the same name, a moment
+    /// after somebody wrote to it. What was written waits where it is now, with no scan between.
+    #[test]
+    fn what_waits_is_moved_aside_with_what_no_scan_saw() {
+        let (root, folders, mut store, _, repository) = setup("aside");
+        let p = store
+            .ensure_project(&repository, &|_: &str| false, &store::new_id(), now())
+            .unwrap();
+        let folder = folder_of(&folders, &p);
+        std::fs::create_dir_all(&folder).unwrap();
+        let big = "b".repeat(pf::MAX_FILE_BYTES + 1);
+        for path in ["small.md", "big.md"] {
+            std::fs::write(folder.join(path), "waits").unwrap();
+            scan_one(&mut store, &folders, &p, path);
+        }
+        back_in_team(&mut store, &p);
+        for (path, text) in [("small.md", "edited"), ("big.md", &big), ("new.md", "new")] {
+            std::fs::write(folder.join(path), text).unwrap();
+            let aside = move_aside(&mut store, &p.id, &folder, path).unwrap();
+            assert!(!folder.join(path).exists());
+            let held = scan_one(&mut store, &folders, &p, &aside);
+            let want = (path != "new.md").then_some(HeldBack::NotShared);
+            assert_eq!(held, want, "{path}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

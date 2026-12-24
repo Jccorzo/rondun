@@ -290,14 +290,10 @@ pub async fn fetch_version(
             let moved =
                 before_replacing(f.unsent() || held || !as_scanned) == Replace::MoveAsideFirst;
             if moved {
-                let taken = |path: &str| folder.join(path).symlink_metadata().is_ok();
-                let aside = pf::conflict_path(&f.path, "this machine", now(), taken);
-                if let Err(e) = platform::move_file(&at, &disk_path(&folder, &aside)) {
-                    if platform::is_busy(&e) {
-                        return Ok(Fetched::Later);
-                    }
-                    return Err(e.into());
-                }
+                match super::sync::move_aside(store, &p.id, &folder, &f.path) {
+                    Err(FilesError::Io(e)) if platform::is_busy(&e) => return Ok(Fetched::Later),
+                    moved => moved?,
+                };
             }
             if let Err(e) = platform::replace_file_with(&at, &part) {
                 if platform::is_busy(&e) {
