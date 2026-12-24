@@ -3213,12 +3213,6 @@ impl AppModel {
             }
             Msg::Undo { now } => {
                 self.now = now;
-                // What the core did can't be taken back while it is away: the line stays, for as
-                // long as it would.
-                let done = matches!(self.undo, crate::undo::Undo::Done { .. });
-                if done && !self.connection.may_write() {
-                    return out;
-                }
                 self.step_undo(&mut out, crate::undo::UndoEvent::Undo, now);
             }
             Msg::SessionsKey { key, typing, now } => {

@@ -529,6 +529,54 @@ fn an_open_picker_is_read_again_when_the_core_comes_back() {
 }
 
 #[test]
+fn a_link_made_from_an_old_session_opens_the_one_it_shows_on() {
+    let mut m = linked(
+        &[("ended", "a1"), ("quiet", "a"), ("working", "b")],
+        links(json!([]), json!([])),
+    );
+    open_work(&mut m, "a1");
+    let read = ask_for(
+        &press(&mut m, Action::OpenLinks("a1".into())),
+        "/v0/local/sessions/a1/links",
+    );
+    // Its conversation was opened again: it is `a` now.
+    answer(&mut m, &read, choices());
+    press(
+        &mut m,
+        Action::PickLink {
+            went_on: true,
+            other: "b".into(),
+        },
+    );
+    let out = press(&mut m, Action::SendLink);
+    let sent = ask_for(&out, "/v0/local/links");
+    let said = answered(links(json!([link("a", "b", true)]), json!([])));
+    answer(&mut m, &sent, said);
+    let Screen::Work(w) = &m.screen else {
+        panic!("the session shows");
+    };
+    assert_eq!(w.session.0, "a");
+    let l = m.work_props(w, T0).link.unwrap();
+    assert_eq!(l.lines[0].text, "Continued in Codex");
+}
+
+#[test]
+fn there_and_back_gives_two_lines_with_buttons_of_their_own() {
+    let mut back = link("b", "a", true);
+    back["from"]["agent"] = "codex".into();
+    back["to"]["agent"] = "claude-code".into();
+    let mut m = linked(
+        &[("working", "a"), ("stopped", "b")],
+        links(json!([back, link("a", "b", false)]), json!([])),
+    );
+    let lines = open_work(&mut m, "b").link.unwrap().lines;
+    assert_eq!(lines.len(), 2);
+    assert_ne!(lines[0].id, lines[1].id);
+    assert_ne!(lines[0].open.id, lines[1].open.id);
+    assert_ne!(lines[0].remove.id, lines[1].remove.id);
+}
+
+#[test]
 fn a_link_is_taken_back_only_while_the_core_can_do_it() {
     let mut m = linked(
         &[("stopped", "a"), ("working", "b")],
@@ -541,6 +589,14 @@ fn a_link_is_taken_back_only_while_the_core_can_do_it() {
     answer(&mut m, &sent, said);
     m.update(Msg::Disconnected { now: T0 });
     assert!(asks(&m.update(Msg::Undo { now: T0 })).is_empty());
+    let key = crate::sessions::SessionsKey::Undo;
+    let typing = false;
+    let by_key = m.update(Msg::SessionsKey {
+        key,
+        typing,
+        now: T0,
+    });
+    assert!(asks(&by_key).is_empty());
     assert!(now(&m).undo.is_some(), "nothing was taken back yet");
     connects(&mut m);
     ask_for(&m.update(Msg::Undo { now: T0 }), "/v0/local/links");

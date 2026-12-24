@@ -794,9 +794,8 @@ fn link_picker() {
     );
 }
 
-/// A press outside the picker, or on its cross, closes it; one inside doesn't.
-fn link_picker_presses() {
-    let scene = scenes::link_picker();
+/// Draws a scene in a window, then clicks each of these in turn: each does what it says.
+fn presses(name: &str, scene: Scene, buttons: &[(String, Action)]) {
     let (shell, screen) = scene.props();
     let pressed: Arc<std::sync::Mutex<Vec<Action>>> = Arc::default();
     let seen = pressed.clone();
@@ -808,29 +807,47 @@ fn link_picker_presses() {
             cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
         })
         .expect("the window opens headless");
-    shoot(
-        &mut cx,
-        window.into(),
-        "link-picker-presses",
-        ThemeMode::Light,
-    );
+    shoot(&mut cx, window.into(), name, ThemeMode::Light);
     let taken = || std::mem::take(&mut *pressed.lock().unwrap());
-    for (id, action) in [
-        (
-            format!("link-row-{}", scenes::WAITING),
-            Action::PickLink {
-                went_on: false,
-                other: scenes::WAITING.into(),
-            },
-        ),
-        ("close-link-picker".to_owned(), Action::CloseLinks),
-        ("send-link".to_owned(), Action::SendLink),
-    ] {
+    for (id, action) in buttons {
         let at = gpui_kit::SharedString::from(id.clone());
         cx.update_window(window.into(), |_, window, cx| window.click(at, cx))
             .unwrap();
-        assert_eq!(taken(), [action], "{id}");
+        assert_eq!(taken(), std::slice::from_ref(action), "{id}");
     }
+}
+
+/// A press on the picker's cross closes it; one on a session picks it.
+fn link_picker_presses() {
+    let pick = Action::PickLink {
+        went_on: false,
+        other: scenes::WAITING.into(),
+    };
+    presses(
+        "link-picker-presses",
+        scenes::link_picker(),
+        &[
+            (format!("link-row-{}", scenes::WAITING), pick),
+            ("close-link-picker".to_owned(), Action::CloseLinks),
+            ("send-link".to_owned(), Action::SendLink),
+        ],
+    );
+}
+
+/// Two lines name one session, and the buttons of both work.
+fn work_there_and_back() {
+    let scene = scenes::work_there_and_back();
+    let desktop_model::props::ScreenProps::Work(work) = scene.props().1 else {
+        panic!("the session's own screen");
+    };
+    let lines = work.link.expect("links").lines;
+    assert_eq!(lines.len(), 2);
+    let buttons: Vec<_> = lines
+        .iter()
+        .flat_map(|l| [&l.open, &l.remove])
+        .map(|a| (format!("answer-{}", a.id), a.action.clone()))
+        .collect();
+    presses("work-there-and-back", scene, &buttons);
 }
 
 fn work_link_ask() {
@@ -2493,6 +2510,7 @@ const TESTS: &[(&str, fn())] = &[
     ("now_linked", now_linked),
     ("link_picker", link_picker),
     ("link_picker_presses", link_picker_presses),
+    ("work_there_and_back", work_there_and_back),
     ("work_link_ask", work_link_ask),
     ("work_linked", work_linked),
     ("work_came_from", work_came_from),

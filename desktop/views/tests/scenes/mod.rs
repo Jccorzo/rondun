@@ -1245,6 +1245,28 @@ pub fn work_came_from() -> Scene {
     s
 }
 
+/// The stopped session, whose work went to the other one after it had come from there: two
+/// lines about one session.
+pub fn work_there_and_back() -> Scene {
+    let mut s = now();
+    let at = api::examples::NOW.0 - 4 * 60_000;
+    let this = json!({"session": STOPPED, "agent": "claude-code", "title": "Checkout fails"});
+    s.files.lock().unwrap().links = Some(json!({
+        "machine": "3ac40000-0000-4000-8000-000000000001",
+        "links": [
+            {"from": this, "to": antigravity_end(), "stopped_at": at, "current": true},
+            {"from": antigravity_end(), "to": this, "stopped_at": at - 60_000, "current": false}
+        ],
+        "suggestions": []
+    }));
+    s.feed(api::feed::FeedKind::Session, STOPPED);
+    s.wide = false;
+    s.send(Msg::OpenWork {
+        session: api::SessionId::new(STOPPED),
+    });
+    s
+}
+
 /// The stopped session on its own screen, with the question.
 pub fn work_link_ask() -> Scene {
     let mut s = now_link_ask();

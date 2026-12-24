@@ -58,7 +58,7 @@ pub(crate) fn offer(
 /// "Continued in Codex", the other session's title, [Open that session] and [Remove link].
 fn line(l: &LinkLineProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     h_flex()
-        .id(SharedString::from(format!("link-{}", l.session)))
+        .id(SharedString::from(l.id.clone()))
         .test_support()
         .role(Role::Group)
         .aria_label(SharedString::from(format!("{}, {}", l.text, l.detail)))

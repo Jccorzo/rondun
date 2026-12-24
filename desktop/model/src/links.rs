@@ -5,7 +5,8 @@
 
 use api::SessionId;
 use api::local::{
-    LinkChoice, LinkChoices, LinkDecision, LinkEnd, LinkSuggestion, LocalPlanView, SessionLinks,
+    LinkChoice, LinkChoices, LinkDecision, LinkEnd, LinkSuggestion, LocalPlanView, SessionLink,
+    SessionLinks,
 };
 use api::requests::One;
 use hot_ui::HotValue;
@@ -13,7 +14,7 @@ use rules::session::Agent;
 use rules::session_link::{self as words, LinkReason, LinkState};
 use rules::{ClosedList, Millis};
 
-use crate::app::{AppModel, Out, Screen, Section, Target};
+use crate::app::{AppModel, Msg, Out, Screen, Section, Target};
 use crate::clock::when;
 use crate::load::{Failure, Load};
 use crate::now::{Row, agent_name, went_on_in};
@@ -48,8 +49,7 @@ pub struct LinkSent {
 /// One line of a session: where its work went on, or where it came from.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct LinkLineProps {
-    /// The other session.
-    pub session: String,
+    pub id: String,
     pub agent_word: String,
     /// "Continued in Codex", "Continued from Claude Code".
     pub text: String,
@@ -240,20 +240,22 @@ impl AppModel {
         let this = r.session_view.agent.known();
         let enabled = self.connection.may_write() && !self.link_busy(on);
         let at = |t: api::Time| when(t.into(), now, self.offset);
-        let line = |text: String, end: &LinkEnd, l: &api::local::SessionLink| LinkLineProps {
-            session: end.session.0.clone(),
+        // The work may have gone there and come back: two lines name one session, and each has
+        // buttons of its own.
+        let line = |id: &str, text: String, end: &LinkEnd, l: &SessionLink| LinkLineProps {
+            id: format!("link-{id}-{}", end.session.0),
             agent_word: end.agent.as_str().to_owned(),
             text,
             detail: format!("{} · {}", title_of(end), at(l.stopped_at)),
             open: button(
-                format!("link-open-{}", end.session.0),
+                format!("link-{id}-open-{}", end.session.0),
                 words::OPEN_IT,
                 false,
                 Action::OpenWork(end.session.0.clone()),
                 true,
             ),
             remove: button(
-                format!("link-remove-{}", end.session.0),
+                format!("link-{id}-remove-{}", end.session.0),
                 words::REMOVE_LINK,
                 false,
                 decide(
@@ -270,10 +272,10 @@ impl AppModel {
         };
         let mut lines: Vec<LinkLineProps> = Vec::new();
         if let Some(l) = &r.continued {
-            lines.push(line(went_on_in(l), &l.to, l));
+            lines.push(line("to", went_on_in(l), &l.to, l));
         }
         // The newest link from each session the work came from, those of the past too.
-        let mut from: Vec<&api::local::SessionLink> = Vec::new();
+        let mut from: Vec<&SessionLink> = Vec::new();
         for l in links.links.iter().filter(|l| &l.to.session == on) {
             if from.len() < CAME_FROM_SHOWN && from.iter().all(|x| x.from.session != l.from.session)
             {
@@ -285,7 +287,7 @@ impl AppModel {
                 (Some(from), Some(this)) => words::continued_from(from, this),
                 _ => format!("{} {}", words::CAME_FROM, agent_name(&l.from.agent)),
             };
-            lines.push(line(text, &l.from, l));
+            lines.push(line("from", text, &l.from, l));
         }
         let asks: Vec<&LinkSuggestion> = Self::suggestions_for(links, on).collect();
         let choose = |label: &str, primary: bool| {
@@ -504,8 +506,10 @@ impl AppModel {
     /// The person linked two sessions: the picker closes, the line with [Undo] shows, and the
     /// selection follows the work.
     fn linked(&mut self, out: &mut Vec<Out>, on: SessionId, d: &LinkDecision, now: Millis) {
+        let mut newest = None;
         if self.link_picker.as_ref().is_some_and(|p| p.session == on) {
-            self.link_picker = None;
+            let picker = self.link_picker.take();
+            newest = picker.and_then(|p| p.choices.data().map(|c| c.session.clone()));
         }
         // Nothing to hand over any more: a choice of a provider not yet made is over, and so is
         // the wait for one that never started.
@@ -526,7 +530,7 @@ impl AppModel {
             out,
             UndoEvent::Did(
                 Done::Linked {
-                    on,
+                    on: on.clone(),
                     from: d.from.clone(),
                     to: d.to.clone(),
                     stopped_at: d.stopped_at.into(),
@@ -546,6 +550,13 @@ impl AppModel {
             if shown {
                 self.select_session(out, d.to.clone());
             }
+        }
+        // Linked from the screen of an old session of a conversation that was opened again: the
+        // link shows on the newest one.
+        if let Some(session) = newest.filter(|s| s != &on)
+            && matches!(&self.screen, Screen::Work(w) if w.session == on)
+        {
+            out.extend(self.update_one(Msg::OpenWork { session }));
         }
     }
 
