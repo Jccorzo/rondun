@@ -1382,6 +1382,8 @@ pub struct SettingsRepoItemProps {
     pub moving: Option<String>,
     /// Its team's cloud ended: it stops sending and stays readable.
     pub cloud_ended: Option<String>,
+    /// It is on this machine only and its project is a team's: what becomes of the files.
+    pub files: Option<String>,
     /// Why the team refused its last join or its project's share, in one line, under its
     /// [Share with <team>].
     pub refused: Option<String>,
@@ -2725,6 +2727,7 @@ impl AppModel {
                 proj_by_repo.insert(&r.id, (&v.project.id, v.project.name.as_str(), local_proj));
             }
         }
+        let projects = self.files.by_repository();
         let available_teams = self.teams_to_share_with(&account);
         let repos: Vec<SettingsRepoItemProps> = repo_list
             .iter()
@@ -2774,6 +2777,9 @@ impl AppModel {
                         .map(|e| rules::repository::refused_line(&e.message)),
                     moving: self.moving_line_of(l),
                     cloud_ended: l.team.as_ref().and_then(|t| self.cloud_ended_line(t)),
+                    files: projects
+                        .get(&l.repository.id)
+                        .and_then(|v| crate::files::left_files(v, &l.repository.id)),
                 }
             })
             .collect();

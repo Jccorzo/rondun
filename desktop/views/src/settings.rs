@@ -653,6 +653,14 @@ fn repositories_tab(
                         pal,
                     ))
                 })
+                .when_some(r.files.clone(), |el, line| {
+                    el.child(parts::banner(
+                        &format!("settings-files-{}", r.id),
+                        &line,
+                        Tone::Off,
+                        pal,
+                    ))
+                })
                 .when_some(r.refused.clone(), |el, why| {
                     el.child(parts::banner(
                         &format!("settings-refused-{}", r.id),

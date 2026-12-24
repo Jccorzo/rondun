@@ -615,6 +615,28 @@ fn a_refused_move_says_why_and_no_longer_says_moving() {
     );
 }
 
+/// Settings says beside "Local only" what becomes of the files of a repository that left its team.
+#[test]
+fn a_repository_that_left_says_in_settings_what_becomes_of_its_files() {
+    let mut m = signed_in();
+    list(&mut m, testkit::example("local.repositories"));
+    assert_eq!(settings_repo(&m, SHOP).files, None);
+    let mut p = testkit::example("local.project.ok");
+    p.as_object_mut().unwrap().remove("server_time");
+    p["repositories"] = json!([{"id": SHOP, "name": "shop", "home": "machine"}]);
+    p["sending"] = "asks_first".into();
+    let out = m.update(Msg::FilesChanged {
+        project: api::ProjectId::new("any"),
+        now: m.now,
+    });
+    let all = json!({"server_time": 0, "projects": [p]});
+    answer(&mut m, &ask_for(&out, "/local/projects"), all);
+    let r = settings_repo(&m, SHOP);
+    assert!(r.is_local_only);
+    let line = r.files.expect("a line");
+    assert!(line.ends_with("waits for your yes."), "{line}");
+}
+
 #[test]
 fn leave_shows_the_cores_refusal_while_a_move_waits() {
     let mut m = signed_in();
@@ -649,6 +671,7 @@ fn a_project_shows_the_move_of_its_repository() {
         refused: None,
         moving: None,
         cloud_ended: None,
+        files: None,
     };
     m.fill_move_lines(&mut d);
     assert_eq!(d.moving, Some(rules::moves::moving_line("Acme")));

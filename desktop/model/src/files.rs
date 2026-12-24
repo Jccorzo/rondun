@@ -23,7 +23,7 @@ use hot_ui::HotValue;
 use rules::ClosedList;
 use rules::Millis;
 use rules::actions::Action as Do;
-use rules::project::{FolderChoice, FolderState, Follow, ProjectLink};
+use rules::project::{FolderChoice, FolderState, Follow, ProjectLink, Sending, waits_for_a_yes};
 use rules::project_file::{CopyAnswer, FileWord, HeldBack, Visibility, copy_moved_line};
 use rules::repository::Home;
 
@@ -501,6 +501,9 @@ pub fn project_sentence(v: &LocalProjectView) -> (String, Tone) {
     .filter(|(_, n)| *n > 0)
     .collect();
     let Some((first, _)) = parts.first() else {
+        if v.sending.as_ref().and_then(|s| s.known()) == Some(Sending::AsksFirst) {
+            return (Sending::AsksFirst.label().to_owned(), Tone::Wait);
+        }
         return (FileWord::Synced.label().to_owned(), Tone::Ok);
     };
     let tone = word_tone(&(*first).into());
@@ -510,6 +513,16 @@ pub fn project_sentence(v: &LocalProjectView) -> (String, Tone) {
         .collect::<Vec<_>>()
         .join("; ");
     (text, tone)
+}
+
+/// What becomes of the files of `repository`, for one that is on this machine only while its
+/// project `v` is a team's.
+pub(crate) fn left_files(v: &LocalProjectView, repository: &api::RepositoryId) -> Option<String> {
+    v.repositories
+        .iter()
+        .any(|r| r.id == *repository && r.home.known() == Some(Home::Machine))
+        .then(|| v.files_of_a_left_one())
+        .flatten()
 }
 
 /// Whether the core allows `action` on this project now.
@@ -733,10 +746,10 @@ impl Files {
                         .find(|r| r.home.known() == Some(Home::Team)),
                     &v.repository_now_in,
                 ) {
-                    _ if v.home.known() == Some(Home::Team) => format!(
-                        "Some files of project {name} were saved while it was only on this computer. Team {} doesn't have them. Sharing sends them.",
-                        team.name
-                    ),
+                    _ if v.home.known() == Some(Home::Team) => {
+                        let sending = v.sending.as_ref().and_then(|s| s.known());
+                        waits_for_a_yes(name, &team.name, sending.unwrap_or(Sending::ByItself))
+                    }
                     (_, Some(now_in)) => format!(
                         "The files in {} are only on this computer. Their repository is in project {} of team {} now. Sharing moves them there.",
                         v.folder, now_in.name, team.name
@@ -879,6 +892,7 @@ impl Files {
                             .map(|e| rules::repository::refused_line(&e.message)),
                         moving: None,
                         cloud_ended: None,
+                        files: left_files(v, &r.id),
                     }
                 })
                 .collect()
@@ -917,6 +931,7 @@ impl Files {
                         refused: None,
                         moving: None,
                         cloud_ended: None,
+                        files: left_files(v, &r.id),
                     }
                 })
                 .collect()
@@ -955,6 +970,7 @@ impl Files {
                     refused: None,
                     moving: None,
                     cloud_ended: None,
+                    files: None,
                 });
             }
         }
@@ -1472,6 +1488,8 @@ pub struct ProjectRepoProps {
     pub moving: Option<String>,
     /// Its team's cloud ended: it stops sending and stays readable.
     pub cloud_ended: Option<String>,
+    /// It is on this machine only and its project is a team's: what becomes of the files.
+    pub files: Option<String>,
 }
 
 /// One project of this machine.
