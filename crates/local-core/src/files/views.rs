@@ -1096,6 +1096,27 @@ fn plan_at(
     Ok(file.map(|f| (project, f)))
 }
 
+/// The session, then the ones it continues by a takeover, newest first. One that rondun gave no
+/// work continues its own conversation, from before the tool closed it.
+fn whole_lineage(
+    store: &mut Store,
+    session: &store::SessionRow,
+    now: Millis,
+) -> Result<Vec<store::SessionRow>, FilesError> {
+    let mut out = lineage(store, session, now)?;
+    if let Some(first) = out.last().cloned() {
+        for earlier in store.earlier_sessions(&first, now)? {
+            // What it continued then, too.
+            for s in lineage(store, &earlier, now)? {
+                if !out.iter().any(|x| x.id == s.id) {
+                    out.push(s);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The session, then the ones it continues by a takeover, newest first.
 fn lineage(
     store: &mut Store,
@@ -1120,14 +1141,15 @@ fn lineage(
 }
 
 /// The plan a session works on, by a person's word or by what it did: the plan that came with a
-/// link to it, its own ([`find_own_plan`]), or that of the session it continues.
+/// link to it, its own ([`find_own_plan`]), or that of the session it continues, or of its
+/// conversation before the tool closed it and opened it again.
 pub(super) fn find_worked_plan(
     store: &mut Store,
     folders: &platform::Folders,
     session: &store::SessionRow,
     now: Millis,
 ) -> Result<Option<(ProjectRow, FileRow)>, FilesError> {
-    for s in lineage(store, session, now)? {
+    for s in whole_lineage(store, session, now)? {
         if let Some(id) = store.linked_plan(&s.id)?
             && let Some(file) = store.file(&id).ok().filter(|f| f.on_disk)
             && let Ok(project) = store.project(&file.project_id)
@@ -1485,7 +1507,16 @@ pub fn plans(
 ) -> Result<LocalPlans, FilesError> {
     let links = store.session_links(now)?;
     let takeovers = store.takeovers_accepted()?;
-    let known = known_sessions(store, &links, &takeovers, now)?;
+    let mut known = known_sessions(store, &links, &takeovers, now)?;
+    // Each session's conversation as it is now: the tool may have closed it and opened it again.
+    let mut now_in: BTreeMap<String, String> = BTreeMap::new();
+    for id in known.keys().cloned().collect::<Vec<_>>() {
+        let newest = store.newest_session(&id, now)?;
+        now_in.insert(id, newest.id.clone());
+        now_in.insert(newest.id.clone(), newest.id.clone());
+        known.insert(newest.id.clone(), newest);
+    }
+    let known = known;
     let projects = store.projects()?;
     let mut files_of = Vec::with_capacity(projects.len());
     // Each file's sessions: the one the plan was saved from, and the ones that work on it.
@@ -1531,10 +1562,11 @@ pub fn plans(
         if let Some(file) = plan_of.get(to.as_str())
             && plan_of.get(from.as_str()) == Some(file)
         {
-            moves_of
-                .entry(file.clone())
-                .or_default()
-                .push(Moved { from, to, at: *at });
+            moves_of.entry(file.clone()).or_default().push(Moved {
+                from,
+                to: now_in.get(to).unwrap_or(to),
+                at: *at,
+            });
         }
     }
     // Who did more than read a plan: a session that edited files, or wrote the plan's own file.
@@ -1554,10 +1586,29 @@ pub fn plans(
     for (p, files) in projects.iter().zip(files_of) {
         for f in files {
             let moves = moves_of.remove(&f.id).unwrap_or_default();
-            let mut ids = sessions_of.remove(&f.id).unwrap_or_default();
-            ids.extend(moves.iter().flat_map(|m| [m.from.into(), m.to.into()]));
+            let ids = sessions_of.remove(&f.id).unwrap_or_default();
+            // A conversation has one place, its newest session's, unless that one went on to
+            // another plan.
+            let is_here = |id: &str| {
+                plan_of.get(id) == Some(&f.id) || moves.iter().any(|m| m.from == id || m.to == id)
+            };
+            let mut here: BTreeMap<&str, Vec<&store::SessionRow>> = BTreeMap::new();
+            for id in ids.iter().filter(|id| known.contains_key(*id)) {
+                let newest = now_in.get(id).filter(|id| is_here(id)).unwrap_or(id);
+                here.entry(newest).or_default().push(&known[id]);
+            }
+            for m in &moves {
+                here.entry(m.from).or_default();
+                here.entry(m.to).or_default();
+            }
+            let started = |s: &store::SessionRow| {
+                let of = here.get(s.id.as_str()).into_iter().flatten();
+                of.map(|s| s.started_at)
+                    .min()
+                    .map_or(s.started_at, |at| at.min(s.started_at))
+            };
             let mut sessions: Vec<&store::SessionRow> =
-                ids.iter().filter_map(|id| known.get(id)).collect();
+                here.keys().filter_map(|id| known.get(*id)).collect();
             let is_plan =
                 is_plan_path(&f.path) || f.plan_of_session.is_some() || !sessions.is_empty();
             if !is_plan || !f.on_disk || f.conflict_of.is_some() {
@@ -1568,7 +1619,7 @@ pub fn plans(
                 .as_deref()
                 .map(pf::parse_plan_steps)
                 .unwrap_or_default();
-            sessions.sort_by(|a, b| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
+            sessions.sort_by(|a, b| (started(a), &a.id).cmp(&(started(b), &b.id)));
             let mut agents: Vec<api::OpenWord<rules::session::Agent>> = Vec::new();
             for s in &sessions {
                 let agent = s.agent.into();
@@ -1582,11 +1633,13 @@ pub fn plans(
                     session: &s.id,
                     open: s.ended_at.is_none(),
                     word: s.word,
-                    worked: f.plan_of_session.as_ref() == Some(&s.id)
-                        || edited.contains(&s.id)
-                        || wrote.contains(&(s.id.clone(), p.id.clone(), f.path.clone())),
+                    worked: here[s.id.as_str()].iter().chain([s]).any(|s| {
+                        f.plan_of_session.as_ref() == Some(&s.id)
+                            || edited.contains(&s.id)
+                            || wrote.contains(&(s.id.clone(), p.id.clone(), f.path.clone()))
+                    }),
                     moved_on: moved_on(&s.id),
-                    started_at: s.started_at,
+                    started_at: started(s),
                     last_event_at: s.last_event_at,
                 })
                 .collect();

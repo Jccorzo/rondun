@@ -474,6 +474,63 @@ fn more_work_on_the_plan_takes_no_question_away() {
 }
 
 #[test]
+fn a_conversation_opened_again_keeps_its_plan_and_its_place() {
+    let p = Place::new();
+    p.says(Agent::ClaudeCode, "claude", &format!("Build {PLAN}"), -5);
+    p.edits(Agent::ClaudeCode, "claude", "src/login.rs", -4);
+    p.does(Agent::ClaudeCode, "claude", HookEvent::End, -3, |_| {});
+    // Opened again. Nothing in it names the plan.
+    p.says(Agent::ClaudeCode, "claude", "Go on", -2);
+    let claude = p.hits_limit(Agent::ClaudeCode, "claude", 0);
+    p.says(Agent::Codex, "codex", &format!("Go on with {PLAN}"), 9);
+    let codex = p.edits(Agent::Codex, "codex", "tests/login.rs", 10);
+    let asked = [(claude.id.clone(), Agent::Codex, LinkReason::SamePlan)];
+    assert_eq!(p.asked(), asked);
+    assert_eq!(p.decide(&claude, &codex.id, "linked").0, 200);
+    let tools = |p: &Place| -> Vec<Agent> {
+        let turns = p.plan().turns;
+        turns.iter().map(|t| t.agent.known().unwrap()).collect()
+    };
+    let three = [Agent::ClaudeCode, Agent::ClaudeCode, Agent::Codex];
+    assert_eq!(tools(&p), three, "the first one wrote the plan");
+
+    // The one it went on in is closed and opened again: the link and the plan show it there.
+    p.does(Agent::Codex, "codex", HookEvent::End, 20, |_| {});
+    let again = p.says(Agent::Codex, "codex", "Now the last step", 30);
+    assert_ne!(again.id, codex.id);
+    assert_eq!(p.links().links[0].to.session.as_str(), again.id);
+    assert_eq!(p.plan().session.unwrap().as_str(), again.id);
+    assert_eq!(tools(&p), three);
+}
+
+#[test]
+fn a_conversation_is_asked_about_once_and_not_for_being_opened_again() {
+    let p = Place::new();
+    let claude = p.claude_stops_on_the_plan();
+    p.says(Agent::Codex, "codex", &format!("Go on with {PLAN}"), 9);
+    p.edits(Agent::Codex, "codex", "tests/login.rs", 10);
+    p.does(Agent::Codex, "codex", HookEvent::TurnDone, 11, |_| {});
+    p.does(Agent::Codex, "codex", HookEvent::End, 12, |_| {});
+    let again = p.does(Agent::Codex, "codex", HookEvent::Start, 13, |_| {});
+    let asked = [(claude.id.clone(), Agent::Codex, LinkReason::SamePlan)];
+    assert_eq!(p.asked(), asked);
+    assert_eq!(p.links().suggestions[0].to.session.as_str(), again.id);
+    let choices: LinkChoices = p.read("local_session_links", &[&claude.id]);
+    assert_eq!(choices.went_on.len(), 1);
+    // Put away, it stays away when the other conversation is opened once more.
+    assert_eq!(p.decide(&claude, &again.id, "dismissed").0, 200);
+    p.does(Agent::Codex, "codex", HookEvent::End, 14, |_| {});
+    p.does(Agent::Codex, "codex", HookEvent::Start, 15, |_| {});
+    assert!(p.asked().is_empty());
+
+    // Codex had finished its turn. Opened only to read it, it isn't asked where its work went,
+    // not even about the conversation its work came from.
+    let claude = p.says(Agent::ClaudeCode, "claude", "Go on here", 16);
+    NOW.with(|n| n.store(at(60).0, Ordering::Relaxed));
+    assert!(p.asked().iter().all(|(from, _, _)| *from == claude.id));
+}
+
+#[test]
 fn a_plan_whose_work_moved_goes_to_the_next_session_that_works_on_it() {
     let p = Place::new();
     let claude = p.claude_stops_on_the_plan();

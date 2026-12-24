@@ -89,7 +89,11 @@ impl Source {
                     && !plan.longer.iter().any(|p| plan.named.names(&text, p))
             });
             after.given_plan_at = named.map(|(at, _)| *at);
-            for row in store.session_access(&other.id)? {
+            let mut rows = store.session_access(&other.id)?;
+            for earlier in store.earlier_sessions(other, now)? {
+                rows.extend(store.session_access(&earlier.id)?);
+            }
+            for row in rows {
                 if row.project_id != plan.project || row.path != plan.path {
                     continue;
                 }
@@ -102,7 +106,7 @@ impl Source {
                     continue;
                 };
                 if row.access == "write" {
-                    after.wrote_plan_at = Some(at);
+                    after.wrote_plan_at = Some(after.wrote_plan_at.map_or(at, |x| x.min(at)));
                 } else if row.source != store::BRIEFING {
                     after.given_plan_at = Some(after.given_plan_at.map_or(at, |x| x.min(at)));
                 }
@@ -151,12 +155,7 @@ pub fn session_links(
     let mut continued = Vec::new();
     for l in store.session_links(now)? {
         if l.current {
-            // By conversation: one opened again only to read it is not asked about.
-            continued.push((
-                l.from.repository_id.clone(),
-                l.from.agent,
-                l.from.external_id.clone(),
-            ));
+            continued.push(l.from.id.clone());
         }
         let limit = l.from.limit_resets_at.map(Time::from);
         links.push(SessionLink {
@@ -171,8 +170,9 @@ pub fn session_links(
     let mut suggestions = Vec::new();
     for repository in store.repositories(now)? {
         for s in store.open_sessions(&repository.id, now)? {
-            let of = (s.repository_id.clone(), s.agent, s.external_id.clone());
-            if link::may_ask(s.state, s.word, s.worked_at, now) && !continued.contains(&of) {
+            if link::may_ask(s.state, s.word, s.started_at, s.worked_at, now)
+                && !continued.contains(&s.id)
+            {
                 suggest(store, folders, s, now, &mut suggestions)?;
             }
         }
@@ -225,7 +225,7 @@ pub fn choices(
     session: &str,
     now: Millis,
 ) -> Result<LinkChoices, FilesError> {
-    let this = store.session(session, now)?;
+    let this = store.newest_session(session, now)?;
     let (went_on, came_from) = store.link_candidates(&this.id, now)?;
     let source = Source::of(store, folders, this.clone(), now)?;
     let mut after = Vec::with_capacity(went_on.len());
@@ -251,7 +251,7 @@ pub fn choices(
     after.sort_by_key(|c| c.reason.is_none());
     before.sort_by_key(|c| c.reason.is_none());
     Ok(LinkChoices {
-        session: SessionId::new(&this.id),
+        session: SessionId::new(session),
         went_on: after,
         came_from: before,
     })
@@ -290,7 +290,7 @@ pub fn decide(
         )));
     }
     let plan = if decision.decision.0 == LinkState::Linked {
-        let from = store.session(decision.from.as_str(), now)?;
+        let from = store.newest_session(decision.from.as_str(), now)?;
         find_worked_plan(store, folders, &from, now)?.map(|(_, file)| file.id)
     } else {
         None

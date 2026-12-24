@@ -33,7 +33,7 @@ pub(crate) fn observe(tx: &Transaction<'_>, s: &SessionRow, now: Millis) -> Resu
             s.last_event_at
         };
         // The person said its work went on in another session: nothing to notify.
-        let notified = crate::links::is_continued(tx, &s.id)?.then_some(now.0);
+        let notified = crate::links::is_continued(tx, s)?.then_some(now.0);
         tx.execute(
             "INSERT INTO stops(id,session_id,source_seq,kind,state,stopped_at,notified_at)
             VALUES (?1,?2,?3,?4,'open',?5,?6)

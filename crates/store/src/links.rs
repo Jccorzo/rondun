@@ -45,88 +45,87 @@ fn quoted(states: &[TakeoverState]) -> String {
     words.join(",")
 }
 
+/// Two rows of one conversation. A tool that closes a conversation and opens it again gets a new
+/// row, with the next `generation`; a link is about the conversation, so it shows the newest.
+fn same(a: &str, b: &str) -> String {
+    format!(
+        "{a}.repository_id = {b}.repository_id AND {a}.agent = {b}.agent
+         AND {a}.machine_id = {b}.machine_id AND {a}.external_id = {b}.external_id"
+    )
+}
+
 /// Whether rondun continued this session: a takeover closed it, or one was accepted from it
 /// after it had ended.
-fn taken_over(tx: &Transaction<'_>, s: &SessionRow) -> Result<bool> {
-    if s.state == SessionState::TakenOver {
-        return Ok(true);
-    }
-    let mut stmt = tx.prepare_cached(&format!(
-        "SELECT EXISTS (SELECT 1 FROM takeovers WHERE from_session = ?1 AND state IN ({}))",
+fn is_taken_over(s: &str) -> String {
+    format!(
+        "({s}.state = '{}' OR EXISTS (SELECT 1 FROM takeovers k
+            WHERE k.from_session = {s}.id AND k.state IN ({})))",
+        SessionState::TakenOver.as_str(),
         quoted(&[TakeoverState::Accepted, TakeoverState::Confirmed])
+    )
+}
+
+fn taken_over(tx: &Transaction<'_>, s: &SessionRow) -> Result<bool> {
+    let mut stmt = tx.prepare_cached(&format!(
+        "SELECT {} FROM sessions s WHERE s.id = ?1",
+        is_taken_over("s")
     ))?;
     Ok(stmt.query_row([&s.id], |r| r.get(0))?)
 }
 
-/// The newest work of a conversation: a session's own mark, or that of a later session of the
-/// same conversation, closed and opened again since.
-fn conversation_mark(tx: &Transaction<'_>, s: &SessionRow) -> Result<i64> {
-    let later: Option<i64> = tx
-        .prepare_cached(
-            "SELECT max(worked_seq) FROM sessions
-             WHERE repository_id = ?1 AND agent = ?2 AND machine_id = ?3 AND external_id = ?4
-               AND generation > ?5",
-        )?
-        .query_row(
-            params![
-                s.repository_id,
-                s.agent.as_str(),
-                s.machine_id,
-                s.external_id,
-                s.generation
-            ],
-            |r| r.get(0),
-        )?;
-    Ok(later.map_or(s.mark, |mark| mark.max(s.mark)))
+/// The newest row of a session's conversation. One that rondun continued in another session is
+/// the last of its own: opened again after that, the conversation starts anew.
+fn newest(tx: &Transaction<'_>, session: &str) -> Result<SessionRow> {
+    let id: Option<String> = tx
+        .prepare_cached(&format!(
+            "SELECT t.id FROM sessions s JOIN sessions t ON {} AND t.generation > s.generation
+             WHERE s.id = ?1 AND NOT EXISTS (
+               SELECT 1 FROM sessions o WHERE {} AND o.generation >= s.generation
+                 AND o.generation < t.generation AND {})
+             ORDER BY t.generation DESC LIMIT 1",
+            same("t", "s"),
+            same("o", "s"),
+            is_taken_over("o")
+        ))?
+        .query_row([session], |r| r.get(0))
+        .optional()?;
+    sessions::get(tx, id.as_deref().unwrap_or(session))
 }
 
 /// Whether a link says that the work of `from`'s conversation went on in `to`'s.
 fn went_on(tx: &Transaction<'_>, from: &SessionRow, to: &SessionRow) -> Result<bool> {
     Ok(tx
-        .prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM session_links l
-               JOIN sessions f ON f.id = l.from_session
+        .prepare_cached(&format!(
+            "SELECT EXISTS (SELECT 1 FROM sessions a
+               JOIN sessions f ON {}
+               JOIN session_links l ON l.from_session = f.id
                JOIN sessions t ON t.id = l.to_session
-               WHERE l.state = 'linked'
-                 AND f.repository_id = ?1 AND f.agent = ?2 AND f.machine_id = ?3
-                 AND f.external_id = ?4
-                 AND t.repository_id = ?5 AND t.agent = ?6 AND t.machine_id = ?7
-                 AND t.external_id = ?8)",
-        )?
-        .query_row(
-            params![
-                from.repository_id,
-                from.agent.as_str(),
-                from.machine_id,
-                from.external_id,
-                to.repository_id,
-                to.agent.as_str(),
-                to.machine_id,
-                to.external_id
-            ],
-            |r| r.get(0),
-        )?)
+               JOIN sessions b ON {}
+               WHERE a.id = ?1 AND b.id = ?2 AND l.state = 'linked')",
+            same("f", "a"),
+            same("t", "b")
+        ))?
+        .query_row([&from.id, &to.id], |r| r.get(0))?)
 }
 
-/// The links that say `linked`: the ones out of `from`, or all of them. Newest stop first.
-fn linked(tx: &Transaction<'_>, from: Option<&str>) -> Result<Vec<LinkRow>> {
-    let mut stmt = tx.prepare_cached(
+/// The links that say `linked`: the ones out of `from`'s conversation, or all of them. Newest
+/// stop first.
+fn linked(tx: &Transaction<'_>, from: Option<&SessionRow>) -> Result<Vec<LinkRow>> {
+    let mut stmt = tx.prepare_cached(&format!(
         "SELECT from_session, to_session, from_at, to_mark, plan_file FROM session_links
-         WHERE state = 'linked' AND (?1 IS NULL OR from_session = ?1)
+         WHERE state = 'linked' AND (?1 IS NULL OR from_session IN (
+           SELECT f.id FROM sessions s JOIN sessions f ON {} WHERE s.id = ?1))
          ORDER BY from_at DESC, from_session LIMIT ?2",
-    )?;
-    let mut rows = stmt.query(params![from, LINKS_LIMIT])?;
+        same("f", "s")
+    ))?;
+    let mut rows = stmt.query(params![from.map(|s| &s.id), LINKS_LIMIT])?;
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
-        let from = sessions::get(tx, &r.get::<_, String>(0)?)?;
-        let to = sessions::get(tx, &r.get::<_, String>(1)?)?;
+        let from = newest(tx, &r.get::<_, String>(0)?)?;
+        let to = newest(tx, &r.get::<_, String>(1)?)?;
         out.push(LinkRow {
             from_at: Millis(r.get(2)?),
-            current: link::is_current(
-                taken_over(tx, &from)?,
-                conversation_mark(tx, &from)?,
-                r.get(3)?,
-            ),
+            current: link::is_current(taken_over(tx, &from)?, from.mark, r.get(3)?),
             plan_file: r.get(4)?,
             from,
             to,
@@ -135,10 +134,16 @@ fn linked(tx: &Transaction<'_>, from: Option<&str>) -> Result<Vec<LinkRow>> {
     Ok(out)
 }
 
+/// The link that says where this session's work is now.
+fn current(tx: &Transaction<'_>, s: &SessionRow) -> Result<Option<LinkRow>> {
+    let mut links = linked(tx, Some(s))?.into_iter();
+    Ok(links.find(|l| l.current && l.from.id == s.id))
+}
+
 /// Whether the person said that this session's work went on in another one, and it still is
 /// there.
-pub(crate) fn is_continued(tx: &Transaction<'_>, session: &str) -> Result<bool> {
-    Ok(linked(tx, Some(session))?.iter().any(|l| l.current))
+pub(crate) fn is_continued(tx: &Transaction<'_>, s: &SessionRow) -> Result<bool> {
+    Ok(current(tx, s)?.is_some())
 }
 
 /// Every session [`is_continued`] says so of.
@@ -151,22 +156,27 @@ pub(crate) fn continued(tx: &Transaction<'_>) -> Result<HashSet<String>> {
 }
 
 /// The sessions `this` may be linked to: `after`, those that worked after it, none once its work
-/// went on somewhere; or those that didn't and whose work is still theirs. `until`: only those that had started by then.
+/// went on somewhere; or those that didn't and whose work is still theirs. One of each
+/// conversation, the newest. `until`: only conversations that had started by then.
 fn candidates(
     tx: &Transaction<'_>,
     this: &SessionRow,
     after: bool,
     until: Option<Millis>,
 ) -> Result<Vec<SessionRow>> {
-    if after && (taken_over(tx, this)? || is_continued(tx, &this.id)?) {
+    if after && (taken_over(tx, this)? || is_continued(tx, this)?) {
         return Ok(Vec::new());
     }
     let mut stmt = tx.prepare_cached(&format!(
         "SELECT {} FROM temp.session_now
          WHERE repository_id = ?1 AND (coalesce(worked_seq, last_event_seq) > ?2) = ?3
-           AND (?4 IS NULL OR started_at <= ?4)
+           AND NOT EXISTS (SELECT 1 FROM main.sessions t
+             WHERE {conversation} AND t.generation > session_now.generation)
+           AND (?4 IS NULL OR EXISTS (SELECT 1 FROM main.sessions t
+             WHERE {conversation} AND t.started_at <= ?4))
          ORDER BY coalesce(worked_seq, last_event_seq) DESC, id",
-        sessions::COLUMNS
+        sessions::COLUMNS,
+        conversation = same("t", "session_now")
     ))?;
     let until = until.map(|t| t.0);
     let mut rows = stmt.query(params![this.repository_id, this.mark, after, until])?;
@@ -177,7 +187,7 @@ fn candidates(
         let s = sessions::from_row(r)?;
         if link::may_pair(&end(this), &end(&s)).is_ok()
             && s.mark != this.mark
-            && (after || !(taken_over(tx, &s)? || is_continued(tx, &s.id)?))
+            && (after || !(taken_over(tx, &s)? || is_continued(tx, &s)?))
         {
             out.push(s);
         }
@@ -202,8 +212,41 @@ impl Store {
         self.read(now, |tx| linked(tx, None))
     }
 
+    /// The newest row of a session's conversation, closed and opened again since: itself when it
+    /// wasn't. One that rondun continued in another session is the last of its own.
+    pub fn newest_session(&mut self, session: &str, now: Millis) -> Result<SessionRow> {
+        self.read(now, |tx| newest(tx, session))
+    }
+
+    /// The rows a conversation had before this one, newest first, down to one that rondun
+    /// continued in another session: that work is no longer this conversation's.
+    pub fn earlier_sessions(
+        &mut self,
+        session: &SessionRow,
+        now: Millis,
+    ) -> Result<Vec<SessionRow>> {
+        self.read(now, |tx| {
+            let mut stmt = tx.prepare_cached(&format!(
+                "SELECT t.id FROM sessions s JOIN sessions t ON {} AND t.generation < s.generation
+                 WHERE s.id = ?1 ORDER BY t.generation DESC",
+                same("t", "s")
+            ))?;
+            let mut rows = stmt.query([&session.id])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                let s = sessions::get(tx, &r.get::<_, String>(0)?)?;
+                if taken_over(tx, &s)? {
+                    break;
+                }
+                out.push(s);
+            }
+            Ok(out)
+        })
+    }
+
     /// Keeps what the person said about a pair: the work of `from` went on in `to`, or it
-    /// didn't. `stopped_at`: the last work of `from` as the person saw it. `plan_file`: the plan
+    /// didn't. Both are conversations: said about an older session of one, it is kept for the
+    /// newest. `stopped_at`: the last work of `from` as the person saw it. `plan_file`: the plan
     /// `from` works on, kept with a new link. The same thing said twice changes nothing.
     pub fn decide_link(
         &mut self,
@@ -215,14 +258,21 @@ impl Store {
         now: Millis,
     ) -> Result<()> {
         self.write(now, |tx| {
-            let (from, to) = (sessions::get(tx, from)?, sessions::get(tx, to)?);
+            let (from, to) = (newest(tx, from)?, newest(tx, to)?);
             let seen = from.worked_at == stopped_at;
             if decision == LinkState::Dismissed {
                 link::may_pair(&end(&from), &end(&to))?;
                 // A link of the past is taken back by the time it was made for.
                 let changed = tx.execute(
-                    "UPDATE session_links SET state = ?4, at = ?5
-                     WHERE from_session = ?1 AND to_session = ?2 AND from_at = ?3",
+                    &format!(
+                        "UPDATE session_links SET state = ?4, at = ?5
+                         WHERE from_at = ?3
+                           AND from_session IN (SELECT t.id FROM sessions s
+                             JOIN sessions t ON {conversation} WHERE s.id = ?1)
+                           AND to_session IN (SELECT t.id FROM sessions s
+                             JOIN sessions t ON {conversation} WHERE s.id = ?2)",
+                        conversation = same("t", "s")
+                    ),
                     params![from.id, to.id, stopped_at.0, decision.as_str(), now.0],
                 )?;
                 if changed > 0 {
@@ -232,7 +282,7 @@ impl Store {
                     return Err(Refusal::new(Code::Stale).into());
                 }
             } else {
-                let current = linked(tx, Some(&from.id))?.into_iter().find(|l| l.current);
+                let current = current(tx, &from)?;
                 if current.as_ref().is_some_and(|l| l.to.id == to.id) {
                     return Ok(());
                 }
@@ -312,36 +362,38 @@ impl Store {
     /// newest link to it. It stays the session's plan until the person takes the link back.
     pub fn linked_plan(&mut self, to: &str) -> Result<Option<String>> {
         self.read(Millis::ZERO, |tx| {
-            let mut stmt = tx.prepare_cached(
+            let mut stmt = tx.prepare_cached(&format!(
                 "SELECT l.plan_file FROM sessions s
-                 JOIN sessions t ON t.repository_id = s.repository_id AND t.agent = s.agent
-                   AND t.machine_id = s.machine_id AND t.external_id = s.external_id
-                   AND t.generation <= s.generation
+                 JOIN sessions t ON {} AND t.generation <= s.generation
                  JOIN session_links l ON l.to_session = t.id
                  WHERE s.id = ?1 AND l.state = 'linked' AND l.plan_file IS NOT NULL
                  ORDER BY l.from_at DESC, l.from_session LIMIT 1",
-            )?;
+                same("t", "s")
+            ))?;
             Ok(stmt.query_row([to], |r| r.get(0)).optional()?)
         })
     }
 
-    /// The pairs of this conversation's present stop that the person dismissed: the other
-    /// sessions.
+    /// The pairs of this conversation's present stop that the person dismissed: every session
+    /// of the other conversations.
     pub fn dismissed_links(&mut self, from: &SessionRow) -> Result<HashSet<String>> {
         self.read(Millis::ZERO, |tx| {
-            let mut stmt = tx.prepare_cached(
-                "SELECT l.to_session FROM sessions s
-                 JOIN sessions f ON f.repository_id = s.repository_id AND f.agent = s.agent
-                   AND f.machine_id = s.machine_id AND f.external_id = s.external_id
+            let mut stmt = tx.prepare_cached(&format!(
+                "SELECT b.id FROM sessions s
+                 JOIN sessions f ON {}
                  JOIN session_links l ON l.from_session = f.id
+                 JOIN sessions t ON t.id = l.to_session
+                 JOIN sessions b ON {}
                  WHERE s.id = ?1 AND l.from_mark = ?2 AND l.state = 'dismissed'",
-            )?;
+                same("f", "s"),
+                same("b", "t")
+            ))?;
             let rows = stmt.query_map(params![from.id, from.mark], |r| r.get(0))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 
-    /// What `session` did after the last work of `source`.
+    /// What `session`'s conversation did after the last work of `source`'s.
     pub fn work_after(
         &mut self,
         source: &SessionRow,
@@ -349,31 +401,41 @@ impl Store {
         now: Millis,
     ) -> Result<WorkAfter> {
         self.read(now, |tx| {
-            let mut stmt = tx.prepare_cached(
-                "SELECT at, text FROM prompts WHERE session_id = ?1 AND seq > ?2 ORDER BY seq",
-            )?;
+            let all_of = |session: &str| {
+                format!(
+                    "(SELECT t.id FROM sessions s JOIN sessions t ON {} WHERE s.id = {session})",
+                    same("t", "s")
+                )
+            };
+            let mut stmt = tx.prepare_cached(&format!(
+                "SELECT at, text FROM prompts WHERE session_id IN {} AND seq > ?2 ORDER BY seq",
+                all_of("?1")
+            ))?;
             let prompts = stmt
                 .query_map(params![session.id, source.mark], |r| {
                     Ok((Millis(r.get(0)?), r.get(1)?))
                 })?
                 .collect::<rusqlite::Result<Vec<(Millis, String)>>>()?;
             let (first, last): (Option<i64>, Option<i64>) = tx
-                .prepare_cached(
+                .prepare_cached(&format!(
                     "SELECT min(CASE WHEN first_at > ?2 THEN first_at ELSE last_at END),
                             max(last_at)
                      FROM touches
-                     WHERE session_id = ?1 AND last_at > ?2 AND path NOT LIKE '.rondun/%'",
-                )?
+                     WHERE session_id IN {} AND last_at > ?2 AND path NOT LIKE '.rondun/%'",
+                    all_of("?1")
+                ))?
                 .query_row(params![session.id, source.worked_at.0], |r| {
                     Ok((r.get(0)?, r.get(1)?))
                 })?;
             let claimed: Option<i64> = tx
-                .prepare_cached(
+                .prepare_cached(&format!(
                     "SELECT min(c.created_at) FROM claims c
-                     WHERE c.session_id = ?1 AND c.created_at > ?2
-                       AND c.item_id = (SELECT item_id FROM claims WHERE session_id = ?3
+                     WHERE c.session_id IN {} AND c.created_at > ?2
+                       AND c.item_id = (SELECT item_id FROM claims WHERE session_id IN {}
                                         ORDER BY created_at DESC, rowid DESC LIMIT 1)",
-                )?
+                    all_of("?1"),
+                    all_of("?3")
+                ))?
                 .query_row(params![session.id, source.worked_at.0, source.id], |r| {
                     r.get(0)
                 })?;
@@ -803,6 +865,57 @@ mod tests {
         assert!(current(&mut s, 22).is_empty());
         let after = s.work_after(&new, &again, at(22)).unwrap();
         assert_eq!((after.worked_at, after.came_from), (Some(at(22)), true));
+
+        // The link shows the conversation as it is now, and the old session can't be linked
+        // again: its work went on. The picker offers the conversation once.
+        let l = &s.session_links(at(22)).unwrap()[0];
+        assert_eq!((&l.from.id, &l.to.id), (&again.id, &new.id));
+        let last = apply(&mut s, &ev(Agent::Cursor, "third", HookEvent::Prompt, 30));
+        let said_twice = s.decide_link(&old.id, &last.id, at(1), said, None, at(30));
+        assert_eq!(code(said_twice), Code::Stale);
+        let (_, came_from) = s.link_candidates(&last.id, at(30)).unwrap();
+        let ids: Vec<_> = came_from.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(ids, [again.id.clone(), new.id.clone()]);
+        // Said about the old session and its present stop, it is kept for the new one.
+        s.decide_link(&old.id, &last.id, at(22), said, None, at(30))
+            .unwrap();
+        let now = s.session_links(at(30)).unwrap();
+        assert_eq!((now[0].current, &now[0].from.id), (true, &again.id));
+        s.decide_link(&old.id, &last.id, at(22), dismissed, None, at(31))
+            .unwrap();
+        assert!(current(&mut s, 31).is_empty());
+    }
+
+    #[test]
+    fn a_stop_of_a_conversation_opened_again_is_hidden_by_its_link() {
+        let mut s = store();
+        apply(&mut s, &edit(Agent::ClaudeCode, "old", "src/a.rs", 1));
+        apply(&mut s, &ev(Agent::ClaudeCode, "old", HookEvent::End, 2));
+        let again = apply(&mut s, &edit(Agent::ClaudeCode, "old", "src/a.rs", 5));
+        apply(&mut s, &limit(Agent::ClaudeCode, "old", 6));
+        let new = apply(&mut s, &ev(Agent::Codex, "new", HookEvent::Prompt, 10));
+        assert_eq!(s.open_stops(at(10)).unwrap().len(), 1);
+        let (_, came_from) = s.link_candidates(&new.id, at(10)).unwrap();
+        assert_eq!(came_from.len(), 1);
+        assert_eq!(came_from[0].id, again.id);
+        link(&mut s, &came_from[0], &new, 10).unwrap();
+        assert!(s.open_stops(at(10)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_conversation_that_rondun_continued_starts_anew_when_it_opens_again() {
+        let mut s = store();
+        let old = apply(&mut s, &edit(Agent::ClaudeCode, "old", "src/a.rs", 1));
+        let next = apply(&mut s, &ev(Agent::Codex, "next", HookEvent::Prompt, 2));
+        let item = s.held_claim(&old.id, at(2)).unwrap().unwrap().item_id;
+        let limit = rules::takeover::TakeoverReason::Limit;
+        let offer = s.offer_takeover(&item, &old.id, limit, at(2)).unwrap();
+        apply(&mut s, &ev(Agent::ClaudeCode, "old", HookEvent::End, 2));
+        s.accept_takeover(&offer.id, &next.id, None, at(3)).unwrap();
+        let again = apply(&mut s, &ev(Agent::ClaudeCode, "old", HookEvent::Prompt, 4));
+        assert_ne!(again.id, old.id);
+        assert_eq!(s.newest_session(&old.id, at(4)).unwrap().id, old.id);
+        assert!(s.earlier_sessions(&again, at(4)).unwrap().is_empty());
     }
 
     #[test]
