@@ -433,9 +433,9 @@ fn the_plan_file_keeps_its_name_when_the_session_takes_an_item_later() {
     assert!(plan.contains("- [x] Write the CSV writer"), "{plan}");
 }
 
-#[test]
-fn a_decision_run_by_an_agent_is_refused() {
-    let place = Place::new();
+/// An agent's session in the folder `shop`, whose tool is this test process: a command it runs is
+/// below that tool.
+fn session_above(place: &Place, conversation: &str) {
     // `/` between names, as the hooks write a path key on every system.
     let root_key = format!(
         "path:{}",
@@ -450,7 +450,7 @@ fn a_decision_run_by_an_agent_is_refused() {
         root_key,
         repository_name: "shop".into(),
         agent: Word(Agent::ClaudeCode),
-        external_id: "conv-1".into(),
+        external_id: conversation.into(),
         parent_id: None,
         event: Word(HookEvent::Start),
         reason: None,
@@ -471,27 +471,32 @@ fn a_decision_run_by_an_agent_is_refused() {
         tool: None,
     };
     let session = store.apply_event(&event, now()).unwrap().session.unwrap();
-    // This test process stands for the coding tool: the command runs below it.
     let me = platform::process_info(std::process::id()).expect("this process");
-    store
-        .note_tool_process(
-            &session.id,
-            store::ToolProcess {
-                pid: me.pid,
-                started: me.started,
-            },
-            now(),
-        )
-        .unwrap();
-    drop(store);
-    let out = place.run(&["files", "project", "shop-notes"]);
-    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
-    assert!(
-        text(&out.stderr).contains("Ask your person to run this."),
-        "{}",
-        text(&out.stderr)
-    );
-    // Reading is not deciding.
-    let out = place.run(&["files", "status"]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
+    let tool = store::ToolProcess {
+        pid: me.pid,
+        started: me.started,
+    };
+    store.note_tool_process(&session.id, tool, now()).unwrap();
+}
+
+/// One tool can hold several sessions. Whose command it is can't be told then, but it is no
+/// person's.
+#[test]
+fn a_decision_run_by_an_agent_is_refused() {
+    let place = Place::new();
+    for conversation in ["conv-1", "conv-2"] {
+        session_above(&place, conversation);
+        for decision in [
+            &["files", "project", "shop-notes"][..],
+            &["files", "share", "shop", "--team", "Acme"],
+        ] {
+            let out = place.run(decision);
+            let said = text(&out.stderr);
+            assert_eq!(out.status.code(), Some(2), "{conversation}: {said}");
+            assert!(said.contains("Ask your person to run this."), "{said}");
+        }
+        // Reading is not deciding.
+        let out = place.run(&["files", "status"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
 }

@@ -212,23 +212,14 @@ fn project(c: &mut Ctx, name: Option<&str>) -> Result<ProjectRow, Stop> {
     files::project_of_repository(&mut c.store, &c.folders, &repo.id, now()).map_err(said)
 }
 
-/// Refuses a decision when a coding tool's session runs above this command.
+/// Refuses a decision when a session of a coding tool runs above this command, or several do.
 fn person_only(c: &mut Ctx) -> Result<(), Stop> {
-    let up: Vec<store::ToolProcess> = platform::ancestors(std::process::id())
-        .into_iter()
-        .map(|p| store::ToolProcess {
-            pid: p.pid,
-            started: p.started,
-        })
-        .collect();
-    if let Ok(Some(_)) = c.store.session_of_ancestors(&up, now()) {
-        return Err(Stop(Exit::WrongUse)).inspect_err(|_| {
-            eprintln!(
-                "rondun: this decides something for your person. Ask your person to run this."
-            );
-        });
+    let above = super::session_above(&mut c.store, &c.folders).map_err(said)?;
+    if above.is_a_person() {
+        return Ok(());
     }
-    Ok(())
+    eprintln!("rondun: this decides something for your person. Ask your person to run this.");
+    Err(Stop(Exit::WrongUse))
 }
 
 fn word<T: ClosedList>(w: &api::OpenWord<T>) -> String {
