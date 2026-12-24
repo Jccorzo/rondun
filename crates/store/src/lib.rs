@@ -41,6 +41,7 @@ mod takeovers;
 mod tallies;
 mod team;
 mod team_cache;
+mod team_links;
 mod tool_events;
 mod tool_process;
 
@@ -69,6 +70,7 @@ pub use takeovers::{PendingOldStop, Restated, TakeoverRow};
 pub use tallies::{LedgerFacts, StopFact};
 pub use team::TeamCopy;
 pub use team_cache::{BRIEFING, SessionAccessRow, TeamCacheRow};
+pub use team_links::{RemoteCandidate, RemoteSession, TeamLinkRow};
 pub use tool_process::ToolProcess;
 
 use rules::Millis;

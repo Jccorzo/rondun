@@ -110,7 +110,7 @@ fn clear_copies(tx: &Transaction<'_>, repository: &str) -> Result<()> {
         [repository],
     )?;
     crate::deliveries::clear(tx, repository)?;
-    Ok(())
+    crate::team_links::clear(tx, repository)
 }
 
 /// The repository goes back to this machine only, inside a write: a join under way is
@@ -515,7 +515,8 @@ impl Store {
     /// (`rules::session::move_from_server`), with their claims, so their next event and edit are
     /// refused. Nothing is queued for them: the server already decided. The other way round, a
     /// session closed here that the board still shows open has its end queued, once
-    /// (`rules::session::server_missed_close`).
+    /// (`rules::session::server_missed_close`). What the board says about links between sessions
+    /// is taken in the same write too.
     pub fn save_copy(
         &mut self,
         repository: &str,
@@ -534,6 +535,7 @@ impl Store {
             )?;
             if n == 1 {
                 agree_on_closed_sessions(tx, repository, board, now)?;
+                crate::team_links::take_from_board(tx, repository, board)?;
             }
             Ok(n == 1)
         })

@@ -1,7 +1,7 @@
 //! Links between sessions (`rules::session_link`): what the person said about a pair, and the
 //! facts rondun needs to ask about one. A link changes no session, claim, stop or takeover.
 
-use crate::{Result, SessionRow, Store, sessions};
+use crate::{Result, SessionRow, Store, sessions, team_links};
 use rules::session_link::{self as link, LinkState};
 use rules::takeover::TakeoverState;
 use rules::{ClosedList, Code, Millis, Refusal, session::SessionState};
@@ -113,12 +113,12 @@ fn mark(s: &str) -> String {
     format!("coalesce({s}.worked_seq, {s}.last_event_seq)")
 }
 
-fn worked_at(s: &str) -> String {
+pub(crate) fn worked_at(s: &str) -> String {
     format!("coalesce({s}.worked_at, {s}.last_event_at)")
 }
 
 /// [`Near`] as a number, of the repository of `s` to the one in the parameter `this`.
-fn near(s: &str, this: &str) -> String {
+pub(crate) fn near(s: &str, this: &str) -> String {
     format!(
         "CASE WHEN {s}.repository_id = {this} THEN 0
               WHEN {s}.repository_id IN ({}) THEN 1 ELSE 2 END",
@@ -135,7 +135,7 @@ fn project_of(this: &str) -> String {
     )
 }
 
-fn near_of(n: i64) -> Near {
+pub(crate) fn near_of(n: i64) -> Near {
     match n {
         0 => Near::SameRepository,
         1 => Near::SameProject,
@@ -154,7 +154,7 @@ fn is_taken_over(s: &str) -> String {
     )
 }
 
-fn taken_over(tx: &Transaction<'_>, s: &SessionRow) -> Result<bool> {
+pub(crate) fn taken_over(tx: &Transaction<'_>, s: &SessionRow) -> Result<bool> {
     let mut stmt = tx.prepare_cached(&format!(
         "SELECT {} FROM sessions s WHERE s.id = ?1",
         is_taken_over("s")
@@ -164,7 +164,7 @@ fn taken_over(tx: &Transaction<'_>, s: &SessionRow) -> Result<bool> {
 
 /// The newest row of a session's conversation. One that rondun continued in another session is
 /// the last of its own: opened again after that, the conversation starts anew.
-fn newest(tx: &Transaction<'_>, session: &str) -> Result<SessionRow> {
+pub(crate) fn newest(tx: &Transaction<'_>, session: &str) -> Result<SessionRow> {
     let id: Option<String> = tx
         .prepare_cached(&format!(
             "SELECT t.id FROM sessions s JOIN sessions t ON {} AND t.generation > s.generation
@@ -179,6 +179,14 @@ fn newest(tx: &Transaction<'_>, session: &str) -> Result<SessionRow> {
         .query_row([session], |r| r.get(0))
         .optional()?;
     sessions::get(tx, id.as_deref().unwrap_or(session))
+}
+
+/// [`newest`], when the session is one of this machine.
+pub(crate) fn newest_here(tx: &Transaction<'_>, session: &str) -> Result<Option<SessionRow>> {
+    match newest(tx, session) {
+        Err(e) if e.code() == Some(Code::NotFound) => Ok(None),
+        found => found.map(Some),
+    }
 }
 
 /// Whether a link says that the work of `from`'s conversation went on in `to`'s.
@@ -233,21 +241,20 @@ fn current(tx: &Transaction<'_>, s: &SessionRow) -> Result<Option<LinkRow>> {
 /// Whether the person said that this session's work went on in another one, and it still is
 /// there.
 pub(crate) fn is_continued(tx: &Transaction<'_>, s: &SessionRow) -> Result<bool> {
-    Ok(current(tx, s)?.is_some())
+    Ok(current(tx, s)?.is_some() || team_links::is_continued(tx, s)?)
 }
 
 /// Every session [`is_continued`] says so of.
 pub(crate) fn continued(tx: &Transaction<'_>) -> Result<HashSet<String>> {
-    Ok(linked(tx, None)?
-        .into_iter()
-        .filter(|l| l.current)
-        .map(|l| l.from.id)
-        .collect())
+    let mut out = team_links::continued(tx)?;
+    let links = linked(tx, None)?.into_iter();
+    out.extend(links.filter(|l| l.current).map(|l| l.from.id));
+    Ok(out)
 }
 
 /// The link that stands while `from`'s conversation has this mark, by its row, and the session it
 /// says the work went on in.
-fn link_at(
+pub(crate) fn link_at(
     tx: &Transaction<'_>,
     from: &SessionRow,
     mark: i64,
@@ -348,6 +355,10 @@ fn earlier_candidates(
              JOIN session_links l ON l.from_session = f.id
              WHERE {conversation} AND l.state = 'linked'
                AND l.from_mark <= e.mark AND l.to_mark > e.mark)
+           AND NOT EXISTS (SELECT 1 FROM sessions f
+             JOIN team_links l ON l.from_session = f.id
+             WHERE {conversation} AND l.state = 'linked'
+               AND l.from_at <= e.at AND l.to_at > e.at)
          ORDER BY near, e.mark DESC, e.other_mark DESC, o.id LIMIT ?3",
         near = near("o", "?2"),
         this_one = since_continued("t", "s"),
@@ -452,7 +463,7 @@ fn earlier_stop(
         .optional()?)
 }
 
-fn end(s: &SessionRow) -> link::End<'_> {
+pub(crate) fn end(s: &SessionRow) -> link::End<'_> {
     link::End {
         session: &s.id,
         machine: &s.machine_id,
@@ -461,6 +472,122 @@ fn end(s: &SessionRow) -> link::End<'_> {
         is_child: s.is_child,
         mark: s.mark,
     }
+}
+
+/// [`Store::decide_link`] for two sessions of this machine, inside a write.
+fn decide(
+    tx: &Transaction<'_>,
+    from: &SessionRow,
+    to: &SessionRow,
+    said: &LinkSaid<'_>,
+    now: Millis,
+) -> Result<()> {
+    if said.state == LinkState::Dismissed {
+        link::may_pair(&end(from), &end(to))?;
+        // A link of the past is taken back by the time it was made for.
+        let changed = tx.execute(
+            &format!(
+                "UPDATE session_links SET state = ?4, at = ?5
+                 WHERE from_at = ?3
+                   AND from_session IN (SELECT t.id FROM sessions s
+                     JOIN sessions t ON {conversation} WHERE s.id = ?1)
+                   AND to_session IN (SELECT t.id FROM sessions s
+                     JOIN sessions t ON {conversation} WHERE s.id = ?2)",
+                conversation = same("t", "s")
+            ),
+            params![
+                from.id,
+                to.id,
+                said.stopped_at.0,
+                said.state.as_str(),
+                now.0
+            ],
+        )?;
+        if changed > 0 {
+            return Ok(());
+        }
+    }
+    let stale = || Refusal::new(Code::Stale);
+    let stop = match said.back_at {
+        Some(back_at) => {
+            Some(earlier_stop(tx, from, to, said.stopped_at, back_at)?.ok_or_else(stale)?)
+        }
+        None => (from.worked_at == said.stopped_at).then(|| Stop {
+            from: from.id.clone(),
+            mark: from.mark,
+            to: to.id.clone(),
+            to_mark: to.mark,
+        }),
+    };
+    if said.state == LinkState::Linked {
+        let mark = stop.as_ref().map_or(from.mark, |s| s.mark);
+        let stands = link_at(tx, from, mark)?;
+        if let Some((row, linked)) = &stands
+            && linked.id == to.id
+        {
+            if let Some(plan) = said.plan {
+                // The team is told of the link again, with the other plan.
+                tx.execute(
+                    "UPDATE session_links SET plan_file = ?2, sent = NULL
+                     WHERE rowid = ?1 AND plan_file IS NOT ?2",
+                    params![row, plan],
+                )?;
+            }
+            return Ok(());
+        }
+        let mut linked_to = stands.map(|(_, to)| to.agent);
+        if linked_to.is_none()
+            && let Some((session, agent)) = team_links::standing(tx, &from.id, said.stopped_at)?
+        {
+            if newest_here(tx, &session)?.is_some_and(|s| s.id == to.id) {
+                return Ok(());
+            }
+            linked_to = agent;
+        }
+        if said.back_at.is_some() {
+            link::may_link_earlier(&end(from), &end(to), linked_to)?;
+        } else {
+            let taken_over = taken_over(tx, from)?;
+            let seen = stop.is_some();
+            link::may_link(&end(from), &end(to), seen, taken_over, linked_to)?;
+        }
+    }
+    let stop = stop.ok_or_else(stale)?;
+    tx.execute(
+        "INSERT INTO session_links (from_session, from_mark, from_at, to_session, to_mark,
+                                    state, plan_file, at, back_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT (from_session, from_mark, to_session) DO UPDATE
+           SET state = excluded.state, to_mark = excluded.to_mark,
+               plan_file = excluded.plan_file, at = excluded.at,
+               back_at = excluded.back_at",
+        params![
+            stop.from,
+            stop.mark,
+            said.stopped_at.0,
+            stop.to,
+            stop.to_mark,
+            said.state.as_str(),
+            said.plan.or(said.first_plan),
+            now.0,
+            said.back_at.map(|t| t.0)
+        ],
+    )?;
+    if said.state == LinkState::Linked && said.back_at.is_none() {
+        hide_stop(tx, &from.id, now)?;
+    }
+    Ok(())
+}
+
+/// The person knows of the stop their link is about: taking the link back doesn't notify them
+/// hours later. The stop stays as it is, hidden while the link is current.
+pub(crate) fn hide_stop(tx: &Transaction<'_>, session: &str, now: Millis) -> Result<()> {
+    tx.execute(
+        "UPDATE stops SET notified_at = ?2
+         WHERE session_id = ?1 AND state = 'open' AND notified_at IS NULL",
+        params![session, now.0],
+    )?;
+    Ok(())
 }
 
 impl Store {
@@ -504,100 +631,19 @@ impl Store {
     /// Keeps what the person said about a pair: the work of `from` went on in `to`, or it
     /// didn't. Both are conversations: said about an older session of one, it is kept for the
     /// newest. The same thing said twice changes nothing, but another plan chosen for a link
-    /// that stands.
+    /// that stands. One of them may be the person's on another machine. What the team should
+    /// hear is queued in the same write.
     pub fn decide_link(&mut self, said: &LinkSaid<'_>, now: Millis) -> Result<()> {
         self.write(now, |tx| {
-            let (from, to) = (newest(tx, said.from)?, newest(tx, said.to)?);
-            if said.state == LinkState::Dismissed {
-                link::may_pair(&end(&from), &end(&to))?;
-                // A link of the past is taken back by the time it was made for.
-                let changed = tx.execute(
-                    &format!(
-                        "UPDATE session_links SET state = ?4, at = ?5
-                         WHERE from_at = ?3
-                           AND from_session IN (SELECT t.id FROM sessions s
-                             JOIN sessions t ON {conversation} WHERE s.id = ?1)
-                           AND to_session IN (SELECT t.id FROM sessions s
-                             JOIN sessions t ON {conversation} WHERE s.id = ?2)",
-                        conversation = same("t", "s")
-                    ),
-                    params![
-                        from.id,
-                        to.id,
-                        said.stopped_at.0,
-                        said.state.as_str(),
-                        now.0
-                    ],
-                )?;
-                if changed > 0 {
-                    return Ok(());
-                }
+            if said.state == LinkState::Dismissed && team_links::take_back(tx, said, now)? {
+                return Ok(());
             }
-            let stale = || Refusal::new(Code::Stale);
-            let stop = match said.back_at {
-                Some(back_at) => Some(
-                    earlier_stop(tx, &from, &to, said.stopped_at, back_at)?.ok_or_else(stale)?,
-                ),
-                None => (from.worked_at == said.stopped_at).then(|| Stop {
-                    from: from.id.clone(),
-                    mark: from.mark,
-                    to: to.id.clone(),
-                    to_mark: to.mark,
-                }),
+            let ends = (newest_here(tx, said.from)?, newest_here(tx, said.to)?);
+            let (Some(from), Some(to)) = ends else {
+                return team_links::decide(tx, said, now);
             };
-            if said.state == LinkState::Linked {
-                let mark = stop.as_ref().map_or(from.mark, |s| s.mark);
-                let stands = link_at(tx, &from, mark)?;
-                if let Some((row, linked)) = &stands
-                    && linked.id == to.id
-                {
-                    if let Some(plan) = said.plan {
-                        tx.execute(
-                            "UPDATE session_links SET plan_file = ?2 WHERE rowid = ?1",
-                            params![row, plan],
-                        )?;
-                    }
-                    return Ok(());
-                }
-                let linked_to = stands.map(|(_, to)| to.agent);
-                if said.back_at.is_some() {
-                    link::may_link_earlier(&end(&from), &end(&to), linked_to)?;
-                } else {
-                    let taken_over = taken_over(tx, &from)?;
-                    let seen = stop.is_some();
-                    link::may_link(&end(&from), &end(&to), seen, taken_over, linked_to)?;
-                }
-            }
-            let stop = stop.ok_or_else(stale)?;
-            tx.execute(
-                "INSERT INTO session_links (from_session, from_mark, from_at, to_session, to_mark,
-                                            state, plan_file, at, back_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                 ON CONFLICT (from_session, from_mark, to_session) DO UPDATE
-                   SET state = excluded.state, to_mark = excluded.to_mark,
-                       plan_file = excluded.plan_file, at = excluded.at,
-                       back_at = excluded.back_at",
-                params![
-                    stop.from,
-                    stop.mark,
-                    said.stopped_at.0,
-                    stop.to,
-                    stop.to_mark,
-                    said.state.as_str(),
-                    said.plan.or(said.first_plan),
-                    now.0,
-                    said.back_at.map(|t| t.0)
-                ],
-            )?;
-            if said.state == LinkState::Linked && said.back_at.is_none() {
-                // The stop stays as it is, hidden while the link is current. The person knows of
-                // it, so taking the link back doesn't notify them hours later.
-                tx.execute(
-                    "UPDATE stops SET notified_at = ?2
-                     WHERE session_id = ?1 AND state = 'open' AND notified_at IS NULL",
-                    params![from.id, now.0],
-                )?;
-            }
+            decide(tx, &from, &to, said, now)?;
+            team_links::queue(tx, now)?;
             Ok(())
         })
     }
@@ -750,7 +796,9 @@ impl Store {
     pub fn move_linked_plan(&mut self, from: &str, to: &str) -> Result<()> {
         self.write(Millis::ZERO, |tx| {
             tx.execute(
-                "UPDATE session_links SET plan_file = ?2 WHERE plan_file = ?1",
+                "UPDATE session_links SET plan_file = ?2,
+                   sent = CASE state WHEN 'linked' THEN NULL ELSE sent END
+                 WHERE plan_file = ?1",
                 params![from, to],
             )?;
             Ok(())

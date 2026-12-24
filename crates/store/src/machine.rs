@@ -33,7 +33,30 @@ pub(crate) fn id(tx: &Transaction<'_>) -> Result<String> {
     Ok(tx.query_row("SELECT id FROM machine WHERE one = 1", [], |r| r.get(0))?)
 }
 
+/// The person signed in on this machine, by their id on the server.
+pub(crate) fn person(tx: &Transaction<'_>) -> Result<Option<String>> {
+    Ok(tx
+        .query_row("SELECT person_id FROM machine WHERE one = 1", [], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .flatten())
+}
+
 impl Store {
+    /// Keeps who is signed in on this machine, as the server's answer to `me` said; `None` when
+    /// they sign out.
+    pub fn set_person(&mut self, person: Option<&str>, now: Millis) -> Result<()> {
+        self.write(now, |tx| {
+            id(tx)?;
+            tx.execute(
+                "UPDATE machine SET person_id = ?1 WHERE one = 1 AND person_id IS NOT ?1",
+                [person],
+            )?;
+            Ok(())
+        })
+    }
+
     /// This machine's id.
     pub fn machine_id(&mut self, now: Millis) -> Result<String> {
         self.write(now, id)

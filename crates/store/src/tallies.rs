@@ -140,7 +140,12 @@ impl Store {
             let mut q = tx.prepare(
                 "SELECT l.at FROM session_links l JOIN sessions s ON s.id = l.from_session
                  WHERE l.state = 'linked' AND l.at >= ?1
-                   AND (?2 IS NULL OR s.repository_id = ?2)",
+                   AND (?2 IS NULL OR s.repository_id = ?2)
+                 UNION ALL
+                 -- Those made here with a session of another machine.
+                 SELECT at FROM team_links
+                 WHERE state = 'linked' AND sent = 'linked' AND at >= ?1
+                   AND (?2 IS NULL OR repository_id = ?2)",
             )?;
             let links = q
                 .query_map(rusqlite::params![since.0, repository], |r| {
