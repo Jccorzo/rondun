@@ -343,8 +343,8 @@ pub fn prepare(
 }
 /// Mirrors the project's shared docs and plans into `<folder>/.rondun/files/<project>/`, so a
 /// handover or a review can point at the session's live plan file. Returns that file's path
-/// from the folder, or its full path when it is in another project, which this folder has no
-/// copy of, and the plan's text.
+/// from the folder, or its full path when it is in another project, where this repository's
+/// agents don't write (`handover::Context::live_plan_path`); and the plan's text.
 pub(super) fn live_plan(
     local: &StoreLocal,
     folders: &Folders,
