@@ -82,6 +82,10 @@ pub(crate) fn file_number(_: &Metadata) -> Option<u64> {
     None
 }
 
+pub(crate) fn changed_at_ns(_: &Metadata) -> Option<i64> {
+    None
+}
+
 pub(crate) fn is_executable(_: &Metadata) -> Option<bool> {
     None
 }

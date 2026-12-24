@@ -50,7 +50,13 @@ fn temporary_beside(path: &Path) -> io::Result<PathBuf> {
     Ok(path.with_file_name(tmp))
 }
 
-fn replace(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+/// `still` is asked right before each try of the rename: `false` ends it, and nothing changed.
+fn replace(
+    path: &Path,
+    bytes: &[u8],
+    private: bool,
+    mut still: impl FnMut() -> io::Result<bool>,
+) -> io::Result<bool> {
     let tmp = temporary_beside(path)?;
     let written = (|| {
         let mut options = OpenOptions::new();
@@ -66,10 +72,18 @@ fn replace(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        crate::sys::before_replace(path)?;
         let start = Instant::now();
         loop {
-            match fs::rename(&tmp, path) {
+            let renamed = match still() {
+                Ok(true) => {
+                    crate::sys::before_replace(path)?;
+                    fs::rename(&tmp, path)
+                }
+                Ok(false) => return Ok(false),
+                // The file it looked at is busy: the same as a busy rename.
+                Err(e) => Err(e),
+            };
+            match renamed {
                 Ok(()) => break,
                 Err(e) if crate::sys::rename_may_succeed_later(&e) => {
                     if start.elapsed() >= BUSY_RETRY {
@@ -83,9 +97,9 @@ fn replace(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
         if let Some(parent) = path.parent() {
             crate::sys::sync_dir(parent)?;
         }
-        Ok(())
+        Ok(true)
     })();
-    if written.is_err() {
+    if !matches!(written, Ok(true)) {
         let _ = fs::remove_file(&tmp);
     }
     written
@@ -98,13 +112,25 @@ fn replace(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
 /// This takes no lock. To read, change and write a file that another process may write too, use
 /// [`edit_file`].
 pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace(path, bytes, false)
+    replace(path, bytes, false, || Ok(true)).map(|_| ())
+}
+
+/// [`replace_file`] for a file that a person or another program may write to at any time, without
+/// a lock. `still` says whether what is at `path` may still be written over. It is asked right
+/// before the rename, after the slow part: the new bytes are written and flushed by then. When it
+/// says no, nothing changed and the answer is `false`.
+pub fn replace_file_if(
+    path: &Path,
+    bytes: &[u8],
+    still: impl FnMut() -> io::Result<bool>,
+) -> io::Result<bool> {
+    replace(path, bytes, false, still)
 }
 
 /// [`replace_file`] for a file only this user may read: mode `0600` on Unix. On Windows files
 /// under the user's profile already are.
 pub fn replace_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace(path, bytes, true)
+    replace(path, bytes, true, || Ok(true)).map(|_| ())
 }
 
 /// Puts the file at `from` in place of `path` by renaming it: for a file too big to hold in
@@ -511,6 +537,13 @@ pub fn file_number(meta: &fs::Metadata) -> Option<u64> {
     crate::sys::file_number(meta)
 }
 
+/// When a file last changed in any way, its content, its dates or its rights, in nanoseconds since
+/// 1970 (its ctime). The system sets it, and no program can set it back: it tells an edit whose date
+/// was put back. `None` on Windows, which gives it only with unstable APIs.
+pub fn changed_at_ns(meta: &fs::Metadata) -> Option<i64> {
+    crate::sys::changed_at_ns(meta)
+}
+
 /// Whether a file may be run as a program. `None` on Windows, which has no such bit: there the
 /// caller keeps the bit it knew (plan 07, 5.7).
 pub fn is_executable(meta: &fs::Metadata) -> Option<bool> {
@@ -567,6 +600,45 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("settings.json")]);
+    }
+
+    #[test]
+    fn a_file_that_may_not_be_written_over_stays_as_it_is() {
+        let dir = TestDir::new("replace-if");
+        let file = dir.path().join("plan.md");
+        fs::write(&file, b"one").unwrap();
+        // Asked once the new bytes are on the disk, with the old ones still in place.
+        let written = replace_file_if(&file, b"two", || {
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+            Ok(fs::read(&file)? == b"one")
+        });
+        assert!(written.unwrap());
+        assert_eq!(fs::read(&file).unwrap(), b"two");
+        let written = replace_file_if(&file, b"three", || Ok(fs::read(&file)? == b"one"));
+        assert!(!written.unwrap());
+        assert!(replace_file_if(&file, b"three", || Err(io::Error::other("no answer"))).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"two");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// An edit of the same size whose date is put back: only the time of the last change moved.
+    #[test]
+    fn the_time_of_the_last_change_moves_when_a_date_is_put_back() {
+        let dir = TestDir::new("changed-at");
+        let file = dir.path().join("plan.md");
+        fs::write(&file, b"one").unwrap();
+        let was = fs::metadata(&file).unwrap();
+        assert_eq!(changed_at_ns(&was).is_some(), !cfg!(windows));
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(&file, b"two").unwrap();
+        let opened = OpenOptions::new().write(true).open(&file).unwrap();
+        opened.set_modified(was.modified().unwrap()).unwrap();
+        drop(opened);
+        let is = fs::metadata(&file).unwrap();
+        assert_eq!(is.len(), was.len());
+        assert_eq!(is.modified().unwrap(), was.modified().unwrap());
+        assert_eq!(file_number(&is), file_number(&was));
+        assert_eq!(changed_at_ns(&is) > changed_at_ns(&was), !cfg!(windows));
     }
 
     #[test]
