@@ -248,7 +248,10 @@ fn project_facts(
     {
         share_to = Some(team_ref(store, team));
     }
-    let stopped = p.stopped.as_ref().and_then(|v| {
+    // A project that isn't followed has no pass, so none that stopped either.
+    let followed = p.follow == rules::project::Follow::On;
+    let last = p.stopped.as_ref().filter(|_| followed);
+    let stopped = last.and_then(|v| {
         Some(ErrorDetail {
             code: rules::Code::parse(v.get("code")?.as_str()?)?.into(),
             message: v.get("message")?.as_str()?.to_owned(),

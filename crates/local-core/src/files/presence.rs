@@ -252,9 +252,7 @@ pub async fn fetch_version(
     let check = {
         let part = part.clone();
         let mtime_ns = super::scan::mtime_ns(&mtime);
-        tokio::task::spawn_blocking(move || bucket::hash_file(&part, held, mtime_ns))
-            .await
-            .map_err(|e| FilesError::Io(std::io::Error::other(e.to_string())))??
+        tokio::task::spawn_blocking(move || bucket::hash_file(&part, held, mtime_ns)).await??
     };
     if held != total as u64 || check.as_deref() != Some(sha.as_str()) {
         let _ = std::fs::remove_file(&part);

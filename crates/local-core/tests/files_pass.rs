@@ -1619,6 +1619,60 @@ fn ending_a_full_stop_sends_again_only_what_it_refused() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The core stops in the middle of a pass, and takes the pass's own work with it. That says nothing
+/// of the project: no reason is written down, and one from before stays until a pass is through.
+#[test]
+fn a_pass_that_the_cores_stop_cuts_short_leaves_no_reason() {
+    let home = Temp::new();
+    let folders = folders(&home.0);
+    let mut store = open_store(&folders);
+    let p = store.create_project(&new_id(), "shop", "shop").unwrap().id;
+    let cut_short = || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (begins, begun) = std::sync::mpsc::channel();
+        let (goes_on, stopped) = std::sync::mpsc::channel::<()>();
+        let (ends, ended) = std::sync::mpsc::channel();
+        let (inside, folders, p) = (runtime.handle().clone(), folders.clone(), p.clone());
+        runtime.spawn_blocking(move || {
+            let mut store = open_store(&folders);
+            let report = inside.block_on(async {
+                begins.send(()).unwrap();
+                stopped.recv().unwrap();
+                pass(&mut store, &folders, &p, None, &options()).await
+            });
+            ends.send(report).unwrap();
+        });
+        begun.recv().unwrap();
+        // From here on the runtime takes no work, and its threads finish what they are at.
+        runtime.shutdown_background();
+        goes_on.send(()).unwrap();
+        ended.recv().unwrap()
+    };
+    let report = cut_short();
+    assert_eq!((report.failed, report.stopped), (None, None));
+    assert!(report.cut_short);
+    assert_eq!(store.project(&p).unwrap().stopped, None);
+
+    // As an older version wrote it down.
+    let old = rules::Refusal::with_message(
+        rules::Code::LocalStore,
+        "The project folder couldn't be changed: task 85 was cancelled",
+    );
+    store.set_stopped(&p, Some(&old)).unwrap();
+    cut_short();
+    assert!(store.project(&p).unwrap().stopped.is_some());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(pass(&mut store, &folders, &p, None, &options()));
+    assert_eq!(store.project(&p).unwrap().stopped, None);
+}
+
 /// One request through a core's socket that forwards to the team server, as the desktop app
 /// asks it; the status and the body.
 async fn through_socket(
