@@ -764,13 +764,35 @@ fn a_path_through_personal_is_taken_out_of_the_words_of_a_shared_plan() {
         ),
         ("(personal/plans/a.md)", "(a private plan)"),
         (
-            "`Personal/plans/two words.md`, personal\\notes, then go",
+            "`Personal/plans/two words.md`, personal\\notes\\x, then go",
             "`a private plan`, a private plan, then go",
         ),
         (
             "see /Users/sam/rondun/projects/shop/personal/x",
             "see a private plan",
         ),
+        ("read personal/plans/two words.md", "read a private plan"),
+        (
+            "read personal/plans/prices, then plans/b.md",
+            "read a private plan, then plans/b.md",
+        ),
+        (
+            "read personal/plans/prices and plans/b.md",
+            "read a private plan and plans/b.md",
+        ),
+        (
+            "read personal/plans/prices. Then b.md",
+            "read a private plan. Then b.md",
+        ),
+        ("see:personal/plans/a.md", "see:a private plan"),
+        ("look--personal/plans/a.md", "look--a private plan"),
+        ("ask @personal/plans/a.md", "ask a private plan"),
+        ("read personal/notes.txt!", "read a private plan!"),
+        (
+            "read “personal/prices, two.md” first",
+            "read “a private plan” first",
+        ),
+        ("open ~/personal/prices", "open a private plan"),
         // No folder of this name.
         ("buy personal cards", "buy personal cards"),
         (
@@ -778,6 +800,23 @@ fn a_path_through_personal_is_taken_out_of_the_words_of_a_shared_plan() {
             "impersonal/a and non-personal/b",
         ),
         ("ask about “Körbe”", "ask about “Körbe”"),
+        // The words of somebody who writes "or" as a stroke.
+        (
+            "agree on the personal/business split",
+            "agree on the personal/business split",
+        ),
+        (
+            "split personal/team costs, then write them into plans/costs.md",
+            "split personal/team costs, then write them into plans/costs.md",
+        ),
+        (
+            "put the personal/ photos away, print the flyers and then read plans/b.md",
+            "put the personal/ photos away, print the flyers and then read plans/b.md",
+        ),
+        (
+            "sort work/personal/family time",
+            "sort work/personal/family time",
+        ),
     ] {
         let line = format!("Waits for: @ana: {words}");
         assert_eq!(waits_of("plans/a.md", &line, &[]), format!("@ana: {read}"));
@@ -863,6 +902,145 @@ fn a_shared_plan_never_shows_the_title_or_the_path_of_a_private_one() {
         );
         assert!(!row.to_lowercase().contains("personal"), "{line}: {row}");
         assert_eq!(order.placed[1].parts, [0; 0], "{line}");
+    }
+}
+
+/// Any sign can stand before a path, and behind it.
+#[test]
+fn no_sign_around_a_private_path_brings_its_name_to_others() {
+    let private = Made::new("personal/plans/lamps.md", "What we paid", (0, 0, 1), &[]);
+    let signs = (' '..='~').filter(|c| !c.is_alphanumeric());
+    let mut around: Vec<(String, String)> = Vec::new();
+    for sign in signs.map(String::from).chain(["**".into(), "see:".into()]) {
+        around.push((sign.clone(), String::new()));
+        around.push((sign.clone(), sign));
+    }
+    for (open, close) in [
+        "‘’",
+        "“”",
+        "«»",
+        "„“",
+        "()",
+        "[]",
+        "<>",
+        "—–",
+        "\u{200b}\u{200b}",
+    ]
+    .map(|pair| pair.split_at(pair.chars().next().map_or(0, char::len_utf8)))
+    {
+        around.push((open.into(), close.into()));
+    }
+    let paths = [
+        "personal/plans/lamps.md",
+        "personal%2Fplans%2Flamps.md",
+        r"Personal\plans\Lamps.md",
+        "personal/plans/lamps",
+        "/Users/sam/rondun/projects/shop/personal/plans/lamps.md",
+    ];
+    for ((open, close), path) in around
+        .iter()
+        .flat_map(|a| paths.iter().map(move |p| (a, p)))
+    {
+        let path = format!("{open}{path}{close}");
+        for line in [
+            format!("Waits for: {path}"),
+            format!("Waits for: plans/b.md, {path}"),
+            format!("Waits for: {path}: buy one"),
+            format!("Part of: {path}"),
+            format!("Waits for: @ana: read {path} first"),
+            format!("Waits for: @sam: {path}"),
+            format!("Waits for: the owner: read {path}"),
+            format!("Waits for: the list in {path}"),
+            format!("Waits for: nothing (done: read {path})"),
+        ] {
+            let mut shared = Made::new("plans/a.md", "Order online", (0, 0, 1), &[]);
+            shared.lines = plan_lines::read(std::slice::from_ref(&line));
+            let named = shared.lines != PlanLines::default();
+            let theirs = all_texts(std::slice::from_ref(&shared)).to_lowercase();
+            assert!(!theirs.contains("lamps"), "{line}: {theirs}");
+            let mine = all_texts(&[shared.clone(), private.clone()]);
+            // In a note or in a `Part of:` that names no path nothing is shown.
+            let shown = theirs.contains("a private plan") || mine.contains(NAMES_PRIVATE);
+            let before = [
+                Made::new("plans/a.md", "Order online", (0, 0, 1), &[]),
+                private.clone(),
+            ];
+            let may = may(&facts(&before), ME, 0, &shared.lines, None);
+            if shown {
+                assert_eq!(may, Err(WhyNot::OnlyYou), "{line}");
+            }
+            let has_path = !line.starts_with("Part of") && !line.contains("plans/b.md");
+            assert!(shown || !named || !has_path, "{line}: {mine}");
+        }
+    }
+}
+
+#[test]
+fn a_shared_plan_may_have_the_word_personal() {
+    let plans = [Made::new("plans/a.md", "A", (0, 0, 1), &[])];
+    for words in [
+        "agree on the personal/business split",
+        "split personal/team costs, then write them into plans/costs.md",
+        "put the personal/ photos away, print the flyers and then read plans/b.md",
+    ] {
+        let mut new = plans[0].clone();
+        new.say(&[&format!("Waits for: @ana: {words}")]);
+        assert_eq!(may(&facts(&plans), ME, 0, &new.lines, None), Ok(()));
+    }
+}
+
+#[test]
+fn a_private_name_is_the_same_however_it_is_written() {
+    let plans = [
+        Made::new(
+            "plans/a.md",
+            "A",
+            (0, 0, 1),
+            &["Waits for: personal/plans/lamps.md"],
+        ),
+        Made::new("personal/plans/lamps.md", "Lamps", (0, 0, 1), &[]),
+    ];
+    for line in [
+        "Waits for: @personal/plans/lamps.md, @ana: a paper",
+        "Waits for: /Users/sam/rondun/projects/shop/personal/plans/Lamps.md",
+        "Waits for: @ana: read see:personal/plans/lamps.md",
+    ] {
+        let mut new = plans[0].clone();
+        new.say(&[line]);
+        assert_eq!(
+            may(&facts(&plans), ME, 0, &new.lines, None),
+            Ok(()),
+            "{line}"
+        );
+    }
+}
+
+/// The time grows with the length of the words and not with its square, or this would not end.
+#[test]
+fn a_megabyte_of_words_about_a_folder_is_read_in_one_pass() {
+    for sign in [
+        "personal/ ",
+        "personal/",
+        "personal/x ",
+        "personal/x/y ",
+        "personal/x.y ",
+        "“personal/ ",
+        "`personal/ ",
+        "-personal/",
+        "the ",
+        ".md ",
+    ] {
+        let words = sign.repeat(1_048_576 / sign.len());
+        for line in [
+            format!("Waits for: @ana: {words}"),
+            format!("Waits for: a.md, {words}"),
+        ] {
+            let mut plan = Made::new("plans/a.md", "A", (0, 0, 1), &[]);
+            let old = [plan.clone()];
+            plan.lines = plan_lines::read(&[line]);
+            _ = plan_order(&facts(std::slice::from_ref(&plan)), ME);
+            _ = may(&facts(&old), ME, 0, &plan.lines, None);
+        }
     }
 }
 

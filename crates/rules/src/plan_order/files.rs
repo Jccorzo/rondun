@@ -1,6 +1,7 @@
 //! What follows from the plans' files alone: which plan a line means, what is done, what waits
 //! and for what, and which lines may be written. No session is asked here.
 
+use core::ops::Range;
 use std::collections::{HashMap, HashSet};
 
 use super::{
@@ -8,7 +9,9 @@ use super::{
     small_first, without_front,
 };
 use crate::accents;
-use crate::plan_lines::{PlanLines, Waited, folder_and_path, key_of, wait_as_written};
+use crate::plan_lines::{
+    Ignored, PAIRS, PlanLines, Waited, folder_and_path, from_the_top, key_of, wait_as_written,
+};
 use crate::project_file::{Visibility, is_plan_path, visibility};
 
 /// What the files say, for all plans of a list. `me` is the name of who reads, to know them by
@@ -173,11 +176,6 @@ fn name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// Whether a folder of this path is called `personal`.
-fn in_personal(key: &str) -> bool {
-    key.starts_with("personal/") || key.contains("/personal/")
-}
-
 /// What a path in a plan's lines means.
 enum Found {
     Plan(usize),
@@ -307,7 +305,10 @@ impl<'a> Files<'a> {
     /// Whether a path that the shared plan `from` can't follow names a private plan that is on
     /// this computer: what a private plan would find by it.
     fn is_mine(&self, from: usize, path: &str) -> bool {
-        match self.look(from, path, false) {
+        let Some(path) = self.inside(from, path) else {
+            return false;
+        };
+        match self.look(from, &from_personal(path), false) {
             Found::Plan(plan) => is_private(self.plans[plan].path),
             Found::Several(_) => true,
             Found::Private | Found::NotThere | Found::Other => false,
@@ -331,6 +332,9 @@ impl<'a> Files<'a> {
                 Waited::Words(text) => words.push(text),
             }
         }
+        words.extend(lines.ignored.iter().map(|ignored| match ignored {
+            Ignored::PartOf(text) | Ignored::Done(text) => text.as_str(),
+        }));
         let in_words = words.into_iter().flat_map(|w| without_private(w).1);
         paths.into_iter().chain(in_words).filter_map(move |path| {
             let mine = self.is_mine(plan, &path);
@@ -340,7 +344,7 @@ impl<'a> Files<'a> {
                 Found::Plan(_) | Found::Several(_) | Found::Other => false,
             };
             named.then(|| PrivateName {
-                key: key_of(&path),
+                key: from_personal(&path),
                 mine,
             })
         })
@@ -359,34 +363,124 @@ fn said(words: &str, private: bool) -> String {
 /// Somebody's words in a shared plan, with "a private plan" in the place of each path that goes
 /// through a folder `personal`, and these paths.
 fn without_private(words: &str) -> (String, Vec<String>) {
-    const FOLDER: &str = "personal";
     // Lower case letters of ASCII only, so that every byte keeps its place.
     let lower = words.to_ascii_lowercase();
-    let ends_path = |c: char| c.is_whitespace() || "`\"“”<>()[],;".contains(c);
     let (mut out, mut paths) = (String::new(), Vec::new());
     let mut from = 0;
-    for (at, _) in lower.match_indices(FOLDER) {
-        let behind = at + FOLDER.len();
-        let is_folder = lower[behind..].starts_with(['/', '\\'])
-            && !lower[..at].ends_with(|c: char| c.is_alphanumeric() || c == '-' || c == '_');
-        if at < from || !is_folder {
+    for at in personal_folders(&lower) {
+        if at < from {
             continue;
         }
-        let start = words[from..at].rfind(ends_path).map_or(from, |space| {
-            let space = from + space;
-            space + words[space..].chars().next().map_or(0, char::len_utf8)
-        });
-        // A path with spaces goes on to its `.md`.
-        let end = lower[behind..].find(".md").map(|md| behind + md + 3);
-        let end = end.or_else(|| words[behind..].find(ends_path).map(|e| behind + e));
-        let end = end.unwrap_or(words.len());
-        out.push_str(&words[from..start]);
-        out.push_str(&small_first(BOX_PRIVATE));
-        paths.push(words[start..end].replace('\\', "/"));
-        from = end;
+        if let Some(path) = private_path(&lower, from, at) {
+            out.push_str(&words[from..path.start]);
+            out.push_str(&small_first(BOX_PRIVATE));
+            from = path.end;
+            paths.push(from_the_top(&words[path]));
+        }
     }
     out.push_str(&words[from..]);
     (out, paths)
+}
+
+const PERSONAL: &str = "personal";
+
+/// What stands between two folders of a path, also as an address writes it.
+const SEPARATORS: [&str; 4] = ["/", "\\", "%2f", "%5c"];
+
+/// Where each folder `personal` begins in a text in small letters. Any sign may stand before it,
+/// but `impersonal/` and `non-personal/` are other words.
+fn personal_folders(lower: &str) -> impl Iterator<Item = usize> + '_ {
+    let all = lower.match_indices(PERSONAL).map(|(at, _)| at);
+    all.filter(|at| {
+        let (before, behind) = (&lower[..*at], &lower[at + PERSONAL.len()..]);
+        let joined = before.strip_suffix(['-', '_']).unwrap_or(before);
+        SEPARATORS.iter().any(|s| behind.starts_with(s))
+            && (SEPARATORS.iter().any(|s| before.ends_with(s))
+                || !joined.ends_with(char::is_alphanumeric))
+    })
+}
+
+/// Whether a folder of this path is called `personal`.
+fn in_personal(key: &str) -> bool {
+    personal_folders(key).next().is_some()
+}
+
+/// What makes a path the same: of one through a folder `personal`, from there on.
+fn from_personal(path: &str) -> String {
+    let mut key = key_of(path);
+    let at = personal_folders(&key).next();
+    key.split_off(at.unwrap_or(0))
+}
+
+fn ends_path(c: char) -> bool {
+    c.is_whitespace() || "`\"“”„‘«»<>()[],;|*".contains(c)
+}
+
+/// Where the first file of plans in `lower` ends, if one is named there.
+fn md_end(lower: &str) -> Option<usize> {
+    let mut ends = lower.match_indices(".md").map(|(at, md)| at + md.len());
+    ends.find(|end| !lower[*end..].starts_with(char::is_alphanumeric))
+}
+
+/// The path that goes through the folder `personal` at `at`, in a text in small letters that is
+/// read from `from` on. `None` when it is only a word with a stroke, as in "the personal/business
+/// split": a path has more folders, ends in a file, or comes from the top of a disk.
+fn private_path(lower: &str, from: usize, at: usize) -> Option<Range<usize>> {
+    let sign_before = lower[from..at].char_indices().rfind(|(_, c)| ends_path(*c));
+    let start = sign_before.map_or(from, |(sign, c)| from + sign + c.len_utf8());
+    let front = &lower[start..at];
+    let word = &lower[at..];
+    let word = &word[..word.find(ends_path).unwrap_or(word.len())];
+
+    // In quotes everything up to the closing sign can be its name.
+    let closed_by = match sign_before {
+        Some((_, sign)) if front.is_empty() => {
+            PAIRS.iter().find_map(|p| (p.0 == sign).then_some(p.1))
+        }
+        _ => None,
+    };
+    let quoted = closed_by.and_then(|close| {
+        let open = &lower[at..];
+        let inside = &open[..open.find([sign_before?.1, close])?];
+        let file = inside.trim_end();
+        (inside.len() > word.len() && file.ends_with(".md")).then_some(file.len())
+    });
+
+    let word = word.trim_end_matches(|c: char| !c.is_alphanumeric());
+    let has = |text: &str| SEPARATORS.iter().any(|s| text.contains(s));
+    let long = quoted.or_else(|| {
+        let name = &word[PERSONAL.len()..];
+        let name = SEPARATORS.iter().find_map(|s| name.strip_prefix(s));
+        let name = name.unwrap_or_default();
+        let is_file = name.rsplit_once('.').is_some_and(|(name, ending)| {
+            !name.is_empty() && ending.len() < 6 && ending.contains(|c: char| c.is_alphabetic())
+        });
+        let of_a_disk = front.starts_with(['/', '\\', '~', '.', ':'])
+            || front.get(1..2) == Some(":")
+            || SEPARATORS
+                .iter()
+                .map(|s| front.matches(s).count())
+                .sum::<usize>()
+                > 1;
+        if !(is_file || of_a_disk || has(name)) {
+            return None;
+        }
+        if let Some(end) = md_end(word) {
+            return Some(end);
+        }
+        // `personal/plans/two words.md`: up to the sign that ends a part of a sentence.
+        let rest = &lower[at + word.len()..];
+        let stops = |c: char| (ends_path(c) && !c.is_whitespace()) || "/\\:\n".contains(c);
+        let rest = &rest[..rest.find(stops).unwrap_or(rest.len())];
+        let rest = &rest[..rest.find(". ").unwrap_or(rest.len())];
+        Some(word.len() + md_end(rest).unwrap_or(0))
+    })?;
+    let start = if has(front) {
+        start
+    } else {
+        at - usize::from(front.ends_with('@'))
+    };
+    Some(start..at + long)
 }
 
 // ---- Wholes, done, waits ----

@@ -737,7 +737,7 @@ const ENDS_WORD: [char; 18] = [
 ];
 
 /// The signs that open and close a quote.
-const PAIRS: [(char, char); 8] = [
+pub(crate) const PAIRS: [(char, char); 8] = [
     ('`', '`'),
     ('"', '"'),
     ('\'', '\''),
@@ -890,7 +890,7 @@ fn named(path: &str) -> Option<String> {
 /// A path as it stands in the project: from the project's top, or the file's name alone. Of a
 /// full path the folder of its project stays, as `rondun/projects/shop/plans/a.md`: which project
 /// that is, only the reader knows.
-fn from_the_top(path: &str) -> String {
+pub(crate) fn from_the_top(path: &str) -> String {
     let before = |c: char| unseen(c) || ['@', '\'', '‘', '«', '„'].contains(&c);
     let path = path.trim_start_matches(before);
     let path = path.strip_prefix("file://").unwrap_or(path);
