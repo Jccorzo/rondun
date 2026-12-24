@@ -701,11 +701,7 @@ fn rename_file(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
         "UPDATE project_files SET conflict_of = ?2 WHERE conflict_of = ?1",
         params![from, to],
     )?;
-    tx.execute(
-        "UPDATE session_links SET plan_file = ?2 WHERE plan_file = ?1",
-        params![from, to],
-    )?;
-    Ok(())
+    crate::links::move_plan(tx, from, to)
 }
 
 fn settle_write(

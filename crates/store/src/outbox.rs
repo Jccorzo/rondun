@@ -230,6 +230,7 @@ pub(crate) fn settle(
     if n != 1 {
         return Err(Refusal::new(Code::Stale).into());
     }
+    crate::team_links::answered(tx, seq)?;
     if to == UploadState::Refused {
         tell_the_agent(tx, seq, refusal.unwrap_or_default())?;
         cancel_a_refused_join(tx, seq, refusal.unwrap_or_default())?;

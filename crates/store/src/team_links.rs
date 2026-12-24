@@ -4,7 +4,7 @@
 //! no common event numbers, so here a mark is the time of the work.
 
 use crate::links::{
-    LinkSaid, Near, end, hide_stop, link_at, near_of, newest, newest_here, same, taken_over,
+    LinkSaid, Near, end, hide_stop, link_at, near_of, newest, newest_here, run_of, taken_over,
 };
 use crate::outbox::{self, OutboxKind};
 use crate::{Result, SessionRow, Store, links, machine, new_id, sessions};
@@ -68,16 +68,6 @@ pub struct RemoteCandidate {
     pub stopped_at: Millis,
 }
 
-/// The sessions of the conversation of the session in the parameter `id`, with `id` itself: a
-/// session of another machine has no other row here.
-fn conversation(id: &str) -> String {
-    format!(
-        "(SELECT {id} UNION ALL
-          SELECT t.id FROM sessions s JOIN sessions t ON {} WHERE s.id = {id})",
-        same("t", "s")
-    )
-}
-
 /// Whether the repository of `s` is in a team, and the team's server was told of the session:
 /// the join carried it, or an event of it was queued since.
 fn known(s: &str) -> String {
@@ -132,10 +122,14 @@ fn is_waiting(tx: &Transaction<'_>, entity: &str) -> Result<bool> {
 /// Queues for the server what the person said about a pair of this machine's sessions, once:
 /// when both are in a team, no join left one behind, the server knows the one that stopped, and
 /// its answers have links (an older server knows none, so they wait). A link taken back is
-/// queued only when the server was told of it. How many were queued.
-pub(crate) fn queue(tx: &Transaction<'_>, now: Millis) -> Result<usize> {
+/// queued when the server has it, whatever a join did since. How many were queued.
+pub(crate) fn queue(tx: &Transaction<'_>) -> Result<usize> {
     let mut stmt = tx.prepare_cached(&format!(
-        "SELECT l.rowid, f.repository_id, l.from_session, l.to_session, l.from_at, l.back_at,
+        "SELECT l.rowid, f.repository_id, l.from_session, l.to_session, l.from_at,
+                -- The one that stopped may have worked past the link before a join, and the
+                -- server has no time of that work.
+                coalesce(l.back_at, (SELECT {back_at} FROM sessions n
+                  WHERE {same_run} AND {mark} >= l.to_mark ORDER BY n.generation DESC LIMIT 1)),
                 l.state, l.at,
                 -- The work of the other one when the person said it, or when this one worked
                 -- again.
@@ -149,9 +143,9 @@ pub(crate) fn queue(tx: &Transaction<'_>, now: Millis) -> Result<usize> {
          JOIN sessions f ON f.id = l.from_session
          JOIN sessions t ON t.id = l.to_session
          WHERE CASE l.state
-                 WHEN 'linked' THEN l.sent IS NOT 'linked' AND {to_in_team} AND NOT {to_left}
-                 ELSE l.sent IS 'linked' END
-           AND {known}
+                 WHEN 'linked' THEN l.sent IS NOT 'linked' AND {known} AND {to_in_team}
+                   AND NOT {to_left}
+                 ELSE l.sent IS 'linked' AND {in_team} END
            AND EXISTS (SELECT 1 FROM team_copies c WHERE c.repository_id = f.repository_id
                          AND {LISTS_LINKS})
          ORDER BY l.at, l.rowid",
@@ -159,6 +153,10 @@ pub(crate) fn queue(tx: &Transaction<'_>, now: Millis) -> Result<usize> {
         to_in_team = in_team("t"),
         to_left = left_behind("t"),
         known = known("f"),
+        in_team = in_team("f"),
+        back_at = links::worked_at("n"),
+        same_run = links::same_run("n", "f"),
+        mark = links::mark("n"),
     ))?;
     let waiting = stmt
         .query_map([], |r| {
@@ -170,7 +168,7 @@ pub(crate) fn queue(tx: &Transaction<'_>, now: Millis) -> Result<usize> {
                 Time(r.get(4)?),
                 r.get::<_, Option<i64>>(5)?.map(Time),
                 r.get::<_, String>(6)?,
-                Time(r.get(7)?),
+                Millis(r.get(7)?),
                 Time(r.get(8)?),
                 r.get::<_, Option<String>>(9)?,
             ))
@@ -186,9 +184,9 @@ pub(crate) fn queue(tx: &Transaction<'_>, now: Millis) -> Result<usize> {
             back_at,
             state: Word(crate::error::word(&state)?),
             plan: plan.map(ProjectFileId::new),
-            said_at: Some(said_at),
+            said_at: Some(said_at.into()),
         };
-        enqueue(tx, &repository, None, &from, &to, &put, now)?;
+        enqueue(tx, &repository, None, &from, &to, &put, said_at)?;
         tx.execute(
             "UPDATE session_links SET sent = state WHERE rowid = ?1",
             [row],
@@ -199,6 +197,7 @@ pub(crate) fn queue(tx: &Transaction<'_>, now: Millis) -> Result<usize> {
 
 /// Queues what the person said about a pair. `named`: the repository of `from`, when it is
 /// another one than `repository`, whose outbox it waits in: one that isn't here has none.
+/// `said_at`: when they said it.
 fn enqueue(
     tx: &Transaction<'_>,
     repository: &str,
@@ -206,7 +205,7 @@ fn enqueue(
     from: &str,
     to: &str,
     put: &SessionLinkPut,
-    now: Millis,
+    said_at: Millis,
 ) -> Result<()> {
     let body = serde_json::json!({
         "route": ROUTE,
@@ -223,7 +222,7 @@ fn enqueue(
         &entity(from, to, put.stopped_at.into()),
         &body,
         false,
-        now,
+        said_at,
     )?;
     Ok(())
 }
@@ -236,8 +235,8 @@ pub(crate) fn take_from_board(tx: &Transaction<'_>, repository: &str, board: &Bo
     let Some(listed) = &board.links else {
         return Ok(());
     };
-    // What was said here stays when the board stops listing it, as this machine's own links do;
-    // not when the server refused it.
+    // What waits for the server stays. So does, for `drop_unlisted`, a link that was made here and
+    // that the server didn't refuse.
     tx.execute(
         &format!(
             "DELETE FROM team_links WHERE rowid IN (
@@ -259,6 +258,87 @@ pub(crate) fn take_from_board(tx: &Transaction<'_>, repository: &str, board: &Bo
             keep(tx, repository, l, state)?;
         }
     }
+    drop_unlisted(tx, repository, board.server_time.into(), listed)
+}
+
+/// Drops the links made here that the server was told of and doesn't list. It names a link by the
+/// newest sessions of its conversations, so one closed and opened again has another row now. One
+/// said too long ago for a board stays, as this machine's own links do.
+fn drop_unlisted(
+    tx: &Transaction<'_>,
+    repository: &str,
+    now: Millis,
+    listed: &[TeamLink],
+) -> Result<()> {
+    let made_here = tx
+        .prepare_cached(&format!(
+            "SELECT rowid, from_session, to_session, from_at, at,
+                    -- The server lists none before it knows both sessions.
+                    EXISTS (SELECT 1 FROM outbox o
+                            WHERE o.entity = to_session AND o.upload = 'pending')
+             FROM team_links WHERE repository_id = ?1 AND sent = 'linked' AND state = 'linked'
+               AND NOT EXISTS (SELECT 1 FROM outbox o
+                               WHERE o.entity = {ENTITY} AND o.upload = 'pending')"
+        ))?
+        .query_map([repository], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, bool>(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (row, from, to, stopped_at, at, waits) in made_here {
+        let is_it = |l: &TeamLink| {
+            let ends = (l.link.from.session.as_str(), l.link.to.session.as_str());
+            ends == (from.as_str(), to.as_str()) && l.link.stopped_at.0 == stopped_at
+        };
+        if listed.iter().any(is_it) {
+            continue;
+        }
+        let of_the_stop = format!(
+            "repository_id = ?1 AND rowid <> ?2 AND from_at = ?3
+             AND (from_session IN {} OR to_session IN {})",
+            run_of("?4"),
+            run_of("?5")
+        );
+        let its = params![repository, row, stopped_at, from, to];
+        let is_named_anew: bool = tx
+            .prepare_cached(&format!(
+                "SELECT EXISTS (SELECT 1 FROM team_links WHERE {of_the_stop})"
+            ))?
+            .query_row(its, |r| r.get(0))?;
+        let may_be_too_old =
+            !(Millis(at) + link::LISTED_FOR).is_after(now) || listed.len() as i64 >= LINKS_LIMIT;
+        if !is_named_anew && (waits || may_be_too_old) {
+            continue;
+        }
+        // Said here, whatever the board calls its sessions now.
+        tx.execute(
+            &format!(
+                "UPDATE team_links SET sent = 'linked'
+                 WHERE {of_the_stop} AND state = 'linked' AND at = ?6"
+            ),
+            params![repository, row, stopped_at, from, to, at],
+        )?;
+        tx.execute("DELETE FROM team_links WHERE rowid = ?1", [row])?;
+    }
+    Ok(())
+}
+
+/// The server answered a row of the outbox about a link: this machine reads its board again, also
+/// when nothing else changed there. A link that was refused, or that a later word had already
+/// overruled, moves no feed.
+pub(crate) fn answered(tx: &Transaction<'_>, seq: i64) -> Result<()> {
+    tx.execute(
+        "UPDATE team_copies SET last_seq = last_seq - 1
+         WHERE last_seq > 0 AND repository_id =
+           (SELECT repository_id FROM outbox WHERE seq = ?1 AND entity LIKE 'link:%')",
+        [seq],
+    )?;
     Ok(())
 }
 
@@ -272,8 +352,8 @@ fn take_own(tx: &Transaction<'_>, l: &TeamLink, state: LinkState) -> Result<bool
              FROM session_links
              WHERE from_at = ?3 AND from_session IN {} AND to_session IN {}
              ORDER BY at DESC LIMIT 1",
-            conversation("?1"),
-            conversation("?2")
+            run_of("?1"),
+            run_of("?2")
         ))?
         .query_row(
             params![
@@ -341,11 +421,22 @@ fn set_own(tx: &Transaction<'_>, row: i64, state: LinkState, said_at: i64) -> Re
     Ok(())
 }
 
-/// Keeps a link of the board of `repository`.
+/// Keeps a link of the board of `repository`, unless something the person said here about it
+/// still waits: maybe of earlier sessions of its conversations, one of which is here.
 fn keep(tx: &Transaction<'_>, repository: &str, l: &TeamLink, state: LinkState) -> Result<()> {
     let (from, to) = (l.link.from.session.as_str(), l.link.to.session.as_str());
     let stopped_at = Millis(l.link.stopped_at.0);
-    if is_waiting(tx, &entity(from, to, stopped_at))? {
+    let waits: bool = tx
+        .prepare_cached(&format!(
+            "SELECT EXISTS (SELECT 1 FROM team_links
+               WHERE from_at = ?3 AND (from_session IN {} OR to_session IN {})
+                 AND EXISTS (SELECT 1 FROM outbox o
+                             WHERE o.entity = {ENTITY} AND o.upload = 'pending'))",
+            run_of("?1"),
+            run_of("?2")
+        ))?
+        .query_row(params![from, to, stopped_at.0], |r| r.get(0))?;
+    if waits {
         return Ok(());
     }
     tx.prepare_cached(
@@ -368,8 +459,10 @@ fn keep(tx: &Transaction<'_>, repository: &str, l: &TeamLink, state: LinkState) 
     ])?;
     // The board of the other repository may be from before.
     tx.execute(
-        "UPDATE team_links SET state = ?4, at = ?5
-         WHERE from_session = ?1 AND to_session = ?2 AND from_at = ?3 AND at < ?5",
+        &format!(
+            "UPDATE team_links SET state = ?4, at = ?5 WHERE {} AND at < ?5",
+            of_the_pair()
+        ),
         params![from, to, stopped_at.0, state.as_str(), l.said_at.0],
     )?;
     Ok(())
@@ -440,7 +533,7 @@ pub(crate) fn standing(
             "SELECT to_session, json_extract(view, '$.to.agent') FROM team_links
              WHERE state = 'linked' AND from_at <= ?2 AND to_at > ?2 AND from_session IN {}
              ORDER BY from_at DESC, at DESC LIMIT 1",
-            conversation("?1")
+            run_of("?1")
         ))?
         .query_row(params![from, at.0], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
@@ -471,6 +564,8 @@ fn remote_sessions(tx: &Transaction<'_>) -> Result<Vec<RemoteSession>> {
             let there = view.machine.id.as_str() != this;
             if let (true, Some(at), Some(agent)) =
                 (theirs && there, view.worked_at, view.agent.known())
+                // Those from before this machine got another id are still here.
+                && newest_here(tx, view.id.as_str())?.is_none()
             {
                 out.push(RemoteSession {
                     repository_id: repository_id.clone(),
@@ -615,12 +710,11 @@ pub(crate) fn decide(tx: &Transaction<'_>, said: &LinkSaid<'_>, now: Millis) -> 
         actions: Vec::new(),
     };
     let (from_id, to_id) = (from_end.session, to_end.session);
+    forget(tx, from_id, to_id, stopped_at)?;
     tx.execute(
         "INSERT INTO team_links (repository_id, from_session, to_session, from_at, to_at, state,
                                  at, view, sent)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?6)
-         ON CONFLICT (repository_id, from_session, from_at, to_session) DO UPDATE
-           SET to_at = excluded.to_at, view = excluded.view, sent = excluded.sent",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?6)",
         params![
             from.repository_id(),
             from_id,
@@ -632,7 +726,6 @@ pub(crate) fn decide(tx: &Transaction<'_>, said: &LinkSaid<'_>, now: Millis) -> 
             serde_json::to_string(&view)?
         ],
     )?;
-    say(tx, from_id, to_id, stopped_at, said.state, now)?;
     let plan = said.plan.or(said.first_plan);
     let put = SessionLinkPut {
         stopped_at: stopped_at.into(),
@@ -649,22 +742,23 @@ pub(crate) fn decide(tx: &Transaction<'_>, said: &LinkSaid<'_>, now: Millis) -> 
     Ok(())
 }
 
-/// What the person says here about a link of the team, on every board that lists it. Only the
-/// row that `decide` made knows what was sent, so the link counts once.
-fn say(
-    tx: &Transaction<'_>,
-    from: &str,
-    to: &str,
-    stopped_at: Millis,
-    state: LinkState,
-    now: Millis,
-) -> Result<()> {
+/// Drops what the boards said of a pair at a stop: what the person says here now has its own row.
+pub(crate) fn forget(tx: &Transaction<'_>, from: &str, to: &str, stopped_at: Millis) -> Result<()> {
     tx.execute(
-        "UPDATE team_links SET state = ?4, at = ?5, sent = iif(sent IS NULL, NULL, ?4)
-         WHERE from_session = ?1 AND to_session = ?2 AND from_at = ?3",
-        params![from, to, stopped_at.0, state.as_str(), now.0],
+        &format!("DELETE FROM team_links WHERE {}", of_the_pair()),
+        params![from, to, stopped_at.0],
     )?;
     Ok(())
+}
+
+/// The rows of `team_links` about the pair in the first two parameters, at the stop in the third:
+/// one for each board that lists it, which may name another session of the same conversations.
+fn of_the_pair() -> String {
+    format!(
+        "from_at = ?3 AND from_session IN {} AND to_session IN {}",
+        run_of("?1"),
+        run_of("?2")
+    )
 }
 
 /// The plan's file, when its project is in a team: the server knows no other.
@@ -685,10 +779,8 @@ pub(crate) fn take_back(tx: &Transaction<'_>, said: &LinkSaid<'_>, now: Millis) 
     let row = tx
         .prepare_cached(&format!(
             "SELECT repository_id, from_session, to_session, to_at, state, view FROM team_links
-             WHERE from_at = ?3 AND from_session IN {} AND to_session IN {}
-             ORDER BY at DESC LIMIT 1",
-            conversation("?1"),
-            conversation("?2")
+             WHERE {} ORDER BY state = 'linked' DESC, at DESC LIMIT 1",
+            of_the_pair()
         ))?
         .query_row(params![said.from, said.to, said.stopped_at.0], |r| {
             Ok((
@@ -724,7 +816,15 @@ pub(crate) fn take_back(tx: &Transaction<'_>, said: &LinkSaid<'_>, now: Millis) 
     let queue = named.map(|r| here(tx, r)).transpose()?.flatten();
     let named = named.filter(|_| queue.is_none());
     let queue = queue.unwrap_or(listed_in);
-    say(tx, &from, &to, said.stopped_at, said.state, now)?;
+    // Only the row that `decide` made knows what was sent, so the link counts once.
+    tx.execute(
+        &format!(
+            "UPDATE team_links SET state = ?4, at = ?5, sent = iif(sent IS NULL, NULL, ?4)
+             WHERE {}",
+            of_the_pair()
+        ),
+        params![from, to, said.stopped_at.0, said.state.as_str(), now.0],
+    )?;
     let put = SessionLinkPut {
         stopped_at: said.stopped_at.into(),
         to_worked_at: Time(to_at),
@@ -748,11 +848,15 @@ fn here(tx: &Transaction<'_>, repository: &RepositoryRef) -> Result<Option<Strin
         .optional()?)
 }
 
-/// Whether a link is the signed-in person's. The two ends are one person's, so one of them on
-/// this machine says it.
+/// Whether a link is the signed-in person's. The two ends are one person's, whom the board names.
+/// While nobody is signed in, a session on this machine says it.
 fn is_mine(view: &SessionLink, is_here: bool, person: &Option<String>) -> bool {
-    let of = |e: &LinkEnd| e.person.as_ref().map(|p| p.id.as_str().to_owned());
-    is_here || (person.is_some() && of(&view.from) == *person)
+    // An end that is here has no name until a board gives it one.
+    let theirs = view.from.person.as_ref().or(view.to.person.as_ref());
+    match (theirs, person) {
+        (Some(theirs), Some(person)) => theirs.id.as_str() == person,
+        _ => is_here,
+    }
 }
 
 impl Store {
@@ -782,9 +886,11 @@ impl Store {
             let mut out = Vec::new();
             let mut listed = HashSet::new();
             while let Some(r) = rows.next()? {
-                let ids: (String, String, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
+                let ids: (String, String) = (r.get(0)?, r.get(1)?);
                 let (from, to) = (newest_here(tx, &ids.0)?, newest_here(tx, &ids.1)?);
-                if !listed.insert(ids) {
+                let name = |s: &Option<SessionRow>, id| s.as_ref().map_or(id, |s| s.id.clone());
+                let stop: i64 = r.get(2)?;
+                if !listed.insert((name(&from, ids.0), name(&to, ids.1), stop)) {
                     continue;
                 }
                 let view: SessionLink = serde_json::from_str(&r.get::<_, String>(4)?)?;
@@ -808,7 +914,7 @@ impl Store {
     /// once what can go; the others wait for a join, an event of their session or a newer
     /// server). Whether any was.
     pub fn queue_links(&mut self, now: Millis) -> Result<bool> {
-        self.write(now, |tx| Ok(queue(tx, now)? > 0))
+        self.write(now, |tx| Ok(queue(tx)? > 0))
     }
 
     /// The person's sessions on their other machines that they may choose for this one, when the
@@ -924,6 +1030,19 @@ mod tests {
         s.repository(&r.id, T0).unwrap()
     }
 
+    /// The person shares `r` with team `t`, and the server answers. Its closed sessions stay.
+    fn joins(s: &mut Store, r: &RepositoryRow, minute: i64) {
+        s.start_join(&r.id, "t", &[], at(minute)).unwrap();
+        let answer = api::requests::JoinAnswer {
+            server_time: T0.into(),
+            repository: api::RepositoryId::new(format!("server-{}", r.name)),
+            items: vec![],
+            skipped: vec![],
+        };
+        let join = s.pending(&r.id, 1, T0).unwrap()[0].seq;
+        s.join_answered(join, &answer, at(minute)).unwrap();
+    }
+
     /// The team's board of `r` comes, with these links and sessions.
     fn shows(
         s: &mut Store,
@@ -931,8 +1050,19 @@ mod tests {
         links: Option<Vec<TeamLink>>,
         sessions: Vec<SessionView>,
     ) {
+        shows_at(s, r, links, sessions, T0);
+    }
+
+    /// The same, answered at this time.
+    fn shows_at(
+        s: &mut Store,
+        r: &RepositoryRow,
+        links: Option<Vec<TeamLink>>,
+        sessions: Vec<SessionView>,
+        server_time: Millis,
+    ) {
         let board = Board {
-            server_time: T0.into(),
+            server_time: server_time.into(),
             repository: there(&r.name),
             items: vec![],
             sessions,
@@ -1154,15 +1284,7 @@ mod tests {
             say(&mut s, (&old.id, &new.id), at(1), LinkState::Linked, 11).unwrap();
             s.apply_event(&ev("app", left, HookEvent::End, 12), at(12))
                 .unwrap();
-            s.start_join(&app.id, "t", &[], at(13)).unwrap();
-            let answer = api::requests::JoinAnswer {
-                server_time: T0.into(),
-                repository: api::RepositoryId::new("server-app"),
-                items: vec![],
-                skipped: vec![],
-            };
-            let join = s.pending(&app.id, 1, T0).unwrap()[0].seq;
-            s.join_answered(join, &answer, at(13)).unwrap();
+            joins(&mut s, &app, 13);
             shows(&mut s, &app, Some(vec![]), vec![]);
             // The one that was open says nothing until its next event: the server has no such
             // session, and would refuse the link for good.
@@ -1446,24 +1568,458 @@ mod tests {
             s.settle(row.seq, UploadState::Refused, Some("{}"), T0)
                 .unwrap();
         }
+        // It is read again, though nothing changed in the repository.
+        assert_eq!(s.feed_position(&r.id, T0).unwrap(), 0);
         shows(&mut s, &r, Some(vec![]), vec![]);
         assert!(s.team_links(at(13)).unwrap().is_empty());
         assert_eq!(s.open_stops(at(13)).unwrap().len(), 1);
     }
 
     #[test]
-    fn a_link_made_here_stays_when_the_board_stops_listing_it() {
+    fn a_link_that_a_later_word_had_overruled_goes_with_the_next_board() {
+        let mut s = store();
+        let (r, old) = with_the_desk(&mut s);
+        say(&mut s, (&old.id, "desk-1"), at(1), LinkState::Linked, 12).unwrap();
+        // Taken back on another machine, before the server hears of this one.
+        let back = || listed(&old.id, "desk-1", LinkState::Dismissed, (1, 10, 13));
+        shows(&mut s, &r, Some(vec![back()]), vec![]);
+        assert_eq!(shown(&mut s).len(), 1);
+        assert_eq!(s.feed_position(&r.id, T0).unwrap(), 1);
+        // The server keeps the later word, which changes nothing there.
+        accept_all(&mut s, &r);
+        assert_eq!(s.feed_position(&r.id, T0).unwrap(), 0);
+        shows(&mut s, &r, Some(vec![back()]), vec![]);
+        assert!(shown(&mut s).is_empty());
+    }
+
+    /// The links the app shows, by the ids of their ends.
+    fn shown(s: &mut Store) -> Vec<(String, String)> {
+        let links = s.team_links(at(100)).unwrap().into_iter();
+        let id =
+            |here: Option<SessionRow>, end: LinkEnd| here.map_or(end.session.to_string(), |s| s.id);
+        links
+            .map(|l| (id(l.from, l.view.from), id(l.to, l.view.to)))
+            .collect()
+    }
+
+    #[test]
+    fn a_link_made_here_stays_when_the_board_stops_listing_it_for_its_age() {
+        let mut s = store();
+        let (r, old) = with_the_desk(&mut s);
+        let link = |s: &mut Store, minute| {
+            say(s, (&old.id, "desk-1"), at(1), LinkState::Linked, minute).unwrap();
+            accept_all(s, &r);
+        };
+        link(&mut s, 12);
+        let made_there = listed("desk-0", &old.id, LinkState::Linked, (0, 1, 3));
+        let ours = || listed(&old.id, "desk-1", LinkState::Linked, (1, 10, 12));
+        shows(&mut s, &r, Some(vec![ours(), made_there]), vec![]);
+        assert_eq!(shown(&mut s).len(), 2);
+        let later = at(12) + link::LISTED_FOR;
+        shows_at(&mut s, &r, Some(vec![]), vec![], later);
+        assert_eq!(shown(&mut s), [(old.id.clone(), "desk-1".into())]);
+        // One the board would still list isn't there any more.
+        shows_at(&mut s, &r, Some(vec![]), vec![], later - Millis(1));
+        assert!(shown(&mut s).is_empty());
+        assert_eq!(s.open_stops(at(13)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_link_stays_one_when_either_conversation_opens_again() {
+        let mut s = store();
+        let (r, _) = with_the_desk(&mut s);
+        // Its turn ended, so closing it ends the session.
+        works(&mut s, "app", "done", 1);
+        let end = |s: &mut Store, minute| {
+            s.apply_event(&ev("app", "done", HookEvent::End, minute), at(minute))
+                .unwrap();
+        };
+        end(&mut s, 2);
+        let done = opens(&mut s, "done", 3);
+        say(&mut s, (&done.id, "desk-1"), at(1), LinkState::Linked, 12).unwrap();
+        accept_all(&mut s, &r);
+        let board =
+            |from: &str, to: &str, state, said| Some(vec![listed(from, to, state, (1, 10, said))]);
+        // The one at the desk was closed and opened again there.
+        let linked = board(&done.id, "desk-1b", LinkState::Linked, 12);
+        shows(&mut s, &r, linked, vec![]);
+        assert_eq!(shown(&mut s), [(done.id.clone(), "desk-1b".into())]);
+        // So was the one here.
+        end(&mut s, 13);
+        let again = opens(&mut s, "done", 14);
+        assert_ne!(again.id, done.id);
+        shows(
+            &mut s,
+            &r,
+            board(&again.id, "desk-1b", LinkState::Linked, 12),
+            vec![],
+        );
+        assert_eq!(shown(&mut s), [(again.id.clone(), "desk-1b".into())]);
+        // It is the one the person made here.
+        let made = |s: &mut Store| s.ledger_facts(T0, "", None, T0).unwrap().links;
+        assert_eq!(made(&mut s), [at(12)]);
+        // Taken back at the desk, under yet another session, a long time after.
+        let back = board(&again.id, "desk-1c", LinkState::Dismissed, 60_000);
+        shows_at(&mut s, &r, back, vec![], at(60_001));
+        assert!(shown(&mut s).is_empty() && made(&mut s).is_empty());
+        assert!(s.remote_candidates(&again.id, at(15)).unwrap().0.is_empty());
+        let desk = vec![elsewhere("desk-1c", "ana", Some(10))];
+        shows_at(&mut s, &r, Some(vec![]), desk, at(60_001));
+        assert_eq!(s.remote_candidates(&again.id, at(15)).unwrap().0.len(), 1);
+    }
+
+    /// The conversation is opened, and nothing is done in it.
+    fn opens(s: &mut Store, id: &str, minute: i64) -> SessionRow {
+        let e = ev("app", id, HookEvent::Start, minute);
+        s.apply_event(&e, Millis(e.at)).unwrap().session.unwrap()
+    }
+
+    #[test]
+    fn what_was_said_of_a_link_waits_also_when_a_conversation_opens_again() {
+        let mut s = store();
+        let (r, old) = with_the_desk(&mut s);
+        let on_the_desk =
+            |to: &str, state, said| Some(vec![listed(&old.id, to, state, (1, 10, said))]);
+        shows(
+            &mut s,
+            &r,
+            on_the_desk("desk-1", LinkState::Linked, 11),
+            vec![],
+        );
+        say(&mut s, (&old.id, "desk-1"), at(1), LinkState::Dismissed, 12).unwrap();
+        shows(
+            &mut s,
+            &r,
+            on_the_desk("desk-1b", LinkState::Linked, 11),
+            vec![],
+        );
+        assert!(shown(&mut s).is_empty());
+        accept_all(&mut s, &r);
+        shows(
+            &mut s,
+            &r,
+            on_the_desk("desk-1b", LinkState::Dismissed, 12),
+            vec![],
+        );
+        assert!(shown(&mut s).is_empty());
+    }
+
+    #[test]
+    fn a_link_taken_back_after_its_source_opened_again_stays_taken_back() {
+        let mut s = store();
+        let r = shared(&mut s, "app");
+        works(&mut s, "app", "old", 1);
+        let first = s.apply_event(&ev("app", "old", HookEvent::End, 2), at(2));
+        let first = first.unwrap().session.unwrap();
+        let new = works(&mut s, "app", "new", 10);
+        say(&mut s, (&first.id, &new.id), at(1), LinkState::Linked, 11).unwrap();
+        say(
+            &mut s,
+            (&first.id, &new.id),
+            at(1),
+            LinkState::Dismissed,
+            12,
+        )
+        .unwrap();
+        // The same stop, said of the conversation's next session.
+        let again = opens(&mut s, "old", 13);
+        say(&mut s, (&again.id, &new.id), at(1), LinkState::Linked, 14).unwrap();
+        accept_all(&mut s, &r);
+        say(
+            &mut s,
+            (&again.id, &new.id),
+            at(1),
+            LinkState::Dismissed,
+            15,
+        )
+        .unwrap();
+        // The board is from before that.
+        let on_board = listed(&again.id, &new.id, LinkState::Linked, (1, 10, 14));
+        shows(&mut s, &r, Some(vec![on_board]), vec![]);
+        assert!(s.session_links(at(16)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn two_boards_that_name_a_link_by_two_sessions_show_and_lose_it_once() {
+        let mut s = store();
+        let (app, api) = (shared(&mut s, "app"), shared(&mut s, "api"));
+        s.set_person(Some("ana"), T0).unwrap();
+        let first = works(&mut s, "app", "new", 10);
+        s.apply_event(&ev("app", "new", HookEvent::End, 11), at(11))
+            .unwrap();
+        let again = opens(&mut s, "new", 12);
+        let board = |to: &str, state, said| Some(vec![listed("desk-1", to, state, (1, 10, said))]);
+        let linked = LinkState::Linked;
+        shows(&mut s, &api, board(&first.id, linked, 11), vec![]);
+        shows(&mut s, &app, board(&again.id, linked, 11), vec![]);
+        assert_eq!(shown(&mut s), [("desk-1".into(), again.id.clone())]);
+        // One of them has a later word already.
+        let back = board(&first.id, LinkState::Dismissed, 12);
+        shows(&mut s, &api, back, vec![]);
+        assert!(shown(&mut s).is_empty());
+        shows(&mut s, &app, board(&again.id, linked, 11), vec![]);
+        assert_eq!(shown(&mut s).len(), 1);
+        say(
+            &mut s,
+            ("desk-1", &again.id),
+            at(1),
+            LinkState::Dismissed,
+            13,
+        )
+        .unwrap();
+        assert!(shown(&mut s).is_empty());
+        assert_eq!(puts(&mut s, &app).len() + puts(&mut s, &api).len(), 1);
+    }
+
+    #[test]
+    fn a_link_waits_for_the_session_here_that_the_server_doesnt_know_yet() {
+        let mut s = store();
+        let (app, api) = (shared(&mut s, "app"), shared(&mut s, "api"));
+        s.set_person(Some("ana"), T0).unwrap();
+        let desk = vec![elsewhere("desk-0", "ana", Some(0))];
+        shows(&mut s, &app, Some(vec![]), desk);
+        // The other repository's outbox sends it, later than the link.
+        let here = works(&mut s, "api", "here", 5);
+        say(&mut s, ("desk-0", &here.id), at(0), LinkState::Linked, 6).unwrap();
+        accept_all(&mut s, &app);
+        shows(&mut s, &app, Some(vec![]), vec![]);
+        assert_eq!(shown(&mut s).len(), 1);
+        accept_all(&mut s, &api);
+        shows(&mut s, &app, Some(vec![]), vec![]);
+        assert!(shown(&mut s).is_empty());
+    }
+
+    #[test]
+    fn a_pair_here_that_another_machine_spoke_of_is_linked_and_taken_back_here() {
+        let mut s = store();
+        let r = shared(&mut s, "app");
+        works(&mut s, "app", "old", 1);
+        let old = stops(&mut s, "app", "old", 2);
+        let new = works(&mut s, "app", "new", 10);
+        let pair = (old.id.as_str(), new.id.as_str());
+        let made_there = listed(&old.id, &new.id, LinkState::Linked, (1, 10, 11));
+        shows(&mut s, &r, Some(vec![made_there]), vec![]);
+        for (state, left) in [
+            (LinkState::Dismissed, 0),
+            (LinkState::Linked, 1),
+            (LinkState::Dismissed, 0),
+        ] {
+            say(&mut s, pair, at(1), state, 12).unwrap();
+            let own = s.session_links(at(12)).unwrap().len();
+            assert_eq!(own + shown(&mut s).len(), left);
+        }
+        let states: Vec<_> = puts(&mut s, &r).iter().map(|(_, p)| p.state.0).collect();
+        let (linked, back) = (LinkState::Linked, LinkState::Dismissed);
+        assert_eq!(states, [back, linked, back]);
+    }
+
+    #[test]
+    fn what_the_person_answers_was_said_before_whatever_this_clock_says() {
+        let mut s = store();
+        let (r, old) = with_the_desk(&mut s);
+        let new = works(&mut s, "app", "new", 10);
+        let said_at = |s: &mut Store| {
+            let at = puts(s, &r).last().unwrap().1.said_at;
+            accept_all(s, &r);
+            at
+        };
+        // Both links were last spoken of at the desk, at minute 20. It is minute 15 here.
+        let desk = || vec![elsewhere("desk-1", "ana", Some(10))];
+        for to in ["desk-1", &new.id] {
+            say(&mut s, (&old.id, to), at(1), LinkState::Linked, 12).unwrap();
+            accept_all(&mut s, &r);
+            for (there, here) in [
+                (LinkState::Linked, LinkState::Dismissed),
+                (LinkState::Dismissed, LinkState::Linked),
+            ] {
+                let there = listed(&old.id, to, there, (1, 10, 20));
+                shows(&mut s, &r, Some(vec![there]), desk());
+                say(&mut s, (&old.id, to), at(1), here, 15).unwrap();
+                assert_eq!(said_at(&mut s), Some(at(20).into()), "{to} {here:?}");
+            }
+            say(&mut s, (&old.id, to), at(1), LinkState::Dismissed, 21).unwrap();
+            assert_eq!(said_at(&mut s), Some(at(21).into()));
+        }
+    }
+
+    #[test]
+    fn a_link_taken_back_reaches_the_team_after_a_second_join() {
+        // Whether the person takes it back while the repository is out of the team.
+        for is_out in [true, false] {
+            let mut s = store();
+            let r = shared(&mut s, "app");
+            works(&mut s, "app", "old", 1);
+            let old = s
+                .apply_event(&ev("app", "old", HookEvent::End, 2), at(2))
+                .unwrap()
+                .session
+                .unwrap();
+            let new = works(&mut s, "app", "new", 10);
+            let pair = (old.id.as_str(), new.id.as_str());
+            say(&mut s, pair, at(1), LinkState::Linked, 11).unwrap();
+            accept_all(&mut s, &r);
+            s.leave(&r.id, at(12)).unwrap();
+            if is_out {
+                say(&mut s, pair, at(1), LinkState::Dismissed, 13).unwrap();
+            }
+            // No event of the closed session comes after this join, and the server has it.
+            joins(&mut s, &r, 14);
+            let kept = listed(&old.id, &new.id, LinkState::Linked, (1, 10, 11));
+            shows(&mut s, &r, Some(vec![kept]), vec![]);
+            if !is_out {
+                say(&mut s, pair, at(1), LinkState::Dismissed, 15).unwrap();
+            }
+            s.queue_links(at(16)).unwrap();
+            let sent = puts(&mut s, &r);
+            assert_eq!(sent.len(), 1, "taken back out of the team: {is_out}");
+            assert_eq!(sent[0].1.state.0, LinkState::Dismissed);
+        }
+    }
+
+    #[test]
+    fn another_id_of_a_linked_plan_is_told_before_the_next_board() {
+        let mut s = store();
+        let r = shared(&mut s, "app");
+        let old = works(&mut s, "app", "old", 1);
+        let new = works(&mut s, "app", "new", 10);
+        let project = s.ensure_project(&r.id, &str::to_owned, "p", T0).unwrap();
+        let is_the_teams = "UPDATE projects SET home = 'team'";
+        s.conn().execute(is_the_teams, []).unwrap();
+        for id in ["plan", "moved"] {
+            let change = crate::DiskChange {
+                project: project.id.clone(),
+                path: format!("{id}.md"),
+                new_id: id.into(),
+                content: Some(crate::DiskStat {
+                    sha256: Some(id.into()),
+                    size: 3,
+                    mtime_ns: 1,
+                    executable: false,
+                }),
+                seen: None,
+                made_by: rules::project_file::VersionSource::Folder,
+                session: None,
+            };
+            s.record_change(&change, T0).unwrap();
+        }
+        let said = LinkSaid {
+            from: &old.id,
+            to: &new.id,
+            stopped_at: at(1),
+            back_at: None,
+            state: LinkState::Linked,
+            plan: Some("plan"),
+            first_plan: None,
+        };
+        s.decide_link(&said, at(11)).unwrap();
+        for id in ["plan", "again", "moved"] {
+            match id {
+                // The server no longer takes the file's id.
+                "again" => drop(s.reissue_file("plan", id).unwrap()),
+                "moved" => s.move_linked_plan("again", id).unwrap(),
+                _ => {}
+            }
+            let on_board = listed(&old.id, &new.id, LinkState::Linked, (1, 10, 11));
+            shows(&mut s, &r, Some(vec![on_board]), vec![]);
+            let sent = puts(&mut s, &r);
+            assert_eq!(sent.len(), 1, "{id}");
+            assert_eq!(sent[0].1.plan, Some(ProjectFileId::new(id)));
+            accept_all(&mut s, &r);
+        }
+    }
+
+    #[test]
+    fn a_link_from_before_the_join_says_that_its_source_worked_again() {
+        let mut s = store();
+        works(&mut s, "app", "old", 1);
+        let old = stops(&mut s, "app", "old", 2);
+        let new = works(&mut s, "app", "new", 10);
+        say(&mut s, (&old.id, &new.id), at(1), LinkState::Linked, 11).unwrap();
+        works(&mut s, "app", "old", 20);
+        let r = shared(&mut s, "app");
+        works(&mut s, "app", "old", 21);
+        assert!(s.queue_links(at(22)).unwrap());
+        let (_, put) = &puts(&mut s, &r)[0];
+        assert_eq!(put.back_at, Some(at(21).into()));
+        assert_eq!(put.to_worked_at, at(10).into());
+    }
+
+    #[test]
+    fn a_stop_from_before_a_takeover_and_one_after_it_are_two() {
+        let mut s = store();
+        let r = shared(&mut s, "app");
+        let mut edit = ev("app", "old", HookEvent::AfterTools, 1);
+        edit.paths = vec!["src/a.rs".into()];
+        let old = s.apply_event(&edit, at(1)).unwrap().session.unwrap();
+        let new = works(&mut s, "app", "new", 10);
+        say(&mut s, (&old.id, &new.id), at(1), LinkState::Linked, 11).unwrap();
+        let item = s.held_claim(&old.id, at(11)).unwrap().unwrap().item_id;
+        let limit = rules::takeover::TakeoverReason::Limit;
+        let offer = s.offer_takeover(&item, &old.id, limit, at(12)).unwrap();
+        s.accept_takeover(&offer.id, &new.id, None, at(13)).unwrap();
+        // Opened again, it starts anew, at the same last work.
+        let again = opens(&mut s, "old", 14);
+        assert_eq!((again.generation, again.worked_at), (2, at(1)));
+        say(&mut s, (&again.id, &new.id), at(1), LinkState::Linked, 15).unwrap();
+        accept_all(&mut s, &r);
+        let links = |s: &mut Store| -> Vec<String> {
+            let links = s.session_links(at(20)).unwrap().into_iter();
+            links.map(|l| l.from.id).collect()
+        };
+        assert_eq!(links(&mut s).len(), 2);
+        // The first one is taken back on another machine, the second one here.
+        let back = listed(&old.id, &new.id, LinkState::Dismissed, (1, 10, 16));
+        let kept = listed(&again.id, &new.id, LinkState::Linked, (1, 10, 15));
+        shows(&mut s, &r, Some(vec![back, kept]), vec![]);
+        assert_eq!(links(&mut s), [again.id.as_str()]);
+        let both =
+            [&old.id, &again.id].map(|id| listed(id, &new.id, LinkState::Linked, (1, 10, 17)));
+        shows(&mut s, &r, Some(both.into()), vec![]);
+        say(
+            &mut s,
+            (&again.id, &new.id),
+            at(1),
+            LinkState::Dismissed,
+            18,
+        )
+        .unwrap();
+        assert_eq!(links(&mut s), [old.id.as_str()]);
+    }
+
+    #[test]
+    fn the_picker_offers_no_session_of_this_machine_a_second_time() {
+        let mut s = store();
+        let r = shared(&mut s, "app");
+        s.set_person(Some("ana"), T0).unwrap();
+        let before = works(&mut s, "app", "before", 1);
+        let was = s.machine_id(T0).unwrap();
+        s.replace_machine_id(&was, T0).unwrap();
+        let mut on_board = elsewhere(&before.id, "ana", Some(1));
+        on_board.machine.id = api::MachineId::new(was);
+        shows(&mut s, &r, Some(vec![]), vec![on_board]);
+        let this = works(&mut s, "app", "this", 10);
+        let (_, came_from) = s.link_candidates(&this.id, at(11)).unwrap();
+        assert_eq!(came_from.len(), 1);
+        let (_, elsewhere) = s.remote_candidates(&this.id, at(11)).unwrap();
+        assert_eq!(elsewhere, []);
+    }
+
+    #[test]
+    fn a_link_of_the_person_who_signed_out_is_not_the_next_ones() {
         let mut s = store();
         let (r, old) = with_the_desk(&mut s);
         say(&mut s, (&old.id, "desk-1"), at(1), LinkState::Linked, 12).unwrap();
         accept_all(&mut s, &r);
-        let made_there = listed("desk-0", &old.id, LinkState::Linked, (0, 1, 3));
-        shows(&mut s, &r, Some(vec![made_there]), vec![]);
-        assert_eq!(s.team_links(at(13)).unwrap().len(), 2);
-        shows(&mut s, &r, Some(vec![]), vec![]);
-        let left = s.team_links(at(13)).unwrap();
-        assert_eq!(left.len(), 1);
-        assert_eq!(left[0].view.to.session.as_str(), "desk-1");
+        let mine = |s: &mut Store| s.team_links(at(13)).unwrap()[0].mine;
+        // Nobody is signed in: no one else could have made it.
+        for (person, expected) in [(Some("ana"), true), (Some("bo"), false), (None, true)] {
+            s.set_person(person, at(13)).unwrap();
+            assert_eq!(mine(&mut s), expected, "{person:?}");
+        }
+        s.set_person(Some("bo"), at(13)).unwrap();
+        let refused = say(&mut s, (&old.id, "desk-1"), at(1), LinkState::Dismissed, 14);
+        assert_eq!(code(refused), Code::NotAllowed);
+        assert!(puts(&mut s, &r).is_empty());
     }
 
     #[test]

@@ -97,20 +97,36 @@ pub(crate) fn same(a: &str, b: &str) -> String {
     )
 }
 
-/// Whether `t` is `s`, or an earlier row of its conversation since rondun last continued that
-/// in another session: the work before that is no longer this conversation's.
-fn since_continued(t: &str, s: &str) -> String {
+/// Two rows of one conversation that rondun didn't continue in another session between them: the
+/// work before that is no longer this conversation's.
+pub(crate) fn same_run(a: &str, b: &str) -> String {
     format!(
-        "{} AND {t}.generation <= {s}.generation AND NOT EXISTS (SELECT 1 FROM sessions o
-            WHERE {} AND o.generation >= {t}.generation AND o.generation < {s}.generation AND {})",
-        same(t, s),
-        same("o", s),
+        "{} AND NOT EXISTS (SELECT 1 FROM sessions o
+            WHERE {} AND o.generation >= min({a}.generation, {b}.generation)
+              AND o.generation < max({a}.generation, {b}.generation) AND {})",
+        same(a, b),
+        same("o", b),
         is_taken_over("o")
     )
 }
 
+/// The rows of the run of the session in the parameter `id`, with `id` itself: a session of
+/// another machine has no row here.
+pub(crate) fn run_of(id: &str) -> String {
+    format!(
+        "(SELECT {id} UNION ALL
+          SELECT t.id FROM sessions s JOIN sessions t ON {} WHERE s.id = {id})",
+        same_run("t", "s")
+    )
+}
+
+/// Whether `t` is `s`, or an earlier row of its run.
+fn since_continued(t: &str, s: &str) -> String {
+    format!("{t}.generation <= {s}.generation AND {}", same_run(t, s))
+}
+
 /// A session's mark (`rules::session_link`), and the time of that work.
-fn mark(s: &str) -> String {
+pub(crate) fn mark(s: &str) -> String {
     format!("coalesce({s}.worked_seq, {s}.last_event_seq)")
 }
 
@@ -169,13 +185,8 @@ pub(crate) fn newest(tx: &Transaction<'_>, session: &str) -> Result<SessionRow> 
     let id: Option<String> = tx
         .prepare_cached(&format!(
             "SELECT t.id FROM sessions s JOIN sessions t ON {} AND t.generation > s.generation
-             WHERE s.id = ?1 AND NOT EXISTS (
-               SELECT 1 FROM sessions o WHERE {} AND o.generation >= s.generation
-                 AND o.generation < t.generation AND {})
-             ORDER BY t.generation DESC LIMIT 1",
-            same("t", "s"),
-            same("o", "s"),
-            is_taken_over("o")
+             WHERE s.id = ?1 ORDER BY t.generation DESC LIMIT 1",
+            same_run("t", "s")
         ))?
         .query_row([session], |r| r.get(0))
         .optional()?;
@@ -489,6 +500,21 @@ pub(crate) fn end(s: &SessionRow) -> link::End<'_> {
     }
 }
 
+/// When what the person says about a pair counts as said: now, but never before what was said of
+/// it last. They answer that, and this machine's clock may be behind the one it was said by.
+fn said_at(tx: &Transaction<'_>, said: &LinkSaid<'_>, now: Millis) -> Result<Millis> {
+    let last: Option<i64> = tx
+        .prepare_cached(&format!(
+            "SELECT max(at) FROM (SELECT from_session, to_session, from_at, at FROM session_links
+               UNION ALL SELECT from_session, to_session, from_at, at FROM team_links)
+             WHERE from_at = ?3 AND from_session IN {} AND to_session IN {}",
+            run_of("?1"),
+            run_of("?2")
+        ))?
+        .query_row(params![said.from, said.to, said.stopped_at.0], |r| r.get(0))?;
+    Ok(last.map_or(now, |last| now.max(Millis(last))))
+}
+
 /// [`Store::decide_link`] for two sessions of this machine, inside a write.
 fn decide(
     tx: &Transaction<'_>,
@@ -503,12 +529,9 @@ fn decide(
         let changed = tx.execute(
             &format!(
                 "UPDATE session_links SET state = ?4, at = ?5
-                 WHERE from_at = ?3
-                   AND from_session IN (SELECT t.id FROM sessions s
-                     JOIN sessions t ON {conversation} WHERE s.id = ?1)
-                   AND to_session IN (SELECT t.id FROM sessions s
-                     JOIN sessions t ON {conversation} WHERE s.id = ?2)",
-                conversation = same("t", "s")
+                 WHERE from_at = ?3 AND from_session IN {} AND to_session IN {}",
+                run_of("?1"),
+                run_of("?2")
             ),
             params![
                 from.id,
@@ -568,14 +591,21 @@ fn decide(
         }
     }
     let stop = stop.ok_or_else(stale)?;
+    // A pair has one row for a stop, also when it was spoken of under earlier sessions of its
+    // conversations: a board would answer either.
     tx.execute(
-        "INSERT INTO session_links (from_session, from_mark, from_at, to_session, to_mark,
-                                    state, plan_file, at, back_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-         ON CONFLICT (from_session, from_mark, to_session) DO UPDATE
-           SET state = excluded.state, to_mark = excluded.to_mark,
-               plan_file = excluded.plan_file, at = excluded.at,
-               back_at = excluded.back_at",
+        &format!(
+            "DELETE FROM session_links
+             WHERE from_at = ?3 AND from_session IN {} AND to_session IN {}",
+            run_of("?1"),
+            run_of("?2")
+        ),
+        params![stop.from, stop.to, said.stopped_at.0],
+    )?;
+    tx.execute(
+        "INSERT OR REPLACE INTO session_links (from_session, from_mark, from_at, to_session,
+                                               to_mark, state, plan_file, at, back_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             stop.from,
             stop.mark,
@@ -588,6 +618,7 @@ fn decide(
             said.back_at.map(|t| t.0)
         ],
     )?;
+    team_links::forget(tx, &from.id, &to.id, said.stopped_at)?;
     if said.state == LinkState::Linked && said.back_at.is_none() {
         hide_stop(tx, &from.id, now)?;
     }
@@ -602,6 +633,19 @@ pub(crate) fn hide_stop(tx: &Transaction<'_>, session: &str, now: Millis) -> Res
          WHERE session_id = ?1 AND state = 'open' AND notified_at IS NULL",
         params![session, now.0],
     )?;
+    Ok(())
+}
+
+/// The links that carry a plan file follow it to its other id. The team is told of them in the
+/// same write: the next board has the links already, and would say that nothing is new.
+pub(crate) fn move_plan(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE session_links SET plan_file = ?2,
+           sent = CASE state WHEN 'linked' THEN NULL ELSE sent END
+         WHERE plan_file = ?1",
+        params![from, to],
+    )?;
+    team_links::queue(tx)?;
     Ok(())
 }
 
@@ -650,15 +694,16 @@ impl Store {
     /// hear is queued in the same write.
     pub fn decide_link(&mut self, said: &LinkSaid<'_>, now: Millis) -> Result<()> {
         self.write(now, |tx| {
-            if said.state == LinkState::Dismissed && team_links::take_back(tx, said, now)? {
+            let at = said_at(tx, said, now)?;
+            if said.state == LinkState::Dismissed && team_links::take_back(tx, said, at)? {
                 return Ok(());
             }
             let ends = (newest_here(tx, said.from)?, newest_here(tx, said.to)?);
             let (Some(from), Some(to)) = ends else {
-                return team_links::decide(tx, said, now);
+                return team_links::decide(tx, said, at);
             };
-            decide(tx, &from, &to, said, now)?;
-            team_links::queue(tx, now)?;
+            decide(tx, &from, &to, said, at)?;
+            team_links::queue(tx)?;
             Ok(())
         })
     }
@@ -807,17 +852,9 @@ impl Store {
         })
     }
 
-    /// A plan file that moved to another project is another file: the links that carry it follow.
+    /// A plan file that moved to another project is another file ([`move_plan`]).
     pub fn move_linked_plan(&mut self, from: &str, to: &str) -> Result<()> {
-        self.write(Millis::ZERO, |tx| {
-            tx.execute(
-                "UPDATE session_links SET plan_file = ?2,
-                   sent = CASE state WHEN 'linked' THEN NULL ELSE sent END
-                 WHERE plan_file = ?1",
-                params![from, to],
-            )?;
-            Ok(())
-        })
+        self.write(Millis::ZERO, |tx| move_plan(tx, from, to))
     }
 
     /// The checkout folder a session works in: the one its hooks named, or the repository's only
