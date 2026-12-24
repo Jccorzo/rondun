@@ -50,6 +50,36 @@ struct World {
     other: SessionRow,
 }
 
+/// What a hook of Claude Code tells the core.
+fn hook_event(conversation: &str, event: HookEvent) -> Event {
+    // Claude Code shows its agent nothing of what a hook says at a turn's or a session's end.
+    let heard = matches!(event, HookEvent::Start | HookEvent::Prompt);
+    Event {
+        root_key: "github:1001".into(),
+        repository_name: "shop".into(),
+        agent: Word(Agent::ClaudeCode),
+        external_id: conversation.into(),
+        parent_id: None,
+        event: Word(event),
+        reason: (event == HookEvent::TurnFailed).then_some(Word(PauseReason::RateLimit)),
+        attended: None,
+        at: now().0,
+        seq: SEQ.fetch_add(1, Ordering::SeqCst),
+        paths: vec![],
+        tool_digests: vec![],
+        title: None,
+        repeat_key: None,
+        ran_shell: false,
+        carries_context: heard,
+        takes_waiting: heard,
+        transcript_path: None,
+        prompt: None,
+        folder: None,
+        limit_resets_at: None,
+        tool: None,
+    }
+}
+
 impl Machine {
     async fn joined(fake: &FakeServer, person: &TestPerson, team: &TeamId, name: &str) -> Machine {
         let mut store = Store::open_in_memory().unwrap();
@@ -85,32 +115,7 @@ impl Machine {
     }
 
     fn event(&self, conversation: &str, event: HookEvent) -> store::EventAnswer {
-        // Claude Code shows its agent nothing of what a hook says at a turn's or a session's end.
-        let heard = matches!(event, HookEvent::Start | HookEvent::Prompt);
-        let event = Event {
-            root_key: "github:1001".into(),
-            repository_name: "shop".into(),
-            agent: Word(Agent::ClaudeCode),
-            external_id: conversation.into(),
-            parent_id: None,
-            event: Word(event),
-            reason: (event == HookEvent::TurnFailed).then_some(Word(PauseReason::RateLimit)),
-            attended: None,
-            at: now().0,
-            seq: SEQ.fetch_add(1, Ordering::SeqCst),
-            paths: vec![],
-            tool_digests: vec![],
-            title: None,
-            repeat_key: None,
-            ran_shell: false,
-            carries_context: heard,
-            takes_waiting: heard,
-            transcript_path: None,
-            prompt: None,
-            folder: None,
-            limit_resets_at: None,
-            tool: None,
-        };
+        let event = hook_event(conversation, event);
         self.local
             .with(|s, now| s.apply_event(&event, now))
             .unwrap()
@@ -1062,4 +1067,42 @@ async fn an_asker_that_is_there_hears_the_answer_once() {
     answers(&w, &id).await;
     let all = w.ana.listens("old").await;
     assert_eq!(times(&all, "Port 8080."), 1, "{all}");
+}
+
+// ---- Another repository ----
+
+/// A message stays in the repository it was written in: a session of another one can't be written
+/// to, and isn't taken for the one that goes on with the work.
+#[tokio::test]
+async fn a_message_never_goes_to_a_session_of_another_repository() {
+    let w = world().await;
+    let start = |s: &mut Store, now: Millis| {
+        let event = Event {
+            root_key: "github:2002".into(),
+            repository_name: "else".into(),
+            ..hook_event("elsewhere", HookEvent::Start)
+        };
+        s.apply_event(&event, now)
+    };
+    let answer = w.ana.local.with(start).unwrap();
+    let elsewhere = answer.session.expect("a session");
+    for to in [&elsewhere.handle, &elsewhere.id] {
+        let (status, answer) = w.ana.notice(&w.other, to, "Hello.");
+        assert_eq!(status, 404, "{answer}");
+    }
+    let follows = [(
+        api::SessionId::new(&*w.old.id),
+        api::SessionId::new(&*elsewhere.id),
+    )];
+    let says = |s: &mut Store, now| s.save_successors(&elsewhere.repository_id, &follows, now);
+    w.ana.local.with(says).unwrap();
+    let (status, answer) = w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    assert_eq!(status, 202, "{answer}");
+    w.ana.event("old", HookEvent::End);
+    w.ana.round().await;
+    w.later(rules::message::COMES_BACK);
+    w.ana.round().await;
+    let told = w.ana.hears("other");
+    assert_eq!(times(&told, "didn't arrive"), 1, "{told}");
+    assert_eq!(w.ana.word("The tests moved."), "undeliverable");
 }
