@@ -764,6 +764,18 @@ fn a_plan_keeps_its_author_first_and_a_link_asks_for_no_approval() {
     assert_eq!(p.groups[0].rows[0].agents, ["claude-code", "codex"]);
     // Codex goes on with a plan made in Claude Code: there is nothing to approve in Codex.
     assert_eq!(m.needs_you_parts(), (0, 0));
+    // Nor once the first conversation is on another plan, in a new session of its own.
+    read(
+        &mut m,
+        plan(
+            "b",
+            json!([
+                turn("a1", "claude-code", 1),
+                turn("b", "codex", T0.0 - 1_000)
+            ]),
+        ),
+    );
+    assert_eq!(m.needs_you_parts(), (0, 0));
     // The person went back: every turn is named, and the icons once.
     summary(
         &mut m,

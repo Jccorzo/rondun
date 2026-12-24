@@ -215,7 +215,13 @@ impl AppModel {
         plan.turns.first().is_some_and(|t| &t.session != session)
             && self.session_links().is_some_and(|l| {
                 let mut links = l.links.iter();
-                links.any(|l| &l.to.session == session && had_it(&l.from.session))
+                // The turn began with the link. The first session may be on another plan since,
+                // in a new session of its conversation that this plan doesn't name.
+                let began = |l: &SessionLink| {
+                    let mut turns = plan.turns.iter();
+                    turns.any(|t| &t.session == session && t.at == l.stopped_at)
+                };
+                links.any(|l| &l.to.session == session && (had_it(&l.from.session) || began(l)))
             })
     }
 
