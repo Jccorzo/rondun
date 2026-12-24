@@ -43,13 +43,13 @@ pub fn plan_order(plans: &[PlanFacts<'_>], me: Option<&str>) -> Order {
 
     let placed = plans.iter().enumerate().map(|(i, p)| Placed {
         started: p.done + p.doing > 0,
-        did: (p.lines.did.as_deref()).map(|did| said(did, made[i].private)),
+        did: did_last(p.lines).map(|did| said(did, made[i].private)),
         whole: whole[i],
         note: whole[i].is_some()
             && made[i].total == 0
             && p.lines.done.is_none()
             && p.lines.waits.is_empty()
-            && !p.lines.nothing,
+            && p.lines.nothing.is_none(),
         ..Placed::default()
     });
     let mut order = Order {
@@ -323,7 +323,7 @@ impl<'a> Files<'a> {
         lines: &'l PlanLines,
     ) -> impl Iterator<Item = PrivateName> + 'l {
         let mut paths: Vec<String> = Vec::new();
-        let mut words: Vec<&str> = lines.did.as_deref().into_iter().collect();
+        let mut words: Vec<&str> = did_last(lines).into_iter().collect();
         paths.extend(lines.part_of.clone());
         for wait in &lines.waits {
             match &wait.what {
@@ -349,6 +349,11 @@ impl<'a> Files<'a> {
             })
         })
     }
+}
+
+/// What a person did last.
+fn did_last(lines: &PlanLines) -> Option<&str> {
+    lines.nothing.as_ref()?.did.as_deref()
 }
 
 /// Somebody's words for a screen.
@@ -629,7 +634,8 @@ fn add_waits(order: &mut Order, i: usize, files: &Files<'_>, lines: &PlanLines, 
         note(Note::NamesPrivate);
     }
     let at = &mut order.placed[i];
-    at.says_order = lines.nothing || !(waits.is_empty() && over.is_empty() && missing.is_empty());
+    let nothing = lines.nothing.is_some();
+    at.says_order = nothing || !(waits.is_empty() && over.is_empty() && missing.is_empty());
     if at.done {
         waits.clear();
     }

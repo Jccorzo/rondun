@@ -68,8 +68,7 @@ fn facts(plans: &[Made]) -> Vec<PlanFacts<'_>> {
 
 fn both(plans: &[Made]) -> (Order, Vec<Stand>) {
     let order = plan_order(&facts(plans), ME);
-    let sessions: Vec<Option<OnIt>> = plans.iter().map(|p| p.session.clone()).collect();
-    let stands = order.stands(&sessions);
+    let stands = order.stands(|p| plans[p].session.clone());
     (order, stands)
 }
 
@@ -596,6 +595,11 @@ fn items_that_mean_one_plan_are_one_wait_with_all_their_texts() {
     assert_eq!(at.over, [2]);
     let gone: Vec<String> = at.missing.iter().map(|m| m.written.join(" + ")).collect();
     assert_eq!(gone, ["plans/gone.md", "gone.md + Gone.md"]);
+    // One press on a button ends all of them.
+    let ends = order.waits_to_end(0).into_iter().map(|w| w.written);
+    let all = at.waits.iter().map(|w| w.written.clone());
+    let all = all.chain(at.missing.iter().map(|m| m.written.clone()));
+    assert!(ends.eq(all));
     // Two private plans are two, though they are called the same.
     let shared = "Waits for: personal/plans/x.md, personal/plans/y.md";
     let private = "private, None, mine: false";
@@ -1262,7 +1266,7 @@ fn check_the_words(plans: &[Made]) {
             assert!(at.waits.is_empty() && !stand.held, "{why}");
         }
         if let Button::DidIt(end) | Button::DoThisFirst(end) = &row.button {
-            let own = at.waits.iter().any(|w| w.written.contains(&end.written));
+            let own = at.waits.iter().any(|w| w.written == end.written);
             assert!(own && says(&end.name), "{why}");
         }
         if sentence.ends_with(" is done") {
@@ -1341,7 +1345,7 @@ fn check_the_changes(dice: &mut Dice, plans: &[Made], allowed: &mut [usize; 2]) 
     // What takes a line away, or marks a plan done.
     let facts = facts(plans);
     let written: Vec<Vec<String>> = (before.waits_to_end(a).iter())
-        .map(|end| vec![end.written.clone()])
+        .map(|end| end.written.clone())
         .collect();
     let mut ends: Vec<LineChange<'_>> = Vec::new();
     ends.extend(written.iter().map(|w| LineChange::NoWait(w)));

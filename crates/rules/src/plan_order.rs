@@ -468,8 +468,8 @@ pub enum Button {
 pub struct WaitToEnd {
     /// The plan it waits for. `None`: the wait is named by `written`.
     pub plan: Option<usize>,
-    /// One of its items, as in the file.
-    pub written: String,
+    /// Every item of the file that means it: all of them go.
+    pub written: Vec<String>,
     /// What the menu and the sentences call it: a plan's name, what a person does, "a private
     /// plan", or the path of a file that is not there. Never empty.
     pub name: String,
@@ -479,7 +479,7 @@ impl Missing {
     fn to_end(&self) -> WaitToEnd {
         WaitToEnd {
             plan: None,
-            written: self.written[0].clone(),
+            written: self.written.clone(),
             name: self.path.clone(),
         }
     }
@@ -565,7 +565,7 @@ impl Order {
     fn to_end(&self, wait: &OpenWait) -> WaitToEnd {
         WaitToEnd {
             plan: wait.plan(),
-            written: wait.written[0].clone(),
+            written: wait.written.clone(),
             name: match &wait.on {
                 On::Plan(plan) => self.name(*plan),
                 On::You(what) | On::Person { what, .. } => what.clone(),
@@ -578,9 +578,11 @@ impl Order {
         }
     }
 
-    /// Where each plan stands, with the session of each in the same order.
-    pub fn stands(&self, sessions: &[Option<OnIt>]) -> Vec<Stand> {
-        let session = |plan: usize| sessions.get(plan).and_then(Option::as_ref);
+    /// Where each plan stands. `on_it` gives the session on a plan, by the plan's place in the
+    /// list.
+    pub fn stands(&self, on_it: impl Fn(usize) -> Option<OnIt>) -> Vec<Stand> {
+        let sessions: Vec<Option<OnIt>> = (0..self.placed.len()).map(on_it).collect();
+        let session = |plan: usize| sessions[plan].as_ref();
         let needs_you = |plan| session(plan).is_some_and(|s| s.group == SessionGroup::NeedsYou);
         let begun_itself: Vec<bool> = (0..self.placed.len())
             .map(|p| self.placed[p].started || needs_you(p) || session(p).is_some_and(OnIt::live))
@@ -880,7 +882,7 @@ mod tests {
         let sessions: Vec<Option<OnIt>> = plans.iter().map(|p| p.2.clone()).collect();
         let order = plan_order(&given, None);
         assert!(!order.written("p1"));
-        let stands = order.stands(&sessions);
+        let stands = order.stands(|p| sessions[p].clone());
         let listed = |found| -> Vec<(Place, Vec<usize>)> {
             groups(&order, &stands, found)
                 .into_iter()

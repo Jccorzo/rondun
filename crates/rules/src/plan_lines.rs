@@ -44,14 +44,19 @@ pub enum Ignored {
     Done(String),
 }
 
+/// `Waits for: nothing`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Nothing {
+    /// What a person did last: its note `(done: …)`.
+    pub did: Option<String>,
+}
+
 /// What the lines of one plan say.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlanLines {
     pub waits: Vec<Wait>,
     /// It has `Waits for: nothing`. Beside a wait the wait counts.
-    pub nothing: bool,
-    /// What a person did last: the note of `Waits for: nothing (done: …)`.
-    pub did: Option<String>,
+    pub nothing: Option<Nothing>,
     /// The path of `Part of:`.
     pub part_of: Option<String>,
     /// The day of `Done:`, as `2026-12-24`.
@@ -481,8 +486,8 @@ fn say<'a>(lines: impl Iterator<Item = (Key, &'a str)>) -> PlanLines {
         match key {
             Key::WaitsFor => match Value::of(value) {
                 Value::Nothing(did) => {
-                    out.nothing = true;
-                    out.did = out.did.or(did);
+                    let nothing = out.nothing.get_or_insert_default();
+                    nothing.did = nothing.did.take().or(did);
                 }
                 Value::Waits(waits) => {
                     let new = waits.into_iter().filter(|w| seen.insert(w.clone()));
@@ -1004,8 +1009,9 @@ mod tests {
             Waited::Words(text) => format!("“{text}”"),
         });
         let mut out: Vec<String> = waits.collect();
-        out.extend(l.nothing.then(|| "nothing".to_owned()));
-        out.extend(l.did.map(|d| format!("did {d}")));
+        out.extend(l.nothing.is_some().then(|| "nothing".to_owned()));
+        let did = l.nothing.and_then(|n| n.did);
+        out.extend(did.map(|d| format!("did {d}")));
         out.extend(l.part_of.map(|p| format!("part of {p}")));
         out.extend(l.done.map(|d| format!("done on {d}")));
         out.extend(l.ignored.iter().map(|i| match i {
@@ -1883,6 +1889,8 @@ mod tests {
         }
         assert_eq!(
             said("Waits for: nothing (done: say :) to Zoë (twice))")
+                .nothing
+                .unwrap()
                 .did
                 .as_deref(),
             Some("say :) to Zoë (twice)")
@@ -2086,7 +2094,7 @@ mod tests {
             let gone = new.waits.extract_if(.., |w| written.contains(&w.written));
             let gone: Vec<Wait> = gone.collect();
             if new.waits.is_empty() && !gone.is_empty() {
-                (new.nothing, new.did) = (true, None);
+                new.nothing = Some(Nothing::default());
             }
             gone
         };
@@ -2094,7 +2102,7 @@ mod tests {
             LineChange::Wait(what) if new.waits.iter().any(|w| w.what == *what) => {}
             LineChange::Wait(what) => {
                 if new.waits.is_empty() {
-                    (new.nothing, new.did) = (false, None);
+                    new.nothing = None;
                 }
                 new.waits.push(Wait {
                     written: wait_as_written(what),
@@ -2114,7 +2122,7 @@ mod tests {
                     }
                 });
                 if new.waits.is_empty() && !gone.is_empty() {
-                    new.did = did;
+                    new.nothing = Some(Nothing { did });
                 }
             }
             LineChange::PartOf(path) => new.part_of = Some(path.into()),

@@ -471,7 +471,7 @@ mod tests {
 
         let over = "Waits for: nothing";
         assert!(instructions::ORDER.contains(&format!("write `{over}`")));
-        assert!(said(&[over]).nothing);
+        assert!(said(&[over]).nothing.is_some());
         let write = TOOLS.iter().find(|t| t.name == "sync_file_write").unwrap();
         assert!(write.description.contains("`Waits for: <path of a plan>`"));
     }
