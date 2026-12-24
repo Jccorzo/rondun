@@ -22483,7 +22483,7 @@
       "text": "Its name can’t stand in a line"
     },
     {
-      "doc": "WhyNot::ThisIsDone: it waits for nothing more",
+      "doc": "WhyNot::ThisIsDone: it waits for nothing more, and needs no mark",
       "name": "plan_this_is_done",
       "text": "This plan is done"
     },

@@ -22,7 +22,7 @@ mod graph;
 mod shown;
 pub(crate) mod words;
 pub use files::{may, names_private, plan_order};
-pub use shown::{groups, header, opened, row, state};
+pub use shown::{groups, header, menu, opened, row, state, then};
 pub use words::*;
 
 closed_list! {
@@ -94,10 +94,14 @@ struct Plan {
     told_by: Option<String>,
     /// Only its person sees it.
     private: bool,
+    /// Its file lies in a folder `plans`, so a line can mean it.
+    in_plans: bool,
     done: u32,
     total: u32,
     /// It has no steps and no `Done:`, and its parts say whether it is done.
     by_parts: bool,
+    /// Without its `Done:` it would be done all the same: with its whole, or by its parts.
+    stays_done: bool,
     /// An order is written in its project.
     ordered: bool,
     /// The plans among its open waits, each once.
@@ -244,7 +248,7 @@ pub enum WhyNot {
     NoPlan,
     /// No line can name the plan that was picked.
     NoLine,
-    /// This plan is done, so it waits for nothing.
+    /// This plan is done already, so it waits for nothing and nobody marks it.
     ThisIsDone,
     /// This plan has steps, so nobody marks it done or not done.
     StepsSayDone,
@@ -546,6 +550,37 @@ pub struct WaitToEnd {
     pub name: String,
 }
 
+/// One line of the menu of a plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuLine {
+    Open,
+    /// Opens the picker for a wait.
+    AddWait,
+    /// Opens the picker for the whole.
+    MakePartOf,
+    RemoveWait(WaitToEnd),
+    /// Takes it out of its whole, which has this name.
+    RemoveFrom(String),
+    StartAnyway,
+    MarkDone,
+    NotDone,
+}
+
+impl MenuLine {
+    pub fn words(&self) -> String {
+        match self {
+            MenuLine::Open => OPEN_PLAN.to_owned(),
+            MenuLine::AddWait => ADD_A_WAIT.to_owned(),
+            MenuLine::MakePartOf => MAKE_PART_OF.to_owned(),
+            MenuLine::RemoveWait(wait) => fill(REMOVE_WAIT_FOR, &[("name", &wait.name)]),
+            MenuLine::RemoveFrom(whole) => fill(REMOVE_FROM, &[("name", whole)]),
+            MenuLine::StartAnyway => START_ANYWAY.to_owned(),
+            MenuLine::MarkDone => MARK_DONE.to_owned(),
+            MenuLine::NotDone => NOT_DONE_AFTER_ALL.to_owned(),
+        }
+    }
+}
+
 /// One row of the box of an opened plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoxRow {
@@ -793,7 +828,7 @@ pub struct Asked {
     pub other: String,
 }
 
-/// What a change that ended a wait leaves.
+/// What a change that ended a wait leaves ([`then`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Then {
     Nothing,

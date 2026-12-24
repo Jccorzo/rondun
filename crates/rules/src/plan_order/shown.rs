@@ -571,6 +571,100 @@ pub fn opened(order: &Order, stands: &[Stand], plan: usize) -> Vec<BoxRow> {
     .collect()
 }
 
+/// The menu of a plan: its groups with a line between them, without what can't be used.
+/// `can_change`: its lines can be changed here. A session that saves its plan by itself would write
+/// over them.
+pub fn menu(order: &Order, stands: &[Stand], plan: usize, can_change: bool) -> Vec<Vec<MenuLine>> {
+    let (at, p) = (&order.placed[plan], &order.plans[plan]);
+    let can_change = can_change && p.in_plans;
+    let mut lines = Vec::new();
+    if can_change {
+        lines.extend((!at.done).then_some(MenuLine::AddWait));
+        lines.extend(at.parts.is_empty().then_some(MenuLine::MakePartOf));
+        lines.extend(
+            order
+                .waits_to_end(plan)
+                .into_iter()
+                .map(MenuLine::RemoveWait),
+        );
+        let whole = at.whole.map(|whole| order.name(whole));
+        lines.extend(whole.map(MenuLine::RemoveFrom));
+    }
+    let waits = !at.waits.is_empty() || stands[plan].held;
+    let starts = waits && !at.note && works_on(order, stands, plan).is_none();
+    let row = || row(order, stands, plan).button;
+    let has_one = || {
+        matches!(
+            row(),
+            Button::Start | Button::Continue | Button::ContinueNow
+        )
+    };
+    let mut last = Vec::new();
+    last.extend((!at.done && starts && !has_one()).then_some(MenuLine::StartAnyway));
+    if can_change && p.total == 0 {
+        last.extend((!at.done).then_some(MenuLine::MarkDone));
+        let undoes = at.by_hand.is_some() && !p.stays_done;
+        last.extend(undoes.then_some(MenuLine::NotDone));
+    }
+    let groups = [vec![MenuLine::Open], lines, last].into_iter();
+    groups.filter(|g| !g.is_empty()).collect()
+}
+
+/// What a change that was saved leaves, for the line after it. `before` and `after` are the same
+/// plans in the same places of their list.
+pub fn then(
+    change: PlanChange,
+    plan: usize,
+    before: (&Order, &[Stand]),
+    after: (&Order, &[Stand]),
+) -> Then {
+    let (order, stands) = after;
+    match change {
+        PlanChange::DidIt if stands[plan].begun => Then::Nothing,
+        PlanChange::DidIt => match (still_waits(order, plan), stands[plan].place) {
+            (Some(other), _) => Then::StillWaits(other),
+            (None, Place::CanStart) => Then::CanStart(vec![order.name(plan)]),
+            (None, _) => Then::Nothing,
+        },
+        PlanChange::Done => {
+            // A plan done by its parts can be done with this one.
+            let ended = [Some(plan), before.0.placed[plan].whole];
+            let waited = |p: &usize| {
+                let mut on = before.0.plans[*p].on.iter();
+                on.any(|on| ended.contains(&Some(*on)))
+            };
+            let free = |p: &usize| {
+                before.1[*p].place != Place::CanStart && stands[*p].place == Place::CanStart
+            };
+            let plans = (0..stands.len()).filter(waited).filter(free);
+            Then::CanStart(plans.map(|p| order.name(p)).collect())
+        }
+        PlanChange::WaitFor
+        | PlanChange::NoWait
+        | PlanChange::PartOf
+        | PlanChange::NotPartOf
+        | PlanChange::NotDone => Then::Nothing,
+    }
+}
+
+/// What a plan waits for, as it goes on behind "still waits for": what its row says first.
+fn still_waits(order: &Order, plan: usize) -> Option<String> {
+    let first = first_said(&order.placed[plan])?;
+    let plans = || names(order, &order.plans[plan].on, None).text();
+    let mut out = match &first.on {
+        On::Plan(_) => return Some(plans()),
+        On::You(what) => fill(YOU_DO, &[("what", what)]),
+        On::Person { who, what } => fill(BOX_PERSON, &[("who", who), ("what", what)]),
+        On::Private { .. } | On::Several { .. } | On::Words(_) => {
+            order.wait_to_end(plan, |w| w.on == first.on)?.name
+        }
+    };
+    if !order.plans[plan].on.is_empty() {
+        out.push_str(&fill(AND_FOR, &[("names", &plans())]));
+    }
+    Some(out)
+}
+
 impl BoxItem {
     fn plan(words: Sentence, plan: usize) -> BoxItem {
         BoxItem {

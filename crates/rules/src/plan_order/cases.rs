@@ -906,6 +906,178 @@ fn a_shared_plan_can_not_be_given_the_name_of_a_private_one() {
     assert_eq!(both_may(&done, 0, 1)[1], Err(WhyNot::OnlyYou));
 }
 
+// ---- The menu, and the line after a change ----
+
+/// The menu of a plan: its lines with ` · ` between them, its groups with ` | `.
+fn shown_menu(plans: &[Made], plan: usize, can_change: bool) -> String {
+    let (order, stands) = both(plans);
+    let groups = menu(&order, &stands, plan, can_change).into_iter();
+    let groups = groups.map(|lines| {
+        let words: Vec<String> = lines.iter().map(MenuLine::words).collect();
+        words.join(" · ")
+    });
+    groups.collect::<Vec<_>>().join(" | ")
+}
+
+#[test]
+fn a_menu_has_only_lines_that_can_be_used() {
+    let on = |group| Some(OnIt { group, who: None });
+    let mut plans = vec![
+        Made::new(
+            "personal/plans/orders.md",
+            "Order online",
+            (0, 0, 2),
+            &[
+                "Waits for: plans/spring.md, plans/stock.md, readme.md",
+                "Waits for: @Luis: order two scanners",
+                "Waits for: @Ana: a private plan",
+                "Waits for:",
+            ],
+        ),
+        Made::new("plans/spring.md", "Spring launch", (0, 0, 0), &[]),
+        Made::new(
+            "plans/home.md",
+            "Spring launch: the home page",
+            (1, 0, 1),
+            &["Part of: plans/spring.md"],
+        ),
+        Made::new(
+            "plans/ideas.md",
+            "Ideas",
+            (0, 0, 0),
+            &["Part of: plans/spring.md"],
+        ),
+        Made::new(
+            "plans/cups.md",
+            "Count the cups",
+            (0, 0, 0),
+            &["Done: 2026-12-24"],
+        ),
+        Made::new("plans/logo.md", "A new logo", (3, 0, 0), &[]),
+        Made::new("notes/till.md", "The till", (0, 0, 1), &[]),
+    ];
+    for (plan, menu) in [
+        (
+            0,
+            "Open plan | Add a wait… · Make it part of… · Remove wait for Spring launch · \
+             Remove wait for order two scanners · Remove wait for @Ana: a private plan · \
+             Remove wait for something · Remove wait for plans/stock.md · \
+             Remove wait for readme.md | Start anyway",
+        ),
+        (1, "Open plan | Add a wait… | Mark done"),
+        (
+            2,
+            "Open plan | Add a wait… · Make it part of… · Remove from Spring launch",
+        ),
+        (
+            3,
+            "Open plan | Add a wait… · Make it part of… · Remove from Spring launch | Mark done",
+        ),
+        (4, "Open plan | Make it part of… | Not done after all"),
+        (5, "Open plan | Make it part of…"),
+        // No line of the order means a file outside of a folder plans.
+        (6, "Open plan"),
+    ] {
+        assert_eq!(shown_menu(&plans, plan, true), menu, "{}", plans[plan].path);
+    }
+    // A session saves its plan by itself: its lines can't be changed here.
+    assert_eq!(shown_menu(&plans, 0, false), "Open plan | Start anyway");
+    assert_eq!(shown_menu(&plans, 4, false), "Open plan");
+    // Somebody works on it.
+    plans[0].session = on(SessionGroup::Working);
+    assert!(!shown_menu(&plans, 0, true).contains(START_ANYWAY));
+    // It has begun, and its row says Continue.
+    plans[0].session = None;
+    plans[0].steps = (1, 0, 1);
+    assert!(!shown_menu(&plans, 0, true).contains(START_ANYWAY));
+    // It would stay done with its whole.
+    plans[1].say(&["Done: 2026-12-24"]);
+    plans[3].say(&["Part of: plans/spring.md", "Done: 2026-12-24"]);
+    assert!(!shown_menu(&plans, 3, true).contains(NOT_DONE_AFTER_ALL));
+}
+
+#[test]
+fn the_line_after_a_change_names_what_can_start_and_what_still_holds() {
+    let after = |plans: &[Made], plan: usize, change: LineChange<'_>, what| {
+        let mut new = plans.to_vec();
+        new[plan].change(change);
+        let ((order, stands), (was, stood)) = (both(&new), both(plans));
+        then(what, plan, (&was, &stood), (&order, &stands))
+    };
+    let can = |names: &[&str]| Then::CanStart(names.iter().map(|n| (*n).to_owned()).collect());
+    let tape = ["the owner: buy tape".to_owned()];
+    let done = |plans: &[Made]| after(plans, 0, LineChange::DidIt(&tape), PlanChange::DidIt);
+    let mine = |lines: &[&str]| {
+        let mut all = vec!["Waits for: the owner: buy tape"];
+        all.extend(lines);
+        [
+            Made::new("personal/plans/a.md", "A", (0, 0, 1), &all),
+            Made::new("personal/plans/b.md", "B", (0, 0, 1), &[]),
+            Made::new("personal/plans/c.md", "C", (0, 0, 1), &[]),
+            Made::new("personal/plans/d.md", "D", (0, 0, 1), &[]),
+        ]
+    };
+    for (lines, left) in [
+        (&[][..], can(&["A"])),
+        (&["Waits for: b.md"], Then::StillWaits("B".into())),
+        (
+            &["Waits for: b.md, c.md"],
+            Then::StillWaits("B and C".into()),
+        ),
+        (
+            &["Waits for: b.md, c.md, d.md"],
+            Then::StillWaits("B, C and 1 more".into()),
+        ),
+        (
+            &["Waits for: b.md", "Waits for: the owner: sign the contract"],
+            Then::StillWaits("you: sign the contract, and for B".into()),
+        ),
+        (
+            &["Waits for: @Luis: order two scanners"],
+            Then::StillWaits("@Luis: order two scanners".into()),
+        ),
+        (
+            &["Waits for: @Ana: a private plan"],
+            Then::StillWaits("@Ana: a private plan".into()),
+        ),
+        (&["Waits for:"], Then::StillWaits("something".into())),
+        // It waits with its whole, or stands under another title.
+        (&["Waits for: gone.md"], can(&["A"])),
+    ] {
+        assert_eq!(done(&mine(lines)), left, "{lines:?}");
+    }
+    let mut begun = mine(&["Waits for: b.md"]);
+    begun[0].steps = (1, 0, 1);
+    assert_eq!(done(&begun), Then::Nothing);
+    let mut held = mine(&["Part of: b.md"]);
+    held[1].say(&["Waits for: c.md"]);
+    assert_eq!(done(&held), Then::Nothing);
+
+    // Marked done, also as the last part of what others wait for.
+    let day = LineChange::Done("2026-12-24");
+    let plans = [
+        Made::new("plans/cups.md", "Cups", (0, 0, 0), &["Part of: spring.md"]),
+        Made::new("plans/spring.md", "Spring launch", (0, 0, 0), &[]),
+        Made::new("plans/a.md", "A", (0, 0, 1), &["Waits for: cups.md"]),
+        Made::new("plans/b.md", "B", (0, 0, 1), &["Waits for: spring.md"]),
+        Made::new(
+            "plans/c.md",
+            "C",
+            (0, 0, 1),
+            &["Waits for: spring.md, d.md"],
+        ),
+        Made::new("plans/d.md", "D", (0, 0, 1), &[]),
+        Made::new("plans/e.md", "E", (0, 1, 1), &["Waits for: cups.md"]),
+    ];
+    let marked = after(&plans, 0, day, PlanChange::Done);
+    assert_eq!(marked, can(&["A", "B"]));
+    let alone = after(&plans[..2], 0, day, PlanChange::Done);
+    assert_eq!(alone, can(&[]));
+    let wait = LineChange::NoWait(&["cups.md".to_owned()]);
+    let removed = after(&plans, 2, wait, PlanChange::NoWait);
+    assert_eq!(removed, Then::Nothing);
+}
+
 // ---- What others must not read ----
 
 #[test]
@@ -1530,9 +1702,14 @@ fn check_the_changes(dice: &mut Dice, plans: &[Made], allowed: &mut [usize; 2]) 
         (LineChange::NotDone, false),
     ] {
         let (new, order, _) = after(change);
-        let does_it = new == plans[a].lines || order.placed[a].done == done && !has_steps;
+        let turns = before.placed[a].done != done && order.placed[a].done == done;
+        let does_it = new == plans[a].lines || turns && !has_steps;
         let may = may(&facts, ME, a, &new, None);
         assert_eq!(may.is_ok(), does_it, "{may:?} {}", why());
+        // The menu has the line if it does something.
+        let line = if done { MARK_DONE } else { NOT_DONE_AFTER_ALL };
+        let shown = shown_menu(plans, a, true).contains(line);
+        assert_eq!(shown, does_it && new != plans[a].lines, "{line} {}", why());
     }
 }
 

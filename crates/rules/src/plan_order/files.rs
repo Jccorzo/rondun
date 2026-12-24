@@ -27,9 +27,11 @@ pub fn plan_order(plans: &[PlanFacts<'_>], me: Option<&str>) -> Order {
             short: String::new(),
             told_by: None,
             private: is_private(p.path),
+            in_plans: is_plan_path(p.path),
             done: p.done,
             total: p.done + p.doing + p.left,
             by_parts: false,
+            stays_done: false,
             ordered: false,
             on: Vec::new(),
             ignored: Vec::new(),
@@ -44,8 +46,7 @@ pub fn plan_order(plans: &[PlanFacts<'_>], me: Option<&str>) -> Order {
         note: whole[i].is_some()
             && made[i].total == 0
             && p.lines.done.is_none()
-            && p.lines.waits.is_empty()
-            && p.lines.nothing.is_none(),
+            && says_nothing_of_waits(p.lines),
         ..Placed::default()
     });
     let mut order = Order {
@@ -71,6 +72,10 @@ pub fn plan_order(plans: &[PlanFacts<'_>], me: Option<&str>) -> Order {
         plan.ordered = ordered.contains(p.project);
     }
     order
+}
+
+fn says_nothing_of_waits(lines: &PlanLines) -> bool {
+    lines.waits.is_empty() && lines.nothing.is_none()
 }
 
 /// Finds what each plan is called in a sentence, so that no two of a project are called the same.
@@ -210,7 +215,8 @@ pub fn may(
         if its_whole.is_some() && !before.placed[plan].done {
             return Err(WhyNot::Done);
         }
-        if !added.is_empty() {
+        let marked = old.done.is_none() && new.done.is_some();
+        if !added.is_empty() || marked && before.placed[plan].done {
             return Err(WhyNot::ThisIsDone);
         }
     }
@@ -625,17 +631,21 @@ fn say_done(order: &mut Order, plans: &[PlanFacts<'_>]) {
         let without_steps = order.plans[i].total == 0;
         let by_hand = plans[i].lines.done.clone().filter(|_| without_steps);
         let by_parts = without_steps && by_hand.is_none() && !parts.is_empty();
+        let parts_done = !parts.is_empty() && parts.iter().all(|p| own[*p]);
         order.plans[i].by_parts = by_parts;
+        order.plans[i].stays_done = by_hand.is_some() && parts_done;
         order.placed[i].by_hand = by_hand;
-        order.placed[i].done = if by_parts {
-            parts.iter().all(|p| own[*p])
-        } else {
-            own[i]
-        };
+        order.placed[i].done = if by_parts { parts_done } else { own[i] };
     }
-    for i in 0..plans.len() {
-        if let (true, Some(whole)) = (order.placed[i].note, order.placed[i].whole) {
-            order.placed[i].done = order.placed[whole].done;
+    for (i, p) in plans.iter().enumerate() {
+        let Some(whole) = order.placed[i].whole else {
+            continue;
+        };
+        let done = order.placed[whole].done;
+        if order.placed[i].note {
+            order.placed[i].done = done;
+        } else if order.placed[i].by_hand.is_some() && says_nothing_of_waits(p.lines) {
+            order.plans[i].stays_done = done;
         }
     }
 }

@@ -163,7 +163,7 @@ sentences! {
     IN_ANOTHER_PROJECT "plan_in_another_project" "It is in another project", "WhyNot::OtherProject";
     NOT_IN_PLANS "plan_not_in_plans" "It is not in a folder plans", "WhyNot::NoPlan: a file that no line can mean";
     FITS_NO_LINE "plan_fits_no_line" "Its name can’t stand in a line", "WhyNot::NoLine: read back, the line would mean something else";
-    THIS_IS_DONE "plan_this_is_done" "This plan is done", "WhyNot::ThisIsDone: it waits for nothing more";
+    THIS_IS_DONE "plan_this_is_done" "This plan is done", "WhyNot::ThisIsDone: it waits for nothing more, and needs no mark";
     STEPS_SAY_DONE "plan_steps_say_done" "This plan has steps: they say when it is done", "WhyNot::StepsSayDone: a plan with steps is not marked by hand";
     PARTS_ARE_DONE "plan_parts_are_done" "All its parts are done", "WhyNot::PartsAreDone: it stays done without its mark";
     NEEDS_A_NAME "plan_needs_a_name" "A shared plan needs the name of the person who does it", "WhyNot::NoName";
