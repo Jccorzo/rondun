@@ -26,7 +26,7 @@ use crate::facts::{self, Facts, ItemRef};
 use crate::redact::Redactor;
 use rules::checkpoint::{
     CheckpointMode, CheckpointState, CheckpointUpload, LOCAL_KEEP, UploadMove, UploadSkip,
-    checkpoint_upload_step, newest_readable, readable,
+    checkpoint_upload_step, readable,
 };
 use rules::session::Agent;
 use rules::{ClosedList, Millis};
@@ -239,21 +239,15 @@ impl Shelf {
             .filter(|s| readable(CheckpointState::Stored, s.delete_after(), now))
     }
 
-    /// The newest readable checkpoint of a session.
+    /// The newest readable checkpoint of a session: the first one, from the newest down, that can
+    /// be read and isn't past its date. The hooks ask after each tool, so the ones under it are
+    /// not opened.
     pub fn newest(&self, session: &str, now: Millis) -> Option<Saved> {
-        let list: Vec<(i64, CheckpointState, Millis)> = self
-            .entries(session)
+        self.entries(session)
             .into_iter()
-            .filter_map(|(seq, st, _)| {
-                let saved = if st == CheckpointState::Stored {
-                    self.load(session, seq)?.delete_after()
-                } else {
-                    Millis(0)
-                };
-                Some((seq, st, saved))
-            })
-            .collect();
-        newest_readable(&list, now).and_then(|seq| self.load(session, seq))
+            .rev()
+            .filter(|(_, st, _)| *st == CheckpointState::Stored)
+            .find_map(|(seq, ..)| self.load_readable(session, seq, now))
     }
 
     /// Every session with checkpoints here.
@@ -1580,6 +1574,31 @@ mod tests {
             shelf.uploads("sess-1", now),
             [(4, CheckpointUpload::Skipped), (5, Waiting)]
         );
+    }
+
+    #[test]
+    fn the_newest_copy_is_found_by_opening_one() {
+        use CheckpointUpload::Skipped;
+        let t = TempDir::new("newest");
+        let (shelf, like) = shelf_to_fill(&t);
+        for seq in 1..=50 {
+            put(&shelf, &like, "sess-1", seq, Skipped, Millis(seq));
+        }
+        let find = || shelf.newest("sess-1", Millis(60)).map(|s| s.seq());
+        // Its facts and its manifest.
+        assert_eq!(opens(&shelf, find), (2, Some(50)));
+        // The newest can't be read: the one under it, and no other.
+        let newest = shelf.session_dir("sess-1").join("50");
+        std::fs::write(newest.join("facts.json"), "{").unwrap();
+        assert_eq!(opens(&shelf, find), (3, Some(49)));
+        // A folder being written or deleted is not looked at.
+        std::fs::rename(&newest, newest.with_file_name("50.deleting")).unwrap();
+        assert_eq!(opens(&shelf, find), (2, Some(49)));
+        // Saved while the clock was wrong: past its date, though newer than one that isn't.
+        let now = Millis(48) + LOCAL_KEEP;
+        put(&shelf, &like, "sess-1", 47, Skipped, now);
+        assert_eq!(shelf.newest("sess-1", now).unwrap().seq(), 49);
+        assert_eq!(shelf.newest("sess-1", now + Millis(1)).unwrap().seq(), 47);
     }
 
     #[test]
