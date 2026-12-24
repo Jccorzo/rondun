@@ -1,0 +1,175 @@
+{
+  "plans": [
+    {
+      "agents": [
+        "claude-code"
+      ],
+      "changed_at": 1797156600000,
+      "file": "f11e0000-0000-4000-8000-000000000011",
+      "order": {
+        "lines": [],
+        "saved_by_session": false
+      },
+      "path": "plans/order-online.md",
+      "project": {
+        "id": "9a0e0000-0000-4000-8000-000000000001",
+        "name": "shop"
+      },
+      "session": "5e55a1c0-0000-4000-8000-000000000001",
+      "summary": {
+        "current_step": "Keep the basket when the page closes",
+        "done": 2,
+        "dropped": 0,
+        "in_progress": 1,
+        "pending": 3
+      },
+      "title": "Order online",
+      "visibility": "team"
+    },
+    {
+      "agents": [],
+      "changed_at": 1797156000000,
+      "file": "f11e0000-0000-4000-8000-000000000012",
+      "order": {
+        "lines": [
+          "Waits for: plans/order-online.md"
+        ],
+        "saved_by_session": false
+      },
+      "path": "plans/mail-when-ready.md",
+      "project": {
+        "id": "9a0e0000-0000-4000-8000-000000000001",
+        "name": "shop"
+      },
+      "summary": {
+        "done": 0,
+        "dropped": 0,
+        "in_progress": 0,
+        "pending": 4
+      },
+      "title": "Send a mail when the order is ready",
+      "visibility": "team"
+    },
+    {
+      "agents": [],
+      "changed_at": 1797155400000,
+      "file": "f11e0000-0000-4000-8000-000000000013",
+      "order": {
+        "lines": [
+          "Waits for: the owner: buy the card reader"
+        ],
+        "saved_by_session": false
+      },
+      "path": "personal/plans/pay-with-a-card.md",
+      "project": {
+        "id": "9a0e0000-0000-4000-8000-000000000001",
+        "name": "shop"
+      },
+      "summary": {
+        "done": 0,
+        "dropped": 0,
+        "in_progress": 0,
+        "pending": 2
+      },
+      "title": "Pay with a card",
+      "visibility": "personal"
+    },
+    {
+      "agents": [],
+      "changed_at": 1797154800000,
+      "file": "f11e0000-0000-4000-8000-000000000014",
+      "order": {
+        "lines": [],
+        "saved_by_session": false
+      },
+      "path": "plans/spring-launch.md",
+      "project": {
+        "id": "9a0e0000-0000-4000-8000-000000000001",
+        "name": "shop"
+      },
+      "summary": {
+        "done": 0,
+        "dropped": 0,
+        "in_progress": 0,
+        "pending": 0
+      },
+      "title": "Spring launch",
+      "visibility": "team"
+    },
+    {
+      "agents": [],
+      "changed_at": 1797154200000,
+      "file": "f11e0000-0000-4000-8000-000000000015",
+      "order": {
+        "lines": [
+          "Part of: plans/spring-launch.md",
+          "Waits for: nothing"
+        ],
+        "saved_by_session": false
+      },
+      "path": "plans/spring-launch-mail.md",
+      "project": {
+        "id": "9a0e0000-0000-4000-8000-000000000001",
+        "name": "shop"
+      },
+      "summary": {
+        "done": 0,
+        "dropped": 0,
+        "in_progress": 0,
+        "pending": 2
+      },
+      "title": "Spring launch: the mail to customers",
+      "visibility": "team"
+    },
+    {
+      "agents": [],
+      "changed_at": 1797153600000,
+      "file": "f11e0000-0000-4000-8000-000000000016",
+      "order": {
+        "lines": [
+          "Done: 2026-12-12"
+        ],
+        "saved_by_session": false
+      },
+      "path": "plans/brand-words.md",
+      "project": {
+        "id": "9a0e0000-0000-4000-8000-000000000001",
+        "name": "shop"
+      },
+      "summary": {
+        "done": 0,
+        "dropped": 0,
+        "in_progress": 0,
+        "pending": 0
+      },
+      "title": "Words we use in the shop",
+      "visibility": "team"
+    },
+    {
+      "agents": [
+        "codex"
+      ],
+      "changed_at": 1797153000000,
+      "file": "f11e0000-0000-4000-8000-000000000017",
+      "order": {
+        "lines": [],
+        "saved_by_session": true
+      },
+      "path": "personal/plans/2026-12-13-opening-hours-on-holidays.md",
+      "project": {
+        "id": "9a0e0000-0000-4000-8000-000000000001",
+        "name": "shop"
+      },
+      "session": "5e55a1c0-0000-4000-8000-000000000002",
+      "summary": {
+        "done": 0,
+        "dropped": 0,
+        "in_progress": 0,
+        "pending": 3
+      },
+      "title": "Opening hours on holidays",
+      "visibility": "personal"
+    }
+  ],
+  "server_time": 1797163200000
+}

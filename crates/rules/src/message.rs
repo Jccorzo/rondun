@@ -823,8 +823,9 @@ fn ends_line(c: char) -> bool {
     )
 }
 
-/// A name on one line, without control characters, cut to [`NAME_MAX_CHARS`].
-fn one_line(name: &str) -> String {
+/// A name that somebody else wrote, for a sentence: on one line, without control characters, cut
+/// to 60 characters.
+pub fn one_line(name: &str) -> String {
     name.chars()
         .filter(|c| !c.is_control() && !ends_line(*c))
         .take(NAME_MAX_CHARS)
@@ -1418,6 +1419,15 @@ mod tests {
             answer: None,
             for_session: None,
         }
+    }
+
+    #[test]
+    fn a_name_from_a_file_is_one_short_line() {
+        assert_eq!(
+            one_line(" Order\r\nonline\u{3} \u{2028}now "),
+            "Orderonline now"
+        );
+        assert_eq!(one_line(&"ñ".repeat(61)), "ñ".repeat(60));
     }
 
     #[test]

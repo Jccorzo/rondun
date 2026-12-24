@@ -38,6 +38,8 @@ pub mod message;
 pub mod moves;
 pub mod note;
 pub mod people;
+pub mod plan_lines;
+pub mod plan_order;
 pub mod project;
 pub mod project_file;
 pub mod project_media;
@@ -288,6 +290,8 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<project_file::PlanDelivery>(),
         info::<project_file::VersionSource>(),
         info::<project_file::Place>(),
+        info::<plan_order::Place>(),
+        info::<plan_order::PlanChange>(),
         info::<project_upload::UploadState>(),
         info::<project_upload::UploadStatus>(),
         info::<project_presence::Presence>(),

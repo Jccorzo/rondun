@@ -217,6 +217,7 @@ routes! {
     "local_project_file_content" Get "/v0/local/projects/{project}/files/{file}/content" - => "LocalFileContentAnswer" Local,
     "local_project_file_versions" Get "/v0/local/projects/{project}/files/{file}/versions" - => "LocalFileVersionsAnswer" Local,
     "local_project_file_restore" Post "/v0/local/projects/{project}/files/{file}/restore" "LocalFileRestore" => "LocalFileViewAnswer" Local,
+    "local_project_file_order" Post "/v0/local/projects/{project}/files/{file}/order" "LocalPlanOrderChange" => "LocalPlanOrderAnswer" Local,
     "local_project_files_delete" Post "/v0/local/projects/{project}/files/delete" "LocalFilesDelete" => "LocalFilesDeletedAnswer" Local,
     "local_project_file_resolve" Post "/v0/local/projects/{project}/files/{file}/resolve" "LocalFileResolve" => "LocalFileViewAnswer" Local,
     "local_project_file_get" Post "/v0/local/projects/{project}/files/{file}/get" - => "LocalFileViewAnswer" Local,

@@ -262,6 +262,42 @@ pub fn suggest(stopped_at: Millis, after: &After) -> Option<(LinkReason, Millis)
     Some((LinkReason::SameItem, item))
 }
 
+/// What ties a session to a plan, for [`plan_worked_on`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Traced {
+    /// It wrote the plan's file.
+    Wrote,
+    /// A message of its person named this many plans.
+    Named(usize),
+    /// It read the plan's file.
+    Read,
+    /// rondun named the plan to it when it started.
+    Briefed,
+}
+
+/// One thing that ties a session to a plan, and when.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Trace {
+    pub what: Traced,
+    pub at: Millis,
+}
+
+/// Which of these traces says the plan that a session works on: the newest of a plan it wrote and
+/// a message that named exactly one. Only without any of these the plan it read last: who works on
+/// a plan reads others, the ones it waits for too. Of two at one moment, the first given.
+pub fn plan_worked_on(traces: &[Trace]) -> Option<usize> {
+    let newest = |counts: fn(Traced) -> bool| {
+        traces
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| counts(t.what))
+            .min_by_key(|(_, t)| std::cmp::Reverse(t.at))
+            .map(|(i, _)| i)
+    };
+    newest(|what| matches!(what, Traced::Wrote | Traced::Named(1)))
+        .or_else(|| newest(|what| what == Traced::Read))
+}
+
 /// A session of a plan, for [`plan_session`] and [`plan_turns`].
 #[derive(Clone, Copy, Debug)]
 pub struct PlanSession<'a> {
@@ -694,6 +730,92 @@ mod tests {
             ..after()
         };
         assert!(suggest(stop, &given).is_none());
+    }
+
+    /// The plan of the trace that [`plan_worked_on`] picks, among traces given as (plan, trace,
+    /// minute).
+    fn worked_on<'a>(traces: &[(&'a str, Traced, i64)]) -> Option<&'a str> {
+        let given: Vec<Trace> = traces
+            .iter()
+            .map(|(_, what, at)| Trace {
+                what: *what,
+                at: Millis::minutes(*at),
+            })
+            .collect();
+        plan_worked_on(&given).map(|i| traces[i].0)
+    }
+
+    #[test]
+    fn a_session_works_on_the_plan_it_wrote_not_on_one_it_read_later() {
+        use Traced::{Read, Wrote};
+        assert_eq!(
+            worked_on(&[("stock", Wrote, 1), ("prices", Read, 9)]),
+            Some("stock")
+        );
+        assert_eq!(
+            worked_on(&[("stock", Wrote, 1), ("prices", Wrote, 2)]),
+            Some("prices")
+        );
+        // The order of the list says nothing.
+        assert_eq!(
+            worked_on(&[("prices", Wrote, 2), ("stock", Wrote, 1)]),
+            Some("prices")
+        );
+    }
+
+    #[test]
+    fn a_session_started_on_a_plan_keeps_it_while_it_reads_others() {
+        use Traced::{Named, Read, Wrote};
+        let started = ("stock", Named(1), 1);
+        let reads = [
+            ("prices", Read, 2),
+            ("a part", Read, 3),
+            ("b part", Read, 4),
+        ];
+        let mut all = vec![started];
+        all.extend(reads);
+        assert_eq!(worked_on(&all), Some("stock"));
+        // Asked for another one later: that one, at once.
+        all.push(("prices", Named(1), 5));
+        assert_eq!(worked_on(&all), Some("prices"));
+        all.push(("stock", Wrote, 6));
+        assert_eq!(worked_on(&all), Some("stock"));
+    }
+
+    #[test]
+    fn a_message_that_names_several_plans_ties_to_none() {
+        use Traced::{Named, Read};
+        assert_eq!(worked_on(&[("stock", Named(3), 5)]), None);
+        assert_eq!(
+            worked_on(&[("stock", Named(1), 1), ("prices", Named(2), 5)]),
+            Some("stock")
+        );
+        assert_eq!(
+            worked_on(&[("stock", Named(2), 1), ("prices", Read, 2)]),
+            Some("prices")
+        );
+        assert_eq!(worked_on(&[("", Named(0), 5)]), None);
+    }
+
+    #[test]
+    fn with_nothing_written_or_named_it_is_the_plan_read_last() {
+        use Traced::{Briefed, Read};
+        assert_eq!(
+            worked_on(&[("stock", Read, 1), ("prices", Read, 2)]),
+            Some("prices")
+        );
+        // What rondun named says nothing of what the session does.
+        assert_eq!(
+            worked_on(&[("stock", Read, 1), ("prices", Briefed, 2)]),
+            Some("stock")
+        );
+        assert_eq!(worked_on(&[("prices", Briefed, 2)]), None);
+        assert_eq!(worked_on(&[]), None);
+        // Of two at one moment, the first in the list.
+        assert_eq!(
+            worked_on(&[("stock", Read, 2), ("prices", Read, 2)]),
+            Some("stock")
+        );
     }
 
     fn plan<'a>(session: &'a str, word: SessionWord, at: (i64, i64)) -> PlanSession<'a> {

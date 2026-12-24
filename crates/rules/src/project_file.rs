@@ -433,6 +433,12 @@ pub fn path_key(path: &str) -> String {
     path.to_lowercase()
 }
 
+/// Whether the file at `path` is a plan: Markdown, in a folder `plans` at any depth.
+pub fn is_plan_path(path: &str) -> bool {
+    let key = path_key(path);
+    key.ends_with(".md") && (key.starts_with("plans/") || key.contains("/plans/"))
+}
+
 /// Who sees the file at `path`: `personal/…` (in any letter case) is only its person's.
 pub fn visibility(path: &str) -> Visibility {
     if path_key(path).starts_with("personal/") {
@@ -1858,6 +1864,25 @@ mod tests {
             live_files: 10,
             stored_bytes: 1_000,
             team_bytes: 1_000,
+        }
+    }
+
+    #[test]
+    fn a_plan_is_markdown_in_a_folder_plans() {
+        for path in [
+            "plans/order-online.md",
+            "personal/plans/order-online.md",
+            "shop/Plans/spring/launch.MD",
+        ] {
+            assert!(is_plan_path(path), "{path}");
+        }
+        for path in [
+            "order-online.md",
+            "plans/order-online.txt",
+            "docs/plans.md",
+            "my-plans/order-online.md",
+        ] {
+            assert!(!is_plan_path(path), "{path}");
         }
     }
 

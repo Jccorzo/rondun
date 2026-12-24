@@ -1496,6 +1496,163 @@ fn local_copy() -> LocalFileView {
     f
 }
 
+/// The plans of the shop with their order: one that a session works on, one that waits for it,
+/// one that waits for its person, a plan and its part, one marked done, and one that a session
+/// saves by itself. Then one change of each kind, and an answer.
+fn plan_order_examples(out: &mut Vec<Example>) {
+    use crate::Word;
+    use crate::local::*;
+    use rules::plan_order::PlanChange;
+    let id = |n: u8| ProjectFileId::new(format!("f11e0000-0000-4000-8000-0000000000{n:02}"));
+    let order = |lines: &[&str]| LocalPlanOrder {
+        lines: lines.iter().map(|l| (*l).to_owned()).collect(),
+        saved_by_session: false,
+    };
+    let plan = |n: u8, path: &str, title: &str, steps: (u32, u32, u32), lines: &[&str]| {
+        let (done, in_progress, pending) = steps;
+        LocalPlanView {
+            project: project_ref(),
+            file: id(n),
+            path: path.into(),
+            title: title.into(),
+            visibility: rules::project_file::visibility(path).into(),
+            approved: None,
+            summary: PlanSummary {
+                done,
+                in_progress,
+                pending,
+                dropped: 0,
+                current_step: None,
+            },
+            session: None,
+            agents: Vec::new(),
+            turns: Vec::new(),
+            order: Some(order(lines)),
+            changed_at: at(-10 * i64::from(n)),
+        }
+    };
+    let mut worked_on = plan(11, "plans/order-online.md", "Order online", (2, 1, 3), &[]);
+    worked_on.summary.current_step = Some("Keep the basket when the page closes".into());
+    worked_on.session = Some(SessionId::new(SESSION));
+    worked_on.agents = vec![Agent::ClaudeCode.into()];
+    let mut saved = plan(
+        17,
+        "personal/plans/2026-12-13-opening-hours-on-holidays.md",
+        "Opening hours on holidays",
+        (0, 0, 3),
+        &[],
+    );
+    saved.session = Some(SessionId::new(OTHER_SESSION));
+    saved.agents = vec![Agent::Codex.into()];
+    saved.order = Some(LocalPlanOrder {
+        saved_by_session: true,
+        ..order(&[])
+    });
+    push(
+        out,
+        "local.plans".into(),
+        &LocalPlans {
+            server_time: NOW,
+            plans: vec![
+                worked_on,
+                plan(
+                    12,
+                    "plans/mail-when-ready.md",
+                    "Send a mail when the order is ready",
+                    (0, 0, 4),
+                    &["Waits for: plans/order-online.md"],
+                ),
+                plan(
+                    13,
+                    "personal/plans/pay-with-a-card.md",
+                    "Pay with a card",
+                    (0, 0, 2),
+                    &["Waits for: the owner: buy the card reader"],
+                ),
+                plan(
+                    14,
+                    "plans/spring-launch.md",
+                    "Spring launch",
+                    (0, 0, 0),
+                    &[],
+                ),
+                plan(
+                    15,
+                    "plans/spring-launch-mail.md",
+                    "Spring launch: the mail to customers",
+                    (0, 0, 2),
+                    &["Part of: plans/spring-launch.md", "Waits for: nothing"],
+                ),
+                plan(
+                    16,
+                    "plans/brand-words.md",
+                    "Words we use in the shop",
+                    (0, 0, 0),
+                    &["Done: 2026-12-12"],
+                ),
+                saved,
+            ],
+        },
+    );
+    let none = |change| LocalPlanOrderChange {
+        change: Word(change),
+        plan: None,
+        written: None,
+        who: None,
+        what: None,
+        day: None,
+    };
+    for change in PlanChange::ALL {
+        let body = match change {
+            PlanChange::WaitFor | PlanChange::NoWait => LocalPlanOrderChange {
+                plan: Some(id(11)),
+                ..none(*change)
+            },
+            PlanChange::PartOf => LocalPlanOrderChange {
+                plan: Some(id(14)),
+                ..none(*change)
+            },
+            PlanChange::DidIt => LocalPlanOrderChange {
+                written: Some("the owner: buy the card reader".into()),
+                ..none(*change)
+            },
+            PlanChange::Done => LocalPlanOrderChange {
+                day: Some("2026-12-13".into()),
+                ..none(*change)
+            },
+            PlanChange::NotPartOf | PlanChange::NotDone => none(*change),
+        };
+        push(out, format!("local.plan_order_change.{change}"), &body);
+    }
+    push(
+        out,
+        "local.plan_order_change.wait_for_person".into(),
+        &LocalPlanOrderChange {
+            who: Some("@Luis".into()),
+            what: Some("order two scanners".into()),
+            ..none(PlanChange::WaitFor)
+        },
+    );
+    push(
+        out,
+        "local.plan_order_changed".into(),
+        &LocalPlanOrderAnswer {
+            server_time: NOW,
+            order: order(&[
+                "Waits for: plans/order-online.md",
+                "Waits for: @Luis: order two scanners",
+            ]),
+            changed: true,
+            undo: Some(LocalFileRestore {
+                n: 3,
+                seen: Some(
+                    "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into(),
+                ),
+            }),
+        },
+    );
+}
+
 fn file_entry() -> FileEntry {
     use rules::project_file::{FileWord, Visibility};
     FileEntry {
@@ -2601,6 +2758,7 @@ pub fn all() -> Vec<Example> {
     };
     push(&mut out, "session.unknown_word".into(), &one(unknown));
     project_examples(&mut out);
+    plan_order_examples(&mut out);
     media_examples(&mut out);
     move_examples(&mut out);
     account_examples(&mut out);
@@ -3207,6 +3365,33 @@ mod tests {
         assert!(ex("invitation.open").get("accepted_by").is_none());
         assert_eq!(ex("me_feed.event"), serde_json::json!({"team": ACME}));
         assert_eq!(ex("me_feed.ready")["server_time"], NOW.0);
+    }
+
+    #[test]
+    fn a_plan_of_an_older_core_has_no_order() {
+        use crate::local::{LocalPlanOrderChange, LocalPlans};
+        let all = all();
+        let ex = |name: &str| all.iter().find(|e| e.name == name).unwrap().json.clone();
+        let mut json = ex("local.plans");
+        let plans: LocalPlans = serde_json::from_value(json.clone()).unwrap();
+        assert!(plans.plans.iter().all(|p| p.order.is_some()));
+        for plan in json["plans"].as_array_mut().unwrap() {
+            plan.as_object_mut().unwrap().remove("order");
+        }
+        let plans: LocalPlans = serde_json::from_value(json.clone()).unwrap();
+        assert!(plans.plans.iter().all(|p| p.order.is_none()));
+        assert_eq!(serde_json::to_value(&plans).unwrap(), json);
+
+        // A change names what it needs and nothing else, and an unknown word is refused.
+        let json = ex("local.plan_order_change.not_done");
+        assert_eq!(json, serde_json::json!({"change": "not_done"}));
+        for change in rules::plan_order::PlanChange::ALL {
+            let name = format!("local.plan_order_change.{change}");
+            let back: LocalPlanOrderChange = serde_json::from_value(ex(&name)).unwrap();
+            assert_eq!(back.change.0, *change);
+        }
+        let later = serde_json::json!({"change": "wait_a_little"});
+        assert!(serde_json::from_value::<LocalPlanOrderChange>(later).is_err());
     }
 
     #[test]

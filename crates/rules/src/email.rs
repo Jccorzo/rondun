@@ -530,8 +530,8 @@ pub const INVITATION_FOR: &str = "Sign in with {email} to accept it.";
 /// and `{time}` `HH:MM`, both in UTC.
 pub const INVITATION_RUNS_OUT: &str = "The invitation works until {date} at {time} UTC.";
 
-/// The months as an invitation's email writes them, January first.
-const MONTH_NAMES: [&str; 12] = [
+/// The months in full, January first.
+pub(crate) const MONTH_NAMES: [&str; 12] = [
     "January",
     "February",
     "March",

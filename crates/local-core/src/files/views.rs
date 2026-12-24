@@ -978,14 +978,6 @@ pub(super) fn read_plan_markdown(
     String::from_utf8(bytes).ok()
 }
 
-fn is_plan_path(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    lower.ends_with(".md")
-        && (lower.starts_with("plans/")
-            || lower.starts_with("personal/plans/")
-            || lower.contains("/plans/"))
-}
-
 fn prompt_mentions_path(prompt: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return false;
@@ -1066,7 +1058,7 @@ impl NamedIn {
             .into_iter()
             .flatten()
             .any(|top| prompt_mentions_path(prompt, &format!("{top}/{path}")))
-            || (is_own && is_plan_path(&path) && prompt_mentions_path(prompt, &path))
+            || (is_own && pf::is_plan_path(&path) && prompt_mentions_path(prompt, &path))
     }
 }
 
@@ -1286,7 +1278,7 @@ fn plan_at(
     store: &mut Store,
     row: &store::SessionAccessRow,
 ) -> Result<Option<PlanFile>, FilesError> {
-    if !is_plan_path(&row.path) {
+    if !pf::is_plan_path(&row.path) {
         return Ok(None);
     }
     let Ok(project) = store.project(&row.project_id) else {
@@ -2023,7 +2015,7 @@ pub fn plans(
             let mut sessions: Vec<&store::SessionRow> =
                 here.keys().filter_map(|id| known.get(*id)).collect();
             let is_plan =
-                is_plan_path(&f.path) || f.plan_of_session.is_some() || !sessions.is_empty();
+                pf::is_plan_path(&f.path) || f.plan_of_session.is_some() || !sessions.is_empty();
             if !is_plan || !f.on_disk || f.conflict_of.is_some() {
                 continue;
             }
@@ -2077,6 +2069,7 @@ pub fn plans(
                 session: rules::session_link::plan_session(&facts, &moves).map(api::SessionId::new),
                 agents,
                 turns,
+                order: None,
                 changed_at: Time(f.changed_at.0),
                 path: f.path.clone(),
             };

@@ -7246,6 +7246,112 @@
       ],
       "type": "object"
     },
+    "LocalPlanOrder": {
+      "description": "The lines about order in a plan's file: `rules::plan_lines` reads them, and\n`rules::plan_order` says what they mean beside the other plans.",
+      "properties": {
+        "lines": {
+          "description": "As they stand in the file, in its order.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "saved_by_session": {
+          "description": "A session saves this plan by itself: its order can't be changed here, and a plan can still\nwait for it.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "lines",
+        "saved_by_session"
+      ],
+      "type": "object"
+    },
+    "LocalPlanOrderAnswer": {
+      "description": "The answer of `local_project_file_order`.",
+      "properties": {
+        "changed": {
+          "description": "`false`: the file said it already, and was not written.",
+          "type": "boolean"
+        },
+        "order": {
+          "$ref": "#/$defs/LocalPlanOrder",
+          "description": "The lines as they stand now."
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "undo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalFileRestore"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The body for `local_project_file_restore` that puts the file back as it was. `None` when\nit was not written."
+        }
+      },
+      "required": [
+        "server_time",
+        "order",
+        "changed"
+      ],
+      "type": "object"
+    },
+    "LocalPlanOrderChange": {
+      "additionalProperties": false,
+      "description": "`POST /v0/local/projects/{project}/files/{file}/order`: one change of the lines about order in\na plan's file. Only a person asks for it; an agent writes the lines in the file.",
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/PlanChange"
+        },
+        "day": {
+          "description": "For `done`: the day on the person's calendar, as `2026-12-24`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFileId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The other plan: for `wait_for` and `no_wait`, and always for `part_of`."
+        },
+        "what": {
+          "description": "For a `wait_for` without `plan`: what that person does, in one line.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "who": {
+          "description": "For a `wait_for` without `plan`: who does it, as it goes into the file (`@Ana`). `None`:\nthe person whose plan it is, in a plan that only they see.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "written": {
+          "description": "For `did_it`, and for a `no_wait` without `plan`: the wait, as the file has it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "change"
+      ],
+      "type": "object"
+    },
     "LocalPlanView": {
       "description": "One plan this machine has: a Markdown project file under a `plans/` folder, or the file a\nsession's plan was saved to. The desktop app's Plans screen lists them.",
       "properties": {
@@ -7269,6 +7375,17 @@
         },
         "file": {
           "$ref": "#/$defs/ProjectFileId"
+        },
+        "order": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalPlanOrder"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What its file says about order. `None` from a core that doesn't read it."
         },
         "path": {
           "type": "string"
@@ -10281,6 +10398,27 @@
         }
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "PlanChange": {
+      "enum": [
+        "wait_for",
+        "no_wait",
+        "did_it",
+        "part_of",
+        "not_part_of",
+        "done",
+        "not_done"
+      ],
+      "type": "string",
+      "x-labels": {
+        "did_it": "I did it",
+        "done": "Mark done",
+        "no_wait": "Remove wait",
+        "not_done": "Not done after all",
+        "not_part_of": "Remove from its plan",
+        "part_of": "Make it part of",
+        "wait_for": "Add a wait"
+      }
     },
     "PlanComputer": {
       "properties": {
@@ -19331,6 +19469,70 @@
       ]
     },
     {
+      "list": "plan_place",
+      "type": "PlanPlace",
+      "words": [
+        {
+          "label": "Needs you",
+          "word": "needs_you"
+        },
+        {
+          "label": "In progress",
+          "word": "in_progress"
+        },
+        {
+          "label": "Can start",
+          "word": "can_start"
+        },
+        {
+          "label": "Waits",
+          "word": "waits"
+        },
+        {
+          "label": "Not started",
+          "word": "not_started"
+        },
+        {
+          "label": "Done",
+          "word": "done"
+        }
+      ]
+    },
+    {
+      "list": "plan_change",
+      "type": "PlanChange",
+      "words": [
+        {
+          "label": "Add a wait",
+          "word": "wait_for"
+        },
+        {
+          "label": "Remove wait",
+          "word": "no_wait"
+        },
+        {
+          "label": "I did it",
+          "word": "did_it"
+        },
+        {
+          "label": "Make it part of",
+          "word": "part_of"
+        },
+        {
+          "label": "Remove from its plan",
+          "word": "not_part_of"
+        },
+        {
+          "label": "Mark done",
+          "word": "done"
+        },
+        {
+          "label": "Not done after all",
+          "word": "not_done"
+        }
+      ]
+    },
+    {
       "list": "project_file_upload_state",
       "type": "ProjectFileUploadState",
       "words": [
@@ -20843,6 +21045,14 @@
       "request": "LocalFileRestore"
     },
     {
+      "answer": "LocalPlanOrderAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_project_file_order",
+      "path": "/v0/local/projects/{project}/files/{file}/order",
+      "request": "LocalPlanOrderChange"
+    },
+    {
       "answer": "LocalFilesDeletedAnswer",
       "caller": "local",
       "method": "POST",
@@ -21025,6 +21235,7 @@
     "project_file_visibility",
     "project_file_held",
     "project_file_place",
+    "plan_place",
     "project_file_upload_status",
     "project_file_presence",
     "project_file_presence_action",
@@ -21640,6 +21851,831 @@
       "doc": "people::CONNECT_GITHUB_FIRST, an email-only person and GitHub-only features",
       "name": "connect_github_first",
       "text": "Connect GitHub in settings to do this."
+    },
+    {
+      "doc": "The name of a plan when another one of its project has the same title; {file} is its file's name",
+      "name": "plan_name_with_file",
+      "text": "{title} ({file})"
+    },
+    {
+      "doc": "Two names in a sentence",
+      "name": "plan_two_names",
+      "text": "{a} and {b}"
+    },
+    {
+      "doc": "Three names or more in a sentence",
+      "name": "plan_more_names",
+      "text": "{a}, {b} and {n} more"
+    },
+    {
+      "doc": "How far a plan is",
+      "name": "plan_steps_done",
+      "text": "{done} of {total} done"
+    },
+    {
+      "doc": "How many plans there are: one",
+      "name": "plan_count_one",
+      "text": "1 plan"
+    },
+    {
+      "doc": "How many plans there are",
+      "name": "plan_count_many",
+      "text": "{n} plans"
+    },
+    {
+      "doc": "How many plans need the person: one",
+      "name": "plan_needs_you_one",
+      "text": "1 needs you"
+    },
+    {
+      "doc": "How many plans need the person",
+      "name": "plan_need_you_many",
+      "text": "{n} need you"
+    },
+    {
+      "doc": "How many plans are in progress",
+      "name": "plan_count_in_progress",
+      "text": "{n} in progress"
+    },
+    {
+      "doc": "How many plans can start; also the button of the header",
+      "name": "plan_count_can_start",
+      "text": "{n} can start"
+    },
+    {
+      "doc": "What a screen reader reads for that button",
+      "name": "plan_count_can_start_spoken",
+      "text": "{n} can start. Go to them."
+    },
+    {
+      "doc": "How many parts of a plan wait: one",
+      "name": "plan_waits_one",
+      "text": "1 waits"
+    },
+    {
+      "doc": "How many parts of a plan wait",
+      "name": "plan_wait_many",
+      "text": "{n} wait"
+    },
+    {
+      "doc": "How many parts of a plan have steps, in a project without an order",
+      "name": "plan_count_not_started",
+      "text": "{n} not started"
+    },
+    {
+      "doc": "How many parts of a plan have no steps and no lines of their own",
+      "name": "plan_count_no_steps",
+      "text": "{n} with no steps"
+    },
+    {
+      "doc": "How many parts of a plan are done",
+      "name": "plan_count_done",
+      "text": "{n} done"
+    },
+    {
+      "doc": "In progress and Can start: two plans of one project with an order, and no open wait for a plan",
+      "name": "plan_neither_waits",
+      "text": "Neither waits for the other."
+    },
+    {
+      "doc": "The same for three plans or more",
+      "name": "plan_none_waits",
+      "text": "None waits for another."
+    },
+    {
+      "doc": "In progress: one of the plans or of their parts waits for a plan",
+      "name": "plan_one_waits",
+      "text": "1 waits for another plan."
+    },
+    {
+      "doc": "In progress: so many of the plans and of their parts wait for a plan",
+      "name": "plan_many_wait",
+      "text": "{n} wait for other plans."
+    },
+    {
+      "doc": "Can start, when no plan can",
+      "name": "plan_nothing_now",
+      "text": "Nothing now."
+    },
+    {
+      "doc": "Waits, when plans wait for each other; a warning",
+      "name": "plan_in_a_circle",
+      "text": "Some wait for each other. Choose which goes first."
+    },
+    {
+      "doc": "Not started beside Can start: one plan",
+      "name": "plan_no_order_one",
+      "text": "No order written, so rondun can’t tell if it can start."
+    },
+    {
+      "doc": "Not started beside Can start: several plans",
+      "name": "plan_no_order_many",
+      "text": "No order written, so rondun can’t tell if they can start."
+    },
+    {
+      "doc": "What a screen reader reads for a group's title, before the words behind it; {plans} is plan_count_one or plan_count_many",
+      "name": "plan_heading_spoken",
+      "text": "{group}, {plans}."
+    },
+    {
+      "doc": "A plan that waits for something its reader does",
+      "name": "plan_waits_for_you",
+      "text": "Waits for you: {what}"
+    },
+    {
+      "doc": "A plan that waits for something another person does",
+      "name": "plan_waits_for_person",
+      "text": "Waits for {who}: {what}"
+    },
+    {
+      "doc": "Behind a wait for a person or for words: the plans it waits for too",
+      "name": "plan_and_for",
+      "text": ", and for {names}"
+    },
+    {
+      "doc": "A plan that waits for one that only {who} can see; never its title or its path",
+      "name": "plan_waits_for_private_of",
+      "text": "Waits for {who}: a private plan"
+    },
+    {
+      "doc": "The same when nobody says whose it is",
+      "name": "plan_waits_for_private",
+      "text": "Waits for a private plan"
+    },
+    {
+      "doc": "A shared plan that names a private plan of its reader",
+      "name": "plan_waits_for_your_private",
+      "text": "Waits for your private plan"
+    },
+    {
+      "doc": "The file gives a name without a folder, and it fits several plans",
+      "name": "plan_waits_for_several",
+      "text": "Waits for {file}, but {n} plans have this name"
+    },
+    {
+      "doc": "A line with nothing behind its colon",
+      "name": "plan_waits_for_nothing_said",
+      "text": "Waits for something, but the line is empty"
+    },
+    {
+      "doc": "A plan that waits for plans that have not begun, for several, or for words that name no plan",
+      "name": "plan_waits_for",
+      "text": "Waits for {names}"
+    },
+    {
+      "doc": "A plan that waits for one that has begun; {far} is plan_steps_done or plan_in_progress",
+      "name": "plan_waits_for_begun",
+      "text": "Waits for {name}, {far}"
+    },
+    {
+      "doc": "How far a plan is that has begun with no step done",
+      "name": "plan_in_progress",
+      "text": "in progress"
+    },
+    {
+      "doc": "Behind the plan that closes a circle; a warning",
+      "name": "plan_which_waits_for_this",
+      "text": ", which waits for this one"
+    },
+    {
+      "doc": "The same through a part; a warning",
+      "name": "plan_which_waits_for_part",
+      "text": ", which waits for a part of this one"
+    },
+    {
+      "doc": "The plan it names is not there, and holds nothing back; a warning",
+      "name": "plan_should_wait",
+      "text": "Should wait for {path}, which is not there"
+    },
+    {
+      "doc": "A part that waits only because its whole does",
+      "name": "plan_waits_with",
+      "text": "Waits with {name}"
+    },
+    {
+      "doc": "A part that waits for nothing",
+      "name": "plan_part_of",
+      "text": "Part of {name}"
+    },
+    {
+      "doc": "A plan that can start, by the last plan it waited for",
+      "name": "plan_is_done",
+      "text": "{name} is done"
+    },
+    {
+      "doc": "A plan that can start, by what a person did last",
+      "name": "plan_thing_is_done",
+      "text": "Done: {what}"
+    },
+    {
+      "doc": "A plan without steps that a person marked done; {day} like 24 December",
+      "name": "plan_marked_done_on",
+      "text": "Marked done on {day}"
+    },
+    {
+      "doc": "A plan that has begun and waits; {waits} is the sentence of the wait, in small letters",
+      "name": "plan_begun_though",
+      "text": "Begun, though it {waits}"
+    },
+    {
+      "doc": "The part of a plan",
+      "name": "plan_one_part",
+      "text": "Part: {part}"
+    },
+    {
+      "doc": "The parts of a plan: up to three by name, more by numbers",
+      "name": "plan_parts",
+      "text": "Parts: {parts}"
+    },
+    {
+      "doc": "One part and where it stands",
+      "name": "plan_part_state",
+      "text": "{name} ({state})"
+    },
+    {
+      "doc": "Where a part stands: done",
+      "name": "plan_part_done",
+      "text": "done"
+    },
+    {
+      "doc": "Where a part stands: a session of its reader works on it",
+      "name": "plan_worked_on_now",
+      "text": "worked on now"
+    },
+    {
+      "doc": "Where a part stands: a session of {who} works on it",
+      "name": "plan_works_on_it",
+      "text": "{who} works on it"
+    },
+    {
+      "doc": "Where a part stands: it can start",
+      "name": "plan_part_can_start",
+      "text": "can start"
+    },
+    {
+      "doc": "The plans that wait for this one",
+      "name": "plan_after_this",
+      "text": "After this: {names}"
+    },
+    {
+      "doc": "The same, when {n} more come behind those",
+      "name": "plan_after_this_more",
+      "text": "After this: {names}, then {n} more"
+    },
+    {
+      "doc": "plan_order::Note::Itself, a warning",
+      "name": "plan_names_itself",
+      "text": "It names itself; that line is ignored"
+    },
+    {
+      "doc": "plan_order::Note::WholeAndPart, a warning",
+      "name": "plan_whole_and_part",
+      "text": "A plan and its part don’t wait for each other; that line is ignored"
+    },
+    {
+      "doc": "plan_order::Note::NamesPrivate, a warning",
+      "name": "plan_names_private",
+      "text": "Everyone who gets this file can read the name of your private plan."
+    },
+    {
+      "doc": "The box of an opened plan: what it waits for",
+      "name": "plan_box_waits_for",
+      "text": "Waits for"
+    },
+    {
+      "doc": "The box: what is in progress in its project and neither waits for the other",
+      "name": "plan_box_beside",
+      "text": "Beside it"
+    },
+    {
+      "doc": "The box: what waits for it",
+      "name": "plan_box_after",
+      "text": "After this"
+    },
+    {
+      "doc": "The box: its one part",
+      "name": "plan_box_part",
+      "text": "Part"
+    },
+    {
+      "doc": "The box: its parts",
+      "name": "plan_box_parts",
+      "text": "Parts"
+    },
+    {
+      "doc": "The box: its whole",
+      "name": "plan_box_part_of",
+      "text": "Part of"
+    },
+    {
+      "doc": "plan_order::state: the group a plan stands in, and plan_steps_done",
+      "name": "plan_state_far",
+      "text": "{group}, {far}"
+    },
+    {
+      "doc": "What goes before the plan it waits for; the names stand behind each other with plan_then",
+      "name": "plan_first",
+      "text": "First {names}"
+    },
+    {
+      "doc": "Between two names of plan_first",
+      "name": "plan_then",
+      "text": ", then "
+    },
+    {
+      "doc": "Under a plan that closes a circle; a warning",
+      "name": "plan_it_waits_for_this",
+      "text": "It waits for this one."
+    },
+    {
+      "doc": "The same through a part; a warning",
+      "name": "plan_it_waits_for_part",
+      "text": "It waits for a part of this one."
+    },
+    {
+      "doc": "Something its reader does",
+      "name": "plan_box_you",
+      "text": "You: {what}"
+    },
+    {
+      "doc": "Something another person does",
+      "name": "plan_box_person",
+      "text": "{who}: {what}"
+    },
+    {
+      "doc": "A plan that only {who} can see",
+      "name": "plan_box_private_of",
+      "text": "{who}: a private plan"
+    },
+    {
+      "doc": "Under plan_box_private_of; {name} is the person without the @",
+      "name": "plan_only_they_see",
+      "text": "Only {name} can see that plan and say when it is done."
+    },
+    {
+      "doc": "A private plan of its reader, named by a shared one",
+      "name": "plan_box_your_private",
+      "text": "Your private plan"
+    },
+    {
+      "doc": "A private plan, and nobody says whose",
+      "name": "plan_box_private",
+      "text": "A private plan"
+    },
+    {
+      "doc": "Under a name that fits several plans",
+      "name": "plan_box_several",
+      "text": "{n} plans have this name."
+    },
+    {
+      "doc": "In the place of a wait with nothing behind the colon",
+      "name": "plan_box_empty",
+      "text": "The line is empty."
+    },
+    {
+      "doc": "Under the path of a plan that is not there; a warning",
+      "name": "plan_box_not_there",
+      "text": "It is not there."
+    },
+    {
+      "doc": "Behind three names of plan_box_beside, or behind two in an answer of a tool",
+      "name": "plan_and_more",
+      "text": "and {n} more"
+    },
+    {
+      "doc": "Under the names of plan_box_beside",
+      "name": "plan_same_files",
+      "text": "rondun can’t tell whether they change the same files."
+    },
+    {
+      "doc": "Under the whole of a part without steps",
+      "name": "plan_goes_with_it",
+      "text": "It goes with that plan and has no start of its own."
+    },
+    {
+      "doc": "Under the whole of a part that waits only because the whole does",
+      "name": "plan_waits_with_it",
+      "text": "It waits with that plan."
+    },
+    {
+      "doc": "The button of a plan that can start",
+      "name": "plan_start",
+      "text": "Start"
+    },
+    {
+      "doc": "The button of a plan that has begun and that nobody works on",
+      "name": "plan_continue",
+      "text": "Continue"
+    },
+    {
+      "doc": "What a screen reader reads for it",
+      "name": "plan_continue_spoken",
+      "text": "Continue {name} in a new {tool} session"
+    },
+    {
+      "doc": "The button of a plan that waits for its reader",
+      "name": "plan_i_did_it",
+      "text": "I did it"
+    },
+    {
+      "doc": "What a screen reader reads for it",
+      "name": "plan_i_did_it_spoken",
+      "text": "I did it: {what}"
+    },
+    {
+      "doc": "The button of a plan in a circle: takes away the wait that its sentence names",
+      "name": "plan_do_this_first",
+      "text": "Do this first"
+    },
+    {
+      "doc": "What a screen reader reads for it",
+      "name": "plan_do_this_first_spoken",
+      "text": "Do this first: {name}. Takes away its wait for {other}."
+    },
+    {
+      "doc": "What a screen reader reads for the menu's button",
+      "name": "plan_more_for",
+      "text": "More for {name}"
+    },
+    {
+      "doc": "The menu, and the button of a line that says a change was not saved",
+      "name": "plan_open",
+      "text": "Open plan"
+    },
+    {
+      "doc": "The menu: opens the picker plan_wait_question",
+      "name": "plan_add_a_wait",
+      "text": "Add a wait…"
+    },
+    {
+      "doc": "The menu: opens the picker plan_part_question; not on a plan that has parts",
+      "name": "plan_make_part_of",
+      "text": "Make it part of…"
+    },
+    {
+      "doc": "The menu: one line for each wait; {name} is WaitToEnd::name",
+      "name": "plan_remove_wait_for",
+      "text": "Remove wait for {name}"
+    },
+    {
+      "doc": "The menu of a part; {name} is its whole",
+      "name": "plan_remove_from",
+      "text": "Remove from {name}"
+    },
+    {
+      "doc": "The menu of a plan that waits and that nobody works on",
+      "name": "plan_start_anyway",
+      "text": "Start anyway"
+    },
+    {
+      "doc": "The menu of a plan without steps",
+      "name": "plan_mark_done",
+      "text": "Mark done"
+    },
+    {
+      "doc": "The menu of a plan that was marked done",
+      "name": "plan_not_done_after_all",
+      "text": "Not done after all"
+    },
+    {
+      "doc": "The box: the button of one wait",
+      "name": "plan_remove_wait",
+      "text": "Remove wait"
+    },
+    {
+      "doc": "The box: the button beside its whole",
+      "name": "plan_remove",
+      "text": "Remove"
+    },
+    {
+      "doc": "The picker for a wait",
+      "name": "plan_wait_question",
+      "text": "What must be done first?"
+    },
+    {
+      "doc": "Under plan_wait_question",
+      "name": "plan_wait_question_for",
+      "text": "{name} waits for…"
+    },
+    {
+      "doc": "The picker for the whole",
+      "name": "plan_part_question",
+      "text": "Which plan does it belong to?"
+    },
+    {
+      "doc": "Under plan_part_question",
+      "name": "plan_part_question_for",
+      "text": "{name} is part of…"
+    },
+    {
+      "doc": "The picker's field",
+      "name": "plan_search",
+      "text": "Search plans…"
+    },
+    {
+      "doc": "The picker, when the search finds nothing",
+      "name": "plan_none_found",
+      "text": "No plan has this name."
+    },
+    {
+      "doc": "The last line of the picker for a wait",
+      "name": "plan_a_person_does",
+      "text": "Something a person does…"
+    },
+    {
+      "doc": "The field after plan_a_person_does: plan_you or a teammate",
+      "name": "plan_who",
+      "text": "Who"
+    },
+    {
+      "doc": "The first choice of plan_who",
+      "name": "plan_you",
+      "text": "You"
+    },
+    {
+      "doc": "The field after plan_a_person_does: what that person does",
+      "name": "plan_what",
+      "text": "What"
+    },
+    {
+      "doc": "What a screen reader reads for a line of the picker that can't be chosen; {why} in small letters",
+      "name": "plan_cant_be_chosen",
+      "text": "{name}. Can’t be chosen: {why}."
+    },
+    {
+      "doc": "WhyNot::ThisPlan",
+      "name": "plan_is_this_plan",
+      "text": "It is this plan"
+    },
+    {
+      "doc": "WhyNot::PartOfThis",
+      "name": "plan_is_part_of_this",
+      "text": "It is a part of this plan"
+    },
+    {
+      "doc": "WhyNot::HasParts: a plan with parts is no part",
+      "name": "plan_has_parts",
+      "text": "It has parts of its own"
+    },
+    {
+      "doc": "WhyNot::IsPart: a part has no parts",
+      "name": "plan_is_a_part",
+      "text": "It is a part itself"
+    },
+    {
+      "doc": "WhyNot::ThisIsPartOfIt",
+      "name": "plan_this_is_part_of_it",
+      "text": "This plan is a part of it"
+    },
+    {
+      "doc": "WhyNot::Done",
+      "name": "plan_is_done_already",
+      "text": "It is done already"
+    },
+    {
+      "doc": "WhyNot::GoesWith: a part without steps; {name} is its whole",
+      "name": "plan_goes_with",
+      "text": "It goes with {name}"
+    },
+    {
+      "doc": "WhyNot::WaitsForIt",
+      "name": "plan_waits_for_it",
+      "text": "Already waits for it"
+    },
+    {
+      "doc": "WhyNot::WaitsForThis: it would close a circle",
+      "name": "plan_waits_for_this",
+      "text": "Already waits for this one"
+    },
+    {
+      "doc": "WhyNot::OnlyYou: a shared plan can't name a private one",
+      "name": "plan_only_you_see",
+      "text": "Only you can see it"
+    },
+    {
+      "doc": "WhyNot::refusal, the sentence with the plan that was picked; {why} in small letters",
+      "name": "plan_why_it_cant",
+      "text": "{name}: {why}."
+    },
+    {
+      "doc": "Asked::saved: {other} is a plan's name, plan_you_do or plan_box_person",
+      "name": "plan_now_waits",
+      "text": "{name} now waits for {other}."
+    },
+    {
+      "doc": "Asked::other for something its reader does",
+      "name": "plan_you_do",
+      "text": "you: {what}"
+    },
+    {
+      "doc": "Asked::saved: a wait was taken away",
+      "name": "plan_no_longer_waits",
+      "text": "{name} no longer waits for {other}."
+    },
+    {
+      "doc": "Asked::saved: it has a whole",
+      "name": "plan_now_part",
+      "text": "{name} is now part of {other}."
+    },
+    {
+      "doc": "Asked::saved: it left its whole",
+      "name": "plan_no_longer_part",
+      "text": "{name} is no longer part of {other}."
+    },
+    {
+      "doc": "Asked::saved: a person marked it done",
+      "name": "plan_now_done",
+      "text": "{name} is marked done."
+    },
+    {
+      "doc": "Asked::saved: that was taken back",
+      "name": "plan_not_done",
+      "text": "{name} is not done after all."
+    },
+    {
+      "doc": "Asked::saved: {other} is what the person did",
+      "name": "plan_thing_done",
+      "text": "Done: {other}."
+    },
+    {
+      "doc": "Behind plan_thing_done or plan_now_done: one or two plans that can start now",
+      "name": "plan_can_start_now",
+      "text": "{names} can start."
+    },
+    {
+      "doc": "The same for three plans or more",
+      "name": "plan_many_can_start",
+      "text": "{n} plans can start."
+    },
+    {
+      "doc": "Behind plan_thing_done: what else the plan waits for",
+      "name": "plan_still_waits",
+      "text": "{name} still waits for {other}."
+    },
+    {
+      "doc": "Asked::not_saved: {wanted} is one of plan_wanted_*, {why} a whole sentence",
+      "name": "plan_not_saved",
+      "text": "Not saved: {wanted}. {why}"
+    },
+    {
+      "doc": "Behind plan_not_saved: a wait",
+      "name": "plan_wanted_wait",
+      "text": "{name} waits for {other}"
+    },
+    {
+      "doc": "Behind plan_not_saved: no wait",
+      "name": "plan_wanted_no_wait",
+      "text": "{name} no longer waits for {other}"
+    },
+    {
+      "doc": "Behind plan_not_saved: a whole",
+      "name": "plan_wanted_part",
+      "text": "{name} is part of {other}"
+    },
+    {
+      "doc": "Behind plan_not_saved: no whole",
+      "name": "plan_wanted_no_part",
+      "text": "{name} is no longer part of {other}"
+    },
+    {
+      "doc": "Behind plan_not_saved: a plan marked done, or what a person did",
+      "name": "plan_wanted_done",
+      "text": "{name} is done"
+    },
+    {
+      "doc": "Behind plan_not_saved: a plan that is not done after all",
+      "name": "plan_wanted_not_done",
+      "text": "{name} is not done"
+    },
+    {
+      "doc": "The file is not the one the person saw; {time} is HH:MM",
+      "name": "plan_changed_at",
+      "text": "The plan was changed at {time}."
+    },
+    {
+      "doc": "The disk refuses",
+      "name": "plan_cant_be_written",
+      "text": "The file can’t be written."
+    },
+    {
+      "doc": "The plan's file is gone",
+      "name": "plan_moved_or_renamed",
+      "text": "This plan was moved or renamed."
+    },
+    {
+      "doc": "The other plan's file is gone",
+      "name": "plan_picked_is_gone",
+      "text": "The plan you picked is no longer there."
+    },
+    {
+      "doc": "The team has the file, this machine does not",
+      "name": "plan_not_on_this_computer",
+      "text": "This plan’s file is not on this computer."
+    },
+    {
+      "doc": "It is not a Markdown file in a folder plans",
+      "name": "plan_not_a_plan",
+      "text": "This file is not a plan."
+    },
+    {
+      "doc": "Its bytes are not UTF-8",
+      "name": "plan_not_text",
+      "text": "This file is not text."
+    },
+    {
+      "doc": "The file is a session's own copy of its plan",
+      "name": "plan_saved_by_session",
+      "text": "A session saves this plan by itself, so its order can’t be written here."
+    },
+    {
+      "doc": "Mark done, on a plan with steps",
+      "name": "plan_steps_say_done",
+      "text": "This plan has steps: they say when it is done."
+    },
+    {
+      "doc": "What a person does is empty, too long, or not one line",
+      "name": "plan_one_line_only",
+      "text": "Write what must be done in one line of at most 200 characters."
+    },
+    {
+      "doc": "The changed text would not say what was asked",
+      "name": "plan_not_read_back",
+      "text": "rondun would read that line as something else. Write it in other words."
+    },
+    {
+      "doc": "An agent asked for a change that only a person makes here",
+      "name": "plan_only_a_person",
+      "text": "An agent writes these lines in the plan's file."
+    },
+    {
+      "doc": "sync_file_write: a new wait; {waits} is its sentence, in small letters",
+      "name": "plan_told_waits",
+      "text": "It {waits}."
+    },
+    {
+      "doc": "sync_file_write: a new wait for the person whose plan it is",
+      "name": "plan_told_owner",
+      "text": "It waits for the owner of the plan: {what}. Don't do it yourself."
+    },
+    {
+      "doc": "sync_file_write: a new wait for words",
+      "name": "plan_told_words",
+      "text": "It waits for {what}, which names no plan here."
+    },
+    {
+      "doc": "sync_file_write: a wait of the old text is gone",
+      "name": "plan_told_gone",
+      "text": "The text no longer says `Waits for: {written}`. If the plan still waits, write the line again."
+    },
+    {
+      "doc": "sync_file_write: a wait for a person is gone",
+      "name": "plan_told_person_gone",
+      "text": "The text no longer says `Waits for: {written}`. Only a person ends this wait."
+    },
+    {
+      "doc": "sync_file_write: the plan it names is not there",
+      "name": "plan_told_not_there",
+      "text": "{path} is not on this machine, so the plan does not wait for it."
+    },
+    {
+      "doc": "sync_file_write: a name that fits several plans",
+      "name": "plan_told_several",
+      "text": "{n} plans are called {file}: write the whole path."
+    },
+    {
+      "doc": "sync_file_write: a circle",
+      "name": "plan_told_circle",
+      "text": "These wait for each other: {names}. One must go first."
+    },
+    {
+      "doc": "sync_file_write: both stand in the text",
+      "name": "plan_told_nothing_beside",
+      "text": "`Waits for: nothing` does not count beside another wait."
+    },
+    {
+      "doc": "sync_file_write: a line Done: without a day",
+      "name": "plan_told_done_day",
+      "text": "`Done:` needs a day, such as 2026-12-24."
+    },
+    {
+      "doc": "sync_file_write: a line Done: in a plan with steps",
+      "name": "plan_told_done_steps",
+      "text": "`Done:` is ignored: the steps say {done} of {total}."
+    },
+    {
+      "doc": "sync_file_write: a line Part of: that names no plan",
+      "name": "plan_told_no_whole",
+      "text": "`Part of: {written}` names no plan here."
+    },
+    {
+      "doc": "sync_file_write: `the owner:` in a shared plan",
+      "name": "plan_told_name_them",
+      "text": "In a shared plan, name the person: `Waits for: @name: …`."
+    },
+    {
+      "doc": "sync_file_write refuses a new line that names a private plan",
+      "name": "plan_told_private_refused",
+      "text": "A shared plan can't name a private one. Write `Waits for: @name: a private plan`, with your person's first name."
     }
   ],
   "tools": [

@@ -65,6 +65,7 @@ pub fn screen_words() -> Vec<ListInfo> {
         info::<Visibility>(),
         info::<HeldBack>(),
         info::<crate::project_file::Place>(),
+        info::<crate::plan_order::Place>(),
         info::<crate::project_upload::UploadStatus>(),
         info::<crate::project_presence::Presence>(),
         info::<crate::project_presence::PresenceAction>(),
@@ -88,13 +89,52 @@ pub struct Template {
     pub doc: &'static str,
 }
 
-/// Fills `{name}` placeholders of `template` with `values`. A placeholder without a value is
-/// left as it is.
+/// Fills `{name}` placeholders of `template` with `values`, in one pass: a value is put in as it
+/// is, also when it holds braces itself. A placeholder without a value is left as it is.
 pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
-    let mut out = template.to_owned();
-    for (name, value) in values {
-        out = out.replace(&format!("{{{name}}}"), value);
+    let mut out = String::with_capacity(template.len());
+    for part in parts(template) {
+        match part {
+            Part::Text(text) => out.push_str(text),
+            Part::Slot { name, written } => {
+                let value = values.iter().find(|(n, _)| *n == name);
+                out.push_str(value.map_or(written, |(_, v)| v));
+            }
+        }
     }
+    out
+}
+
+/// One part of a template: text, or a placeholder by its name and as it is written.
+pub(crate) enum Part<'a> {
+    Text(&'a str),
+    Slot { name: &'a str, written: &'a str },
+}
+
+/// The parts of a template, in order.
+pub(crate) fn parts(template: &str) -> Vec<Part<'_>> {
+    let mut out = Vec::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        let inside = &rest[open + 1..];
+        // The brace that comes next closes this one, or else this one is text.
+        let Some(end) = inside.find(['{', '}']) else {
+            break;
+        };
+        let at = open + 1 + end;
+        if rest[at..].starts_with('}') {
+            out.push(Part::Text(&rest[..open]));
+            out.push(Part::Slot {
+                name: &inside[..end],
+                written: &rest[open..=at],
+            });
+            rest = &rest[at + 1..];
+        } else {
+            out.push(Part::Text(&rest[..at]));
+            rest = &rest[at..];
+        }
+    }
+    out.push(Part::Text(rest));
     out
 }
 
@@ -221,6 +261,7 @@ pub fn templates() -> Vec<Template> {
         },
     ];
     out.extend(people_templates());
+    out.extend(crate::plan_order::words::templates());
     out
 }
 
@@ -376,7 +417,7 @@ mod tests {
                 "held"
             ]
         );
-        assert_eq!(screen_words().len(), 46);
+        assert_eq!(screen_words().len(), 47);
     }
 
     #[test]
@@ -394,5 +435,21 @@ mod tests {
             "The limit resets on Fri 18 Dec at 10:00."
         );
         assert_eq!(fill("a {b} {c}", &[("b", "x")]), "a x {c}");
+    }
+
+    /// A value comes from a person or a file: braces in it are text.
+    #[test]
+    fn a_value_with_braces_stays_as_it_is() {
+        let title = "Say {n} in the mail";
+        assert_eq!(
+            fill(
+                "Waits for {name}, but {n} plans have this name",
+                &[("name", title), ("n", "2")]
+            ),
+            "Waits for Say {n} in the mail, but 2 plans have this name"
+        );
+        assert_eq!(fill("{a} {b}", &[("a", "{b}"), ("b", "{a}")]), "{b} {a}");
+        // Braces of the template that name no value.
+        assert_eq!(fill("{ {a} } {} {", &[("a", "x")]), "{ x } {} {");
     }
 }

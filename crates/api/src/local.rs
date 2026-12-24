@@ -8,12 +8,13 @@
 
 use crate::common::*;
 use crate::error::ErrorDetail;
-use crate::project::ProjectRef;
+use crate::project::{LocalFileRestore, ProjectRef};
 use crate::views::RepositoryRef;
 pub use crate::views::{LinkEnd, SessionLink};
 use crate::word::{OpenWord, Word};
 use rules::attention::Card;
 use rules::launch::{Choice, Effort};
+use rules::plan_order::PlanChange;
 use rules::project_file::{PlanStep, Visibility};
 use rules::session::{Agent, SessionWord};
 use rules::session_link::{LinkReason, LinkState};
@@ -475,7 +476,59 @@ pub struct LocalPlanView {
     /// Empty when the work never moved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub turns: Vec<PlanTurn>,
+    /// What its file says about order. `None` from a core that doesn't read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<LocalPlanOrder>,
     pub changed_at: Time,
+}
+
+/// The lines about order in a plan's file: `rules::plan_lines` reads them, and
+/// `rules::plan_order` says what they mean beside the other plans.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalPlanOrder {
+    /// As they stand in the file, in its order.
+    pub lines: Vec<String>,
+    /// A session saves this plan by itself: its order can't be changed here, and a plan can still
+    /// wait for it.
+    pub saved_by_session: bool,
+}
+
+/// `POST /v0/local/projects/{project}/files/{file}/order`: one change of the lines about order in
+/// a plan's file. Only a person asks for it; an agent writes the lines in the file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LocalPlanOrderChange {
+    pub change: Word<PlanChange>,
+    /// The other plan: for `wait_for` and `no_wait`, and always for `part_of`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<ProjectFileId>,
+    /// For `did_it`, and for a `no_wait` without `plan`: the wait, as the file has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<String>,
+    /// For a `wait_for` without `plan`: who does it, as it goes into the file (`@Ana`). `None`:
+    /// the person whose plan it is, in a plan that only they see.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
+    /// For a `wait_for` without `plan`: what that person does, in one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<String>,
+    /// For `done`: the day on the person's calendar, as `2026-12-24`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day: Option<String>,
+}
+
+/// The answer of `local_project_file_order`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalPlanOrderAnswer {
+    pub server_time: Time,
+    /// The lines as they stand now.
+    pub order: LocalPlanOrder,
+    /// `false`: the file said it already, and was not written.
+    pub changed: bool,
+    /// The body for `local_project_file_restore` that puts the file back as it was. `None` when
+    /// it was not written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<LocalFileRestore>,
 }
 
 /// One turn of a plan: the session that had the work, and since when.

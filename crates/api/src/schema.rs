@@ -115,6 +115,8 @@ pub fn document() -> Value {
         One<LinkChoices>,
         One<SessionLinks>,
         LocalPlans,
+        LocalPlanOrderChange,
+        LocalPlanOrderAnswer,
         One<LocalSessionPlan>,
         One<LocalSessionWorkspace>,
         SignInLine,
