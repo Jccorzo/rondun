@@ -31,6 +31,11 @@ pub struct DeliveriesRequest {
 /// The most messages one request reports.
 pub const SHOWN_MAX: usize = 500;
 
+/// The most messages the team server lists for one session at once: the oldest of those it hasn't
+/// been shown. With so many there may be newer ones, which it lists once enough of these are
+/// reported.
+pub const LISTED_MAX: usize = 50;
+
 /// The messages one session's hook gave to its agent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionShown {
