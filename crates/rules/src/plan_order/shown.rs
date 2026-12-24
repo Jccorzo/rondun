@@ -146,8 +146,9 @@ pub fn header(order: &Order, stands: &[Stand], found: Option<&[usize]>) -> Heade
     }
 }
 
-/// What the list says about one plan.
-pub fn row(order: &Order, stands: &[Stand], plan: usize) -> Row {
+/// What the list says about one plan. `can_change`: as for [`menu`]. Without it no button changes a
+/// line.
+pub fn row(order: &Order, stands: &[Stand], plan: usize, can_change: bool) -> Row {
     let (at, stand) = (&order.placed[plan], &stands[plan]);
     let on_it = works_on(order, stands, plan);
     let sentence = match stand.place {
@@ -157,17 +158,25 @@ pub fn row(order: &Order, stands: &[Stand], plan: usize) -> Row {
         }
         _ => None,
     };
-    let wait = |which: fn(&OpenWait) -> bool| order.wait_to_end(plan, which);
+    let can_change = may_change(order, plan, can_change);
+    let wait = |which: fn(&OpenWait) -> bool| {
+        let ends = can_change.then(|| order.wait_to_end(plan, which));
+        ends.flatten()
+    };
+    let asks = stand.session.as_ref().map(|s| s.group) == Some(SessionGroup::NeedsYou);
     let button = match (stand.place, wait(|w| matches!(w.on, On::You(_)))) {
         (Place::Done, _) => Button::None,
         (_, Some(wait)) => Button::DidIt(wait),
-        // A note only stands where its whole does.
-        (Place::NeedsYou, _) if at.note && !stand.begun => Button::None,
-        (Place::NeedsYou, _) => Button::ContinueNow,
+        (Place::NeedsYou, _) if asks => Button::ContinueNow,
         (Place::Waits, _) => wait(|w| w.ring.is_some()).map_or(Button::None, Button::DoThisFirst),
-        (Place::InProgress, _) if stand.begun && on_it.is_none() => Button::Continue,
+        (Place::NeedsYou | Place::InProgress, _) if stand.begun && on_it.is_none() => {
+            Button::Continue
+        }
+        // A note only stands where its whole does.
         (Place::CanStart | Place::NotStarted, _) if !at.note => Button::Start,
-        (Place::InProgress | Place::CanStart | Place::NotStarted, _) => Button::None,
+        (Place::NeedsYou | Place::InProgress | Place::CanStart | Place::NotStarted, _) => {
+            Button::None
+        }
     };
     let tag = match (&stand.session, on_it) {
         _ if stand.place == Place::Done => None,
@@ -183,6 +192,11 @@ pub fn row(order: &Order, stands: &[Stand], plan: usize) -> Row {
         button,
         tag,
     }
+}
+
+/// Whether a line of a plan can be changed here: also not when no line can stand in its file.
+fn may_change(order: &Order, plan: usize, can_change: bool) -> bool {
+    can_change && order.plans[plan].in_plans
 }
 
 /// The plan itself or its newest part that somebody works on now.
@@ -504,9 +518,11 @@ fn part_named(order: &Order, stands: &[Stand], part: usize, whole: usize, alone:
     }
 }
 
-/// The box of an opened plan. It is empty for a plan in no order.
-pub fn opened(order: &Order, stands: &[Stand], plan: usize) -> Vec<BoxRow> {
+/// The box of an opened plan. It is empty for a plan in no order. `can_change`: as for [`menu`].
+/// Without it no item has a button.
+pub fn opened(order: &Order, stands: &[Stand], plan: usize, can_change: bool) -> Vec<BoxRow> {
     let (at, stand) = (&order.placed[plan], &stands[plan]);
+    let can_change = may_change(order, plan, can_change);
     let done = stand.place == Place::Done;
     let ringed = at.waits.iter().any(|w| w.ring.is_some());
     let row = |title, items: Vec<BoxItem>, says| {
@@ -521,7 +537,7 @@ pub fn opened(order: &Order, stands: &[Stand], plan: usize) -> Vec<BoxRow> {
     let waits = if done {
         Vec::new()
     } else {
-        waits_in_the_box(order, stands, plan)
+        waits_in_the_box(order, stands, plan, can_change)
     };
     let beside = beside(order, stands, plan);
     let mut says: Vec<Sentence> = Vec::new();
@@ -550,7 +566,7 @@ pub fn opened(order: &Order, stands: &[Stand], plan: usize) -> Vec<BoxRow> {
         let says = says.map(|s| Piece::Plain(s.to_owned()).into());
         BoxItem {
             under: says.into_iter().collect(),
-            button: Some(BoxButton::Remove),
+            button: can_change.then_some(BoxButton::Remove),
             ..BoxItem::plan(called(order, whole, None), whole)
         }
     });
@@ -576,7 +592,7 @@ pub fn opened(order: &Order, stands: &[Stand], plan: usize) -> Vec<BoxRow> {
 /// over them.
 pub fn menu(order: &Order, stands: &[Stand], plan: usize, can_change: bool) -> Vec<Vec<MenuLine>> {
     let (at, p) = (&order.placed[plan], &order.plans[plan]);
-    let can_change = can_change && p.in_plans;
+    let can_change = may_change(order, plan, can_change);
     let mut lines = Vec::new();
     if can_change {
         lines.extend((!at.done).then_some(MenuLine::AddWait));
@@ -592,7 +608,7 @@ pub fn menu(order: &Order, stands: &[Stand], plan: usize, can_change: bool) -> V
     }
     let waits = !at.waits.is_empty() || stands[plan].held;
     let starts = waits && !at.note && works_on(order, stands, plan).is_none();
-    let row = || row(order, stands, plan).button;
+    let row = || row(order, stands, plan, can_change).button;
     let has_one = || {
         matches!(
             row(),
@@ -678,7 +694,12 @@ impl BoxItem {
 }
 
 /// Each open wait of a plan, then the plans it names that are not there.
-fn waits_in_the_box(order: &Order, stands: &[Stand], plan: usize) -> Vec<BoxItem> {
+fn waits_in_the_box(
+    order: &Order,
+    stands: &[Stand],
+    plan: usize,
+    can_change: bool,
+) -> Vec<BoxItem> {
     let at = &order.placed[plan];
     let name = |text: String| Sentence::from(Piece::Name(text));
     let plain = |text: String| Sentence::from(Piece::Plain(text));
@@ -727,7 +748,7 @@ fn waits_in_the_box(order: &Order, stands: &[Stand], plan: usize) -> Vec<BoxItem
             plan: wait.plan(),
             under,
             first,
-            button: Some(match (&wait.on, wait.ring) {
+            button: can_change.then_some(match (&wait.on, wait.ring) {
                 (On::You(_), _) => BoxButton::DidIt(to_end),
                 (_, Some(_)) => BoxButton::DoThisFirst(to_end),
                 (_, None) => BoxButton::RemoveWait(to_end),
@@ -739,7 +760,7 @@ fn waits_in_the_box(order: &Order, stands: &[Stand], plan: usize) -> Vec<BoxItem
         plan: None,
         under: vec![warning(BOX_NOT_THERE)],
         first: Vec::new(),
-        button: Some(BoxButton::RemoveWait(gone)),
+        button: can_change.then_some(BoxButton::RemoveWait(gone)),
     });
     waits.chain(missing).collect()
 }
