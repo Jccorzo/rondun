@@ -1,0 +1,2523 @@
+What the lists and the opened plans say, case by case. `cases.rs` reads this file.
+
+A case has a name, a few words about it, and its plans, the newest first:
+
+    title | file | steps done, being done, left | project | session: its group, and whose it is
+
+with the lines of the order in the plan's file under it. Sam reads: in a shared plan "@Sam" is the
+reader, in a private one "the owner". Behind `--` stands the list (behind `-- file, file` the list of
+a search that found these): the header, each group with its number and its words, and
+
+    title [session of its tag] | sentence, or - for the tool and the step it is at | button
+
+with the lines under it; `->` is the bent arrow. In brackets: the plans without a row, and where they
+stand. Behind `-- file` stands the box of that plan when it is opened. **Names** and [!warnings] are
+marked.
+
+== One plan waits for another
+# The everyday case. The last plan has no steps and nothing to do with the order.
+Order online | plans/orders.md | 2 1 3 | shop | working
+Send a mail when the order is ready | plans/mails.md | 0 0 4 | shop | -
+    Waits for: plans/orders.md
+Opening hours on holidays | plans/hours.md | 0 0 3 | shop | -
+Ask how it tasted | plans/taste.md | 0 0 0 | shop | -
+--
+4 plans · 1 in progress · [1 can start]
+In progress 1
+  Order online [working] | - | -
+    -> After this: **Send a mail when the order is ready**
+Can start 1
+  Opening hours on holidays | - | Start
+Waits 1
+  Send a mail when the order is ready | Waits for **Order online**, 2 of 6 done | -
+Not started 1 | No order written, so rondun can’t tell if it can start.
+  Ask how it tasted | - | Start
+-- plans/orders.md
+Order online | In progress, 2 of 6 done
+  After this
+    **Send a mail when the order is ready**
+-- plans/mails.md
+Send a mail when the order is ready | Waits
+  Waits for
+    **Order online** [Remove wait]
+      In progress, 2 of 6 done
+-- plans/hours.md
+Opening hours on holidays | Can start
+  Beside it
+    **Order online**
+    rondun can’t tell whether they change the same files.
+-- plans/taste.md
+Ask how it tasted | Not started
+  Beside it
+    **Order online**
+    rondun can’t tell whether they change the same files.
+
+== The other plan is done
+# Nobody pressed anything. The line still stands in the file.
+Order online | plans/orders.md | 6 0 0 | shop | -
+Send a mail when the order is ready | plans/mails.md | 0 0 4 | shop | -
+    Waits for: plans/orders.md
+Opening hours on holidays | plans/hours.md | 0 0 3 | shop | -
+--
+3 plans · [2 can start]
+Can start 2 | Neither waits for the other.
+  Send a mail when the order is ready | **Order online** is done | Start
+  Opening hours on holidays | - | Start
+Done 1
+  Order online | - | -
+
+== … and the plan has begun
+# Nothing waits any more, so today’s groups are back.
+Order online | plans/orders.md | 6 0 0 | shop | -
+Send a mail when the order is ready | plans/mails.md | 1 0 3 | shop | working
+    Waits for: plans/orders.md
+Opening hours on holidays | plans/hours.md | 0 0 3 | shop | -
+--
+3 plans · 1 in progress
+In progress 1
+  Send a mail when the order is ready [working] | - | -
+Not started 1
+  Opening hours on holidays | - | Start
+Done 1
+  Order online | - | -
+
+== … and only a session works on it
+# No step is ticked, so the headings stay. They must not go when somebody presses Start.
+Order online | plans/orders.md | 6 0 0 | shop | -
+Send a mail when the order is ready | plans/mails.md | 0 0 4 | shop | working
+    Waits for: plans/orders.md
+Opening hours on holidays | plans/hours.md | 0 0 3 | shop | -
+--
+3 plans · 1 in progress · [1 can start]
+In progress 1
+  Send a mail when the order is ready [working] | - | -
+Can start 1
+  Opening hours on holidays | - | Start
+Done 1
+  Order online | - | -
+
+== Opened again
+Order online | plans/orders.md | 3 0 1 | shop | -
+Send a mail when the order is ready | plans/mails.md | 0 0 2 | shop | -
+    Waits for: plans/orders.md
+Ask how it tasted | plans/taste.md | 1 0 1 | shop | -
+    Waits for: plans/orders.md
+--
+3 plans · 2 in progress
+In progress 2 | 1 waits for another plan.
+  Order online | - | Continue
+    -> After this: **Send a mail when the order is ready**
+  Ask how it tasted | - | Continue
+    Begun, though it waits for **Order online**
+Can start 0 | Nothing now.
+Waits 1
+  Send a mail when the order is ready | Waits for **Order online**, 3 of 4 done | -
+
+== Five steps done, one is being done
+Order online | plans/orders.md | 5 1 0 | shop | -
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: plans/orders.md
+--
+2 plans · 1 in progress
+In progress 1
+  Order online | - | Continue
+    -> After this: **Send a mail when the order is ready**
+Can start 0 | Nothing now.
+Waits 1
+  Send a mail when the order is ready | Waits for **Order online**, 5 of 6 done | -
+
+== No step done, one is being done
+Order online | plans/orders.md | 0 1 3 | shop | -
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: plans/orders.md
+--
+2 plans · 1 in progress
+In progress 1
+  Order online | - | Continue
+    -> After this: **Send a mail when the order is ready**
+Can start 0 | Nothing now.
+Waits 1
+  Send a mail when the order is ready | Waits for **Order online**, in progress | -
+
+== Chain, and two behind one
+# Can start: first what more plans wait for. Waits: each plan below the one it waits for.
+Ask how it tasted | plans/taste.md | 0 0 3 | shop | -
+    Waits for: plans/mails.md
+Opening hours on holidays | plans/hours.md | 0 0 1 | shop | -
+Send a mail when the order is ready | plans/mails.md | 0 0 4 | shop | -
+    Waits for: plans/orders.md
+The packing slip in the new style | plans/slip.md | 0 0 2 | shop | -
+    Waits for: plans/orders.md
+Order online | plans/orders.md | 0 0 4 | shop | -
+--
+5 plans · [2 can start]
+Can start 2 | Neither waits for the other.
+  Order online | - | Start
+    -> After this: **Send a mail when the order is ready** and **The packing slip in the new style**, then 1 more
+  Opening hours on holidays | - | Start
+Waits 3
+  Send a mail when the order is ready | Waits for **Order online** | -
+  Ask how it tasted | Waits for **Send a mail when the order is ready** | -
+  The packing slip in the new style | Waits for **Order online** | -
+-- plans/taste.md
+Ask how it tasted | Waits
+  Waits for
+    **Send a mail when the order is ready** [Remove wait]
+      Waits
+      First **Order online**
+-- plans/orders.md
+Order online | Can start
+  After this
+    **Send a mail when the order is ready**
+    **The packing slip in the new style**
+
+== Waits for four, and four wait for one
+Ask how it tasted | plans/taste.md | 0 0 3 | shop | -
+    Waits for: plans/orders.md
+    Waits for: plans/mails.md
+    Waits for: plans/hours.md
+    Waits for: plans/cards.md
+Take cards online | plans/cards.md | 0 0 1 | shop | -
+Order online | plans/orders.md | 0 0 4 | shop | -
+    Waits for: plans/cards.md
+Send a mail when the order is ready | plans/mails.md | 0 0 4 | shop | -
+    Waits for: plans/cards.md
+Opening hours on holidays | plans/hours.md | 0 0 4 | shop | -
+    Waits for: plans/cards.md
+--
+5 plans · [1 can start]
+Can start 1
+  Take cards online | - | Start
+    -> After this: **Order online**, **Send a mail when the order is ready** and 2 more
+Waits 4
+  Order online | Waits for **Take cards online** | -
+  Send a mail when the order is ready | Waits for **Take cards online** | -
+  Opening hours on holidays | Waits for **Take cards online** | -
+  Ask how it tasted | Waits for **Order online**, **Send a mail when the order is ready** and 2 more | -
+
+== Something you do
+# No steps. It stands under Needs you, and what waits for it still waits.
+Take cards online | plans/cards.md | 0 0 0 | shop | -
+    Waits for: @Sam: buy the card reader
+The packing slip in the new style | plans/slip.md | 0 0 2 | shop | -
+    Waits for: plans/cards.md
+--
+2 plans · 1 needs you
+Needs you 1
+  Take cards online | Waits for you: **buy the card reader** | I did it: buy the card reader
+    -> After this: **The packing slip in the new style**
+Can start 0 | Nothing now.
+Waits 1
+  The packing slip in the new style | Waits for **Take cards online** | -
+
+== Something you do, and somebody works on it
+Take cards online | plans/cards.md | 1 0 3 | shop | working
+    Waits for: @Sam: buy the card reader
+Opening hours on holidays | plans/hours.md | 0 0 1 | shop | -
+--
+2 plans · 1 needs you · [1 can start]
+Needs you 1
+  Take cards online [working] | Waits for you: **buy the card reader** | I did it: buy the card reader
+Can start 1
+  Opening hours on holidays | - | Start
+
+== Something you do, and its session stopped
+# "I did it" goes before Continue. The tag stays.
+Take cards online | plans/cards.md | 1 0 3 | shop | needs_you
+    Waits for: @Sam: buy the card reader
+Opening hours on holidays | plans/hours.md | 1 0 1 | shop | needs_you
+--
+2 plans · 2 need you
+Needs you 2
+  Take cards online [needs_you] | Waits for you: **buy the card reader** | I did it: buy the card reader
+  Opening hours on holidays [needs_you] | - | Continue now
+Can start 0 | Nothing now.
+
+== Two things you do, and a plan
+Take cards online | plans/cards.md | 0 0 5 | shop | -
+    Waits for: @Sam: buy the card reader
+    Waits for: @Sam: sign the contract with the bank
+    Waits for: plans/orders.md
+Order online | plans/orders.md | 0 0 1 | shop | -
+--
+2 plans · 1 needs you · [1 can start]
+Needs you 1
+  Take cards online | Waits for you: **buy the card reader**, and for **Order online** | I did it: buy the card reader
+Can start 1
+  Order online | - | Start
+    -> After this: **Take cards online**
+
+== Something you did
+# The file remembers it; nothing else could.
+Take cards online | plans/cards.md | 0 0 5 | shop | -
+    Waits for: nothing (done: buy the card reader)
+Opening hours on holidays | plans/hours.md | 0 0 1 | shop | -
+--
+2 plans · [2 can start]
+Can start 2 | Neither waits for the other.
+  Take cards online | Done: **buy the card reader** | Start
+  Opening hours on holidays | - | Start
+
+== Something you did, and a plan that is done
+# You did your thing while the plan was still open. Only the wait for the plan is left in the
+# file.
+Take cards online | plans/cards.md | 0 0 5 | shop | -
+    Waits for: plans/orders.md
+Order online | plans/orders.md | 2 0 0 | shop | -
+--
+2 plans · [1 can start]
+Can start 1
+  Take cards online | **Order online** is done | Start
+Done 1
+  Order online | - | -
+-- plans/cards.md
+Take cards online | Can start
+-- plans/orders.md
+Order online | Done
+
+== Another person, private plans, words
+# A private plan hides what else is open: the first that fits is said. The opened plan lists all.
+Count the cups | plans/cups.md | 0 0 0 | shop | -
+    Waits for: @Luis: order two scanners
+Opening hours on holidays | plans/hours.md | 0 0 0 | shop | -
+    Waits for: @Luis: choose the evening
+    Waits for: plans/orders.md
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: @Ana: a private plan
+Ask how it tasted | plans/taste.md | 0 0 1 | shop | -
+    Waits for: personal/plans/secret.md
+    Waits for: plans/orders.md
+New logo on every page | plans/logo.md | 0 0 1 | shop | -
+    Waits for: personal/plans/prices.md
+Take cards online | plans/cards.md | 0 0 1 | shop | -
+    Waits for: the price table
+    Waits for: plans/orders.md
+The packing slip in the new style | plans/slip.md | 0 0 0 | shop | -
+    Waits for:
+A letter to the neighbours | plans/letter.md | 0 0 0 | shop | -
+    Waits for: stock.md
+Order online | plans/orders.md | 0 0 1 | shop | -
+The stock of the shop | plans/shop/stock.md | 1 0 0 | shop | -
+The stock of the till | plans/till/stock.md | 1 0 0 | shop | -
+What we paid for the lamps | personal/plans/prices.md | 1 0 0 | shop | -
+--
+12 plans · [1 can start]
+Can start 1
+  Order online | - | Start
+    -> After this: **Opening hours on holidays**, **Ask how it tasted** and 1 more
+Waits 8
+  Count the cups | Waits for **@Luis**: **order two scanners** | -
+  Opening hours on holidays | Waits for **@Luis**: **choose the evening**, and for **Order online** | -
+  Send a mail when the order is ready | Waits for **@Ana**: a private plan | -
+  Ask how it tasted | Waits for a private plan | -
+  New logo on every page | Waits for your private plan | -
+    [!Everyone who gets this file can read the name of your private plan.]
+  Take cards online | Waits for **the price table**, and for **Order online** | -
+  The packing slip in the new style | Waits for something, but the line is empty | -
+  A letter to the neighbours | Waits for **stock.md**, but 2 plans have this name | -
+Done 3
+  The stock of the shop | - | -
+  The stock of the till | - | -
+  What we paid for the lamps | - | -
+
+== Begun, though it waits: for two plans, a person, a private plan, words
+Send a mail when the order is ready | plans/mails.md | 1 0 1 | shop | -
+    Waits for: plans/orders.md
+    Waits for: plans/hours.md
+Ask how it tasted | plans/taste.md | 1 0 1 | shop | -
+    Waits for: @Luis: order the flags
+Take cards online | plans/cards.md | 1 0 1 | shop | -
+    Waits for: @Ana: a private plan
+The packing slip in the new style | plans/slip.md | 1 0 1 | shop | -
+    Waits for: the price table
+Order online | plans/orders.md | 0 0 1 | shop | -
+Opening hours on holidays | plans/hours.md | 0 0 1 | shop | -
+--
+6 plans · 4 in progress · [2 can start]
+In progress 4 | 2 wait for other plans.
+  Send a mail when the order is ready | - | Continue
+    Begun, though it waits for **Order online** and **Opening hours on holidays**
+  Ask how it tasted | - | Continue
+    Begun, though it waits for **@Luis**: **order the flags**
+  Take cards online | - | Continue
+    Begun, though it waits for **@Ana**: a private plan
+  The packing slip in the new style | - | Continue
+    Begun, though it waits for **the price table**
+Can start 2 | Neither waits for the other.
+  Order online | - | Start
+  Opening hours on holidays | - | Start
+-- plans/mails.md
+Send a mail when the order is ready | In progress, 1 of 2 done
+  Waits for
+    **Order online** [Remove wait]
+      Can start
+    **Opening hours on holidays** [Remove wait]
+      Can start
+-- plans/taste.md
+Ask how it tasted | In progress, 1 of 2 done
+  Waits for
+    **@Luis: order the flags** [Remove wait]
+-- plans/slip.md
+The packing slip in the new style | In progress, 1 of 2 done
+  Waits for
+    **the price table** [Remove wait]
+
+== What it names is not there
+# It does not wait. A plan without steps can start too: its file has a wait.
+Count the cups | plans/cups.md | 0 0 4 | shop | -
+    Waits for: plans/stock.md
+Opening hours on holidays | plans/hours.md | 0 0 0 | shop | -
+    Waits for: plans/stock.md
+Ask how it tasted | plans/taste.md | 0 0 0 | shop | -
+--
+3 plans · [2 can start]
+Can start 2 | Neither waits for the other.
+  Count the cups | [!Should wait for plans/stock.md, which is not there] | Start
+  Opening hours on holidays | [!Should wait for plans/stock.md, which is not there] | Start
+Not started 1 | No order written, so rondun can’t tell if it can start.
+  Ask how it tasted | - | Start
+
+== What it names is not there, and it waits for another plan too
+Count the cups | plans/cups.md | 0 0 4 | shop | -
+    Waits for: plans/stock.md
+    Waits for: plans/orders.md
+Order online | plans/orders.md | 0 0 1 | shop | -
+--
+2 plans · [1 can start]
+Can start 1
+  Order online | - | Start
+    -> After this: **Count the cups**
+Waits 1
+  Count the cups | Waits for **Order online** | -
+-- plans/cups.md
+Count the cups | Waits
+  Waits for
+    **Order online** [Remove wait]
+      Can start
+    **plans/stock.md** [Remove wait]
+      [!It is not there.]
+
+== Without steps, and another plan waits for it
+# Only dropped steps count as no steps.
+Order online | plans/orders.md | 0 0 0 | shop | -
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: plans/orders.md
+Ask how it tasted | plans/taste.md | 0 0 0 | shop | -
+--
+3 plans · [1 can start]
+Can start 1
+  Order online | - | Start
+    -> After this: **Send a mail when the order is ready**
+Waits 1
+  Send a mail when the order is ready | Waits for **Order online** | -
+Not started 1 | No order written, so rondun can’t tell if it can start.
+  Ask how it tasted | - | Start
+
+== … a session works on it
+# When the session ends without a ticked step, it can start again. Only "Mark done" ends it.
+Order online | plans/orders.md | 0 0 0 | shop | working
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: plans/orders.md
+Ask how it tasted | plans/taste.md | 0 0 0 | shop | -
+--
+3 plans · 1 in progress
+In progress 1
+  Order online [working] | - | -
+    -> After this: **Send a mail when the order is ready**
+Can start 0 | Nothing now.
+Waits 1
+  Send a mail when the order is ready | Waits for **Order online**, in progress | -
+Not started 1 | No order written, so rondun can’t tell if it can start.
+  Ask how it tasted | - | Start
+
+== … marked done by hand
+Order online | plans/orders.md | 0 0 0 | shop | -
+    Done: 2026-12-24
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: plans/orders.md
+Ask how it tasted | plans/taste.md | 0 0 0 | shop | -
+--
+3 plans · [1 can start]
+Can start 1
+  Send a mail when the order is ready | **Order online** is done | Start
+Not started 1 | No order written, so rondun can’t tell if it can start.
+  Ask how it tasted | - | Start
+Done 1
+  Order online | Marked done on 24 December | -
+
+== `Waits for: nothing`
+Send a mail when the order is ready | plans/mails.md | 0 0 0 | shop | -
+    Waits for: nothing
+Opening hours on holidays | plans/hours.md | 0 0 1 | shop | -
+Ask how it tasted | plans/taste.md | 0 0 0 | shop | -
+--
+3 plans · [2 can start]
+Can start 2 | Neither waits for the other.
+  Send a mail when the order is ready | - | Start
+  Opening hours on holidays | - | Start
+Not started 1 | No order written, so rondun can’t tell if it can start.
+  Ask how it tasted | - | Start
+
+== One plan alone, with steps
+# No order: today’s groups.
+Opening hours on holidays | plans/hours.md | 0 0 1 | shop | -
+--
+1 plan
+Not started 1
+  Opening hours on holidays | - | Start
+
+== Only a line that names itself
+Opening hours on holidays | plans/hours.md | 0 0 2 | shop | -
+    Waits for: plans/hours.md
+Ask how it tasted | plans/taste.md | 0 0 0 | shop | -
+    Waits for: plans/taste.md
+--
+2 plans
+Not started 2
+  Opening hours on holidays | - | Start
+    [!It names itself; that line is ignored]
+  Ask how it tasted | - | Start
+    [!It names itself; that line is ignored]
+-- plans/hours.md
+Opening hours on holidays | Not started
+  -
+    [!It names itself; that line is ignored]
+
+== Started anyway, no steps, the session lives
+Send a mail when the order is ready | plans/mails.md | 0 0 0 | shop | working
+    Waits for: plans/orders.md
+Order online | plans/orders.md | 0 0 2 | shop | -
+--
+2 plans · 1 in progress · [1 can start]
+In progress 1 | 1 waits for another plan.
+  Send a mail when the order is ready [working] | - | -
+    Begun, though it waits for **Order online**
+Can start 1
+  Order online | - | Start
+
+== … then the session ended
+Send a mail when the order is ready | plans/mails.md | 0 0 0 | shop | -
+    Waits for: plans/orders.md
+Order online | plans/orders.md | 0 0 2 | shop | -
+--
+2 plans · [1 can start]
+Can start 1
+  Order online | - | Start
+    -> After this: **Send a mail when the order is ready**
+Waits 1
+  Send a mail when the order is ready | Waits for **Order online** | -
+
+== … the agent wrote steps and ticked one
+Send a mail when the order is ready | plans/mails.md | 1 0 3 | shop | -
+    Waits for: plans/orders.md
+Order online | plans/orders.md | 0 0 2 | shop | -
+--
+2 plans · 1 in progress · [1 can start]
+In progress 1 | 1 waits for another plan.
+  Send a mail when the order is ready | - | Continue
+    Begun, though it waits for **Order online**
+Can start 1
+  Order online | - | Start
+
+== Two wait for each other
+Order online | plans/orders.md | 0 0 4 | shop | -
+    Waits for: plans/mails.md
+Send a mail when the order is ready | plans/mails.md | 0 0 5 | shop | -
+    Waits for: plans/orders.md
+Opening hours on holidays | plans/hours.md | 0 0 1 | shop | -
+--
+3 plans · [1 can start]
+Can start 1
+  Opening hours on holidays | - | Start
+Waits 2 | [!Some wait for each other. Choose which goes first.]
+  Order online | Waits for **Send a mail when the order is ready**[!, which waits for this one] | Do this first: Send a mail when the order is ready
+  Send a mail when the order is ready | Waits for **Order online**[!, which waits for this one] | Do this first: Order online
+
+== … a session works on one, no step is ticked
+# The circle stays: it does not come and go with a session.
+Order online | plans/orders.md | 0 0 0 | shop | working
+    Waits for: plans/mails.md
+Send a mail when the order is ready | plans/mails.md | 0 0 0 | shop | -
+    Waits for: plans/orders.md
+--
+2 plans · 1 in progress
+In progress 1 | 1 waits for another plan.
+  Order online [working] | - | -
+    Begun, though it waits for **Send a mail when the order is ready**[!, which waits for this one]
+    -> After this: **Send a mail when the order is ready**
+Can start 0 | Nothing now.
+Waits 1 | [!Some wait for each other. Choose which goes first.]
+  Send a mail when the order is ready | Waits for **Order online**[!, which waits for this one] | Do this first: Order online
+
+== … one has a ticked step
+# No circle: that one goes on.
+Order online | plans/orders.md | 1 0 1 | shop | -
+    Waits for: plans/mails.md
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: plans/orders.md
+--
+2 plans · 1 in progress
+In progress 1 | 1 waits for another plan.
+  Order online | - | Continue
+    Begun, though it waits for **Send a mail when the order is ready**
+    -> After this: **Send a mail when the order is ready**
+Can start 0 | Nothing now.
+Waits 1
+  Send a mail when the order is ready | Waits for **Order online**, 1 of 2 done | -
+
+== … both have a ticked step
+Order online | plans/orders.md | 1 0 1 | shop | -
+    Waits for: plans/mails.md
+Send a mail when the order is ready | plans/mails.md | 2 0 1 | shop | -
+    Waits for: plans/orders.md
+--
+2 plans · 2 in progress
+In progress 2 | 2 wait for other plans.
+  Order online | - | Continue
+    Begun, though it waits for **Send a mail when the order is ready**
+  Send a mail when the order is ready | - | Continue
+    Begun, though it waits for **Order online**
+Can start 0 | Nothing now.
+
+== Three in a circle, and one behind it
+Ask how it tasted | plans/taste.md | 0 0 1 | shop | -
+    Waits for: plans/orders.md
+Order online | plans/orders.md | 0 0 2 | shop | -
+    Waits for: plans/mails.md
+Send a mail when the order is ready | plans/mails.md | 0 0 2 | shop | -
+    Waits for: plans/cards.md
+Take cards online | plans/cards.md | 0 0 2 | shop | -
+    Waits for: plans/orders.md
+--
+4 plans
+Can start 0 | Nothing now.
+Waits 4 | [!Some wait for each other. Choose which goes first.]
+  Ask how it tasted | Waits for **Order online** | -
+  Order online | Waits for **Send a mail when the order is ready**[!, which waits for this one] | Do this first: Send a mail when the order is ready
+  Send a mail when the order is ready | Waits for **Take cards online**[!, which waits for this one] | Do this first: Take cards online
+  Take cards online | Waits for **Order online**[!, which waits for this one] | Do this first: Order online
+
+== A circle and one more wait
+# Only the one in the circle is named.
+Order online | plans/orders.md | 0 0 2 | shop | -
+    Waits for: plans/hours.md
+    Waits for: plans/mails.md
+Send a mail when the order is ready | plans/mails.md | 0 0 2 | shop | -
+    Waits for: plans/orders.md
+Opening hours on holidays | plans/hours.md | 0 0 1 | shop | -
+--
+3 plans · [1 can start]
+Can start 1
+  Opening hours on holidays | - | Start
+    -> After this: **Order online**, then 1 more
+Waits 2 | [!Some wait for each other. Choose which goes first.]
+  Order online | Waits for **Send a mail when the order is ready**[!, which waits for this one] | Do this first: Send a mail when the order is ready
+  Send a mail when the order is ready | Waits for **Order online**[!, which waits for this one] | Do this first: Order online
+
+== A circle and a thing of another person
+# The person is said first; the other plan of the circle has the button.
+Order online | plans/orders.md | 0 0 2 | shop | -
+    Waits for: @Luis: order two scanners
+    Waits for: plans/mails.md
+Send a mail when the order is ready | plans/mails.md | 0 0 2 | shop | -
+    Waits for: plans/orders.md
+--
+2 plans
+Can start 0 | Nothing now.
+Waits 2 | [!Some wait for each other. Choose which goes first.]
+  Order online | Waits for **@Luis**: **order two scanners**, and for **Send a mail when the order is ready** | -
+  Send a mail when the order is ready | Waits for **Order online**[!, which waits for this one] | Do this first: Order online
+
+== Two circles at one plan
+# "Do this first" takes away the wait that the sentence names, here the one for the mails.
+Order online | plans/orders.md | 0 0 2 | shop | -
+    Waits for: plans/mails.md
+    Waits for: plans/cards.md
+Send a mail when the order is ready | plans/mails.md | 0 0 2 | shop | -
+    Waits for: plans/orders.md
+Take cards online | plans/cards.md | 0 0 2 | shop | -
+    Waits for: plans/orders.md
+--
+3 plans
+Can start 0 | Nothing now.
+Waits 3 | [!Some wait for each other. Choose which goes first.]
+  Order online | Waits for **Send a mail when the order is ready**[!, which waits for this one] | Do this first: Send a mail when the order is ready
+  Send a mail when the order is ready | Waits for **Order online**[!, which waits for this one] | Do this first: Order online
+  Take cards online | Waits for **Order online**[!, which waits for this one] | Do this first: Order online
+
+== A circle through a part
+Spring launch | plans/spring.md | 0 0 2 | shop | -
+    Waits for: plans/cards.md
+Spring launch: the home page | plans/home.md | 0 0 2 | shop | -
+    Part of: plans/spring.md
+Take cards online | plans/cards.md | 0 0 2 | shop | -
+    Waits for: plans/home.md
+--
+2 plans
+Can start 0 | Nothing now.
+Waits 2 | [!Some wait for each other. Choose which goes first.]
+  Spring launch | Waits for **Take cards online**[!, which waits for a part of this one] | Do this first: Take cards online
+    Part: **The home page**
+  Take cards online | Waits for **Spring launch: the home page**[!, which waits for this one] | Do this first: Spring launch: the home page
+  (Spring launch: the home page: Waits)
+
+== … the whole has a ticked step
+Spring launch | plans/spring.md | 1 0 2 | shop | -
+    Waits for: plans/cards.md
+Spring launch: the home page | plans/home.md | 0 0 2 | shop | -
+    Part of: plans/spring.md
+Take cards online | plans/cards.md | 0 0 2 | shop | -
+    Waits for: plans/home.md
+--
+2 plans · 1 in progress · [1 can start]
+In progress 1 | 1 waits for another plan.
+  Spring launch | - | Continue
+    Begun, though it waits for **Take cards online**
+    Part: **The home page** (can start)
+    -> After this: **Take cards online**
+Can start 1
+  Spring launch: the home page | Part of **Spring launch** | Start
+    -> After this: **Take cards online**
+Waits 1
+  Take cards online | Waits for **Spring launch: the home page** | -
+
+== The part waits for what waits for its whole; the whole has steps
+# No circle: the whole can finish.
+Spring launch | plans/spring.md | 0 0 1 | shop | -
+Spring launch: the home page | plans/home.md | 0 0 1 | shop | -
+    Waits for: plans/cards.md
+    Part of: plans/spring.md
+Take cards online | plans/cards.md | 0 0 1 | shop | -
+    Waits for: plans/spring.md
+--
+2 plans · [1 can start]
+Can start 1
+  Spring launch | - | Start
+    Part: **The home page** (waits for **Take cards online**)
+    -> After this: **Take cards online**, then 1 more
+Waits 1
+  Take cards online | Waits for **Spring launch** | -
+  (Spring launch: the home page: Waits)
+-- plans/spring.md
+Spring launch | Can start
+  After this
+    **Take cards online**
+  Part
+    **The home page** (waits for **Take cards online**)
+-- plans/home.md
+Spring launch: the home page | Waits
+  Waits for
+    **Take cards online** [Remove wait]
+      Waits
+      First **Spring launch**
+  Part of
+    **Spring launch** [Remove]
+
+== … the whole has no steps
+# A circle: the whole is done only when its part is.
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+Spring launch: the home page | plans/home.md | 0 0 1 | shop | -
+    Waits for: plans/cards.md
+    Part of: plans/spring.md
+Take cards online | plans/cards.md | 0 0 1 | shop | -
+    Waits for: plans/spring.md
+--
+2 plans
+Can start 0 | Nothing now.
+Waits 2 | [!Some wait for each other. Choose which goes first.]
+  Spring launch | - | -
+    Part: **The home page** (waits for **Take cards online**[!, which waits for this one])
+  Take cards online | Waits for **Spring launch**[!, which waits for this one] | Do this first: Spring launch
+  (Spring launch: the home page: Waits)
+-- plans/spring.md
+Spring launch | Waits
+  After this
+    **Take cards online**
+  Part
+    **The home page** (waits for **Take cards online**[!, which waits for this one])
+-- plans/cards.md
+Take cards online | Waits
+  Waits for
+    **Spring launch** [Do this first]
+      [!It waits for this one.]
+
+== Two parts of one whole wait for each other
+Spring launch | plans/spring.md | 1 0 2 | shop | -
+Spring launch: the home page | plans/home.md | 0 0 1 | shop | -
+    Waits for: plans/photos.md
+    Part of: plans/spring.md
+Spring launch: photos of the products | plans/photos.md | 0 0 1 | shop | -
+    Waits for: plans/home.md
+    Part of: plans/spring.md
+--
+1 plan · 1 in progress
+In progress 1 | 2 wait for other plans.
+  Spring launch | - | Continue
+    Parts: **The home page** (waits for **Photos of the products**[!, which waits for this one]), **Photos of the products** (waits for **The home page**[!, which waits for this one])
+Can start 0 | Nothing now.
+  (Spring launch: the home page: Waits)
+  (Spring launch: photos of the products: Waits)
+
+== A whole without steps that waits, with two notes
+# A part without steps, `Done:` or `Waits for:` goes with its whole.
+Order online | plans/orders.md | 52 5 44 | shop | -
+Spring launch: ideas | plans/ideas.md | 0 0 0 | shop | -
+    Part of: plans/spring.md
+Spring launch: a letter to the neighbours | plans/letter.md | 0 0 0 | shop | -
+    Part of: plans/spring.md
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+    Waits for: plans/orders.md
+--
+2 plans · 1 in progress
+In progress 1
+  Order online | - | Continue
+    -> After this: **Spring launch**
+Can start 0 | Nothing now.
+Waits 1
+  Spring launch | Waits for **Order online**, 52 of 101 done | -
+    Parts: **Ideas**, **A letter to the neighbours**
+  (Spring launch: ideas: Waits)
+  (Spring launch: a letter to the neighbours: Waits)
+
+== A whole with steps that waits, and its part has steps
+# The part waits with its whole: no brackets, no row.
+Order online | plans/orders.md | 1 0 1 | shop | -
+Spring launch | plans/spring.md | 0 0 2 | shop | -
+    Waits for: plans/orders.md
+Spring launch: the home page | plans/home.md | 0 0 3 | shop | -
+    Part of: plans/spring.md
+--
+2 plans · 1 in progress
+In progress 1
+  Order online | - | Continue
+    -> After this: **Spring launch**
+Can start 0 | Nothing now.
+Waits 1
+  Spring launch | Waits for **Order online**, 1 of 2 done | -
+    Part: **The home page**
+  (Spring launch: the home page: Waits)
+
+== … and somebody works on the whole
+# A session does not free the parts.
+Order online | plans/orders.md | 1 0 1 | shop | -
+Spring launch | plans/spring.md | 0 0 2 | shop | working
+    Waits for: plans/orders.md
+Spring launch: the home page | plans/home.md | 0 0 3 | shop | -
+    Part of: plans/spring.md
+--
+2 plans · 2 in progress
+In progress 2 | 1 waits for another plan.
+  Order online | - | Continue
+  Spring launch [working] | - | -
+    Begun, though it waits for **Order online**
+    Part: **The home page**
+Can start 0 | Nothing now.
+  (Spring launch: the home page: Waits)
+
+== … and a step of the whole is ticked
+# Now its wait holds nothing.
+Order online | plans/orders.md | 1 0 1 | shop | -
+Spring launch | plans/spring.md | 1 0 1 | shop | -
+    Waits for: plans/orders.md
+Spring launch: the home page | plans/home.md | 0 0 3 | shop | -
+    Part of: plans/spring.md
+--
+2 plans · 2 in progress · [1 can start]
+In progress 2 | 1 waits for another plan.
+  Order online | - | Continue
+  Spring launch | - | Continue
+    Begun, though it waits for **Order online**
+    Part: **The home page** (can start)
+Can start 1
+  Spring launch: the home page | Part of **Spring launch** | Start
+-- plans/spring.md
+Spring launch | In progress, 1 of 2 done
+  Waits for
+    **Order online** [Remove wait]
+      In progress, 1 of 2 done
+  Part
+    **The home page** (can start)
+-- plans/home.md
+Spring launch: the home page | Can start
+  Part of
+    **Spring launch** [Remove]
+
+== A whole without steps that waits, and one part has begun
+# The whole is in progress; it has no step of its own to tick, so its other part waits on.
+Order online | plans/orders.md | 1 0 1 | shop | -
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+    Waits for: plans/orders.md
+Spring launch: the home page | plans/home.md | 1 0 1 | shop | -
+    Part of: plans/spring.md
+Spring launch: photos of the products | plans/photos.md | 0 0 1 | shop | -
+    Part of: plans/spring.md
+--
+2 plans · 2 in progress
+In progress 2 | 1 waits for another plan.
+  Order online | - | Continue
+  Spring launch | - | Continue
+    Begun, though it waits for **Order online**
+    Parts: **The home page** (1 of 2 done), **Photos of the products**
+Can start 0 | Nothing now.
+  (Spring launch: the home page: In progress)
+  (Spring launch: photos of the products: Waits)
+
+== A whole without steps, in a project with an order: a part can start
+# It stands where its parts stand.
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+Spring launch: the home page | plans/home.md | 0 0 3 | shop | -
+    Part of: plans/spring.md
+Spring launch: photos of the products | plans/photos.md | 0 0 2 | shop | -
+    Waits for: plans/home.md
+    Part of: plans/spring.md
+--
+1 plan · [2 can start]
+Can start 2
+  Spring launch: the home page | Part of **Spring launch** | Start
+    -> After this: **Spring launch: photos of the products**
+  Spring launch | - | Start
+    Parts: **The home page** (can start), **Photos of the products** (waits for **The home page**)
+  (Spring launch: photos of the products: Waits)
+
+== … all open parts wait
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+Spring launch: the home page | plans/home.md | 2 0 0 | shop | -
+    Part of: plans/spring.md
+Spring launch: photos of the products | plans/photos.md | 0 0 2 | shop | -
+    Waits for: plans/orders.md
+    Part of: plans/spring.md
+Order online | plans/orders.md | 1 0 1 | shop | -
+--
+2 plans · 2 in progress
+In progress 2 | 1 waits for another plan.
+  Order online | - | Continue
+    -> After this: **Spring launch: photos of the products**
+  Spring launch | - | Continue
+    Parts: **The home page** (done), **Photos of the products** (waits for **Order online**)
+Can start 0 | Nothing now.
+  (Spring launch: the home page: Done)
+  (Spring launch: photos of the products: Waits)
+
+== … all open parts wait, and another plan waits for the whole
+# That others wait for it does not make it free.
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: plans/spring.md
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+Spring launch: photos of the products | plans/photos.md | 0 0 2 | shop | -
+    Waits for: plans/orders.md
+    Part of: plans/spring.md
+Order online | plans/orders.md | 1 0 1 | shop | -
+--
+3 plans · 1 in progress
+In progress 1
+  Order online | - | Continue
+    -> After this: **Spring launch: photos of the products**
+Can start 0 | Nothing now.
+Waits 2
+  Spring launch | - | -
+    Part: **Photos of the products** (waits for **Order online**)
+  Send a mail when the order is ready | Waits for **Spring launch** | -
+  (Spring launch: photos of the products: Waits)
+-- plans/spring.md
+Spring launch | Waits
+  After this
+    **Send a mail when the order is ready**
+  Part
+    **Photos of the products** (waits for **Order online**)
+-- plans/photos.md
+Spring launch: photos of the products | Waits
+  Waits for
+    **Order online** [Remove wait]
+      In progress, 1 of 2 done
+  Part of
+    **Spring launch** [Remove]
+
+== … a part needs you
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+Spring launch: the home page | plans/home.md | 0 0 1 | shop | -
+    Waits for: @Sam: buy the lamps
+    Part of: plans/spring.md
+--
+1 plan · 1 needs you
+Needs you 1
+  Spring launch: the home page | Waits for you: **buy the lamps** | I did it: buy the lamps
+Can start 0 | Nothing now.
+Waits 1
+  Spring launch | - | -
+    Part: **The home page** (waits for you: **buy the lamps**)
+
+== A whole without steps, in a project without an order
+# `Part of:` alone is no order: today’s groups, one row for the whole.
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+Spring launch: the home page | plans/home.md | 0 0 3 | shop | -
+    Part of: plans/spring.md
+Spring launch: photos of the products | plans/photos.md | 0 0 2 | shop | -
+    Part of: plans/spring.md
+Spring launch: ideas | plans/ideas.md | 0 0 0 | shop | -
+    Part of: plans/spring.md
+Opening hours on holidays | plans/hours.md | 0 0 1 | shop | -
+--
+2 plans
+Not started 2
+  Spring launch | - | Start
+    Parts: **The home page**, **Photos of the products**, **Ideas**
+  Opening hours on holidays | - | Start
+  (Spring launch: the home page: Not started)
+  (Spring launch: photos of the products: Not started)
+  (Spring launch: ideas: Not started)
+
+== … with four parts
+# "not started" has steps, "with no steps" has none.
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+Spring launch: the home page | plans/home.md | 0 0 3 | shop | -
+    Part of: plans/spring.md
+Spring launch: photos of the products | plans/photos.md | 0 0 2 | shop | -
+    Part of: plans/spring.md
+Spring launch: labels on the photos | plans/labels.md | 1 0 2 | shop | -
+    Part of: plans/spring.md
+Spring launch: ideas | plans/ideas.md | 0 0 0 | shop | -
+    Part of: plans/spring.md
+Spring launch: a letter to the neighbours | plans/letter.md | 3 0 0 | shop | -
+    Part of: plans/spring.md
+--
+1 plan · 1 in progress
+In progress 1
+  Spring launch | - | Continue
+    Parts: 1 in progress, 2 not started, 1 with no steps, 1 done
+  (Spring launch: the home page: Not started)
+  (Spring launch: photos of the products: Not started)
+  (Spring launch: labels on the photos: In progress)
+  (Spring launch: ideas: In progress)
+  (Spring launch: a letter to the neighbours: Done)
+
+== A session on a part
+# The tag is that of the newest part that somebody works on.
+Spring launch: photos of the products | plans/photos.md | 0 0 2 | shop | working @Ana
+    Part of: plans/spring.md
+Spring launch: the home page | plans/home.md | 0 0 3 | shop | working
+    Part of: plans/spring.md
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+--
+1 plan · 1 in progress
+In progress 1
+  Spring launch [working @Ana] | - | -
+    Parts: **Photos of the products** (@Ana works on it), **The home page** (worked on now)
+  (Spring launch: photos of the products: In progress)
+  (Spring launch: the home page: In progress)
+-- plans/spring.md
+Spring launch | In progress
+  Parts
+    **Photos of the products** (@Ana works on it)
+    **The home page** (worked on now)
+-- plans/photos.md
+Spring launch: photos of the products | In progress
+  Part of
+    **Spring launch** [Remove]
+
+== A session on the only part, which has no steps
+# The tag in the row says it, so no brackets.
+Spring launch | plans/spring.md | 5 1 3 | shop | -
+Spring launch: ideas | plans/ideas.md | 0 0 0 | shop | working
+    Part of: plans/spring.md
+--
+1 plan · 1 in progress
+In progress 1
+  Spring launch [working] | - | -
+    Part: **Ideas**
+  (Spring launch: ideas: In progress)
+-- plans/spring.md
+Spring launch | In progress, 5 of 9 done
+  Part
+    **Ideas** (worked on now)
+
+== A stopped session on a part
+# The part needs you, so it has a row. Nobody works on the whole.
+Spring launch: the home page | plans/home.md | 1 0 3 | shop | needs_you
+    Part of: plans/spring.md
+Spring launch | plans/spring.md | 1 0 1 | shop | -
+Spring launch: photos of the products | plans/photos.md | 0 0 2 | shop | -
+    Part of: plans/spring.md
+--
+1 plan · 1 needs you · 1 in progress
+Needs you 1
+  Spring launch: the home page [needs_you] | - | Continue now
+In progress 1
+  Spring launch | - | Continue
+    Parts: **The home page** (1 of 4 done), **Photos of the products**
+  (Spring launch: photos of the products: Not started)
+
+== A teammate’s session that waits for her
+# Nobody works on it, so the brackets say how far it is.
+Spring launch: the home page | plans/home.md | 1 0 3 | shop | their_turn @Ana
+    Part of: plans/spring.md
+Spring launch: photos of the products | plans/photos.md | 2 0 0 | shop | -
+    Part of: plans/spring.md
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+--
+1 plan · 1 in progress
+In progress 1
+  Spring launch [their_turn @Ana] | - | -
+    Parts: **Photos of the products** (done), **The home page** (1 of 4 done)
+  (Spring launch: the home page: In progress)
+  (Spring launch: photos of the products: Done)
+
+== Parts in every state, three at most are named
+# Order of the names: done, needs you, in progress, can start, waits, not started, without steps.
+Spring launch: photos of the products | plans/photos.md | 2 0 2 | shop | -
+    Part of: plans/spring.md
+Spring launch: the home page | plans/home.md | 0 0 5 | shop | -
+    Part of: plans/spring.md
+Spring launch: ideas | plans/ideas.md | 0 0 0 | shop | -
+    Part of: plans/spring.md
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: plans/orders.md
+Order online | plans/orders.md | 0 0 1 | shop | -
+--
+3 plans · 1 in progress · [2 can start]
+In progress 1
+  Spring launch | - | Continue
+    Parts: **Photos of the products** (2 of 4 done), **The home page** (can start), **Ideas**
+Can start 2 | Neither waits for the other.
+  Order online | - | Start
+    -> After this: **Send a mail when the order is ready**
+  Spring launch: the home page | Part of **Spring launch** | Start
+Waits 1
+  Send a mail when the order is ready | Waits for **Order online** | -
+  (Spring launch: photos of the products: In progress)
+  (Spring launch: ideas: In progress)
+
+== Six parts, counted
+Spring launch: photos of the products | plans/photos.md | 2 0 2 | shop | -
+    Part of: plans/spring.md
+Spring launch: the home page | plans/home.md | 0 0 5 | shop | -
+    Part of: plans/spring.md
+Spring launch: labels on the photos | plans/labels.md | 0 0 1 | shop | -
+    Waits for: plans/photos.md
+    Part of: plans/spring.md
+Spring launch: ideas | plans/ideas.md | 0 0 0 | shop | -
+    Part of: plans/spring.md
+Spring launch: a letter to the neighbours | plans/letter.md | 3 0 0 | shop | -
+    Part of: plans/spring.md
+Spring launch: the lamps | plans/cards.md | 0 0 0 | shop | -
+    Waits for: @Sam: buy the lamps
+    Part of: plans/spring.md
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+--
+1 plan · 1 needs you · 1 in progress · [1 can start]
+Needs you 1
+  Spring launch: the lamps | Waits for you: **buy the lamps** | I did it: buy the lamps
+In progress 1 | 1 waits for another plan.
+  Spring launch | - | Continue
+    Parts: 1 needs you, 1 in progress, 1 can start, 1 waits, 1 with no steps, 1 done
+Can start 1
+  Spring launch: the home page | Part of **Spring launch** | Start
+  (Spring launch: photos of the products: In progress)
+  (Spring launch: labels on the photos: Waits)
+  (Spring launch: ideas: In progress)
+  (Spring launch: a letter to the neighbours: Done)
+-- plans/spring.md
+Spring launch | In progress
+  Parts
+    **A letter to the neighbours** (done)
+    **The lamps** (waits for you: **buy the lamps**)
+    **Photos of the products** (2 of 4 done)
+    **The home page** (can start)
+    **Labels on the photos** (waits for **Photos of the products**)
+    **Ideas**
+-- plans/ideas.md
+Spring launch: ideas | In progress
+  Part of
+    **Spring launch** [Remove]
+      It goes with that plan and has no start of its own.
+
+== The whole waits for you, two parts
+Spring launch | plans/spring.md | 0 0 1 | shop | -
+    Waits for: @Sam: book the hall
+Spring launch: the home page | plans/home.md | 0 0 1 | shop | -
+    Part of: plans/spring.md
+Spring launch: photos of the products | plans/photos.md | 0 0 1 | shop | -
+    Part of: plans/spring.md
+--
+1 plan · 1 needs you
+Needs you 1
+  Spring launch | Waits for you: **book the hall** | I did it: book the hall
+    Parts: **The home page**, **Photos of the products**
+Can start 0 | Nothing now.
+  (Spring launch: the home page: Waits)
+  (Spring launch: photos of the products: Waits)
+
+== The whole has its steps done, a part is open
+# With steps, only the steps say done. Open parts have a row then.
+Spring launch | plans/spring.md | 2 0 0 | shop | -
+Spring launch: the home page | plans/home.md | 1 0 3 | shop | -
+    Part of: plans/spring.md
+Spring launch: photos of the products | plans/photos.md | 0 0 2 | shop | -
+    Waits for: plans/orders.md
+    Part of: plans/spring.md
+Order online | plans/orders.md | 0 0 1 | shop | -
+--
+2 plans · 1 in progress · [1 can start]
+In progress 1
+  Spring launch: the home page | - | Continue
+Can start 1
+  Order online | - | Start
+    -> After this: **Spring launch: photos of the products**
+Waits 1
+  Spring launch: photos of the products | Waits for **Order online** | -
+Done 1
+  Spring launch | - | -
+    Parts: **The home page** (1 of 4 done), **Photos of the products** (waits for **Order online**)
+
+== The whole marked done by hand, a part is open
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+    Done: 2026-12-24
+Spring launch: the home page | plans/home.md | 0 0 1 | shop | -
+    Part of: plans/spring.md
+--
+1 plan
+Not started 1
+  Spring launch: the home page | Part of **Spring launch** | Start
+Done 1
+  Spring launch | Marked done on 24 December | -
+    Part: **The home page**
+
+== A whole without steps, all its parts done
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: plans/spring.md
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+Spring launch: the home page | plans/home.md | 2 0 0 | shop | -
+    Part of: plans/spring.md
+Spring launch: ideas | plans/ideas.md | 0 0 0 | shop | -
+    Part of: plans/spring.md
+Spring launch: photos of the products | plans/photos.md | 0 0 0 | shop | -
+    Part of: plans/spring.md
+    Done: 2026-12-24
+--
+2 plans · [1 can start]
+Can start 1
+  Send a mail when the order is ready | **Spring launch** is done | Start
+Done 1
+  Spring launch | - | -
+    Parts: **The home page** (done), **Ideas** (done), **Photos of the products** (done)
+  (Spring launch: the home page: Done)
+  (Spring launch: ideas: Done)
+  (Spring launch: photos of the products: Done)
+
+== Somebody waits for a note
+# The wait means the whole.
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: plans/ideas.md
+Spring launch | plans/spring.md | 0 0 1 | shop | -
+Spring launch: ideas | plans/ideas.md | 0 0 0 | shop | -
+    Part of: plans/spring.md
+--
+2 plans · [1 can start]
+Can start 1
+  Spring launch | - | Start
+    Part: **Ideas** (can start)
+    -> After this: **Send a mail when the order is ready**
+Waits 1
+  Send a mail when the order is ready | Waits for **Spring launch** | -
+  (Spring launch: ideas: Can start)
+
+== A part waits for a note of the same whole
+# A line between a whole and its part. The part has a row because its whole is done.
+Spring launch | plans/spring.md | 2 0 0 | shop | -
+Spring launch: ideas | plans/ideas.md | 0 0 0 | shop | -
+    Part of: plans/spring.md
+Spring launch: labels on the photos | plans/labels.md | 0 0 2 | shop | -
+    Waits for: plans/ideas.md
+    Part of: plans/spring.md
+--
+1 plan
+Not started 1
+  Spring launch: labels on the photos | Part of **Spring launch** | Start
+    [!A plan and its part don’t wait for each other; that line is ignored]
+Done 1
+  Spring launch | - | -
+    Parts: **Ideas** (done), **Labels on the photos**
+  (Spring launch: ideas: Done)
+
+== Through another plan, the whole without steps
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+Spring launch: ideas | plans/ideas.md | 0 0 0 | shop | -
+    Part of: plans/spring.md
+Spring launch: labels on the photos | plans/labels.md | 0 0 1 | shop | -
+    Waits for: plans/cards.md
+    Part of: plans/spring.md
+Take cards online | plans/cards.md | 0 0 1 | shop | -
+    Waits for: plans/ideas.md
+--
+2 plans
+Can start 0 | Nothing now.
+Waits 2 | [!Some wait for each other. Choose which goes first.]
+  Spring launch | - | -
+    Parts: **Labels on the photos** (waits for **Take cards online**[!, which waits for this one]), **Ideas**
+  Take cards online | Waits for **Spring launch**[!, which waits for this one] | Do this first: Spring launch
+  (Spring launch: ideas: Waits)
+  (Spring launch: labels on the photos: Waits)
+
+== … the whole with steps
+Spring launch | plans/spring.md | 1 0 1 | shop | -
+Spring launch: ideas | plans/ideas.md | 0 0 0 | shop | -
+    Part of: plans/spring.md
+Spring launch: labels on the photos | plans/labels.md | 0 0 1 | shop | -
+    Waits for: plans/cards.md
+    Part of: plans/spring.md
+Take cards online | plans/cards.md | 0 0 1 | shop | -
+    Waits for: plans/ideas.md
+--
+2 plans · 1 in progress
+In progress 1 | 1 waits for another plan.
+  Spring launch | - | Continue
+    Parts: **Labels on the photos** (waits for **Take cards online**), **Ideas**
+    -> After this: **Take cards online**, then 1 more
+Can start 0 | Nothing now.
+Waits 1
+  Take cards online | Waits for **Spring launch**, 1 of 2 done | -
+  (Spring launch: ideas: In progress)
+  (Spring launch: labels on the photos: Waits)
+
+== A part of a part
+# Both belong to the top plan.
+Spring launch | plans/spring.md | 0 0 1 | shop | -
+Spring launch: the home page | plans/home.md | 0 0 1 | shop | -
+    Part of: plans/spring.md
+Spring launch: ideas | plans/ideas.md | 0 0 0 | shop | -
+    Part of: plans/home.md
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: plans/hours.md
+Opening hours on holidays | plans/hours.md | 0 0 1 | shop | -
+--
+3 plans · [3 can start]
+Can start 3 | None waits for another.
+  Opening hours on holidays | - | Start
+    -> After this: **Send a mail when the order is ready**
+  Spring launch | - | Start
+    Parts: **The home page** (can start), **Ideas** (can start)
+  Spring launch: the home page | Part of **Spring launch** | Start
+Waits 1
+  Send a mail when the order is ready | Waits for **Opening hours on holidays** | -
+  (Spring launch: ideas: Can start)
+
+== A ring of `Part of:`
+# Nobody’s part.
+Spring launch: the home page | plans/home.md | 0 0 1 | shop | -
+    Part of: plans/photos.md
+Spring launch: photos of the products | plans/photos.md | 0 0 1 | shop | -
+    Part of: plans/home.md
+--
+2 plans
+Not started 2
+  Spring launch: the home page | - | Start
+  Spring launch: photos of the products | - | Start
+
+== A private part of a shared whole
+# It never counts for "done", or two people would see two answers.
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+Spring launch: the home page | personal/plans/home.md | 0 0 1 | shop | -
+    Part of: plans/spring.md
+Spring launch: photos of the products | plans/photos.md | 1 0 0 | shop | -
+    Part of: plans/spring.md
+--
+1 plan
+Not started 1
+  Spring launch: the home page | Part of **Spring launch** | Start
+Done 1
+  Spring launch | - | -
+    Parts: **Photos of the products** (done), **The home page**
+  (Spring launch: photos of the products: Done)
+-- plans/spring.md
+Spring launch | Done
+  Parts
+    **Photos of the products** (done)
+    **The home page**
+-- personal/plans/home.md
+Spring launch: the home page | Not started
+  Part of
+    **Spring launch** [Remove]
+
+== A part that is free, and what it waited for is done
+# "Part of" goes before "is done".
+Order online | plans/orders.md | 6 0 0 | shop | -
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+Spring launch: the home page | plans/home.md | 0 0 5 | shop | -
+    Waits for: plans/orders.md
+    Part of: plans/spring.md
+--
+2 plans · [2 can start]
+Can start 2 | Neither waits for the other.
+  Spring launch | - | Start
+    Part: **The home page** (can start)
+  Spring launch: the home page | Part of **Spring launch** | Start
+Done 1
+  Order online | - | -
+
+== Two plans with one title
+# Every sentence adds the file.
+Moved | plans/moved.md | 0 0 1 | shop | -
+Moved | plans/moved-2.md | 0 0 1 | shop | -
+    Waits for: plans/moved.md
+--
+2 plans · [1 can start]
+Can start 1
+  Moved | - | Start
+    -> After this: **Moved (moved-2.md)**
+Waits 1
+  Moved | Waits for **Moved (moved.md)** | -
+-- plans/moved.md
+Moved | Can start
+  After this
+    **Moved (moved-2.md)**
+-- plans/moved-2.md
+Moved | Waits
+  Waits for
+    **Moved (moved.md)** [Remove wait]
+      Can start
+
+== Three can start, in one project
+Order online | plans/orders.md | 0 0 1 | shop | -
+Opening hours on holidays | plans/hours.md | 0 0 1 | shop | -
+Count the cups | plans/cups.md | 0 0 1 | shop | -
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: plans/orders.md
+--
+4 plans · [3 can start]
+Can start 3 | None waits for another.
+  Order online | - | Start
+    -> After this: **Send a mail when the order is ready**
+  Opening hours on holidays | - | Start
+  Count the cups | - | Start
+Waits 1
+  Send a mail when the order is ready | Waits for **Order online** | -
+
+== Under Can start a part of one waits
+# No words: "None waits" would be false, and "1 waits" reads as if it could not start.
+Spring launch | plans/spring.md | 0 0 1 | shop | -
+Spring launch: the home page | plans/home.md | 0 0 1 | shop | -
+    Waits for: plans/cards.md
+    Part of: plans/spring.md
+Take cards online | plans/cards.md | 0 0 1 | shop | -
+--
+2 plans · [2 can start]
+Can start 2
+  Take cards online | - | Start
+    -> After this: **Spring launch: the home page**
+  Spring launch | - | Start
+    Part: **The home page** (waits for **Take cards online**)
+  (Spring launch: the home page: Waits)
+
+== Two in progress, one waits for a person only
+Order online | plans/orders.md | 1 0 1 | shop | -
+    Waits for: @Luis: order two scanners
+Opening hours on holidays | plans/hours.md | 1 0 1 | shop | -
+--
+2 plans · 2 in progress
+In progress 2 | Neither waits for the other.
+  Order online | - | Continue
+    Begun, though it waits for **@Luis**: **order two scanners**
+  Opening hours on holidays | - | Continue
+Can start 0 | Nothing now.
+
+== In progress, one waits for a private plan
+Order online | plans/orders.md | 1 0 1 | shop | -
+    Waits for: @Ana: a private plan
+Opening hours on holidays | plans/hours.md | 1 0 1 | shop | -
+--
+2 plans · 2 in progress
+In progress 2 | 1 waits for another plan.
+  Order online | - | Continue
+    Begun, though it waits for **@Ana**: a private plan
+  Opening hours on holidays | - | Continue
+Can start 0 | Nothing now.
+
+== Two projects, one with an order
+# Can start is asked for each project. The other project looks as today.
+Order online | plans/orders.md | 0 0 4 | shop | -
+Send a mail when the order is ready | plans/mails.md | 0 0 4 | shop | -
+    Waits for: plans/orders.md
+New logo on every page | plans/logo.md | 0 0 3 | brand | -
+The packing slip in the new style | plans/slip.md | 0 0 0 | brand | -
+Spring launch | plans/spring.md | 0 0 0 | brand | -
+Spring launch: the home page | plans/home.md | 0 0 2 | brand | -
+    Part of: plans/spring.md
+--
+5 plans · [1 can start]
+Can start 1
+  Order online | - | Start
+    -> After this: **Send a mail when the order is ready**
+Waits 1
+  Send a mail when the order is ready | Waits for **Order online** | -
+Not started 3 | No order written, so rondun can’t tell if they can start.
+  New logo on every page | - | Start
+  The packing slip in the new style | - | Start
+  Spring launch | - | Start
+    Part: **The home page**
+  (Spring launch: the home page: Not started)
+
+== Two in progress in a project without an order
+# No words: rondun can’t know it there.
+Send a mail when the order is ready | plans/mails.md | 0 0 4 | shop | -
+    Waits for: plans/orders.md
+Order online | plans/orders.md | 0 0 1 | shop | -
+New logo on every page | plans/logo.md | 1 0 3 | brand | -
+The packing slip in the new style | plans/slip.md | 1 0 3 | brand | -
+--
+4 plans · 2 in progress · [1 can start]
+In progress 2
+  New logo on every page | - | Continue
+  The packing slip in the new style | - | Continue
+Can start 1
+  Order online | - | Start
+    -> After this: **Send a mail when the order is ready**
+Waits 1
+  Send a mail when the order is ready | Waits for **Order online** | -
+
+== Two in progress in two projects
+Send a mail when the order is ready | plans/mails.md | 0 0 4 | shop | -
+    Waits for: plans/orders.md
+Order online | plans/orders.md | 1 0 1 | shop | -
+The packing slip in the new style | plans/slip.md | 1 0 3 | brand | -
+--
+3 plans · 2 in progress
+In progress 2
+  Order online | - | Continue
+    -> After this: **Send a mail when the order is ready**
+  The packing slip in the new style | - | Continue
+Can start 0 | Nothing now.
+Waits 1
+  Send a mail when the order is ready | Waits for **Order online**, 1 of 2 done | -
+
+== A search that finds three
+# Found: Send a mail when the order is ready, Spring launch: the home page, Spring launch: ideas.
+# Every plan has a row; places and sentences come from all plans; no words behind the numbers, no
+# empty group. The header counts what was found.
+Order online | plans/orders.md | 2 1 3 | shop | working
+Send a mail when the order is ready | plans/mails.md | 0 0 4 | shop | -
+    Waits for: plans/orders.md
+Opening hours on holidays | plans/hours.md | 0 0 3 | shop | -
+Spring launch | plans/spring.md | 0 0 2 | shop | -
+    Waits for: plans/orders.md
+Spring launch: the home page | plans/home.md | 0 0 1 | shop | -
+    Part of: plans/spring.md
+Spring launch: ideas | plans/ideas.md | 0 0 0 | shop | -
+    Part of: plans/spring.md
+-- plans/mails.md, plans/home.md, plans/ideas.md
+3 plans
+Waits 3
+  Send a mail when the order is ready | Waits for **Order online**, 2 of 6 done | -
+  Spring launch: the home page | Waits with **Spring launch** | -
+  Spring launch: ideas | Waits with **Spring launch** | -
+
+== A part waits for a note of the same whole, and the whole has no steps
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+Spring launch: the home page | plans/home.md | 0 0 0 | shop | -
+    Part of: plans/spring.md
+Spring launch: photos of the products | plans/photos.md | 0 0 2 | shop | -
+    Waits for: plans/home.md
+    Part of: plans/spring.md
+--
+1 plan
+Not started 1
+  Spring launch | - | Start
+    Parts: **Photos of the products**, **The home page**
+  (Spring launch: the home page: Not started)
+  (Spring launch: photos of the products: Not started)
+
+== A whole is done by its parts, and a session works on its note
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+Spring launch: the home page | plans/home.md | 0 0 0 | shop | working
+    Part of: plans/spring.md
+Spring launch: photos of the products | plans/photos.md | 2 0 0 | shop | -
+    Part of: plans/spring.md
+Order online | plans/orders.md | 0 0 1 | shop | -
+    Waits for: plans/spring.md
+--
+2 plans · [1 can start]
+Can start 1
+  Order online | **Spring launch** is done | Start
+Done 1
+  Spring launch | - | -
+    Parts: **The home page** (done), **Photos of the products** (done)
+  (Spring launch: the home page: Done)
+  (Spring launch: photos of the products: Done)
+
+== A whole with a note, marked done by hand
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+    Done: 2026-12-24
+Spring launch: the home page | plans/home.md | 0 0 0 | shop | -
+    Part of: plans/spring.md
+Order online | plans/orders.md | 0 0 1 | shop | -
+    Waits for: plans/spring.md
+--
+2 plans · [1 can start]
+Can start 1
+  Order online | **Spring launch** is done | Start
+Done 1
+  Spring launch | Marked done on 24 December | -
+    Part: **The home page** (done)
+  (Spring launch: the home page: Done)
+
+== A whole without steps, and one part marked done by hand
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+Spring launch: the home page | plans/home.md | 0 0 0 | shop | -
+    Part of: plans/spring.md
+    Done: 2026-12-24
+Spring launch: photos of the products | plans/photos.md | 0 0 2 | shop | -
+    Part of: plans/spring.md
+--
+1 plan
+Not started 1
+  Spring launch | - | Start
+    Parts: **The home page** (done), **Photos of the products**
+  (Spring launch: the home page: Done)
+  (Spring launch: photos of the products: Not started)
+
+== A whole has begun although it waits
+Order online | plans/orders.md | 0 0 1 | shop | -
+Spring launch | plans/spring.md | 1 0 1 | shop | -
+    Waits for: plans/orders.md
+Spring launch: the home page | plans/home.md | 0 0 1 | shop | -
+    Part of: plans/spring.md
+--
+2 plans · 1 in progress · [2 can start]
+In progress 1 | 1 waits for another plan.
+  Spring launch | - | Continue
+    Begun, though it waits for **Order online**
+    Part: **The home page** (can start)
+Can start 2 | Neither waits for the other.
+  Order online | - | Start
+  Spring launch: the home page | Part of **Spring launch** | Start
+
+== Two without steps wait for each other
+Order online | plans/orders.md | 0 0 0 | shop | -
+    Waits for: plans/mails.md
+Send a mail when the order is ready | plans/mails.md | 0 0 0 | shop | -
+    Waits for: plans/orders.md
+--
+2 plans
+Can start 0 | Nothing now.
+Waits 2 | [!Some wait for each other. Choose which goes first.]
+  Order online | Waits for **Send a mail when the order is ready**[!, which waits for this one] | Do this first: Send a mail when the order is ready
+  Send a mail when the order is ready | Waits for **Order online**[!, which waits for this one] | Do this first: Order online
+
+== A session works on a plan without steps that waits
+Order online | plans/orders.md | 0 0 2 | shop | -
+Send a mail when the order is ready | plans/mails.md | 0 0 0 | shop | working
+    Waits for: plans/orders.md
+--
+2 plans · 1 in progress · [1 can start]
+In progress 1 | 1 waits for another plan.
+  Send a mail when the order is ready [working] | - | -
+    Begun, though it waits for **Order online**
+Can start 1
+  Order online | - | Start
+
+== … and the session ended
+Order online | plans/orders.md | 0 0 2 | shop | -
+Send a mail when the order is ready | plans/mails.md | 0 0 0 | shop | -
+    Waits for: plans/orders.md
+--
+2 plans · [1 can start]
+Can start 1
+  Order online | - | Start
+    -> After this: **Send a mail when the order is ready**
+Waits 1
+  Send a mail when the order is ready | Waits for **Order online** | -
+
+== … and it has a ticked step
+Order online | plans/orders.md | 0 0 2 | shop | -
+Send a mail when the order is ready | plans/mails.md | 1 0 3 | shop | -
+    Waits for: plans/orders.md
+--
+2 plans · 1 in progress · [1 can start]
+In progress 1 | 1 waits for another plan.
+  Send a mail when the order is ready | - | Continue
+    Begun, though it waits for **Order online**
+Can start 1
+  Order online | - | Start
+
+== The last wait is over
+Order online | plans/orders.md | 1 0 0 | shop | -
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: plans/orders.md
+--
+2 plans · [1 can start]
+Can start 1
+  Send a mail when the order is ready | **Order online** is done | Start
+Done 1
+  Order online | - | -
+
+== One plan, and nothing to wait for
+Order online | plans/orders.md | 0 0 0 | shop | -
+    Waits for: nothing
+--
+1 plan · [1 can start]
+Can start 1
+  Order online | - | Start
+
+== A plan with only dropped steps, and one that waits for it
+Order online | plans/orders.md | 0 0 0 | shop | -
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: plans/orders.md
+--
+2 plans · [1 can start]
+Can start 1
+  Order online | - | Start
+    -> After this: **Send a mail when the order is ready**
+Waits 1
+  Send a mail when the order is ready | Waits for **Order online** | -
+
+== What the only part waited for is done
+Order online | plans/orders.md | 1 0 0 | shop | -
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+Spring launch: the home page | plans/home.md | 0 0 0 | shop | -
+    Waits for: plans/orders.md
+    Part of: plans/spring.md
+--
+2 plans · [2 can start]
+Can start 2 | Neither waits for the other.
+  Spring launch | - | Start
+    Part: **The home page** (can start)
+  Spring launch: the home page | Part of **Spring launch** | Start
+Done 1
+  Order online | - | -
+
+== A plan without steps names one that is not there
+Order online | plans/orders.md | 0 0 0 | shop | -
+    Waits for: plans/gone.md
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: plans/orders.md
+--
+2 plans · [1 can start]
+Can start 1
+  Order online | [!Should wait for plans/gone.md, which is not there] | Start
+    -> After this: **Send a mail when the order is ready**
+Waits 1
+  Send a mail when the order is ready | Waits for **Order online** | -
+
+== Three in a circle
+Order online | plans/orders.md | 0 0 2 | shop | -
+    Waits for: plans/mails.md
+Send a mail when the order is ready | plans/mails.md | 0 0 2 | shop | -
+    Waits for: plans/hours.md
+Opening hours on holidays | plans/hours.md | 0 0 2 | shop | -
+    Waits for: plans/orders.md
+--
+3 plans
+Can start 0 | Nothing now.
+Waits 3 | [!Some wait for each other. Choose which goes first.]
+  Order online | Waits for **Send a mail when the order is ready**[!, which waits for this one] | Do this first: Send a mail when the order is ready
+  Send a mail when the order is ready | Waits for **Opening hours on holidays**[!, which waits for this one] | Do this first: Opening hours on holidays
+  Opening hours on holidays | Waits for **Order online**[!, which waits for this one] | Do this first: Order online
+
+== It names itself, with steps
+Order online | plans/orders.md | 0 0 2 | shop | -
+    Waits for: plans/orders.md
+--
+1 plan
+Not started 1
+  Order online | - | Start
+    [!It names itself; that line is ignored]
+
+== It names itself, without steps
+Order online | plans/orders.md | 0 0 0 | shop | -
+    Waits for: plans/orders.md
+--
+1 plan
+Not started 1
+  Order online | - | Start
+    [!It names itself; that line is ignored]
+
+== A part of a part is done
+Spring launch | plans/spring.md | 0 0 1 | shop | -
+Spring launch: the home page | plans/home.md | 0 0 1 | shop | -
+    Part of: plans/spring.md
+Spring launch: photos of the products | plans/photos.md | 1 0 0 | shop | -
+    Part of: plans/home.md
+--
+1 plan · 1 in progress
+In progress 1
+  Spring launch | - | Continue
+    Parts: **Photos of the products** (done), **The home page**
+  (Spring launch: the home page: Not started)
+  (Spring launch: photos of the products: Done)
+
+== Every state
+Order online | plans/orders.md | 2 1 3 | shop | working
+Checkout fails when the cart is empty | personal/plans/cart.md | 3 1 2 | shop | needs_you
+Move the prices to one table | plans/prices.md | 4 1 2 | shop | -
+Print the kitchen ticket | plans/kitchen.md | 1 1 2 | shop | -
+    Waits for: plans/orders.md
+Spring launch: photos of the products | plans/photos.md | 2 1 1 | shop | working @Ana
+    Part of: plans/spring.md
+Autumn menu | plans/autumn.md | 0 0 0 | shop | -
+Autumn menu: photos of the dishes | plans/dishes.md | 2 0 2 | shop | -
+    Part of: plans/autumn.md
+Summer launch | plans/summer.md | 0 0 0 | shop | -
+    Waits for: @Luis: order the flags
+Summer launch: the ice cream page | plans/s1.md | 1 0 3 | shop | -
+    Part of: plans/summer.md
+The app for the tablet | plans/tablet.md | 5 1 3 | shop | -
+The app for the tablet: a small screen | plans/small.md | 0 0 0 | shop | working
+    Part of: plans/tablet.md
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+Summer launch: the terrace | plans/s2.md | 2 0 0 | shop | -
+    Part of: plans/summer.md
+Summer launch: the poster | plans/s3.md | 0 0 2 | shop | -
+    Waits for: plans/s1.md
+    Part of: plans/summer.md
+Ask how it tasted | plans/taste.md | 0 0 3 | shop | -
+    Waits for: plans/mails.md
+Order again with one press | plans/again.md | 0 0 4 | shop | -
+    Waits for: plans/bycard.md
+Send a mail when the order is ready | plans/mails.md | 0 0 4 | shop | -
+    Waits for: plans/orders.md
+Take cards online | plans/bycard.md | 4 0 0 | shop | -
+Pay with a card | plans/reader.md | 0 0 0 | shop | -
+    Waits for: @Sam: buy the card reader
+Pack in paper | plans/bags.md | 0 0 2 | shop | -
+    Waits for: nothing (done: order the paper bags)
+Opening hours on holidays | plans/hours.md | 0 0 3 | shop | -
+Pay at the table | plans/table.md | 0 0 5 | shop | -
+    Waits for: plans/orders.md
+    Waits for: @Sam: sign the contract with the bank
+The till on the Mac | plans/mac.md | 3 1 5 | shop | working
+    Waits for: @Sam: buy the test laptop
+Spring launch: labels on the photos | plans/labels.md | 0 0 3 | shop | -
+    Waits for: plans/photos.md
+    Part of: plans/spring.md
+Autumn menu: words for the menu | plans/menuwords.md | 0 0 5 | shop | -
+    Part of: plans/autumn.md
+Autumn menu: how it should look | plans/look.md | 0 0 0 | shop | -
+    Part of: plans/autumn.md
+Summer launch: a letter to the neighbours | plans/s4.md | 0 0 0 | shop | -
+    Part of: plans/summer.md
+Count the cups | plans/cups.md | 0 0 4 | shop | -
+    Waits for: plans/stock.md
+Spring launch: the home page | plans/home.md | 6 0 0 | shop | -
+    Part of: plans/spring.md
+Show prices with tax | plans/tax.md | 0 0 5 | shop | -
+    Waits for: plans/prices.md
+Prices in other currencies | plans/money.md | 0 0 8 | shop | -
+    Waits for: plans/prices.md
+Prices on the receipt | plans/receipt.md | 0 0 2 | shop | -
+    Waits for: plans/prices.md
+The price list for the wall | plans/slip.md | 0 0 3 | shop | -
+    Waits for: plans/tax.md
+    Waits for: plans/money.md
+Open the shop in Portugal | plans/pt.md | 0 0 6 | shop | -
+    Waits for: plans/tax.md
+    Waits for: plans/money.md
+    Waits for: plans/receipt.md
+    Waits for: plans/mails.md
+Tell the newspaper | plans/news.md | 0 0 0 | shop | -
+    Waits for: plans/spring.md
+Words for the empty pages | personal/plans/empty.md | 0 0 0 | shop | -
+A barcode on every shelf | plans/bar1.md | 0 0 4 | shop | -
+    Waits for: plans/bar2.md
+Print labels from the browser | plans/bar2.md | 0 0 5 | shop | -
+    Waits for: plans/bar1.md
+Points for each payment | plans/points.md | 0 0 2 | shop | -
+    Waits for: plans/reader.md
+Returns desk | plans/desk.md | 0 0 2 | shop | -
+    Waits for: plans/refund.md
+Returns desk: who checks the parcel | plans/parcel.md | 0 0 3 | shop | -
+    Part of: plans/desk.md
+Refunds in one step | plans/refund.md | 0 0 4 | shop | -
+    Waits for: plans/parcel.md
+Move to the new scanners | plans/scan.md | 0 0 0 | shop | -
+    Waits for: @Luis: order two scanners
+Count the stock at night | plans/night.md | 0 0 0 | shop | -
+    Waits for: plans/hours.md
+    Waits for: @Luis: choose the evening
+Show the stock in the shop | plans/levels.md | 0 0 6 | shop | -
+    Waits for: @Ana: a private plan
+Move the menu out of the page | plans/menu.md | 5 0 0 | shop | -
+Gift cards | plans/gift.md | 0 0 0 | shop | -
+    Waits for: personal/plans/secret.md
+Choose the typeface | plans/type.md | 0 0 0 | shop | -
+    Done: 2026-12-24
+--
+36 plans · 4 need you · 7 in progress · [5 can start]
+Needs you 4
+  Checkout fails when the cart is empty [needs_you] | - | Continue now
+  Pay with a card | Waits for you: **buy the card reader** | I did it: buy the card reader
+    -> After this: **Points for each payment**
+  Pay at the table | Waits for you: **sign the contract with the bank**, and for **Order online** | I did it: sign the contract with the bank
+  The till on the Mac [working] | Waits for you: **buy the test laptop** | I did it: buy the test laptop
+In progress 7 | 3 wait for other plans.
+  Move the prices to one table | - | Continue
+    -> After this: **Show prices with tax**, **Prices in other currencies** and 1 more, then 2 more
+  Order online [working] | - | -
+    -> After this: **Send a mail when the order is ready** and **Pay at the table**, then 2 more
+  Spring launch [working @Ana] | - | -
+    Parts: **The home page** (done), **Photos of the products** (@Ana works on it), **Labels on the photos** (waits for **Photos of the products**)
+    -> After this: **Tell the newspaper**
+  Print the kitchen ticket | - | Continue
+    Begun, though it waits for **Order online**
+  Autumn menu | - | Continue
+    Parts: **Photos of the dishes** (2 of 4 done), **Words for the menu** (can start), **How it should look**
+  Summer launch | - | Continue
+    Begun, though it waits for **@Luis**: **order the flags**
+    Parts: 1 in progress, 1 waits, 1 with no steps, 1 done
+  The app for the tablet [working] | - | -
+    Part: **A small screen**
+Can start 5 | None waits for another.
+  Opening hours on holidays | - | Start
+    -> After this: **Count the stock at night**
+  Order again with one press | **Take cards online** is done | Start
+  Pack in paper | Done: **order the paper bags** | Start
+  Autumn menu: words for the menu | Part of **Autumn menu** | Start
+  Count the cups | [!Should wait for plans/stock.md, which is not there] | Start
+Waits 17 | [!Some wait for each other. Choose which goes first.]
+  Move to the new scanners | Waits for **@Luis**: **order two scanners** | -
+  Count the stock at night | Waits for **@Luis**: **choose the evening**, and for **Opening hours on holidays** | -
+  Show the stock in the shop | Waits for **@Ana**: a private plan | -
+  Gift cards | Waits for a private plan | -
+  Send a mail when the order is ready | Waits for **Order online**, 2 of 6 done | -
+  Ask how it tasted | Waits for **Send a mail when the order is ready** | -
+  Show prices with tax | Waits for **Move the prices to one table**, 4 of 7 done | -
+  Prices in other currencies | Waits for **Move the prices to one table**, 4 of 7 done | -
+  The price list for the wall | Waits for **Show prices with tax** and **Prices in other currencies** | -
+  Prices on the receipt | Waits for **Move the prices to one table**, 4 of 7 done | -
+  Open the shop in Portugal | Waits for **Show prices with tax**, **Prices in other currencies** and 2 more | -
+  Tell the newspaper | Waits for **Spring launch**, in progress | -
+  Points for each payment | Waits for **Pay with a card** | -
+  A barcode on every shelf | Waits for **Print labels from the browser**[!, which waits for this one] | Do this first: Print labels from the browser
+  Print labels from the browser | Waits for **A barcode on every shelf**[!, which waits for this one] | Do this first: A barcode on every shelf
+  Returns desk | Waits for **Refunds in one step**[!, which waits for a part of this one] | Do this first: Refunds in one step
+    Part: **Who checks the parcel**
+  Refunds in one step | Waits for **Returns desk: who checks the parcel**[!, which waits for this one] | Do this first: Returns desk: who checks the parcel
+Not started 1 | No order written, so rondun can’t tell if it can start.
+  Words for the empty pages | - | Start
+Done 3
+  Take cards online | - | -
+  Move the menu out of the page | - | -
+  Choose the typeface | Marked done on 24 December | -
+  (Spring launch: photos of the products: In progress)
+  (Autumn menu: photos of the dishes: In progress)
+  (Summer launch: the ice cream page: In progress)
+  (The app for the tablet: a small screen: In progress)
+  (Summer launch: the terrace: Done)
+  (Summer launch: the poster: Waits)
+  (Spring launch: labels on the photos: Waits)
+  (Autumn menu: how it should look: In progress)
+  (Summer launch: a letter to the neighbours: In progress)
+  (Spring launch: the home page: Done)
+  (Returns desk: who checks the parcel: Waits)
+-- plans/orders.md
+Order online | In progress, 2 of 6 done
+  Beside it
+    **Move the prices to one table**
+    **Spring launch**
+    **Autumn menu**
+    and 2 more
+    rondun can’t tell whether they change the same files.
+  After this
+    **Send a mail when the order is ready**
+    **Pay at the table**
+-- plans/menuwords.md
+Autumn menu: words for the menu | Can start
+  Beside it
+    **Order online**
+    **Move the prices to one table**
+    **Print the kitchen ticket**
+    and 3 more
+    rondun can’t tell whether they change the same files.
+  Part of
+    **Autumn menu** [Remove]
+-- plans/look.md
+Autumn menu: how it should look | In progress
+  Part of
+    **Autumn menu** [Remove]
+      It goes with that plan and has no start of its own.
+-- plans/taste.md
+Ask how it tasted | Waits
+  Waits for
+    **Send a mail when the order is ready** [Remove wait]
+      Waits
+      First **Order online**
+-- plans/bar1.md
+A barcode on every shelf | Waits
+  Waits for
+    **Print labels from the browser** [Do this first]
+      [!It waits for this one.]
+-- plans/desk.md
+Returns desk | Waits
+  Waits for
+    **Refunds in one step** [Do this first]
+      [!It waits for a part of this one.]
+  Part
+    **Who checks the parcel**
+-- plans/reader.md
+Pay with a card | Needs you
+  Waits for
+    **You: buy the card reader** [I did it]
+  After this
+    **Points for each payment**
+-- plans/table.md
+Pay at the table | Needs you
+  Waits for
+    **Order online** [Remove wait]
+      In progress, 2 of 6 done
+    **You: sign the contract with the bank** [I did it]
+-- plans/pt.md
+Open the shop in Portugal | Waits
+  Waits for
+    **Show prices with tax** [Remove wait]
+      Waits
+      First **Move the prices to one table**
+    **Prices in other currencies** [Remove wait]
+      Waits
+      First **Move the prices to one table**
+    **Prices on the receipt** [Remove wait]
+      Waits
+      First **Move the prices to one table**
+    **Send a mail when the order is ready** [Remove wait]
+      Waits
+      First **Order online**
+-- plans/kitchen.md
+Print the kitchen ticket | In progress, 1 of 4 done
+  Waits for
+    **Order online** [Remove wait]
+      In progress, 2 of 6 done
+-- plans/cups.md
+Count the cups | Can start
+  Waits for
+    **plans/stock.md** [Remove wait]
+      [!It is not there.]
+  Beside it
+    **Order online**
+    **Move the prices to one table**
+    **Print the kitchen ticket**
+    and 4 more
+    rondun can’t tell whether they change the same files.
+-- plans/scan.md
+Move to the new scanners | Waits
+  Waits for
+    **@Luis: order two scanners** [Remove wait]
+-- plans/levels.md
+Show the stock in the shop | Waits
+  Waits for
+    **@Ana: a private plan** [Remove wait]
+      Only Ana can see that plan and say when it is done.
+-- plans/gift.md
+Gift cards | Waits
+  Waits for
+    **A private plan** [Remove wait]
+-- plans/small.md
+The app for the tablet: a small screen | In progress
+  Part of
+    **The app for the tablet** [Remove]
+      It goes with that plan and has no start of its own.
+-- plans/bycard.md
+Take cards online | Done
+
+== 34 plans
+Add a coupon field to the cart | plans/coupon.md | 2 1 3 | shop | working
+Speed up the product search | personal/plans/search.md | 1 1 4 | shop | working
+Checkout fails when the cart is empty | personal/plans/checkout.md | 3 1 2 | shop | needs_you
+Move the prices to one table | plans/price-table.md | 4 1 2 | shop | working
+Packing slips from the new printer | plans/slip-printer.md | 1 1 2 | brand | working
+Count the stock with a phone | plans/count.md | 3 1 4 | warehouse | working @Luis
+Spring launch: photos of the products | plans/spring/photos.md | 2 1 1 | shop | working @Ana
+    Part of: plans/spring/README.md
+Icons as one set | personal/plans/icons.md | 1 1 3 | brand | your_turn
+Rename the price helpers | plans/price-helpers.md | 4 0 1 | shop | needs_you
+Choose the typeface | personal/plans/typeface.md | 0 0 0 | brand | -
+    Waits for: the owner: write the chosen typeface into this plan
+Spring launch: labels on the photos | plans/spring/labels.md | 0 0 3 | shop | -
+    Waits for: plans/spring/photos.md
+    Part of: plans/spring/README.md
+Spring launch: the mail to customers | plans/spring/mails.md | 0 0 5 | shop | -
+    Waits for: plans/spring/home.md
+    Part of: plans/spring/README.md
+Spring launch: discount codes | plans/spring/codes.md | 0 0 4 | shop | -
+    Waits for: plans/coupon.md
+    Part of: plans/spring/README.md
+Spring launch | plans/spring/README.md | 0 0 0 | shop | -
+New logo on every page | plans/logo.md | 0 0 3 | brand | -
+    Waits for: plans/tokens.md
+Move the colour tokens to v2 | plans/tokens.md | 0 0 5 | brand | -
+Spring launch: the home page | plans/spring/home.md | 6 0 0 | shop | -
+    Part of: plans/spring/README.md
+Open the shop in Portugal | plans/portugal.md | 0 0 6 | shop | -
+    Waits for: plans/price-currencies.md
+Prices in other currencies | plans/price-currencies.md | 0 0 8 | shop | -
+    Waits for: plans/price-tax.md
+Show prices with tax | plans/price-tax.md | 0 0 5 | shop | -
+    Waits for: plans/price-table.md
+Print labels from the browser | plans/labels.md | 0 0 5 | warehouse | -
+    Waits for: plans/barcodes.md
+A barcode on every shelf | plans/barcodes.md | 0 0 4 | warehouse | -
+    Waits for: plans/labels.md
+The packing slip in the new style | plans/slip.md | 0 0 3 | brand | -
+    Waits for: plans/logo.md
+    Waits for: plans/slip-printer.md
+Q3 rollout | personal/plans/q3.md | 0 0 6 | shop | -
+Show the stock in the shop | plans/levels.md | 0 0 6 | warehouse | -
+    Waits for: @Ana: a private plan
+Refunds in one step | plans/refunds.md | 0 0 4 | warehouse | -
+    Waits for: plans/returns/check.md
+Returns desk: who checks the parcel | plans/returns/check.md | 0 0 3 | warehouse | -
+    Part of: plans/returns/README.md
+Returns desk | plans/returns/README.md | 0 0 2 | warehouse | -
+    Waits for: plans/refunds.md
+Stripe webhook retries | plans/webhook.md | 5 0 0 | shop | -
+Dark colours | plans/dark.md | 0 0 7 | brand | -
+    Waits for: plans/tokens.md
+Move to the new scanners | plans/scanners.md | 0 0 0 | warehouse | -
+    Waits for: @Luis: order two scanners
+Stock report every night | plans/night-report.md | 5 0 0 | warehouse | -
+Words we use in the shop | personal/plans/words.md | 0 0 0 | brand | -
+Take the old brand pages away | plans/old-pages.md | 4 0 0 | brand | -
+--
+28 plans · 3 need you · 7 in progress · [3 can start]
+Needs you 3
+  Checkout fails when the cart is empty [needs_you] | - | Continue now
+  Rename the price helpers [needs_you] | - | Continue now
+  Choose the typeface | Waits for you: **write the chosen typeface into this plan** | I did it: write the chosen typeface into this plan
+In progress 7 | 2 wait for other plans.
+  Move the prices to one table [working] | - | -
+    -> After this: **Show prices with tax**, then 2 more
+  Add a coupon field to the cart [working] | - | -
+    -> After this: **Spring launch: discount codes**
+  Packing slips from the new printer [working] | - | -
+    -> After this: **The packing slip in the new style**
+  Speed up the product search [working] | - | -
+  Count the stock with a phone [working @Luis] | - | -
+  Spring launch [working @Ana] | - | -
+    Parts: 1 in progress, 1 can start, 2 wait, 1 done
+  Icons as one set [your_turn] | - | -
+Can start 3
+  Move the colour tokens to v2 | - | Start
+    -> After this: **New logo on every page** and **Dark colours**, then 1 more
+  Spring launch: the mail to customers | Part of **Spring launch** | Start
+  Q3 rollout | - | Start
+Waits 12 | [!Some wait for each other. Choose which goes first.]
+  Show the stock in the shop | Waits for **@Ana**: a private plan | -
+  Move to the new scanners | Waits for **@Luis**: **order two scanners** | -
+  New logo on every page | Waits for **Move the colour tokens to v2** | -
+  The packing slip in the new style | Waits for **New logo on every page** and **Packing slips from the new printer** | -
+  Show prices with tax | Waits for **Move the prices to one table**, 4 of 7 done | -
+  Prices in other currencies | Waits for **Show prices with tax** | -
+  Open the shop in Portugal | Waits for **Prices in other currencies** | -
+  Dark colours | Waits for **Move the colour tokens to v2** | -
+  Print labels from the browser | Waits for **A barcode on every shelf**[!, which waits for this one] | Do this first: A barcode on every shelf
+  A barcode on every shelf | Waits for **Print labels from the browser**[!, which waits for this one] | Do this first: Print labels from the browser
+  Refunds in one step | Waits for **Returns desk: who checks the parcel**[!, which waits for this one] | Do this first: Returns desk: who checks the parcel
+  Returns desk | Waits for **Refunds in one step**[!, which waits for a part of this one] | Do this first: Refunds in one step
+    Part: **Who checks the parcel**
+Not started 1 | No order written, so rondun can’t tell if it can start.
+  Words we use in the shop | - | Start
+Done 3
+  Stripe webhook retries | - | -
+  Stock report every night | - | -
+  Take the old brand pages away | - | -
+  (Spring launch: photos of the products: In progress)
+  (Spring launch: labels on the photos: Waits)
+  (Spring launch: discount codes: Waits)
+  (Spring launch: the home page: Done)
+  (Returns desk: who checks the parcel: Waits)
+
+== Four plans
+Order online | personal/plans/order-online.md | 2 1 3 | cafe | working
+Send a mail when the order is ready | personal/plans/mail-when-ready.md | 0 0 4 | cafe | -
+    Waits for: personal/plans/order-online.md
+Opening hours on holidays | personal/plans/opening-hours.md | 0 0 3 | cafe | -
+Move the menu out of the page | personal/plans/menu.md | 5 0 0 | cafe | -
+--
+4 plans · 1 in progress · [1 can start]
+In progress 1
+  Order online [working] | - | -
+    -> After this: **Send a mail when the order is ready**
+Can start 1
+  Opening hours on holidays | - | Start
+Waits 1
+  Send a mail when the order is ready | Waits for **Order online**, 2 of 6 done | -
+Done 1
+  Move the menu out of the page | - | -
+
+== Four plans, the other is done
+Order online | personal/plans/order-online.md | 6 0 0 | cafe | -
+Send a mail when the order is ready | personal/plans/mail-when-ready.md | 0 0 4 | cafe | -
+    Waits for: personal/plans/order-online.md
+Opening hours on holidays | personal/plans/opening-hours.md | 0 0 3 | cafe | -
+Move the menu out of the page | personal/plans/menu.md | 5 0 0 | cafe | -
+--
+4 plans · [2 can start]
+Can start 2 | Neither waits for the other.
+  Send a mail when the order is ready | **Order online** is done | Start
+  Opening hours on holidays | - | Start
+Done 2
+  Order online | - | -
+  Move the menu out of the page | - | -
+
+== After "I did it"
+Order online | personal/plans/order-online.md | 2 1 3 | cafe | working
+Ask how it tasted | personal/plans/taste.md | 0 0 3 | cafe | -
+    Waits for: personal/plans/mail-when-ready.md
+Send a mail when the order is ready | personal/plans/mail-when-ready.md | 0 0 4 | cafe | -
+    Waits for: nothing (done: write the sender’s address into this plan)
+Opening hours on holidays | personal/plans/opening-hours.md | 0 0 3 | cafe | -
+--
+4 plans · 1 in progress · [2 can start]
+In progress 1
+  Order online [working] | - | -
+Can start 2 | Neither waits for the other.
+  Send a mail when the order is ready | Done: **write the sender’s address into this plan** | Start
+    -> After this: **Ask how it tasted**
+  Opening hours on holidays | - | Start
+Waits 1
+  Ask how it tasted | Waits for **Send a mail when the order is ready** | -
+
+== No order
+Add a coupon field to the cart | plans/coupon.md | 2 1 3 | shop | working
+Speed up the product search | personal/plans/search.md | 1 1 4 | shop | working
+Checkout fails when the cart is empty | personal/plans/checkout.md | 3 1 2 | shop | needs_you
+Rename the price helpers | plans/price-helpers.md | 4 0 1 | shop | needs_you
+Move the colour tokens to v2 | plans/colours.md | 0 0 5 | shop | -
+Bigger icons in the menu | personal/plans/icons.md | 0 0 0 | shop | -
+Q3 rollout | personal/plans/q3.md | 0 0 6 | shop | -
+Words for the empty pages | personal/plans/words.md | 0 0 0 | shop | -
+Stripe webhook retries | plans/webhook.md | 5 0 0 | shop | -
+--
+9 plans · 2 need you · 2 in progress
+Needs you 2
+  Checkout fails when the cart is empty [needs_you] | - | Continue now
+  Rename the price helpers [needs_you] | - | Continue now
+In progress 2
+  Add a coupon field to the cart [working] | - | -
+  Speed up the product search [working] | - | -
+Not started 4
+  Move the colour tokens to v2 | - | Start
+  Bigger icons in the menu | - | Start
+  Q3 rollout | - | Start
+  Words for the empty pages | - | Start
+Done 1
+  Stripe webhook retries | - | -
+
+== Four parts, and two of them wait for each other
+# The row only counts them; the opened whole says it.
+Spring launch: the home page | plans/home.md | 0 0 1 | shop | -
+    Waits for: plans/photos.md
+    Part of: plans/spring.md
+Spring launch: photos of the products | plans/photos.md | 0 0 1 | shop | -
+    Waits for: plans/home.md
+    Part of: plans/spring.md
+Spring launch: labels on the photos | plans/labels.md | 2 0 0 | shop | -
+    Part of: plans/spring.md
+Spring launch: ideas | plans/ideas.md | 0 0 0 | shop | -
+    Part of: plans/spring.md
+Spring launch | plans/spring.md | 1 0 1 | shop | -
+--
+1 plan · 1 in progress
+In progress 1 | 2 wait for other plans.
+  Spring launch | - | Continue
+    Parts: 2 wait, 1 with no steps, 1 done
+Can start 0 | Nothing now.
+  (Spring launch: the home page: Waits)
+  (Spring launch: photos of the products: Waits)
+  (Spring launch: labels on the photos: Done)
+  (Spring launch: ideas: In progress)
+-- plans/spring.md
+Spring launch | In progress, 1 of 2 done
+  Parts
+    **Labels on the photos** (done)
+    **The home page** (waits for **Photos of the products**[!, which waits for this one])
+    **Photos of the products** (waits for **The home page**[!, which waits for this one])
+    **Ideas**
+-- plans/home.md
+Spring launch: the home page | Waits
+  Waits for
+    **Spring launch: photos of the products** [Do this first]
+      [!It waits for this one.]
+  Part of
+    **Spring launch** [Remove]
+
+== A whole waits for what waits for its part, and that part has begun
+# The part goes on, so in the end nothing stands still. The words are true all the same.
+Spring launch | plans/spring.md | 0 0 1 | shop | -
+    Waits for: plans/cards.md
+Spring launch: the home page | plans/home.md | 1 0 1 | shop | -
+    Part of: plans/spring.md
+Take cards online | plans/cards.md | 0 0 1 | shop | -
+    Waits for: plans/home.md
+--
+2 plans · 1 in progress
+In progress 1 | 1 waits for another plan.
+  Spring launch | - | Continue
+    Begun, though it waits for **Take cards online**[!, which waits for a part of this one]
+    Part: **The home page** (1 of 2 done)
+    -> After this: **Take cards online**
+Can start 0 | Nothing now.
+Waits 1
+  Take cards online | Waits for **Spring launch: the home page**, 1 of 2 done | -
+  (Spring launch: the home page: In progress)
+-- plans/spring.md
+Spring launch | In progress
+  Waits for
+    **Take cards online** [Do this first]
+      [!It waits for a part of this one.]
+  Part
+    **The home page** (1 of 2 done)
+
+== A search that finds a note whose whole has begun
+# A note has no button of its own.
+Spring launch | plans/spring.md | 1 0 1 | shop | -
+Spring launch: ideas | plans/ideas.md | 0 0 0 | shop | -
+    Part of: plans/spring.md
+Spring launch: the home page | plans/home.md | 0 0 1 | shop | -
+    Part of: plans/spring.md
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: plans/spring.md
+-- plans/ideas.md, plans/home.md
+2 plans · 1 in progress · [1 can start]
+In progress 1
+  Spring launch: ideas | Part of **Spring launch** | -
+Can start 1
+  Spring launch: the home page | Part of **Spring launch** | Start
+-- plans/ideas.md
+Spring launch: ideas | In progress
+  Part of
+    **Spring launch** [Remove]
+      It goes with that plan and has no start of its own.
+
+== Under its whole a part is named without it, any other plan is not
+Spring launch: the lamps | plans/cards.md | 0 0 1 | shop | -
+Spring launch: the home page | plans/home.md | 0 0 2 | shop | -
+    Waits for: plans/cards.md
+    Waits for: plans/photos.md
+    Part of: plans/spring.md
+Spring launch: photos of the products | plans/photos.md | 0 0 1 | shop | -
+    Part of: plans/spring.md
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+--
+2 plans · [3 can start]
+Can start 3
+  Spring launch: the lamps | - | Start
+    -> After this: **Spring launch: the home page**
+  Spring launch: photos of the products | Part of **Spring launch** | Start
+    -> After this: **Spring launch: the home page**
+  Spring launch | - | Start
+    Parts: **Photos of the products** (can start), **The home page** (waits for **Spring launch: the lamps** and **Photos of the products**)
+  (Spring launch: the home page: Waits)
+-- plans/spring.md
+Spring launch | Can start
+  Parts
+    **Photos of the products** (can start)
+    **The home page** (waits for **Spring launch: the lamps** and **Photos of the products**)
+-- plans/home.md
+Spring launch: the home page | Waits
+  Waits for
+    **Spring launch: the lamps** [Remove wait]
+      Can start
+    **Spring launch: photos of the products** [Remove wait]
+      Can start
+  Part of
+    **Spring launch** [Remove]
+
+== A chain that is done at its front, and one that has begun in its middle
+# What goes before a plan stops at one that has begun.
+Ask how it tasted | plans/taste.md | 0 0 1 | shop | -
+    Waits for: plans/mails.md
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: plans/orders.md
+    Waits for: plans/hours.md
+Order online | plans/orders.md | 1 0 1 | shop | -
+    Waits for: plans/cards.md
+Opening hours on holidays | plans/hours.md | 0 0 1 | shop | -
+    Waits for: plans/cups.md
+Count the cups | plans/cups.md | 0 0 1 | shop | -
+Take cards online | plans/cards.md | 0 0 1 | shop | -
+The packing slip in the new style | plans/slip.md | 2 0 0 | shop | -
+--
+7 plans · 1 in progress · [2 can start]
+In progress 1 | 1 waits for another plan.
+  Order online | - | Continue
+    Begun, though it waits for **Take cards online**
+    -> After this: **Send a mail when the order is ready**, then 1 more
+Can start 2 | Neither waits for the other.
+  Count the cups | - | Start
+    -> After this: **Opening hours on holidays**, then 2 more
+  Take cards online | - | Start
+Waits 3
+  Opening hours on holidays | Waits for **Count the cups** | -
+  Send a mail when the order is ready | Waits for **Order online** and **Opening hours on holidays** | -
+  Ask how it tasted | Waits for **Send a mail when the order is ready** | -
+Done 1
+  The packing slip in the new style | - | -
+-- plans/taste.md
+Ask how it tasted | Waits
+  Waits for
+    **Send a mail when the order is ready** [Remove wait]
+      Waits
+      First **Order online**, then **Count the cups**, then **Opening hours on holidays**
+-- plans/mails.md
+Send a mail when the order is ready | Waits
+  Waits for
+    **Order online** [Remove wait]
+      In progress, 1 of 2 done
+    **Opening hours on holidays** [Remove wait]
+      Waits
+      First **Count the cups**
+  After this
+    **Ask how it tasted**
+-- plans/orders.md
+Order online | In progress, 1 of 2 done
+  Waits for
+    **Take cards online** [Remove wait]
+      Can start
+  After this
+    **Send a mail when the order is ready**
+-- plans/slip.md
+The packing slip in the new style | Done
+
+== A session works on the only part, though it waits
+# The tag says that somebody works on it, so the brackets say what the tag does not.
+Spring launch: the home page | plans/home.md | 0 0 0 | shop | working
+    Waits for: plans/orders.md
+    Part of: plans/spring.md
+Spring launch | plans/spring.md | 0 0 2 | shop | -
+Order online | plans/orders.md | 0 0 1 | shop | -
+--
+2 plans · 1 in progress · [1 can start]
+In progress 1 | 1 waits for another plan.
+  Spring launch [working] | - | -
+    Part: **The home page** (waits for **Order online**)
+Can start 1
+  Order online | - | Start
+  (Spring launch: the home page: In progress)
+-- plans/spring.md
+Spring launch | In progress
+  Part
+    **The home page** (worked on now)
+
+== A search that finds a note whose whole waits for the reader
+# The whole has the button, and the note has none.
+Spring launch | plans/spring.md | 0 0 0 | shop | -
+    Waits for: @Sam: buy the lamps
+Spring launch: ideas | plans/ideas.md | 0 0 0 | shop | -
+    Part of: plans/spring.md
+Spring launch: the home page | plans/home.md | 0 0 1 | shop | -
+    Part of: plans/spring.md
+-- plans/spring.md, plans/ideas.md
+2 plans · 2 need you
+Needs you 2
+  Spring launch | Waits for you: **buy the lamps** | I did it: buy the lamps
+    Parts: **The home page**, **Ideas**
+  Spring launch: ideas | Part of **Spring launch** | -
+-- plans/ideas.md
+Spring launch: ideas | Needs you
+  Part of
+    **Spring launch** [Remove]
+      It goes with that plan and has no start of its own.
+
+== A plan waits for two, and one of these for the other
+# What it waits for itself is not named again as what goes first.
+Ask how it tasted | plans/taste.md | 0 0 1 | shop | -
+    Waits for: plans/mails.md
+    Waits for: plans/orders.md
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: plans/orders.md
+    Waits for: plans/cups.md
+Order online | plans/orders.md | 0 0 1 | shop | -
+Count the cups | plans/cups.md | 0 0 1 | shop | -
+--
+4 plans · [2 can start]
+Can start 2 | Neither waits for the other.
+  Order online | - | Start
+    -> After this: **Send a mail when the order is ready** and **Ask how it tasted**
+  Count the cups | - | Start
+    -> After this: **Send a mail when the order is ready**, then 1 more
+Waits 2
+  Send a mail when the order is ready | Waits for **Order online** and **Count the cups** | -
+  Ask how it tasted | Waits for **Send a mail when the order is ready** and **Order online** | -
+-- plans/taste.md
+Ask how it tasted | Waits
+  Waits for
+    **Send a mail when the order is ready** [Remove wait]
+      Waits
+      First **Count the cups**
+    **Order online** [Remove wait]
+      Can start
+
+== A part that waits with its whole
+Order online | plans/orders.md | 1 0 1 | shop | -
+Spring launch | plans/spring.md | 0 0 2 | shop | -
+    Waits for: plans/orders.md
+Spring launch: the home page | plans/home.md | 0 0 3 | shop | -
+    Part of: plans/spring.md
+--
+2 plans · 1 in progress
+In progress 1
+  Order online | - | Continue
+    -> After this: **Spring launch**
+Can start 0 | Nothing now.
+Waits 1
+  Spring launch | Waits for **Order online**, 1 of 2 done | -
+    Part: **The home page**
+  (Spring launch: the home page: Waits)
+-- plans/orders.md
+Order online | In progress, 1 of 2 done
+  After this
+    **Spring launch**
+-- plans/spring.md
+Spring launch | Waits
+  Waits for
+    **Order online** [Remove wait]
+      In progress, 1 of 2 done
+  Part
+    **The home page**
+-- plans/home.md
+Spring launch: the home page | Waits
+  Part of
+    **Spring launch** [Remove]
+      It waits with that plan.
+
+== In a project without an order
+Order online | plans/orders.md | 1 0 1 | shop | -
+Opening hours on holidays | plans/hours.md | 0 0 2 | shop | -
+--
+2 plans · 1 in progress
+In progress 1
+  Order online | - | Continue
+Not started 1
+  Opening hours on holidays | - | Start
+-- plans/hours.md
+Opening hours on holidays | Not started
+
+== Other waits
+Order online | plans/orders.md | 1 0 1 | shop | -
+Send a mail when the order is ready | plans/mails.md | 0 0 1 | shop | -
+    Waits for: the price table
+    Waits for:
+    Waits for: stock.md
+    Waits for: personal/plans/prices.md
+The stock of the shop | plans/shop/stock.md | 1 0 0 | shop | -
+The stock of the till | plans/till/stock.md | 1 0 0 | shop | -
+What we paid for the lamps | personal/plans/prices.md | 1 0 0 | shop | -
+--
+5 plans · 1 in progress
+In progress 1
+  Order online | - | Continue
+Can start 0 | Nothing now.
+Waits 1
+  Send a mail when the order is ready | Waits for your private plan | -
+    [!Everyone who gets this file can read the name of your private plan.]
+Done 3
+  The stock of the shop | - | -
+  The stock of the till | - | -
+  What we paid for the lamps | - | -
+-- plans/mails.md
+Send a mail when the order is ready | Waits
+  Waits for
+    **the price table** [Remove wait]
+    The line is empty. [Remove wait]
+    **stock.md** [Remove wait]
+      2 plans have this name.
+    **Your private plan** [Remove wait]
+  -
+    [!Everyone who gets this file can read the name of your private plan.]

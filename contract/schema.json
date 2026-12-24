@@ -22028,6 +22028,11 @@
       "text": "Waits for {name}, {far}"
     },
     {
+      "doc": "The name of a wait whose line is empty, for the menu and the line after a change: Remove wait for something",
+      "name": "plan_something",
+      "text": "something"
+    },
+    {
       "doc": "How far a plan is that has begun with no step done",
       "name": "plan_in_progress",
       "text": "in progress"

@@ -1,0 +1,662 @@
+//! What follows from the plans' files alone: which plan a line means, what is done, what waits
+//! and for what, and which lines may be written. No session is asked here.
+
+use std::collections::{HashMap, HashSet};
+
+use super::{
+    BOX_PRIVATE, Missing, Note, On, OpenWait, Order, Placed, Plan, PlanFacts, Ring, WhyNot, graph,
+    small_first, without_front,
+};
+use crate::plan_lines::{PlanLines, Waited, wait_as_written};
+use crate::project_file::{Visibility, is_plan_path, path_key, visibility};
+
+/// What the files say, for all plans of a list. `me` is the name of who reads, to know them by
+/// `@name` in a file.
+pub fn plan_order(plans: &[PlanFacts<'_>], me: Option<&str>) -> Order {
+    let files = Files::of(plans);
+    let (whole, parts) = wholes(&files);
+    let mut titles: HashMap<(&str, String), usize> = HashMap::new();
+    let mut made: Vec<Plan> = Vec::with_capacity(plans.len());
+    for p in plans {
+        let title = without_front(p.title, p.project_name);
+        *titles.entry((p.project, title.clone())).or_default() += 1;
+        made.push(Plan {
+            project: p.project.to_owned(),
+            file: name_of(p.path).to_owned(),
+            title,
+            twice: false,
+            private: is_private(p.path),
+            done: p.done,
+            total: p.done + p.doing + p.left,
+            by_parts: false,
+            ordered: false,
+            on: Vec::new(),
+        });
+    }
+    for (plan, p) in made.iter_mut().zip(plans) {
+        plan.twice = titles.get(&(p.project, plan.title.clone())) > Some(&1);
+    }
+
+    let placed = plans.iter().enumerate().map(|(i, p)| Placed {
+        started: p.done + p.doing > 0,
+        did: (p.lines.did.as_deref()).map(|did| said(did, made[i].private)),
+        whole: whole[i],
+        note: whole[i].is_some()
+            && made[i].total == 0
+            && p.lines.done.is_none()
+            && p.lines.waits.is_empty()
+            && !p.lines.nothing,
+        ..Placed::default()
+    });
+    let mut order = Order {
+        placed: placed.collect(),
+        plans: made,
+    };
+    for (at, parts) in order.placed.iter_mut().zip(parts) {
+        at.parts = parts;
+    }
+    say_done(&mut order, plans);
+    for (i, p) in plans.iter().enumerate() {
+        add_waits(&mut order, i, &files, p.lines, me);
+    }
+    mark_rings(&mut order);
+
+    let ordered: HashSet<&str> = plans
+        .iter()
+        .zip(&order.placed)
+        .filter(|(_, at)| !at.done && (!at.waits.is_empty() || (at.says_order && !at.started)))
+        .map(|(p, _)| p.project)
+        .collect();
+    for (plan, p) in order.plans.iter_mut().zip(plans) {
+        plan.ordered = ordered.contains(p.project);
+    }
+    order
+}
+
+/// Whether the lines of `plan` may become `new`. `picked` is the plan that was chosen, to wait
+/// for or to be the whole; `None` for every other change. It is a plan of the same project, which
+/// the caller has checked: a plan of another one would be found under no path.
+///
+/// Asked with the lines as they would be, so that the picker, the change and the row can't say
+/// different things about a circle. No change may close one, also when nothing was picked: a plan
+/// that is not done after all, or no longer a part, can bring one back.
+pub fn may(
+    plans: &[PlanFacts<'_>],
+    me: Option<&str>,
+    plan: usize,
+    new: &PlanLines,
+    picked: Option<usize>,
+) -> Result<(), WhyNot> {
+    let project = plans[plan].project;
+    let here: Vec<usize> = (0..plans.len())
+        .filter(|p| plans[*p].project == project)
+        .collect();
+    let here_at = |p: usize| here.binary_search(&p).ok();
+    let mut facts: Vec<PlanFacts<'_>> = here.iter().map(|p| plans[*p]).collect();
+    let (Some(plan), picked) = (here_at(plan), picked.and_then(here_at)) else {
+        return Ok(());
+    };
+    let files = Files::of(&facts);
+    let old = facts[plan].lines;
+    // Picked as the whole, or to wait for. When the lines stay as they are, what they say already.
+    let as_whole = new.part_of != old.part_of
+        || new.waits == old.waits && picked.is_some() && files.whole_of(plan, new) == picked;
+    let before = plan_order(&facts, me);
+    if let Some(to) = picked {
+        let (at, other) = (&before.placed[plan], &before.placed[to]);
+        let why = if to == plan {
+            Some(WhyNot::ThisPlan)
+        } else if other.whole == Some(plan) {
+            Some(WhyNot::PartOfThis)
+        } else if at.whole == Some(to) {
+            Some(WhyNot::ThisIsPartOfIt)
+        } else if as_whole {
+            if !at.parts.is_empty() {
+                Some(WhyNot::HasParts)
+            } else {
+                other.whole.map(|_| WhyNot::IsPart)
+            }
+        } else if other.done {
+            Some(WhyNot::Done)
+        } else if let Some(whole) = other.whole.filter(|_| other.note) {
+            Some(WhyNot::GoesWith(before.name(whole)))
+        } else {
+            let there = before.plans[plan].on.contains(&to);
+            there.then_some(WhyNot::WaitsForIt)
+        };
+        // A shared plan may name a private one already, and still can't wait for it.
+        let unseen = before.plans[to].private && !before.plans[plan].private;
+        if let Some(why) = why.or(unseen.then_some(WhyNot::OnlyYou)) {
+            return Err(why);
+        }
+    }
+    if !before.plans[plan].private {
+        let had: HashSet<String> = files.private_names(plan, old).map(|n| n.key).collect();
+        if files
+            .private_names(plan, new)
+            .any(|n| !had.contains(&n.key))
+        {
+            return Err(WhyNot::OnlyYou);
+        }
+    }
+
+    facts[plan].lines = new;
+    let after = plan_order(&facts, me);
+    if as_whole && picked.is_some() && after.placed[plan].whole != picked {
+        return Err(WhyNot::PartOfThis);
+    }
+    let closes = !after.circles().is_subset(&before.circles());
+    let ignored = |at: &Placed| at.notes.contains(&Note::WholeAndPart);
+    let mut both = after.placed.iter().zip(&before.placed);
+    let ignores =
+        picked.is_some() && both.any(|(after, before)| ignored(after) && !ignored(before));
+    if closes || ignores {
+        // A whole that this plan waits for, and that doesn't wait for it.
+        let only_this = as_whole && picked.is_some_and(|to| !before.leads(to)[plan]);
+        return Err(if only_this {
+            WhyNot::WaitsForIt
+        } else {
+            WhyNot::WaitsForThis
+        });
+    }
+    Ok(())
+}
+
+// ---- Which plan a path means ----
+
+fn is_private(path: &str) -> bool {
+    visibility(path) == Visibility::Personal
+}
+
+fn name_of(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Whether a folder of this path is called `personal`.
+fn in_personal(key: &str) -> bool {
+    key.starts_with("personal/") || key.contains("/personal/")
+}
+
+/// A path for a screen. Of one that leads through somebody's disk only the file's name.
+fn for_a_screen(path: &str) -> &str {
+    let from_a_disk = path.starts_with(['/', '~']) || path.as_bytes().get(1) == Some(&b':');
+    if from_a_disk { name_of(path) } else { path }
+}
+
+/// What a path in a plan's lines means.
+enum Found {
+    Plan(usize),
+    /// So many plans have this file name.
+    Several(usize),
+    /// A shared plan names one that not everybody sees.
+    Private,
+    NotThere,
+    /// It is no plan's path.
+    Other,
+}
+
+/// The name of a private plan in a shared one.
+struct PrivateName {
+    key: String,
+    /// It is one of this reader's own, on this computer.
+    mine: bool,
+}
+
+/// The plans of a list by their paths. Paths are compared by [`path_key`].
+struct Files<'a> {
+    plans: &'a [PlanFacts<'a>],
+    by_path: HashMap<(&'a str, String), usize>,
+    /// By the file's name alone.
+    by_name: HashMap<(&'a str, String), Vec<usize>>,
+}
+
+impl<'a> Files<'a> {
+    fn of(plans: &'a [PlanFacts<'a>]) -> Files<'a> {
+        let mut by_path = HashMap::new();
+        let mut by_name: HashMap<_, Vec<usize>> = HashMap::new();
+        for (i, p) in plans
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| is_plan_path(p.path))
+        {
+            let key = path_key(p.path);
+            let name = name_of(&key).to_owned();
+            by_name.entry((p.project, name)).or_default().push(i);
+            by_path.entry((p.project, key)).or_insert(i);
+        }
+        Files {
+            plans,
+            by_path,
+            by_name,
+        }
+    }
+
+    /// What `path` means in the plan `from`. A shared plan finds only shared ones.
+    fn find(&self, from: usize, path: &str) -> Found {
+        self.look(
+            self.plans[from].project,
+            path,
+            !is_private(self.plans[from].path),
+        )
+    }
+
+    fn look(&self, project: &'a str, path: &str, shared: bool) -> Found {
+        let sees = |p: &usize| !shared || !is_private(self.plans[*p].path);
+        let key = path_key(path);
+        let at = |key: String| self.by_path.get(&(project, key)).copied().filter(sees);
+        if let Some(plan) = at(key.clone()) {
+            return Found::Plan(plan);
+        }
+        if shared && in_personal(&key) {
+            return Found::Private;
+        }
+        if !shared {
+            let other = match key.strip_prefix("personal/") {
+                Some(rest) => rest.to_owned(),
+                None => format!("personal/{key}"),
+            };
+            if let Some(plan) = at(other) {
+                return Found::Plan(plan);
+            }
+        }
+        if key.contains('/') {
+            return if is_plan_path(&key) {
+                Found::NotThere
+            } else {
+                Found::Other
+            };
+        }
+        let same = self.by_name.get(&(project, key)).into_iter().flatten();
+        let same: Vec<usize> = same.copied().filter(sees).collect();
+        match same[..] {
+            [] => Found::NotThere,
+            [plan] => Found::Plan(plan),
+            _ => Found::Several(same.len()),
+        }
+    }
+
+    /// The plan that these lines of `plan` make its whole. Not the top one yet.
+    fn whole_of(&self, plan: usize, lines: &PlanLines) -> Option<usize> {
+        match self.find(plan, lines.part_of.as_deref()?) {
+            Found::Plan(whole) if whole != plan => Some(whole),
+            _ => None,
+        }
+    }
+
+    /// Whether a path that a shared plan of this project can't follow names a private plan that
+    /// is on this computer: what a private plan would find by it.
+    fn is_mine(&self, project: &'a str, path: &str) -> bool {
+        match self.look(project, path, false) {
+            Found::Plan(plan) => is_private(self.plans[plan].path),
+            Found::Several(_) => true,
+            Found::Private | Found::NotThere | Found::Other => false,
+        }
+    }
+
+    /// The private plans that the lines of a shared plan name: by a path, by a file's name that
+    /// only a private plan of this reader has, or by a path in somebody's words.
+    fn private_names<'l>(
+        &'l self,
+        plan: usize,
+        lines: &'l PlanLines,
+    ) -> impl Iterator<Item = PrivateName> + 'l {
+        let project = self.plans[plan].project;
+        let mut paths: Vec<String> = Vec::new();
+        let mut words: Vec<&str> = lines.did.as_deref().into_iter().collect();
+        paths.extend(lines.part_of.clone());
+        for wait in &lines.waits {
+            match &wait.what {
+                Waited::Path(path) => paths.push(path.clone()),
+                Waited::Owner(what) | Waited::Named { what, .. } => words.push(what),
+                Waited::Words(text) => words.push(text),
+            }
+        }
+        let in_words = words.into_iter().flat_map(|w| without_private(w).1);
+        paths.into_iter().chain(in_words).filter_map(move |path| {
+            let mine = self.is_mine(project, &path);
+            let named = match self.look(project, &path, true) {
+                Found::Private => true,
+                Found::NotThere => mine,
+                Found::Plan(_) | Found::Several(_) | Found::Other => false,
+            };
+            named.then(|| PrivateName {
+                key: path_key(&path),
+                mine,
+            })
+        })
+    }
+}
+
+/// Somebody's words for a screen.
+fn said(words: &str, private: bool) -> String {
+    if private {
+        words.to_owned()
+    } else {
+        without_private(words).0
+    }
+}
+
+/// Somebody's words in a shared plan, with "a private plan" in the place of each path that goes
+/// through a folder `personal`, and these paths.
+fn without_private(words: &str) -> (String, Vec<String>) {
+    const FOLDER: &str = "personal";
+    // Lower case letters of ASCII only, so that every byte keeps its place.
+    let lower = words.to_ascii_lowercase();
+    let ends_path = |c: char| c.is_whitespace() || "`\"“”<>()[],;".contains(c);
+    let (mut out, mut paths) = (String::new(), Vec::new());
+    let mut from = 0;
+    for (at, _) in lower.match_indices(FOLDER) {
+        let behind = at + FOLDER.len();
+        let is_folder = lower[behind..].starts_with(['/', '\\'])
+            && !lower[..at].ends_with(|c: char| c.is_alphanumeric() || c == '-' || c == '_');
+        if at < from || !is_folder {
+            continue;
+        }
+        let start = words[from..at].rfind(ends_path).map_or(from, |space| {
+            let space = from + space;
+            space + words[space..].chars().next().map_or(0, char::len_utf8)
+        });
+        // A path with spaces goes on to its `.md`.
+        let end = lower[behind..].find(".md").map(|md| behind + md + 3);
+        let end = end.or_else(|| words[behind..].find(ends_path).map(|e| behind + e));
+        let end = end.unwrap_or(words.len());
+        out.push_str(&words[from..start]);
+        out.push_str(&small_first(BOX_PRIVATE));
+        paths.push(words[start..end].replace('\\', "/"));
+        from = end;
+    }
+    out.push_str(&words[from..]);
+    (out, paths)
+}
+
+// ---- Wholes, done, waits ----
+
+/// The top plan that each plan is a part of, and the parts of each. Plans that are parts of each
+/// other are nobody's part.
+fn wholes(files: &Files<'_>) -> (Vec<Option<usize>>, Vec<Vec<usize>>) {
+    let plans = files.plans;
+    let mut up: Vec<Option<usize>> = plans
+        .iter()
+        .enumerate()
+        .map(|(i, p)| files.whole_of(i, p.lines))
+        .collect();
+    let next: Vec<Vec<usize>> = up.iter().map(|w| w.iter().copied().collect()).collect();
+    let circle = graph::circles(&next);
+    let mut members = vec![0; plans.len()];
+    circle.iter().for_each(|c| members[*c] += 1);
+    let mut parts = vec![Vec::new(); plans.len()];
+    for plan in graph::last_first(&circle) {
+        if members[circle[plan]] > 1 {
+            up[plan] = None;
+        }
+        if let Some(whole) = up[plan] {
+            let top = up[whole].unwrap_or(whole);
+            up[plan] = Some(top);
+            parts[top].push(plan);
+        }
+    }
+    parts.iter_mut().for_each(|p| p.sort_unstable());
+    (up, parts)
+}
+
+/// Says of each plan whether it is done: by its steps, else by its line, else by its parts. A
+/// note is done with its whole.
+fn say_done(order: &mut Order, plans: &[PlanFacts<'_>]) {
+    let own: Vec<bool> = plans
+        .iter()
+        .map(|p| match p.done + p.doing + p.left {
+            0 => p.lines.done.is_some(),
+            total => p.done == total,
+        })
+        .collect();
+    for i in 0..plans.len() {
+        let parts: Vec<usize> = order.real_parts(i).collect();
+        let without_steps = order.plans[i].total == 0;
+        let by_hand = plans[i].lines.done.clone().filter(|_| without_steps);
+        let by_parts = without_steps && by_hand.is_none() && !parts.is_empty();
+        order.plans[i].by_parts = by_parts;
+        order.placed[i].by_hand = by_hand;
+        order.placed[i].done = if by_parts {
+            parts.iter().all(|p| own[*p])
+        } else {
+            own[i]
+        };
+    }
+    for i in 0..plans.len() {
+        if let (true, Some(whole)) = (order.placed[i].note, order.placed[i].whole) {
+            order.placed[i].done = order.placed[whole].done;
+        }
+    }
+}
+
+/// Reads what a plan waits for from its lines: what is open, over, not there, and the lines that
+/// count for nothing.
+fn add_waits(order: &mut Order, i: usize, files: &Files<'_>, lines: &PlanLines, me: Option<&str>) {
+    /// What makes two items one wait. Private plans are told apart by their paths, which nobody
+    /// is shown.
+    #[derive(PartialEq, Eq, Hash)]
+    enum Same {
+        Path(String),
+        What(On),
+    }
+    let private = order.plans[i].private;
+    let whole = order.placed[i].whole;
+    let (mut waits, mut missing): (Vec<OpenWait>, Vec<Missing>) = (Vec::new(), Vec::new());
+    let (mut over, mut notes) = (Vec::new(), Vec::new());
+    // Where each of them stands in its list.
+    let mut seen: HashMap<Same, usize> = HashMap::new();
+    let mut note = |note: Note| {
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    };
+    for wait in &lines.waits {
+        let written = wait.written.clone();
+        let (on, same) = if let Waited::Path(path) = &wait.what {
+            let same = Same::Path(path_key(path));
+            match files.find(i, path) {
+                Found::Plan(to) if to == i => {
+                    note(Note::Itself);
+                    continue;
+                }
+                Found::Plan(to) => {
+                    // Who waits for a note waits for its whole.
+                    let its_whole = order.placed[to].whole;
+                    let to = its_whole.filter(|_| order.placed[to].note).unwrap_or(to);
+                    if to == i || whole == Some(to) || order.placed[to].whole == Some(i) {
+                        note(Note::WholeAndPart);
+                        continue;
+                    }
+                    let same = Same::What(On::Plan(to));
+                    if order.placed[to].done {
+                        if seen.insert(same, over.len()).is_none() {
+                            over.push(to);
+                        }
+                        continue;
+                    }
+                    (On::Plan(to), same)
+                }
+                Found::Several(count) => {
+                    let name = path.clone();
+                    (On::Several { name, count }, same)
+                }
+                Found::Private => {
+                    let mine = files.is_mine(files.plans[i].project, path);
+                    (On::Private { who: None, mine }, same)
+                }
+                Found::NotThere => {
+                    let at = *seen.entry(same).or_insert_with(|| {
+                        missing.push(Missing {
+                            written: Vec::new(),
+                            path: for_a_screen(path).to_owned(),
+                        });
+                        missing.len() - 1
+                    });
+                    missing[at].written.push(written);
+                    continue;
+                }
+                Found::Other => (On::Words(for_a_screen(path).to_owned()), same),
+            }
+        } else {
+            let on = no_path(&wait.what, private, me);
+            (on.clone(), Same::What(on))
+        };
+        let at = *seen.entry(same).or_insert_with(|| {
+            waits.push(OpenWait {
+                written: Vec::new(),
+                on,
+                ring: None,
+            });
+            waits.len() - 1
+        });
+        waits[at].written.push(written);
+    }
+    if !private && files.private_names(i, lines).any(|n| n.mine) {
+        note(Note::NamesPrivate);
+    }
+    let at = &mut order.placed[i];
+    at.says_order = lines.nothing || !(waits.is_empty() && over.is_empty() && missing.is_empty());
+    if at.done {
+        waits.clear();
+    }
+    order.plans[i].on = waits.iter().filter_map(OpenWait::plan).collect();
+    (at.waits, at.over, at.missing, at.notes) = (waits, over, missing, notes);
+}
+
+/// What holds a plan that waits for a person or for words.
+fn no_path(what: &Waited, private: bool, me: Option<&str>) -> On {
+    match what {
+        Waited::Owner(what) if private => On::You(what.clone()),
+        // `@ana: a private plan`, in exactly these words.
+        Waited::Named { who, what } if what.eq_ignore_ascii_case(BOX_PRIVATE) => On::Private {
+            who: Some(who.clone()),
+            mine: false,
+        },
+        Waited::Named { who, what } if is_me(who, me) => On::You(said(what, private)),
+        Waited::Named { who, what } => On::Person {
+            who: who.clone(),
+            what: said(what, private),
+        },
+        // In a shared plan nobody knows who the owner is, so that is words too.
+        Waited::Owner(_) | Waited::Words(_) | Waited::Path(_) => {
+            On::Words(said(&wait_as_written(what), private))
+        }
+    }
+}
+
+/// Whether `@name` in a file is the reader: by the first name or by the whole one, by its letters
+/// and digits only.
+fn is_me(who: &str, me: Option<&str>) -> bool {
+    let plain = |name: &str| -> String {
+        let signs = name.chars().filter(|c| c.is_alphanumeric());
+        signs.flat_map(char::to_lowercase).collect()
+    };
+    let who = plain(who);
+    let me = me.unwrap_or_default();
+    let first = me.split_whitespace().next().unwrap_or_default();
+    !who.is_empty() && (who == plain(first) || who == plain(me))
+}
+
+// ---- Circles ----
+
+/// Marks each wait that leads back to its own plan, or only to a part of it.
+///
+/// A plan that is not done needs the plans it waits for and those its whole waits for, until one
+/// of its steps is ticked (for the whole's waits: or one of the whole's); and a whole that is
+/// done by its parts needs the open ones.
+fn mark_rings(order: &mut Order) {
+    let placed = &order.placed;
+    let open_waits = |i: usize| -> &[usize] {
+        let holds = !placed[i].done && !placed[i].started;
+        if holds { &order.plans[i].on } else { &[] }
+    };
+    let needs: Vec<Vec<usize>> = placed
+        .iter()
+        .enumerate()
+        .map(|(i, at)| {
+            let mut needs = open_waits(i).to_vec();
+            if at.done {
+                return needs;
+            }
+            if let Some(whole) = at.whole.filter(|_| !at.started) {
+                needs.extend(open_waits(whole));
+            }
+            if order.plans[i].by_parts {
+                needs.extend(order.real_parts(i).filter(|p| !placed[*p].done));
+            }
+            needs
+        })
+        .collect();
+    let circle = graph::circles(&needs);
+    let needed_by = graph::turned(&needs);
+    let mut rings: Vec<(usize, Vec<Option<Ring>>)> = Vec::new();
+    for (i, at) in placed.iter().enumerate() {
+        if open_waits(i).is_empty() {
+            continue;
+        }
+        let open = at.parts.iter().copied().filter(|p| !placed[*p].done);
+        let (begun, held): (Vec<usize>, Vec<usize>) = open.partition(|p| placed[*p].started);
+        // A part that has not begun waits for what its whole waits for, so it stands in the same
+        // circle. One that has begun needs nothing: only the way to it counts.
+        let held: HashSet<usize> = held.into_iter().map(|p| circle[p]).collect();
+        let to_begun = begun
+            .iter()
+            .any(|p| !needed_by[*p].is_empty())
+            .then(|| graph::led_to(&needed_by, begun));
+        let ring = |wait: &OpenWait| {
+            let to = wait.plan()?;
+            if circle[to] == circle[i] {
+                Some(Ring::ThisOne)
+            } else if held.contains(&circle[to]) || to_begun.as_ref().is_some_and(|b| b[to]) {
+                Some(Ring::APartOfIt)
+            } else {
+                None
+            }
+        };
+        rings.push((i, at.waits.iter().map(ring).collect()));
+    }
+    for (i, rings) in rings {
+        for (wait, ring) in order.placed[i].waits.iter_mut().zip(rings) {
+            wait.ring = ring;
+        }
+    }
+}
+
+impl Order {
+    /// The parts that say whether a whole without steps is done: no note, and in a shared plan no
+    /// private one, or two people would read two answers.
+    pub(super) fn real_parts(&self, whole: usize) -> impl Iterator<Item = usize> + '_ {
+        let shared = !self.plans[whole].private;
+        let parts = self.placed[whole].parts.iter().copied();
+        parts.filter(move |p| !self.placed[*p].note && !(shared && self.plans[*p].private))
+    }
+
+    /// What each open plan waits for in the end, also when it has begun: its own waits, those of
+    /// its whole, and its open parts.
+    pub(super) fn waits_in_the_end(&self) -> Vec<Vec<usize>> {
+        let plans = self.placed.iter().enumerate().map(|(i, at)| {
+            if at.done {
+                return Vec::new();
+            }
+            let mut on = self.plans[i].on.clone();
+            on.extend(at.whole.iter().flat_map(|w| &self.plans[*w].on));
+            on.extend(at.parts.iter().filter(|p| !self.placed[**p].done));
+            on
+        });
+        plans.collect()
+    }
+
+    /// The waits that close a circle: the plan that waits, and the one it names.
+    pub(super) fn circles(&self) -> HashSet<(usize, usize)> {
+        let of = |(plan, at): (usize, &Placed)| -> Vec<(usize, usize)> {
+            let ringed = at.waits.iter().filter(|w| w.ring.is_some());
+            ringed.filter_map(|w| Some((plan, w.plan()?))).collect()
+        };
+        self.placed.iter().enumerate().flat_map(of).collect()
+    }
+
+    /// Which plans this one waits for in the end.
+    fn leads(&self, plan: usize) -> Vec<bool> {
+        graph::led_to(&self.waits_in_the_end(), [plan])
+    }
+}

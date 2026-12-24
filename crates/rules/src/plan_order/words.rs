@@ -57,6 +57,7 @@ sentences! {
     WAITS_FOR_NOTHING_SAID "plan_waits_for_nothing_said" "Waits for something, but the line is empty", "A line with nothing behind its colon";
     WAITS_FOR "plan_waits_for" "Waits for {names}", "A plan that waits for plans that have not begun, for several, or for words that name no plan";
     WAITS_FOR_BEGUN "plan_waits_for_begun" "Waits for {name}, {far}", "A plan that waits for one that has begun; {far} is plan_steps_done or plan_in_progress";
+    SOMETHING "plan_something" "something", "The name of a wait whose line is empty, for the menu and the line after a change: Remove wait for something";
     IN_PROGRESS "plan_in_progress" "in progress", "How far a plan is that has begun with no step done";
     WHICH_WAITS_FOR_THIS "plan_which_waits_for_this" ", which waits for this one", "Behind the plan that closes a circle; a warning";
     WHICH_WAITS_FOR_PART "plan_which_waits_for_part" ", which waits for a part of this one", "The same through a part; a warning";

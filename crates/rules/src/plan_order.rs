@@ -4,14 +4,23 @@
 //! sessions, which only the desktop app and the web know. Nothing of it is stored: it is worked
 //! out again from [`crate::plan_lines`] each time it is read.
 //!
-//! A plan is named here by its place in the list that was given, the newest first.
+//! A plan is named here by its place in the list that was given, the newest first. All of it is
+//! worked out each time a list is drawn, so it takes about as long as the list is, and no function
+//! calls itself for the next plan: a chain of plans may be long.
 
 use crate::attention::SessionGroup;
 use crate::plan_lines::PlanLines;
 use crate::words::{Part, fill, parts};
 use crate::{ClosedList, closed_list};
 
+#[cfg(test)]
+mod cases;
+mod files;
+mod graph;
+mod shown;
 pub(crate) mod words;
+pub use files::{may, plan_order};
+pub use shown::{groups, header, opened, row, state};
 pub use words::*;
 
 closed_list! {
@@ -77,8 +86,18 @@ struct Plan {
     file: String,
     /// The title without the project's name at its front.
     title: String,
+    /// Another plan of the project has the same title.
+    twice: bool,
+    /// Only its person sees it.
+    private: bool,
     done: u32,
     total: u32,
+    /// It has no steps and no `Done:`, and its parts say whether it is done.
+    by_parts: bool,
+    /// An order is written in its project.
+    ordered: bool,
+    /// The plans among its open waits, each once.
+    on: Vec<usize>,
 }
 
 /// One plan among the others, by its file alone.
@@ -95,7 +114,7 @@ pub struct Placed {
     pub over: Vec<usize>,
     /// The plans it names that are not there. They hold nothing back.
     pub missing: Vec<Missing>,
-    /// What a person did last, when that ended its last wait.
+    /// What a person did last. A row says it when nothing else was waited for.
     pub did: Option<String>,
     /// Its file says something about what it waits for, also that it is nothing.
     pub says_order: bool,
@@ -119,8 +138,18 @@ pub struct OpenWait {
     pub ring: Option<Ring>,
 }
 
+impl OpenWait {
+    /// The plan it waits for, if it is one that this reader sees.
+    fn plan(&self) -> Option<usize> {
+        match self.on {
+            On::Plan(plan) => Some(plan),
+            _ => None,
+        }
+    }
+}
+
 /// What holds a plan.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum On {
     Plan(usize),
     /// What the reader does.
@@ -261,8 +290,6 @@ pub struct Stand {
     pub after: Vec<usize>,
     /// How many plans stand behind it: `after`, and all that wait for those in turn.
     pub behind: usize,
-    /// What goes before it, in the order of the work.
-    pub before: Vec<usize>,
     pub session: Option<OnIt>,
 }
 
@@ -296,12 +323,25 @@ impl Sentence {
             match part {
                 Part::Text(text) => out.push(Piece::Plain(text.to_owned())),
                 Part::Slot { name, written } => match values.iter().find(|(n, _)| *n == name) {
-                    Some((_, value)) => value.0.iter().for_each(|p| out.push(p.clone())),
+                    Some((_, value)) => out.append(value.clone()),
                     None => out.push(Piece::Plain(written.to_owned())),
                 },
             }
         }
         out
+    }
+
+    /// Adds another sentence behind this one.
+    fn append(&mut self, other: Sentence) {
+        other.0.into_iter().for_each(|piece| self.push(piece));
+    }
+
+    /// The sentence as it goes on behind another one: with a small letter at its front.
+    fn small_first(mut self) -> Sentence {
+        if let Some(Piece::Plain(text)) = self.0.first_mut() {
+            *text = small_first(text);
+        }
+        self
     }
 
     /// Adds a piece. Plain text goes on in the piece before it.
@@ -429,8 +469,18 @@ pub struct WaitToEnd {
     /// One of its items, as in the file.
     pub written: String,
     /// What the menu and the sentences call it: a plan's name, what a person does, "a private
-    /// plan", or the path of a file that is not there.
+    /// plan", or the path of a file that is not there. Never empty.
     pub name: String,
+}
+
+impl Missing {
+    fn to_end(&self) -> WaitToEnd {
+        WaitToEnd {
+            plan: None,
+            written: self.written[0].clone(),
+            name: self.path.clone(),
+        }
+    }
 }
 
 /// One row of the box of an opened plan.
@@ -450,6 +500,8 @@ pub struct BoxItem {
     /// The plan that its name leads to.
     pub plan: Option<usize>,
     pub under: Vec<Sentence>,
+    /// The plans that the names in its line "First …" lead to, in their order.
+    pub first: Vec<usize>,
     pub button: Option<BoxButton>,
 }
 
@@ -463,32 +515,6 @@ pub enum BoxButton {
     Remove,
 }
 
-/// What the files say, for all plans of a list. `me` is the name of who reads, to know them by
-/// `@name` in a file. Nothing reads the lines yet ([`crate::plan_lines::lines`] gives none), so
-/// no plan waits: what a plan is follows from its steps.
-pub fn plan_order(plans: &[PlanFacts<'_>], _me: Option<&str>) -> Order {
-    Order {
-        placed: plans
-            .iter()
-            .map(|p| Placed {
-                done: p.done > 0 && p.doing + p.left == 0,
-                started: p.done + p.doing > 0,
-                ..Placed::default()
-            })
-            .collect(),
-        plans: plans
-            .iter()
-            .map(|p| Plan {
-                project: p.project.to_owned(),
-                file: p.path.rsplit('/').next().unwrap_or(p.path).to_owned(),
-                title: without_front(p.title, p.project_name),
-                done: p.done,
-                total: p.done + p.doing + p.left,
-            })
-            .collect(),
-    }
-}
-
 impl Order {
     /// The title of a plan without the project's name at its front: "shop: card readers" in the
     /// project shop is "Card readers".
@@ -498,145 +524,190 @@ impl Order {
 
     /// The same for a sentence: with its file, when another plan of the project has this title.
     pub fn name(&self, plan: usize) -> String {
+        self.name_under(plan, None)
+    }
+
+    /// The name in a line that stands under `whole`: a part of it also loses the whole's name.
+    fn name_under(&self, plan: usize, whole: Option<usize>) -> String {
         let p = &self.plans[plan];
-        let same = self
-            .plans
-            .iter()
-            .enumerate()
-            .any(|(i, o)| i != plan && o.project == p.project && o.title == p.title);
-        if same {
-            fill(NAME_WITH_FILE, &[("title", &p.title), ("file", &p.file)])
+        let title = match whole.filter(|_| self.placed[plan].whole == whole) {
+            Some(whole) => without_front(&p.title, &self.plans[whole].title),
+            None => p.title.clone(),
+        };
+        if p.twice {
+            fill(NAME_WITH_FILE, &[("title", &title), ("file", &p.file)])
         } else {
-            p.title.clone()
+            title
         }
     }
 
     /// Whether an order is written in a project (its id): one of its open plans waits, or says
     /// something about it and is not started. No session is asked, so it stays when one starts.
     pub fn written(&self, project: &str) -> bool {
-        self.plans.iter().zip(&self.placed).any(|(p, at)| {
-            p.project == project
-                && !at.done
-                && (!at.waits.is_empty() || (at.says_order && !at.started))
-        })
+        self.plans.iter().any(|p| p.ordered && p.project == project)
+    }
+
+    /// What a person can take away from the lines of a plan: each open wait, then each plan it
+    /// names that is not there. None of a plan that is done.
+    pub fn waits_to_end(&self, plan: usize) -> Vec<WaitToEnd> {
+        let at = &self.placed[plan];
+        if at.done {
+            return Vec::new();
+        }
+        let waits = at.waits.iter().map(|w| self.to_end(w));
+        waits
+            .chain(at.missing.iter().map(Missing::to_end))
+            .collect()
+    }
+
+    fn to_end(&self, wait: &OpenWait) -> WaitToEnd {
+        WaitToEnd {
+            plan: wait.plan(),
+            written: wait.written[0].clone(),
+            name: match &wait.on {
+                On::Plan(plan) => self.name(*plan),
+                On::You(what) | On::Person { what, .. } => what.clone(),
+                On::Several { name, .. } => name.clone(),
+                On::Private { mine: true, .. } => small_first(BOX_YOUR_PRIVATE),
+                On::Private { mine: false, .. } => small_first(BOX_PRIVATE),
+                On::Words(words) if words.is_empty() => SOMETHING.to_owned(),
+                On::Words(words) => words.clone(),
+            },
+        }
     }
 
     /// Where each plan stands, with the session of each in the same order.
     pub fn stands(&self, sessions: &[Option<OnIt>]) -> Vec<Stand> {
-        self.placed
-            .iter()
-            .enumerate()
-            .map(|(i, at)| {
-                let session = sessions.get(i).cloned().flatten();
-                let needs = session
-                    .as_ref()
-                    .is_some_and(|s| s.group == SessionGroup::NeedsYou);
-                let begun = at.started || needs || session.as_ref().is_some_and(OnIt::live);
-                Stand {
-                    place: if at.done {
-                        Place::Done
-                    } else if needs {
-                        Place::NeedsYou
-                    } else if begun {
-                        Place::InProgress
-                    } else {
-                        Place::NotStarted
-                    },
-                    begun,
-                    held: false,
-                    own_row: true,
-                    after: Vec::new(),
-                    behind: 0,
-                    before: Vec::new(),
-                    session,
-                }
+        let session = |plan: usize| sessions.get(plan).and_then(Option::as_ref);
+        let needs_you = |plan| session(plan).is_some_and(|s| s.group == SessionGroup::NeedsYou);
+        let begun_itself: Vec<bool> = (0..self.placed.len())
+            .map(|p| self.placed[p].started || needs_you(p) || session(p).is_some_and(OnIt::live))
+            .collect();
+        let begun: Vec<bool> = (self.placed.iter().zip(&begun_itself))
+            .map(|(at, itself)| *itself || at.parts.iter().any(|p| begun_itself[*p]))
+            .collect();
+
+        // Who waits for each plan, the newest first.
+        let on: Vec<Vec<usize>> = self.plans.iter().map(|p| p.on.clone()).collect();
+        let waiting = graph::turned(&on);
+
+        // A whole without steps stands where its parts stand, and a note where its whole does.
+        let mut in_turn: Vec<usize> = (0..self.placed.len()).collect();
+        in_turn.sort_by_key(|p| (self.placed[*p].note, !self.placed[*p].parts.is_empty()));
+        let mut places = vec![Place::NotStarted; self.placed.len()];
+        for plan in in_turn {
+            places[plan] = if self.placed[plan].done {
+                Place::Done
+            } else if needs_you(plan) || self.waits_for_reader(plan) {
+                Place::NeedsYou
+            } else if begun[plan] {
+                Place::InProgress
+            } else {
+                self.place_not_begun(plan, &places, !waiting[plan].is_empty())
+            };
+        }
+
+        // Who comes after each plan or after a part of it, but for its own parts.
+        let next: Vec<Vec<usize>> = (self.placed.iter().enumerate())
+            .map(|(plan, at)| {
+                let these = at.parts.iter().chain([&plan]);
+                let mut next: Vec<usize> = these
+                    .flat_map(|p| &waiting[*p])
+                    .copied()
+                    .filter(|p| !begun[*p] && *p != plan && self.placed[*p].whole != Some(plan))
+                    .collect();
+                next.sort_unstable();
+                next.dedup();
+                next
             })
-            .collect()
-    }
-}
+            .collect();
+        let behind = graph::how_many(&next);
 
-/// The groups of the list. `found`: the plans a search found; then each has a row of its own and
-/// no title has words, since they would speak of the plans that were not found.
-pub fn groups(_order: &Order, stands: &[Stand], found: Option<&[usize]>) -> Vec<Group> {
-    Place::ALL
-        .iter()
-        .map(|place| Group {
-            place: *place,
-            rows: stands
-                .iter()
-                .enumerate()
-                .filter(|(i, s)| {
-                    s.place == *place && found.map_or(s.own_row, |found| found.contains(i))
-                })
-                .map(|(i, _)| i)
-                .collect(),
-            words: Sentence::default(),
+        let stands = next.into_iter().enumerate().map(|(plan, mut after)| {
+            let at = &self.placed[plan];
+            after.sort_by_key(|p| core::cmp::Reverse(behind[*p]));
+            let own_row = match at.whole {
+                None => true,
+                Some(_) if at.done || (at.note && !begun_itself[plan]) => false,
+                Some(whole) => {
+                    matches!(places[plan], Place::NeedsYou | Place::CanStart)
+                        || self.placed[whole].done
+                }
+            };
+            Stand {
+                place: places[plan],
+                begun: begun[plan],
+                held: self.held(plan),
+                own_row,
+                after,
+                behind: behind[plan],
+                session: session(plan).cloned(),
+            }
+        });
+        stands.collect()
+    }
+
+    fn waits_for_reader(&self, plan: usize) -> bool {
+        let mut waits = self.placed[plan].waits.iter();
+        waits.any(|w| matches!(w.on, On::You(_)))
+    }
+
+    /// Its whole waits, and no step of that one is ticked.
+    fn held(&self, plan: usize) -> bool {
+        self.placed[plan].whole.is_some_and(|whole| {
+            let whole = &self.placed[whole];
+            !whole.waits.is_empty() && !whole.started
         })
-        .filter(|g| !g.rows.is_empty())
-        .collect()
-}
-
-/// The line above the list. A part is not counted as a plan, but in its group when it has a row
-/// there.
-pub fn header(order: &Order, stands: &[Stand], found: Option<&[usize]>) -> Header {
-    let groups = groups(order, stands, found);
-    let of = |place: Place| {
-        groups
-            .iter()
-            .find(|g| g.place == place)
-            .map(|g| g.rows.len())
-    };
-    let plans = found.map_or_else(
-        || order.placed.iter().filter(|p| p.whole.is_none()).count(),
-        <[usize]>::len,
-    );
-    Header {
-        plans: count(plans, PLANS_ONE, PLANS_MANY),
-        needs_you: of(Place::NeedsYou).map(|n| count(n, NEEDS_YOU_ONE, NEED_YOU_MANY)),
-        in_progress: of(Place::InProgress).map(|n| count(n, COUNT_IN_PROGRESS, COUNT_IN_PROGRESS)),
-        can_start: of(Place::CanStart)
-            .filter(|n| *n > 0)
-            .map(|n| count(n, COUNT_CAN_START, COUNT_CAN_START)),
     }
-}
 
-/// What the list says about one plan.
-pub fn row(order: &Order, stands: &[Stand], plan: usize) -> Row {
-    let stand = &stands[plan];
-    let session = stand.session.as_ref();
-    Row {
-        sentence: None,
-        marked: order.placed[plan]
-            .by_hand
-            .as_deref()
-            .and_then(marked_done_on),
-        under: Vec::new(),
-        button: match stand.place {
-            Place::NeedsYou => Button::ContinueNow,
-            Place::InProgress if !session.is_some_and(OnIt::live) => Button::Continue,
-            Place::CanStart | Place::NotStarted => Button::Start,
-            Place::InProgress | Place::Waits | Place::Done => Button::None,
-        },
-        tag: (session.is_some() && stand.place != Place::Done).then_some(plan),
+    /// Where an open plan stands that has not begun. `places` holds those of its parts, and for a
+    /// note that of its whole.
+    fn place_not_begun(&self, plan: usize, places: &[Place], waited_for: bool) -> Place {
+        let (at, p) = (&self.placed[plan], &self.plans[plan]);
+        if let Some(whole) = at.whole.filter(|_| at.note) {
+            return places[whole];
+        }
+        if !at.waits.is_empty() || self.held(plan) {
+            return Place::Waits;
+        }
+        if !p.ordered {
+            return Place::NotStarted;
+        }
+        if p.total > 0 {
+            return Place::CanStart;
+        }
+        if p.by_parts {
+            let open = self.real_parts(plan).filter(|p| !self.placed[*p].done);
+            let parts: Vec<Place> = open.map(|p| places[p]).collect();
+            if parts.contains(&Place::CanStart) {
+                return Place::CanStart;
+            }
+            if parts.contains(&Place::Waits) || parts.contains(&Place::NeedsYou) {
+                return Place::Waits;
+            }
+        }
+        if at.says_order || waited_for {
+            Place::CanStart
+        } else {
+            Place::NotStarted
+        }
     }
-}
 
-/// The box of an opened plan. None for a plan in no order.
-pub fn opened(_order: &Order, _stands: &[Stand], _plan: usize) -> Vec<BoxRow> {
-    Vec::new()
-}
-
-/// Where a plan stands, as the picker and the box say it under its name: "In progress, 2 of 6
-/// done".
-pub fn state(order: &Order, stands: &[Stand], plan: usize) -> String {
-    let (p, stand) = (&order.plans[plan], &stands[plan]);
-    let group = stand.place.label();
-    if !stand.begun || p.done == 0 || stand.place == Place::Done {
-        return group.to_owned();
+    /// What goes before a plan, in the order of the work. A plan that has begun goes on whatever
+    /// it waits for, so nothing goes before it.
+    fn before(&self, stands: &[Stand], plan: usize) -> Vec<usize> {
+        let next = |p: usize| -> &[usize] {
+            let begun = stands[p].begun;
+            if begun { &[] } else { &self.plans[p].on }
+        };
+        graph::before(plan, next, stands.len())
     }
-    let (done, total) = (p.done.to_string(), p.total.to_string());
-    let far = fill(STEPS_DONE, &[("done", &done), ("total", &total)]);
-    fill(STATE_FAR, &[("group", group), ("far", &far)])
+
+    /// A whole is as new as its newest part.
+    fn newest(&self, plan: usize) -> usize {
+        let part = self.placed[plan].parts.first();
+        part.map_or(plan, |part| plan.min(*part))
+    }
 }
 
 /// A change that a person asked for, as the line after it says it.

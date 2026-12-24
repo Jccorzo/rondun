@@ -803,7 +803,8 @@ fn path_as_written(path: &str) -> String {
     }
 }
 
-fn wait_as_written(what: &Waited) -> String {
+/// What stands behind `Waits for:` for such a wait.
+pub(crate) fn wait_as_written(what: &Waited) -> String {
     match what {
         Waited::Path(path) => path_as_written(path),
         Waited::Owner(what) => format!("the owner: {what}"),
