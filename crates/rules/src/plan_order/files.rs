@@ -7,8 +7,9 @@ use super::{
     BOX_PRIVATE, Missing, Note, On, OpenWait, Order, Placed, Plan, PlanFacts, Ring, WhyNot, graph,
     small_first, without_front,
 };
-use crate::plan_lines::{PlanLines, Waited, wait_as_written};
-use crate::project_file::{Visibility, is_plan_path, path_key, visibility};
+use crate::accents;
+use crate::plan_lines::{PlanLines, Waited, folder_and_path, key_of, wait_as_written};
+use crate::project_file::{Visibility, is_plan_path, visibility};
 
 /// What the files say, for all plans of a list. `me` is the name of who reads, to know them by
 /// `@name` in a file.
@@ -177,12 +178,6 @@ fn in_personal(key: &str) -> bool {
     key.starts_with("personal/") || key.contains("/personal/")
 }
 
-/// A path for a screen. Of one that leads through somebody's disk only the file's name.
-fn for_a_screen(path: &str) -> &str {
-    let from_a_disk = path.starts_with(['/', '~']) || path.as_bytes().get(1) == Some(&b':');
-    if from_a_disk { name_of(path) } else { path }
-}
-
 /// What a path in a plan's lines means.
 enum Found {
     Plan(usize),
@@ -202,7 +197,7 @@ struct PrivateName {
     mine: bool,
 }
 
-/// The plans of a list by their paths. Paths are compared by [`path_key`].
+/// The plans of a list by their paths. Paths are compared by [`key_of`].
 struct Files<'a> {
     plans: &'a [PlanFacts<'a>],
     by_path: HashMap<(&'a str, String), usize>,
@@ -219,7 +214,7 @@ impl<'a> Files<'a> {
             .enumerate()
             .filter(|(_, p)| is_plan_path(p.path))
         {
-            let key = path_key(p.path);
+            let key = key_of(p.path);
             let name = name_of(&key).to_owned();
             by_name.entry((p.project, name)).or_default().push(i);
             by_path.entry((p.project, key)).or_insert(i);
@@ -233,16 +228,42 @@ impl<'a> Files<'a> {
 
     /// What `path` means in the plan `from`. A shared plan finds only shared ones.
     fn find(&self, from: usize, path: &str) -> Found {
-        self.look(
-            self.plans[from].project,
-            path,
-            !is_private(self.plans[from].path),
-        )
+        self.look(from, path, !is_private(self.plans[from].path))
     }
 
-    fn look(&self, project: &'a str, path: &str, shared: bool) -> Found {
+    /// The path from the top of the project of `from`. `None`: it leads into another project's
+    /// folder.
+    fn inside<'p>(&self, from: usize, path: &'p str) -> Option<&'p str> {
+        let (folder, inside) = folder_and_path(path);
+        let of = &self.plans[from];
+        let ours = |f: &str| {
+            [of.folder, of.project_name]
+                .map(key_of)
+                .contains(&key_of(f))
+        };
+        folder.is_none_or(ours).then_some(inside)
+    }
+
+    /// A path for a screen. Of one that leads through somebody's disk, or into another project,
+    /// only the file's name.
+    fn for_a_screen(&self, from: usize, path: &str) -> String {
+        let inside = self.inside(from, path);
+        let of_a_disk = |p: &str| p.starts_with(['/', '~']) || p.as_bytes().get(1) == Some(&b':');
+        let inside = inside.filter(|p| !of_a_disk(p));
+        inside.unwrap_or_else(|| name_of(path)).to_owned()
+    }
+
+    fn look(&self, from: usize, path: &str, shared: bool) -> Found {
+        let project = self.plans[from].project;
         let sees = |p: &usize| !shared || !is_private(self.plans[*p].path);
-        let key = path_key(path);
+        let Some(path) = self.inside(from, path) else {
+            return if shared && in_personal(&key_of(path)) {
+                Found::Private
+            } else {
+                Found::NotThere
+            };
+        };
+        let key = key_of(path);
         let at = |key: String| self.by_path.get(&(project, key)).copied().filter(sees);
         if let Some(plan) = at(key.clone()) {
             return Found::Plan(plan);
@@ -283,10 +304,10 @@ impl<'a> Files<'a> {
         }
     }
 
-    /// Whether a path that a shared plan of this project can't follow names a private plan that
-    /// is on this computer: what a private plan would find by it.
-    fn is_mine(&self, project: &'a str, path: &str) -> bool {
-        match self.look(project, path, false) {
+    /// Whether a path that the shared plan `from` can't follow names a private plan that is on
+    /// this computer: what a private plan would find by it.
+    fn is_mine(&self, from: usize, path: &str) -> bool {
+        match self.look(from, path, false) {
             Found::Plan(plan) => is_private(self.plans[plan].path),
             Found::Several(_) => true,
             Found::Private | Found::NotThere | Found::Other => false,
@@ -300,7 +321,6 @@ impl<'a> Files<'a> {
         plan: usize,
         lines: &'l PlanLines,
     ) -> impl Iterator<Item = PrivateName> + 'l {
-        let project = self.plans[plan].project;
         let mut paths: Vec<String> = Vec::new();
         let mut words: Vec<&str> = lines.did.as_deref().into_iter().collect();
         paths.extend(lines.part_of.clone());
@@ -313,14 +333,14 @@ impl<'a> Files<'a> {
         }
         let in_words = words.into_iter().flat_map(|w| without_private(w).1);
         paths.into_iter().chain(in_words).filter_map(move |path| {
-            let mine = self.is_mine(project, &path);
-            let named = match self.look(project, &path, true) {
+            let mine = self.is_mine(plan, &path);
+            let named = match self.look(plan, &path, true) {
                 Found::Private => true,
                 Found::NotThere => mine,
                 Found::Plan(_) | Found::Several(_) | Found::Other => false,
             };
             named.then(|| PrivateName {
-                key: path_key(&path),
+                key: key_of(&path),
                 mine,
             })
         })
@@ -453,7 +473,7 @@ fn add_waits(order: &mut Order, i: usize, files: &Files<'_>, lines: &PlanLines, 
     for wait in &lines.waits {
         let written = wait.written.clone();
         let (on, same) = if let Waited::Path(path) = &wait.what {
-            let same = Same::Path(path_key(path));
+            let same = Same::Path(key_of(files.inside(i, path).unwrap_or(path)));
             match files.find(i, path) {
                 Found::Plan(to) if to == i => {
                     note(Note::Itself);
@@ -481,21 +501,21 @@ fn add_waits(order: &mut Order, i: usize, files: &Files<'_>, lines: &PlanLines, 
                     (On::Several { name, count }, same)
                 }
                 Found::Private => {
-                    let mine = files.is_mine(files.plans[i].project, path);
+                    let mine = files.is_mine(i, path);
                     (On::Private { who: None, mine }, same)
                 }
                 Found::NotThere => {
                     let at = *seen.entry(same).or_insert_with(|| {
                         missing.push(Missing {
                             written: Vec::new(),
-                            path: for_a_screen(path).to_owned(),
+                            path: files.for_a_screen(i, path),
                         });
                         missing.len() - 1
                     });
                     missing[at].written.push(written);
                     continue;
                 }
-                Found::Other => (On::Words(for_a_screen(path).to_owned()), same),
+                Found::Other => (On::Words(files.for_a_screen(i, path)), same),
             }
         } else {
             let on = no_path(&wait.what, private, me);
@@ -545,11 +565,12 @@ fn no_path(what: &Waited, private: bool, me: Option<&str>) -> On {
 }
 
 /// Whether `@name` in a file is the reader: by the first name or by the whole one, by its letters
-/// and digits only.
+/// and digits only, also without their accents.
 fn is_me(who: &str, me: Option<&str>) -> bool {
     let plain = |name: &str| -> String {
-        let signs = name.chars().filter(|c| c.is_alphanumeric());
-        signs.flat_map(char::to_lowercase).collect()
+        let mut name = accents::left_out(&name.to_lowercase());
+        name.retain(char::is_alphanumeric);
+        name
     };
     let who = plain(who);
     let me = me.unwrap_or_default();

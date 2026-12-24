@@ -55,6 +55,7 @@ fn facts(plans: &[Made]) -> Vec<PlanFacts<'_>> {
     let facts = plans.iter().map(|p| PlanFacts {
         project: &p.project,
         project_name: &p.project,
+        folder: &p.project,
         path: &p.path,
         title: &p.title,
         done: p.steps.0,
@@ -361,6 +362,123 @@ fn a_path_means_the_plan_that_its_reader_may_see() {
     ] {
         let line = format!("Waits for: {written}");
         assert_eq!(waits_of(plan, &line, &files), means, "{written} in {plan}");
+    }
+}
+
+#[test]
+fn a_path_into_the_folder_of_another_project_finds_no_plan_here() {
+    let files = ["plans/prices.md", "personal/plans/costs.md"];
+    let (mine, shared) = ("personal/plans/a.md", "plans/a.md");
+    for (written, plan, means) in [
+        (
+            "/Users/sam/rondun/projects/shop/plans/prices.md",
+            shared,
+            "plans/prices.md",
+        ),
+        (
+            r"C:\Users\sam\rondun\projects\Shop\plans\prices.md",
+            shared,
+            "plans/prices.md",
+        ),
+        (
+            ".rondun/files/shop/plans/prices.md",
+            mine,
+            "plans/prices.md",
+        ),
+        (
+            "/Users/sam/rondun/projects/shop/plans/costs.md",
+            mine,
+            "personal/plans/costs.md",
+        ),
+        (
+            "/Users/sam/rondun/projects/brand/plans/prices.md",
+            shared,
+            "not there: prices.md",
+        ),
+        (
+            ".rondun/files/brand/plans/prices.md",
+            mine,
+            "not there: prices.md",
+        ),
+        (
+            "/Users/sam/rondun/projects/brand/prices.md",
+            mine,
+            "not there: prices.md",
+        ),
+        (
+            "/Users/sam/rondun/projects/brand/personal/plans/costs.md",
+            shared,
+            "private, None, mine: false",
+        ),
+        // A path of this project that names no plan is said from its top.
+        (
+            "/Users/sam/rondun/projects/shop/plans/gone.md",
+            shared,
+            "not there: plans/gone.md",
+        ),
+    ] {
+        let line = format!("Waits for: {written}");
+        assert_eq!(waits_of(plan, &line, &files), means, "{written} in {plan}");
+    }
+}
+
+#[test]
+fn a_project_is_known_by_its_folder_and_by_its_name() {
+    for (written, found) in [("shop-2", true), ("Körbe", true), ("shop", false)] {
+        let line = format!("Waits for: /Users/sam/rondun/projects/{written}/plans/b.md");
+        let plans = [
+            Made::new("plans/a.md", "A", (0, 0, 1), &[&line]),
+            Made::new("plans/b.md", "B", (0, 0, 1), &[]),
+        ];
+        let mut facts = facts(&plans);
+        for f in &mut facts {
+            (f.project_name, f.folder) = ("körbe", "shop-2");
+        }
+        let order = plan_order(&facts, ME);
+        assert_eq!(order.plans[0].on == [1], found, "{written}");
+    }
+}
+
+#[test]
+fn an_accent_can_be_written_in_two_ways() {
+    let (one, two) = ("plans/dise\u{f1}o.md", "plans/disen\u{303}o.md");
+    for (written, file) in [(one, two), (two, one)] {
+        let line = format!("Waits for: {written}");
+        assert_eq!(waits_of("plans/a.md", &line, &[file]), file);
+        let part = Made::new(
+            "plans/a.md",
+            "A",
+            (0, 0, 1),
+            &[&format!("Part of: {written}")],
+        );
+        let (order, _) = both(&[part, Made::new(file, "B", (0, 0, 1), &[])]);
+        assert_eq!(order.placed[0].whole, Some(1));
+    }
+    // Without the accent it is another file.
+    assert_eq!(
+        waits_of("plans/a.md", "Waits for: plans/diseno.md", &[one]),
+        "not there: plans/diseno.md"
+    );
+}
+
+#[test]
+fn a_person_is_known_by_a_name_without_its_accents() {
+    for (me, who, known) in [
+        ("José Núñez", "@jose", true),
+        ("José Núñez", "@Jose\u{301}", true),
+        ("Jose\u{301} Nun\u{303}ez", "@José-Núñez", true),
+        ("Jose Nunez", "@JOSÉ", true),
+        ("María-José Paz", "@Maria-Jose", true),
+        ("Søren Lund", "@soren", true),
+        ("Ana García", "@Ana-Garcia", true),
+        ("Ana García", "@Anna", false),
+        ("José Núñez", "@Jos", false),
+    ] {
+        let line = format!("Waits for: {who}: buy tape");
+        let plans = [Made::new("plans/a.md", "A", (0, 0, 1), &[&line])];
+        let order = plan_order(&facts(&plans), Some(me));
+        let is_me = matches!(order.placed[0].waits[0].on, On::You(_));
+        assert_eq!(is_me, known, "{who} for {me}");
     }
 }
 

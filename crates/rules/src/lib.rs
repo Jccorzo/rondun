@@ -19,6 +19,7 @@
 //!
 //! The plan this follows is plan 01, sections 2 and 3.
 
+mod accents;
 pub mod actions;
 pub mod attention;
 pub mod checkpoint;

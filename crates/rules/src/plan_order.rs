@@ -59,6 +59,8 @@ pub struct PlanFacts<'a> {
     /// The project's id. A wait never crosses projects.
     pub project: &'a str,
     pub project_name: &'a str,
+    /// The folder of the project under `rondun/projects/` on this computer.
+    pub folder: &'a str,
     /// From the project's top.
     pub path: &'a str,
     /// The full title (`project_file::plan_title`).
@@ -836,6 +838,7 @@ mod tests {
         PlanFacts {
             project,
             project_name,
+            folder: project_name,
             path,
             title,
             done,

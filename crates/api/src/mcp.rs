@@ -39,7 +39,7 @@ pub mod instructions {
     macro_rules! order {
         () => {
             "Order between plans stands under a plan's title, before the next heading, one line each:
-`Waits for: personal/plans/stock.md`: a plan, by its path in sync_files_list.
+`Waits for: personal/plans/stock.md`: a plan, by its path in sync_files_list. A path with a space, comma or bracket stands in backticks.
 `Waits for: the owner: buy a lamp`: your person, in a private plan.
 `Waits for: @ana: send the chosen font`: anybody else by first name; in a shared plan also your person.
 `Waits for: @ana: a private plan`: all a shared plan may say of anybody's plan under personal/.
@@ -358,7 +358,7 @@ pub fn input_schema(tool: &str) -> Option<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rules::plan_lines::{PlanLines, lines, read};
+    use rules::plan_lines::{PlanLines, Waited, lines, read};
     use rules::plan_order::{On, PlanFacts, plan_order};
 
     #[test]
@@ -427,6 +427,7 @@ mod tests {
         let one = |path, lines| PlanFacts {
             project: "shop",
             project_name: "Shop",
+            folder: "shop",
             path,
             title: path,
             done: 0,
@@ -439,7 +440,7 @@ mod tests {
             one("personal/plans/stock.md", &other),
             one("plans/shop.md", &other),
         ];
-        let order = plan_order(&plans, Some("Camilo"));
+        let order = plan_order(&plans, Some("Sam"));
         let waits: Vec<On> = order.placed[0].waits.iter().map(|w| w.on.clone()).collect();
         let ana = || "@ana".to_owned();
         assert_eq!(
@@ -460,6 +461,13 @@ mod tests {
         );
         assert_eq!(order.placed[0].whole, Some(2));
         assert_eq!(said(&done).done.as_deref(), Some("2026-12-24"));
+
+        assert!(instructions::ORDER.contains("a space, comma or bracket stands in backticks"));
+        let named = said(&["Waits for: `plans/lamps, till (2).md`"]);
+        assert_eq!(
+            named.waits[0].what,
+            Waited::Path("plans/lamps, till (2).md".into())
+        );
 
         let over = "Waits for: nothing";
         assert!(instructions::ORDER.contains(&format!("write `{over}`")));

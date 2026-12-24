@@ -7,6 +7,7 @@
 use core::ops::Range;
 use std::collections::HashSet;
 
+use crate::accents;
 use crate::project_file::path_key;
 use crate::stop::days_from_civil;
 
@@ -14,7 +15,8 @@ use crate::stop::days_from_civil;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Waited {
     /// A plan's file, by a path from the project's top or by its name alone. Without the `./`,
-    /// the `#…` and the folders before the project that the file may write.
+    /// the `#…` and the signs before it that the file may write. A full path begins with the
+    /// folder of its project ([`folder_and_path`]).
     Path(String),
     /// `the owner: …`: what the person whose plan it is does.
     Owner(String),
@@ -104,7 +106,7 @@ pub fn change(text: &str, c: LineChange<'_>) -> Option<String> {
         LineChange::NoWait(written) => head.without(written, false),
         LineChange::DidIt(written) => head.without(written, true),
         LineChange::PartOf(path) => {
-            let there = now.part_of.map(|p| path_key(&p)) == Some(path_key(path));
+            let there = now.part_of.map(|p| key_of(&p)) == Some(key_of(path));
             let new = Key::PartOf.line(&path_as_written(path));
             (!there).then(|| head.put(names_a_whole, &new))
         }
@@ -117,10 +119,10 @@ pub fn change(text: &str, c: LineChange<'_>) -> Option<String> {
     }
 }
 
-/// Whether two waits are for the same thing. Capital letters make no other file.
+/// Whether two waits are for the same thing.
 fn same(a: &Waited, b: &Waited) -> bool {
     match (a, b) {
-        (Waited::Path(a), Waited::Path(b)) => path_key(a) == path_key(b),
+        (Waited::Path(a), Waited::Path(b)) => key_of(a) == key_of(b),
         _ => a == b,
     }
 }
@@ -376,6 +378,18 @@ fn top(text: &str) -> usize {
     start
 }
 
+/// Signs that take no room on a screen and that nobody sees in a line.
+fn unseen(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'
+            | '\u{2066}'..='\u{2069}'
+            | BYTE_ORDER_MARK
+    )
+}
+
 /// A line without its spaces at the front. Four or more make it code.
 fn unindented(line: &str) -> Option<&str> {
     let rest = line.trim_start_matches(' ');
@@ -400,14 +414,15 @@ fn fence(line: &str) -> Option<(char, usize, &str)> {
     (long >= 3 && !(mark == '`' && rest.contains('`'))).then_some((mark, long, rest))
 }
 
+/// The signs that can stand around a key, a name or a whole line.
+const MARKS: [&str; 5] = ["**", "__", "*", "_", "`"];
+
 /// Which line of the order this is, and what stands behind its colon. It can be an item of a
 /// list or a quote. The key or the whole line can stand in stars, underscores or backticks.
 fn order_line(line: &str) -> Option<(Key, &str)> {
-    let item = unmarked(unindented(line.trim_end())?);
-    let Some(mark) = ["**", "__", "*", "_", "`"]
-        .into_iter()
-        .find(|m| item.starts_with(m))
-    else {
+    let item = unmarked(unindented(line.trim_end())?.trim_start_matches(unseen));
+    let item = item.trim_start_matches(unseen);
+    let Some(mark) = MARKS.into_iter().find(|m| item.starts_with(m)) else {
         return keyed(item, "");
     };
     let rest = &item[mark.len()..];
@@ -434,11 +449,21 @@ fn keyed<'a>(line: &'a str, mark: &str) -> Option<(Key, &'a str)> {
     let (key, rest) = Key::ALL
         .into_iter()
         .find_map(|k| Some((k, behind(line, k.word())?)))?;
-    let value = match rest.strip_prefix(mark) {
-        Some(rest) => rest.trim_start().strip_prefix(':')?,
-        None => rest.trim_start().strip_prefix(':')?.strip_prefix(mark)?,
-    };
-    Some((key, value.trim()))
+    let value = behind_colon(rest, mark)?;
+    Some((key, trimmed(value)))
+}
+
+/// The text without spaces and signs that nobody sees at its ends.
+fn trimmed(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || unseen(c))
+}
+
+/// What stands behind the colon at the front of `text`, with `mark` before or behind that colon.
+fn behind_colon<'a>(text: &'a str, mark: &str) -> Option<&'a str> {
+    match text.strip_prefix(mark) {
+        Some(rest) => rest.trim_start().strip_prefix(':'),
+        None => text.trim_start().strip_prefix(':')?.strip_prefix(mark),
+    }
 }
 
 /// What stands behind `word`, in any letter case, at the front of `text`.
@@ -486,8 +511,8 @@ enum Value {
     Waits(Vec<Wait>),
 }
 
-/// Signs around a word that say nothing about it.
-const QUOTES: [char; 5] = ['`', '*', '_', '"', '“'];
+/// Signs before a word that say nothing about it.
+const QUOTES: [char; 9] = ['`', '*', '_', '"', '“', '\'', '‘', '«', '„'];
 
 impl Value {
     /// The first rule that fits: `nothing`, a person, one path, several paths, words.
@@ -503,7 +528,7 @@ impl Value {
             } else {
                 only_path(plain)
             };
-            Some(Waited::Path(from_the_top(path?)))
+            named(path?).map(Waited::Path)
         });
         let waits = match one {
             Some(what) => vec![wait(value, what)],
@@ -518,24 +543,28 @@ impl Value {
 
 fn wait(written: &str, what: Waited) -> Wait {
     Wait {
-        written: written.to_owned(),
+        written: trimmed(written).to_owned(),
         what,
     }
 }
 
 /// Words that name neither a plan nor a person's thing. A colon with nothing behind it goes.
 fn words(text: &str) -> Waited {
-    Waited::Words(text.trim_end_matches(':').trim_end().to_owned())
+    Waited::Words(trimmed(text).trim_end_matches(':').trim_end().to_owned())
 }
 
 /// The note behind `nothing` or `none`, when that is the first word and no file's name.
+/// `nothing but …` and `nothing until …` are a wait for what they name.
 fn nothing(value: &str) -> Option<&str> {
+    const BUT: [&str; 4] = ["but", "except", "until", "unless"];
     let value = value.trim_start_matches(QUOTES);
     if path_of_word(word(value)).is_some() {
         return None;
     }
     let note = behind(value, "nothing").or_else(|| behind(value, "none"))?;
-    (!note.starts_with(char::is_alphanumeric)).then_some(note)
+    let next = word(note.trim_start());
+    let one = BUT.iter().any(|but| next.eq_ignore_ascii_case(but));
+    (!one && !note.starts_with(char::is_alphanumeric)).then_some(note)
 }
 
 /// `(done: order the paper bags)`, with or without its brackets: what a person did last.
@@ -550,17 +579,29 @@ fn did(note: &str) -> Option<String> {
     Some(what.trim().to_owned()).filter(|w| !w.is_empty())
 }
 
-/// `the owner: …` or `@ana: …`. The rest of the line is what they do, whatever stands in it.
+/// `the owner: …` or `@ana: …`, the name also in stars or backticks. The rest of the line is what
+/// they do, whatever stands in it.
 fn person(text: &str) -> Option<Waited> {
     const OWNER: [&str; 5] = ["the owner", "the user", "your person", "you", "me"];
+    let mark = MARKS.into_iter().find(|m| text.starts_with(m));
+    let mark = mark.unwrap_or_default();
+    let text = &text[mark.len()..];
     let (who, rest) = match text.strip_prefix('@') {
         Some(name) => {
-            let end = name.find(|c: char| c.is_whitespace() || [':', '@', ','].contains(&c))?;
-            (Some(&text[..=end]), &name[end..])
+            let ends = |c: char| c.is_whitespace() || [':', '@', ',', '*', '`'].contains(&c);
+            let mut who = &text[..=name.find(ends)?];
+            if !mark.is_empty() {
+                who = who.trim_end_matches(mark);
+            }
+            // `@plans/a.md: the first half` is a path.
+            if who.contains(['/', '\\', '%']) || md_ends(who).next().is_some() {
+                return None;
+            }
+            (Some(who), &text[who.len()..])
         }
         None => (None, OWNER.iter().find_map(|o| behind(text, o))?),
     };
-    let what = rest.trim_start().strip_prefix(':')?.trim().to_owned();
+    let what = behind_colon(rest, mark)?.trim().to_owned();
     match who {
         _ if what.is_empty() => None,
         Some("@") => None,
@@ -572,22 +613,29 @@ fn person(text: &str) -> Option<Waited> {
     }
 }
 
-/// Each path in the value, in a link, in backticks or as a word. The rest is a note, but a
-/// person's thing beside a path, or words with something behind a colon, are one more wait.
-/// None when there is no path.
+/// Each path in the value, in a link, in backticks or as a word. The rest is a note, but one more
+/// wait is a person's thing beside a path; words with something behind a colon, when a comma, a
+/// semicolon or "and" joins them; and a piece of a plan's path, whose name has a sign that ends
+/// a word. None when there is no path.
 fn several(value: &str) -> Vec<Wait> {
     let mut out = Vec::new();
     let mut paths = false;
     let mut brackets = 0_usize;
     // Where words outside brackets began, whether the last one ended in a colon, and whether
-    // one more came behind that.
+    // they are one more wait.
     let (mut from, mut colon, mut more) = (None, false, false);
+    // Whether words from here on can be one. Behind a path or a dash they are a note.
+    let mut joined = true;
     let mut at = 0;
     while at < value.len() {
         let rest = &value[at..];
+        if rest.starts_with("<!--") {
+            at += rest.find("-->").map_or(rest.len(), |end| end + 3);
+            continue;
+        }
         if let Some((long, path)) = path_at(rest) {
             out.extend(from.filter(|_| more).map(|f| beside(&value[f..at])));
-            (from, colon, more) = (None, false, false);
+            (from, colon, more, joined) = (None, false, false, false);
             out.push(wait(&rest[..long], Waited::Path(path)));
             paths = true;
             at += long;
@@ -597,34 +645,52 @@ fn several(value: &str) -> Vec<Wait> {
             "" => &rest[..rest.chars().next().map_or(0, char::len_utf8)],
             word => word,
         };
+        let and = token.eq_ignore_ascii_case("and");
+        let says = token.contains(char::is_alphanumeric) && !and;
+        if from.is_none() && brackets == 0 {
+            // Both take the rest of the line.
+            if says && nothing(rest).is_some() {
+                break;
+            }
+            if let Some(what) = person(rest) {
+                out.push(wait(rest, what));
+                break;
+            }
+        }
         at += token.len();
-        let says = token.contains(char::is_alphanumeric) && !token.eq_ignore_ascii_case("and");
         match token {
             "(" => brackets += 1,
             ")" => brackets = brackets.saturating_sub(1),
             _ if brackets > 0 || token.trim().is_empty() => {}
             // What came before was a note.
-            "," | ";" if !more => (from, colon) = (None, false),
+            "," | ";" if !more => (from, colon, joined) = (None, false, true),
+            _ if !more && begins_a_note(token) => (from, colon, joined) = (None, false, false),
+            _ if and && from.is_none() => joined = true,
             _ if !says && (from.is_none() || token != ":") => {}
             _ => {
-                if from.is_none() {
-                    // Both take the rest of the line.
-                    if nothing(rest).is_some() {
-                        break;
-                    }
-                    if let Some(what) = person(rest) {
-                        out.push(wait(rest, what));
-                        break;
-                    }
-                    from = Some(at - token.len());
-                }
-                more |= colon;
+                from = from.or(Some(at - token.len()));
+                more |= colon && joined || is_piece_of_a_path(token);
                 colon = token.ends_with(':') && value[at..].starts_with(char::is_whitespace);
             }
         }
     }
     out.extend(from.filter(|_| more).map(|f| beside(&value[f..])));
     if paths { out } else { Vec::new() }
+}
+
+/// A dash, alone or at the front of a word.
+fn begins_a_note(word: &str) -> bool {
+    word == "-" || word == "--" || word.starts_with(['–', '—'])
+}
+
+/// Whether a word that is no path is what is left of one: `plans/spring` of
+/// `plans/spring, summer.md`, or the `.md` of `order (2).md`.
+fn is_piece_of_a_path(word: &str) -> bool {
+    if is_address(word) || word.ends_with(['/', '\\']) {
+        return false;
+    }
+    let path = path_key(&from_the_top(word));
+    path == ".md" || path.starts_with("plans/") || path.contains("/plans/")
 }
 
 /// Words beside a path, without what joins them to the next one.
@@ -665,15 +731,30 @@ fn whole_of(value: &str) -> Option<String> {
 
 // ---- Paths ----
 
-/// The signs that end a word in a value.
-const ENDS_WORD: [char; 14] = [
-    ',', ';', '(', ')', '`', '<', '>', '[', ']', '"', '“', '”', '*', '|',
+/// The signs that end a word in a value. An apostrophe can stand in one.
+const ENDS_WORD: [char; 18] = [
+    ',', ';', '(', ')', '`', '<', '>', '[', ']', '"', '“', '”', '„', '‘', '«', '»', '*', '|',
 ];
+
+/// The signs that open and close a quote.
+const PAIRS: [(char, char); 8] = [
+    ('`', '`'),
+    ('"', '"'),
+    ('\'', '\''),
+    ('“', '”'),
+    ('‘', '’'),
+    ('„', '“'),
+    ('«', '»'),
+    ('<', '>'),
+];
+
+fn ends_word(c: char) -> bool {
+    c.is_whitespace() || ENDS_WORD.contains(&c)
+}
 
 /// The word at the front of `text`, empty when a sign or a space stands there.
 fn word(text: &str) -> &str {
-    let end = text.find(|c: char| c.is_whitespace() || ENDS_WORD.contains(&c));
-    &text[..end.unwrap_or(text.len())]
+    &text[..text.find(ends_word).unwrap_or(text.len())]
 }
 
 /// Where each `.md` in `text` ends, in any letter case, that has something in front of it.
@@ -682,32 +763,41 @@ fn md_ends(text: &str) -> impl Iterator<Item = usize> {
     found.filter_map(|(at, w)| w.eq_ignore_ascii_case(b".md").then_some(at + 3))
 }
 
-/// The text without one pair of quotes, backticks or stars around it.
+/// The text without one pair of quotes, backticks, stars or underscores around it.
 fn unquoted(text: &str) -> &str {
-    const PAIRS: [(&str, &str); 5] = [
-        ("`", "`"),
-        ("\"", "\""),
-        ("“", "”"),
-        ("<", ">"),
-        ("**", "**"),
-    ];
-    let inside = PAIRS.iter().find_map(|(open, close)| {
+    let quoted = PAIRS.into_iter().find_map(|(open, close)| {
         let inside = text.strip_prefix(open)?.strip_suffix(close)?;
-        (!inside.contains(open) && !inside.contains(close)).then_some(inside.trim())
+        (!inside.contains([open, close])).then_some(inside)
     });
-    inside.unwrap_or(text)
+    let marked = || {
+        MARKS.into_iter().find_map(|mark| {
+            let inside = text.strip_prefix(mark)?.strip_suffix(mark)?;
+            (!inside.contains(mark)).then_some(inside)
+        })
+    };
+    quoted.or_else(marked).map_or(text, str::trim)
+}
+
+/// Whether `text` is an address on the web, and not a file on a disk.
+fn is_address(text: &str) -> bool {
+    text.contains("://") && !text.starts_with("file://")
 }
 
 /// The path that is all of `text`, spaces and commas included, without `#…` behind it. For a
 /// text that stands in quotes or backticks or in a link.
 fn path_in(text: &str) -> Option<&str> {
+    if is_address(text) {
+        return None;
+    }
     for end in md_ends(text) {
         let rest = &text[end..];
         if rest.is_empty() || rest.starts_with('#') {
             return Some(&text[..end]);
         }
         // `a.md, b.md` in one pair of backticks.
-        if rest.starts_with([',', ';']) || word(rest.trim_start()).eq_ignore_ascii_case("and") {
+        let and = behind(rest.trim_start(), "and")
+            .is_some_and(|r| r.is_empty() || r.starts_with(ends_word));
+        if rest.starts_with([',', ';']) || and {
             return None;
         }
     }
@@ -722,6 +812,13 @@ fn only_path(text: &str) -> Option<&str> {
     let path = path_in(text)?;
     let folder = |word: &str| word.contains(['/', '\\']);
     let first = path.split_whitespace().next()?;
+    // `nothing but a.md`: see [`nothing`].
+    if ["nothing", "none"]
+        .iter()
+        .any(|n| first.eq_ignore_ascii_case(n))
+    {
+        return None;
+    }
     let last = path.split_whitespace().next_back()?;
     let spaces_in_folder = folder(last) && first != last;
     let joined = || {
@@ -738,30 +835,37 @@ fn path_at(text: &str) -> Option<(usize, String)> {
         let inside = &text[from..];
         let end = inside.find([open, close])?;
         let closed = inside[end..].starts_with(close);
-        closed.then(|| (from + end + 1, inside[..end].trim()))
+        closed.then(|| (from + end + close.len_utf8(), inside[..end].trim()))
     };
-    let (long, path) = match text.chars().next()? {
-        '`' => {
-            let (end, inside) = up_to(1, '`', '`')?;
-            (end, path_in(inside)?)
-        }
-        '<' => {
-            let (end, inside) = up_to(1, '<', '>')?;
-            (end, path_in(inside)?)
-        }
+    let first = text.chars().next()?;
+    let quoted = || {
+        let (open, close) = PAIRS.into_iter().find(|(open, _)| *open == first)?;
+        let (end, inside) = up_to(open.len_utf8(), open, close)?;
+        Some((end, path_in(inside)?))
+    };
+    let (long, path) = match first {
         '[' => {
             let (label, _) = up_to(1, '[', ']')?;
             text[label..].strip_prefix('(')?;
             let (end, target) = up_to(label + 1, '(', ')')?;
             (end, path_in(unquoted(target))?)
         }
-        _ => path_of_word(word(text))?,
+        '*' => {
+            let stars = if text.starts_with("**") { 2 } else { 1 };
+            let (_, inside) = up_to(stars, '*', '*')?;
+            let end = text[stars..].find('*')? + 2 * stars;
+            (end.min(text.len()), path_in(inside)?)
+        }
+        _ => quoted().or_else(|| path_of_word(word(text)))?,
     };
-    Some((long, from_the_top(path)))
+    Some((long, named(path)?))
 }
 
 /// The path in a word, and how much of the word belongs to it: `plans/a.md:` or `plans/a.md#x.`
 fn path_of_word(word: &str) -> Option<(usize, &str)> {
+    if is_address(word) {
+        return None;
+    }
     md_ends(word).find_map(|end| {
         let rest = &word[end..];
         if rest.starts_with('#') {
@@ -775,21 +879,70 @@ fn path_of_word(word: &str) -> Option<(usize, &str)> {
     })
 }
 
-/// A path as it stands in the project: from the project's top, or the file's name alone.
+/// The folder in which rondun keeps the files of the projects, each in its own.
+const PROJECTS: &str = "rondun/projects/";
+
+/// The path as it stands in the project, if more than `.md` is left of it.
+fn named(path: &str) -> Option<String> {
+    Some(from_the_top(path)).filter(|p| !p.eq_ignore_ascii_case(".md"))
+}
+
+/// A path as it stands in the project: from the project's top, or the file's name alone. Of a
+/// full path the folder of its project stays, as `rondun/projects/shop/plans/a.md`: which project
+/// that is, only the reader knows.
 fn from_the_top(path: &str) -> String {
-    let path = path.replace('\\', "/").replace("%20", " ");
-    // The folders in which rondun keeps the files of each project.
-    let lower = path.to_ascii_lowercase();
-    let inside = [".rondun/files/", "rondun/projects/"].iter().find_map(|f| {
-        let at = lower.find(f)? + f.len();
-        let (_, inside) = path[at..].split_once('/')?;
-        Some(inside).filter(|i| !i.is_empty())
-    });
-    let mut path = inside.unwrap_or(&path);
-    while let Some(rest) = path.strip_prefix("./").or_else(|| path.strip_prefix("../")) {
-        path = rest;
+    let before = |c: char| unseen(c) || ['@', '\'', '‘', '«', '„'].contains(&c);
+    let path = path.trim_start_matches(before);
+    let path = path.strip_prefix("file://").unwrap_or(path);
+    let mut path = path.replace('\\', "/");
+    for (written, sign) in [
+        ("%20", " "),
+        ("%2F", "/"),
+        ("%2f", "/"),
+        ("%5C", "/"),
+        ("%5c", "/"),
+    ] {
+        path = path.replace(written, sign);
     }
-    path.to_owned()
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "." => {}
+            "" if !parts.is_empty() => {}
+            ".." if parts.last().is_none_or(|p| p.is_empty()) => {}
+            ".." => _ = parts.pop(),
+            part => parts.push(part),
+        }
+    }
+    let inside = |folder: [&str; 2]| {
+        let mut two = parts.windows(2);
+        let at = two.position(|p| p.iter().zip(folder).all(|(p, f)| p.eq_ignore_ascii_case(f)))?;
+        Some(&parts[at + 2..]).filter(|inside| inside.len() > 1)
+    };
+    // A checkout can have a copy of these files.
+    let inside = inside([".rondun", "files"]).or_else(|| inside(["rondun", "projects"]));
+    if let Some(inside) = inside {
+        return format!("{PROJECTS}{}", inside.join("/"));
+    }
+    if let ["", top, _, ..] = parts[..]
+        && ["plans", "personal"]
+            .iter()
+            .any(|f| top.eq_ignore_ascii_case(f))
+    {
+        parts.remove(0);
+    }
+    parts.join("/")
+}
+
+/// The folder of the project that a full path leads into, and the path from that project's top.
+pub(crate) fn folder_and_path(path: &str) -> (Option<&str>, &str) {
+    let inside = path.strip_prefix(PROJECTS).and_then(|p| p.split_once('/'));
+    inside.map_or((None, path), |(folder, path)| (Some(folder), path))
+}
+
+/// What makes two paths one file: capital letters don't, nor how an accent is written.
+pub(crate) fn key_of(path: &str) -> String {
+    accents::taken_apart(&path_key(path))
 }
 
 /// A path as it goes into a line: bare, or in backticks when a sign or a space would end it.
@@ -896,7 +1049,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_and_a_full_path_name_a_plan() {
+    fn a_link_names_a_plan() {
         each_line_says(&[
             (
                 "Waits for: [Order online](order-online.md)",
@@ -914,18 +1067,6 @@ mod tests {
             ("Waits for: ./plans/a.md", "plans/a.md"),
             ("Waits for: [Shop](../shop.md)", "shop.md"),
             ("Waits for: plans/x.md#Round 2", "plans/x.md"),
-            (
-                "Waits for: /Users/ana/rondun/projects/shop/personal/plans/prices.md",
-                "personal/plans/prices.md",
-            ),
-            (
-                r"Waits for: C:\Users\Ana Lopez\rondun\projects\shop\plans\prices.md",
-                "plans/prices.md",
-            ),
-            (
-                "Waits for: .rondun/files/shop/plans/prices.md",
-                "plans/prices.md",
-            ),
         ]);
     }
 
@@ -1003,6 +1144,243 @@ mod tests {
                 "plans/photos.md; the owner: approve the texts",
             ),
         ]);
+    }
+
+    #[test]
+    fn a_path_is_the_same_with_the_signs_that_people_put_around_it() {
+        each_line_says(&[
+            // As a tool for agents mentions a file.
+            ("Waits for: @plans/a.md", "plans/a.md"),
+            ("Waits for: @plans/a.md: the first half", "plans/a.md"),
+            ("Waits for: @personal/plans/a b.md", "personal/plans/a b.md"),
+            (
+                "Waits for: @plans/a.md, @ana: a paper",
+                "plans/a.md; @ana: a paper",
+            ),
+            ("Part of: @plans/shop.md", "part of plans/shop.md"),
+            ("Waits for: 'plans/a.md'", "plans/a.md"),
+            ("Waits for: ‘plans/a.md’", "plans/a.md"),
+            ("Waits for: «plans/a.md»", "plans/a.md"),
+            ("Waits for: „plans/a.md“", "plans/a.md"),
+            ("Waits for: *plans/a.md*", "plans/a.md"),
+            ("Waits for: _plans/a.md_", "plans/a.md"),
+            (
+                "Waits for: 'plans/a b.md', \"plans/c, d.md\" and «plans/e.md»",
+                "plans/a b.md; plans/c, d.md; plans/e.md",
+            ),
+            (
+                "Waits for: **plans/a b.md**, ‘c.md’; 'd.md",
+                "plans/a b.md; c.md; d.md",
+            ),
+            ("Waits for: plans/ana's list.md", "plans/ana's list.md"),
+            ("Waits for: 'plans/ana's.md'", "plans/ana's.md"),
+            ("Waits for: \u{200b}plans/a.md\u{200b}", "plans/a.md"),
+            (
+                "Waits for: \u{202a}plans/a.md\u{202c}, \u{200b}b.md",
+                "plans/a.md; b.md",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_path_is_worked_out_to_the_top_of_the_project() {
+        each_line_says(&[
+            ("Waits for: /plans/a.md", "plans/a.md"),
+            ("Waits for: /Personal/plans/a.md", "Personal/plans/a.md"),
+            ("Waits for: plans/till/../a.md", "plans/a.md"),
+            ("Waits for: ../../plans/./till//a.md", "plans/till/a.md"),
+            ("Waits for: plans%2Fa%20b.md", "plans/a b.md"),
+            // A path from somebody's disk, and one from the repository's top, stay as they are.
+            (
+                "Waits for: /Users/ana/shop/plans/a.md",
+                "/Users/ana/shop/plans/a.md",
+            ),
+            ("Waits for: docs/plans/a.md", "docs/plans/a.md"),
+        ]);
+    }
+
+    #[test]
+    fn a_full_path_keeps_the_folder_of_its_project() {
+        each_line_says(&[
+            (
+                "Waits for: /Users/ana/rondun/projects/shop/personal/plans/prices.md",
+                "rondun/projects/shop/personal/plans/prices.md",
+            ),
+            (
+                r"Waits for: C:\Users\Ana Lopez\rondun\projects\shop\plans\prices.md",
+                "rondun/projects/shop/plans/prices.md",
+            ),
+            (
+                r"Waits for: \\?\C:\Users\ana\rondun\projects\shop\plans\prices.md",
+                "rondun/projects/shop/plans/prices.md",
+            ),
+            (
+                "Waits for: .rondun/files/shop/plans/prices.md",
+                "rondun/projects/shop/plans/prices.md",
+            ),
+            (
+                "Waits for: file:///Users/ana/rondun/projects/shop/plans/prices.md",
+                "rondun/projects/shop/plans/prices.md",
+            ),
+        ]);
+        assert_eq!(
+            folder_and_path("rondun/projects/shop/plans/a.md"),
+            (Some("shop"), "plans/a.md")
+        );
+        assert_eq!(folder_and_path("plans/a.md"), (None, "plans/a.md"));
+    }
+
+    #[test]
+    fn an_address_on_the_web_is_words() {
+        each_line_says(&[
+            (
+                "Waits for: https://example.com/shop/plans/b.md",
+                "“https://example.com/shop/plans/b.md”",
+            ),
+            (
+                "Waits for: [B](https://example.com/shop/plans/b.md)",
+                "“[B](https://example.com/shop/plans/b.md)”",
+            ),
+            (
+                "Waits for: plans/a.md, see https://example.com/shop/plans/b.md",
+                "plans/a.md",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_name_in_two_pieces_is_not_dropped() {
+        each_line_says(&[
+            (
+                "Waits for: plans/spring, summer.md",
+                "“plans/spring”; summer.md",
+            ),
+            (
+                "Waits for: plans/order (2).md, plans/b.md",
+                "“plans/order (2).md”; plans/b.md",
+            ),
+            (
+                "Waits for: plans/b.md, order (2).md",
+                "plans/b.md; “order (2).md”",
+            ),
+            ("Waits for: plans/order (2).md", "“plans/order (2).md”"),
+            // Notes hold nothing.
+            (
+                "Waits for: plans/a.md and/or plans/b.md",
+                "plans/a.md; plans/b.md",
+            ),
+            ("Waits for: plans/a.md, open 24/7", "plans/a.md"),
+            (
+                "Waits for: plans/a.md, like all of plans/shop/",
+                "plans/a.md",
+            ),
+            ("Waits for: plans/a.md (as in plans/shop)", "plans/a.md"),
+        ]);
+    }
+
+    #[test]
+    fn words_beside_a_path_are_a_wait_only_when_something_joins_them() {
+        each_line_says(&[
+            (
+                "Waits for: plans/b.md — reason: it needs the table",
+                "plans/b.md",
+            ),
+            (
+                "Waits for: plans/b.md – reason: it needs the table",
+                "plans/b.md",
+            ),
+            (
+                "Waits for: plans/b.md - reason: it needs the table",
+                "plans/b.md",
+            ),
+            (
+                "Waits for: plans/b.md—reason: it needs the table",
+                "plans/b.md",
+            ),
+            (
+                "Waits for: plans/b.md -- reason: it needs the table",
+                "plans/b.md",
+            ),
+            (
+                "Waits for: plans/b.md reason: it needs the table",
+                "plans/b.md",
+            ),
+            ("Waits for: plans/b.md <!-- note: x, y: z -->", "plans/b.md"),
+            ("Waits for: plans/b.md <!-- not plans/c.md", "plans/b.md"),
+            (
+                "Waits for: plans/b.md and the bank: a contract",
+                "plans/b.md; “the bank: a contract”",
+            ),
+            (
+                "Waits for: plans/b.md; the bank: a contract",
+                "plans/b.md; “the bank: a contract”",
+            ),
+            // A person is always meant, whatever stands before the name.
+            (
+                "Waits for: plans/b.md — the owner: approve it",
+                "plans/b.md; the owner: approve it",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_name_in_stars_is_a_person_and_a_path_is_none() {
+        each_line_says(&[
+            (
+                "Waits for: **the owner:** buy a lamp",
+                "the owner: buy a lamp",
+            ),
+            (
+                "Waits for: **The owner**: buy a lamp",
+                "the owner: buy a lamp",
+            ),
+            ("Waits for: `@ana`: buy a lamp", "@ana: buy a lamp"),
+            ("Waits for: *@ana:* buy a lamp", "@ana: buy a lamp"),
+            ("Waits for: _@ana_ : buy a lamp", "@ana: buy a lamp"),
+            ("Waits for: @ana_b: buy a lamp", "@ana_b: buy a lamp"),
+            (
+                "Waits for: plans/b.md, **@ana:** buy a lamp",
+                "plans/b.md; @ana: buy a lamp",
+            ),
+            (
+                r"Waits for: @personal\plans\offer: buy a lamp",
+                r"“@personal\plans\offer: buy a lamp”",
+            ),
+            (
+                "Waits for: @personal%2Fplans%2Foffer: buy a lamp",
+                "“@personal%2Fplans%2Foffer: buy a lamp”",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn nothing_but_one_thing_is_that_thing() {
+        each_line_says(&[
+            ("Waits for: nothing but plans/b.md", "plans/b.md"),
+            ("Waits for: nothing but b.md", "b.md"),
+            ("Waits for: Nothing until plans/a.md is done", "plans/a.md"),
+            ("Waits for: none except plans/a.md", "plans/a.md"),
+            (
+                "Waits for: nothing but the permit",
+                "“nothing but the permit”",
+            ),
+            ("Waits for: nothing, but look at plans/a.md", "nothing"),
+            ("Waits for: nothing butter.md", "nothing"),
+        ]);
+    }
+
+    #[test]
+    fn a_sign_that_nobody_sees_hides_no_line() {
+        for sign in ["\u{200b}", "\u{200e}", "\u{202a}", "\u{2060}", "\u{feff}"] {
+            for line in [
+                format!("{sign}Waits for: plans/a.md"),
+                format!("  {sign}Waits for: plans/a.md"),
+                format!("- {sign}Waits for: plans/a.md"),
+                format!("{sign}**Waits for:** {sign}plans/a.md"),
+            ] {
+                each_line_says(&[(line.as_str(), "plans/a.md")]);
+            }
+        }
     }
 
     #[test]
@@ -1838,7 +2216,8 @@ mod tests {
     fn a_text_of_odd_signs_can_be_read_and_changed() {
         const SIGNS: &str = "Waits for:|Waits for: |Part of: |Done: |plans/a.md|b.md|.md|#|# |\n|\n|\
             \r\n|\r| |, |;|:|`|**|*|_|(|)|[|](|]|<|>|\"|“|”|é|三|\u{feff}|\u{a0}|- |> |the owner: |\
-            @ana: |@|nothing|done: | and |---|```|~~~|\\|%20|../|rondun/projects/|2026-12-24|x";
+            @ana: |@|nothing|done: | and |---|```|~~~|\\|%20|../|rondun/projects/|2026-12-24|x|\
+            '|‘|’|«|»|„| — | - |<!--|-->|\u{200b}| but |plans/|/|://|%2F|.md-old| (2)";
         let signs: Vec<&str> = SIGNS.split('|').collect();
         let mut dice = Dice(42);
         for _ in 0..40_000 {
@@ -1880,6 +2259,17 @@ mod tests {
             long("Waits for: a.md ", "é: "),
             long("Waits for: a.md ", "@ana "),
             long("Waits for: a.md ", "the owner"),
+            long("Waits for: `", ".mdx"),
+            long("Waits for: `", ".md x"),
+            long("Waits for: a.md ", "<!--"),
+            long("Waits for: a.md ", "<!-- -->"),
+            long("Waits for: a.md ", "'"),
+            long("Waits for: a.md ", "„‘"),
+            long("Waits for: a.md ", "*@"),
+            long("Waits for: a.md, ", "plans/x "),
+            long("Waits for: a.md, ", "nothing but "),
+            long("Waits for: ", "../"),
+            long("Waits for: ", "\u{200b}"),
             long("", "*"),
             long("", "```\n"),
             long("", "---\n"),
