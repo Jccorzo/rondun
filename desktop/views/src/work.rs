@@ -14,6 +14,7 @@ use gpui_kit::{
 
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
+use crate::links;
 use crate::parts;
 use crate::widgets::{Lane, PlanBar, ProviderAvatar, ProviderIcon, StateChip, UiIcon};
 
@@ -852,7 +853,17 @@ pub fn render_work(
         let left = if handover {
             continue_panel(&props.cont, props.read_only, pal, slots, &on_action)
         } else {
-            activity(props, pal)
+            v_flex()
+                .gap_3()
+                .child(activity(props, pal))
+                .children(
+                    props
+                        .link
+                        .as_ref()
+                        .and_then(|l| links::offer(l, pal, &on_action))
+                        .map(|b| h_flex().child(b)),
+                )
+                .into_any_element()
         };
         let plan = plan_tab(&props.plan_detail, compact && handover, pal, &on_action);
         if compact {
@@ -940,6 +951,12 @@ pub fn render_work(
                         .p_5()
                         .gap_4()
                         .child(head)
+                        .children(
+                            props
+                                .link
+                                .as_ref()
+                                .and_then(|l| links::block(l, pal, &on_action)),
+                        )
                         .when(
                             matches!(
                                 props.cont.phase,

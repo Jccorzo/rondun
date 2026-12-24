@@ -271,9 +271,9 @@ fn the_other_projects_files_go_on_while_one_waits_and_it_goes_on_when_it_can() {
     assert!(stopped, "the loop stops when it is told to");
 }
 
-/// A Claude Code session that starts in `folder`.
-fn started(local: &local_core::stored::StoreLocal, folder: &Path, name: &str) -> store::SessionRow {
-    let start = store::Event {
+/// The start of a Claude Code session in `folder`.
+fn start(folder: &Path, name: &str) -> store::Event {
+    store::Event {
         root_key: format!("path:{}", folder.display()),
         repository_name: name.into(),
         agent: api::Word(rules::session::Agent::ClaudeCode),
@@ -296,7 +296,12 @@ fn started(local: &local_core::stored::StoreLocal, folder: &Path, name: &str) ->
         folder: Some(folder.to_string_lossy().into_owned()),
         limit_resets_at: None,
         tool: None,
-    };
+    }
+}
+
+/// A Claude Code session that starts in `folder`.
+fn started(local: &local_core::stored::StoreLocal, folder: &Path, name: &str) -> store::SessionRow {
+    let start = start(folder, name);
     let applied = local.with(|s, now| s.apply_event(&start, now)).unwrap();
     applied.session.unwrap()
 }
@@ -338,6 +343,16 @@ fn no_list_holds_the_store_while_it_reads_files() {
     let session = started(&local, &shop, "shop");
     let plan = saved_plan(&place, &local, &session);
     std::fs::remove_file(&plan).unwrap();
+    // The person went on in another conversation. Its links name the first one by its plan.
+    let next = store::Event {
+        external_id: "c-next".into(),
+        event: api::Word(rules::session::HookEvent::Prompt),
+        seq: 2,
+        prompt: Some("Go on".into()),
+        ..start(&shop, "shop")
+    };
+    let next = local.with(|s, now| s.apply_event(&next, now)).unwrap();
+    let next = next.session.unwrap();
     std::fs::create_dir_all(shop.join(settings_writer::cloud::INSTALL_PATH)).unwrap();
     let files = [plan, shop.join(".claude/settings.json")];
 
@@ -353,16 +368,27 @@ fn no_list_holds_the_store_while_it_reads_files() {
         own("local_plans"),
         own("local_sessions_summary"),
         of_session("local_session_plan"),
+        api::routes::fill(&own("local_session_links"), &[&next.id]),
+        own("local_link_decide"),
         board,
     ] {
         let never = files.clone().map(NeverOpens::at);
         let (waits, list) = std::sync::mpsc::channel();
         let (listing, asked) = (local.clone(), path.clone());
+        let linked = serde_json::json!({
+            "from": session.id, "to": next.id, "stopped_at": session.worked_at.0,
+            "decision": "linked",
+        });
         let lister = std::thread::spawn(move || {
+            let decides = asked == api::routes::route("local_link_decide").unwrap().path;
             let call = ApiCall {
-                method: api::routes::Method::Get,
+                method: if decides {
+                    api::routes::Method::Post
+                } else {
+                    api::routes::Method::Get
+                },
                 path: &asked,
-                body: None,
+                body: decides.then_some(&linked),
                 surface: rules::actions::Surface::App,
             };
             let name = api::routes::find(call.method, &asked).unwrap().route.name;

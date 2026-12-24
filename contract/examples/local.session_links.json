@@ -1,0 +1,49 @@
+{
+  "links": [
+    {
+      "current": true,
+      "from": {
+        "agent": "claude-code",
+        "session": "5e55a1c0-0000-4000-8000-000000000001",
+        "title": "Build the login page"
+      },
+      "limit_resets_at": 1797168600000,
+      "pause_reason": "rate_limit",
+      "stopped_at": 1797160800000,
+      "to": {
+        "agent": "codex",
+        "session": "5e55a1c0-0000-4000-8000-000000000002",
+        "title": "Go on with the login page"
+      }
+    },
+    {
+      "current": false,
+      "from": {
+        "agent": "codex",
+        "session": "5e55a1c0-0000-4000-8000-000000000002",
+        "title": "Go on with the login page"
+      },
+      "stopped_at": 1797145200000,
+      "to": {
+        "agent": "claude-code",
+        "session": "5e55a1c0-0000-4000-8000-000000000001",
+        "title": "Build the login page"
+      }
+    }
+  ],
+  "machine": "3ac00000-0000-4000-8000-000000000001",
+  "server_time": 1797163200000,
+  "suggestions": [
+    {
+      "at": 1797162480000,
+      "from": "5e55a1c0-0000-4000-8000-000000000003",
+      "reason": "same_plan",
+      "stopped_at": 1797161400000,
+      "to": {
+        "agent": "codex",
+        "session": "5e55a1c0-0000-4000-8000-000000000002",
+        "title": "Go on with the login page"
+      }
+    }
+  ]
+}

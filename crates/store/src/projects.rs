@@ -259,7 +259,7 @@ fn merge_into(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
     }
     crate::project_files::forget_server(tx, from)?;
     crate::project_files::yield_twins(tx, from, to)?;
-    crate::links::becomes_part_of(tx, from, to)?;
+    crate::project_links::becomes_part_of(tx, from, to)?;
     tx.execute(
         "UPDATE project_files SET project_id = ?2 WHERE project_id = ?1",
         params![from, to],
@@ -281,7 +281,7 @@ fn merge_into(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
            (SELECT repository_id FROM project_repositories WHERE project_id = ?1)",
         [to],
     )?;
-    crate::links::remove(tx, from, false)?;
+    crate::project_links::remove(tx, from, false)?;
     Ok(())
 }
 
@@ -426,18 +426,18 @@ fn attach(
             if changed == 0 {
                 return Err(Refusal::new(Code::Stale).into());
             }
-            crate::links::tell_again(tx, repository)?;
+            crate::project_links::tell_again(tx, repository)?;
             if let Some(old) = &current {
                 match by {
-                    PlacedBy::Rondun => crate::links::record_left(tx, repository, &old.id)?,
-                    _ => crate::links::told_one_goes(tx, repository, &old.id)?,
+                    PlacedBy::Rondun => crate::project_links::record_left(tx, repository, &old.id)?,
+                    _ => crate::project_links::told_one_goes(tx, repository, &old.id)?,
                 }
             }
             wanted
         }
     };
     if project.id == to {
-        crate::links::put_by(tx, repository, to, by)?;
+        crate::project_links::put_by(tx, repository, to, by)?;
     }
     Ok(project)
 }
@@ -485,13 +485,13 @@ impl Store {
             if let Some(p) = of_repository(tx, repository)? {
                 return Ok(p);
             }
-            if let Some(p) = crate::links::formers_project(tx, repository)? {
+            if let Some(p) = crate::project_links::formers_project(tx, repository)? {
                 return Ok(p);
             }
             let repo = crate::repositories::get(tx, repository)?;
             let (home, team) = match (repo.home, repo.team_id) {
                 (Home::Team, Some(team)) => (Home::Joining, Some(team)),
-                (Home::Joining, Some(team)) if crate::links::is_own_workspace(tx, &team)? => {
+                (Home::Joining, Some(team)) if crate::project_links::is_own_workspace(tx, &team)? => {
                     (Home::Joining, Some(team))
                 }
                 _ => (Home::Machine, None),
@@ -562,7 +562,7 @@ impl Store {
                 [id],
                 |r| r.get(0),
             )?;
-            if known || crate::links::comes_with_a_join(tx, view, now)? {
+            if known || crate::project_links::comes_with_a_join(tx, view, now)? {
                 return Ok(false);
             }
             insert_seen(tx, view, in_use)?;
@@ -811,7 +811,7 @@ impl Store {
                 "DELETE FROM project_shortcuts WHERE source_project_id = ?1",
                 [id],
             )?;
-            crate::links::remove(tx, id, false)?;
+            crate::project_links::remove(tx, id, false)?;
             Ok(current)
         })
     }

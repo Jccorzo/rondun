@@ -64,12 +64,19 @@ pub fn status_label(word: SessionWord, pause: Option<PauseReason>, mine: bool) -
 /// for nobody). `may_take_over`: the core allows them to take it over (`Action::TakeOver`).
 /// A teammate's session that waits for its own person, or that stopped and the person may not
 /// take over, is their turn, not the person's.
+///
+/// `continued`: the person linked it to the session its work went on in, and the link is current
+/// (`session_link::is_current`). It asks for nothing any more, whatever its word.
 pub fn session_group(
     word: SessionWord,
     holds_work: bool,
     mine: bool,
     may_take_over: bool,
+    continued: bool,
 ) -> Option<SessionGroup> {
+    if continued {
+        return None;
+    }
     let answerable = mine || may_take_over;
     match word {
         SessionWord::Stopped if answerable => Some(SessionGroup::NeedsYou),
@@ -391,28 +398,56 @@ mod tests {
         use SessionGroup::*;
         use SessionWord as W;
         // (word, holds work, mine, may take over)
-        assert_eq!(session_group(W::Stopped, true, true, false), Some(NeedsYou));
         assert_eq!(
-            session_group(W::Stopped, false, true, false),
+            session_group(W::Stopped, true, true, false, false),
             Some(NeedsYou)
         );
-        assert_eq!(session_group(W::Quiet, true, true, false), Some(NeedsYou));
-        assert_eq!(session_group(W::Quiet, false, true, false), Some(Quiet));
-        assert_eq!(session_group(W::Stopped, true, false, true), Some(NeedsYou));
-        assert_eq!(session_group(W::Quiet, true, false, true), Some(NeedsYou));
+        assert_eq!(
+            session_group(W::Stopped, false, true, false, false),
+            Some(NeedsYou)
+        );
+        assert_eq!(
+            session_group(W::Quiet, true, true, false, false),
+            Some(NeedsYou)
+        );
+        assert_eq!(
+            session_group(W::Quiet, false, true, false, false),
+            Some(Quiet)
+        );
+        assert_eq!(
+            session_group(W::Stopped, true, false, true, false),
+            Some(NeedsYou)
+        );
+        assert_eq!(
+            session_group(W::Quiet, true, false, true, false),
+            Some(NeedsYou)
+        );
         // A teammate's stop the person may not take over is theirs, not the person's.
         assert_eq!(
-            session_group(W::Stopped, true, false, false),
+            session_group(W::Stopped, true, false, false, false),
             Some(TheirTurn)
         );
-        assert_eq!(session_group(W::Quiet, true, false, false), Some(Quiet));
-        assert_eq!(session_group(W::Working, true, false, false), Some(Working));
-        assert_eq!(session_group(W::Waiting, true, true, false), Some(YourTurn));
+        assert_eq!(
+            session_group(W::Quiet, true, false, false, false),
+            Some(Quiet)
+        );
+        assert_eq!(
+            session_group(W::Working, true, false, false, false),
+            Some(Working)
+        );
+        assert_eq!(
+            session_group(W::Waiting, true, true, false, false),
+            Some(YourTurn)
+        );
         // A teammate's waiting session waits for its own person.
         assert_eq!(
-            session_group(W::Waiting, true, false, true),
+            session_group(W::Waiting, true, false, true, false),
             Some(TheirTurn)
         );
+        // Linked to the session its work went on in: nothing to ask, whatever the word.
+        for &word in SessionWord::ALL {
+            assert_eq!(session_group(word, true, true, true, true), None);
+        }
         assert_eq!(word_label(W::Waiting, false), "Waiting for its person");
         assert_eq!(word_label(W::Waiting, true), "Your turn");
         assert_eq!(word_label(W::Stopped, false), W::Stopped.label());
@@ -435,8 +470,8 @@ mod tests {
             "Waiting for its person"
         );
         assert_eq!(status_label(W::Working, person, false), "Working");
-        assert_eq!(session_group(W::Ended, true, true, false), None);
-        assert_eq!(session_group(W::TakenOver, true, true, false), None);
+        assert_eq!(session_group(W::Ended, true, true, false, false), None);
+        assert_eq!(session_group(W::TakenOver, true, true, false, false), None);
         assert_eq!(Card::PlanToApprove.dot(W::Working), Some(Dot::NeedsAnswer));
         assert_eq!(Card::Stopped.dot(W::Quiet), Some(Dot::Quiet));
         assert_eq!(

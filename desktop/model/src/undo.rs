@@ -2,7 +2,7 @@
 //! of the screen says what happened, with [Undo], for [`UNDO_FOR`].
 //!
 //! Two kinds of answer can be undone. One that is done at once and can be taken back
-//! ([`Done`]: a card put aside, which Undo brings back). And one that can't be taken back once
+//! ([`Done`]: a card put aside, which Undo brings back, or two sessions linked). And one that can't be taken back once
 //! it is sent ([`Held`]: sharing a project with a team, an answer to the two versions of a
 //! file, an answer to a team's copy of a repository, moving repositories): it is held, the card leaves at once, and the request is sent only when the time is
 //! over. Undo within the time means nothing was sent. Answers that open a terminal or a screen
@@ -12,7 +12,7 @@
 //! screen's timing, the server never sees it, and what it holds is the app's own request.
 //! Its words come from `rules::attention` and `rules::project_file`.
 
-use api::{ProjectFileId, ProjectId, RepositoryId, TeamId};
+use api::{ProjectFileId, ProjectId, RepositoryId, SessionId, TeamId};
 use rules::Millis;
 use rules::attention::{Card, TeamCopyAnswer};
 use rules::moves::MoveHistory;
@@ -56,6 +56,13 @@ pub enum Held {
 pub enum Done {
     /// A card put aside: Undo brings it back.
     Aside { card: Card, subject: String },
+    /// Two sessions linked, from the session `on`: Undo takes the link back.
+    Linked {
+        on: SessionId,
+        from: SessionId,
+        to: SessionId,
+        stopped_at: Millis,
+    },
 }
 
 /// The states of the undo.

@@ -247,8 +247,10 @@ pub(crate) fn hold_secret(
 }
 
 /// Writes this session's plan into its repository's project folder, as one personal file
-/// (plan 07, 7.4). Does nothing when the text equals what was saved last. A saved plan the
-/// person edited is never overwritten: the plan goes on in a new file, `…-2.md`.
+/// (plan 07, 7.4). Does nothing when the text equals what was saved last, whoever changed the file
+/// since: the session has nothing new to say. A saved plan someone else edited is never
+/// overwritten: the session's next change of it goes on in a new file, `…-2.md`. Nor is one that
+/// went on in another session by a link: that session works on it.
 pub fn save_session_plan(
     store: &mut Store,
     folders: &platform::Folders,
@@ -261,7 +263,16 @@ pub fn save_session_plan(
     let folder = folder_of(folders, &project);
     let sha = sha256_hex(text.as_bytes());
     let mut path = None;
-    if let Some(f) = store.session_plan_file(&s.id)? {
+    let plan = store.session_plan_file(&s.id)?;
+    if plan.is_none() {
+        // A conversation opened again: the tool's transcript still holds what was planned before.
+        for f in store.earlier_plan_files(&s.id)? {
+            if last_saved(store, folders, &f)?.is_some_and(|old| is_same_plan(&old, text)) {
+                return Ok(None);
+            }
+        }
+    }
+    if let Some(f) = plan {
         let last = store
             .versions(&f.id)?
             .into_iter()
@@ -270,10 +281,10 @@ pub fn save_session_plan(
         let disk = std::fs::read(platform::long_path(&folder.join(&f.path)))
             .ok()
             .map(|b| sha256_hex(&b));
-        if disk.is_some() && disk == last {
-            if last.as_deref() == Some(sha.as_str()) {
-                return Ok(None);
-            }
+        if disk.is_some() && last.as_deref() == Some(sha.as_str()) {
+            return Ok(None);
+        }
+        if disk.is_some() && disk == last && !went_on_elsewhere(store, &s.id, &f.id, now)? {
             let row = write_text(
                 store,
                 folders,
@@ -287,7 +298,8 @@ pub fn save_session_plan(
             )?;
             return Ok(Some(saved(&folder, &project.id, row)));
         }
-        // The person edited it, or removed it: the plan goes on in a new file.
+        // The person edited it, or removed it, or it went on in another session: the plan goes
+        // on in a new file.
         path = Some(next_free(store, &project.id, &f.path, &folder)?);
     }
     let path = match path {
@@ -324,6 +336,42 @@ pub fn save_session_plan(
     )?;
     store.set_session_plan_file(&s.id, &row.id)?;
     Ok(Some(saved(&folder, &project.id, row)))
+}
+
+/// Whether a link took this plan from the session to another one, and none brought it back.
+fn went_on_elsewhere(
+    store: &mut Store,
+    session: &str,
+    file: &str,
+    now: Millis,
+) -> Result<bool, FilesError> {
+    let links = store.session_links(now)?;
+    let left = |l: &store::LinkRow| l.from.id == session && l.plan_file.as_deref() == Some(file);
+    Ok(links.iter().any(left) && store.linked_plan(session)?.as_deref() != Some(file))
+}
+
+/// The text of a plan's file as a session saved it last.
+fn last_saved(
+    store: &mut Store,
+    folders: &platform::Folders,
+    file: &FileRow,
+) -> Result<Option<String>, FilesError> {
+    let mut versions = store.versions(&file.id)?.into_iter();
+    let last = versions.find(|v| v.made_by == VersionSource::Plan);
+    let bytes = last
+        .and_then(|v| v.sha256)
+        .and_then(|sha| Blobs::new(folders).get(&sha).ok());
+    Ok(bytes.and_then(|b| String::from_utf8(b).ok()))
+}
+
+/// Whether two saved plans say the same: all but the line that names the session, its item and
+/// the time (`checkpoint::session_plan::render`).
+fn is_same_plan(a: &str, b: &str) -> bool {
+    let said = |text: &str| -> Vec<String> {
+        let lines = text.lines().filter(|l| !l.starts_with("Session s_"));
+        lines.map(str::to_owned).collect()
+    };
+    said(a) == said(b)
 }
 
 fn saved(folder: &std::path::Path, project: &str, row: FileRow) -> SavedPlan {

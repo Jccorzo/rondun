@@ -3,16 +3,17 @@
 //! ([`crate::undo`]). Which cards may be put aside, their words and whether one is still aside
 //! come from `rules::attention`.
 
-use api::local::{CardAside, LocalCardAside, LocalCardBack};
+use api::local::{CardAside, LinkDecision, LocalCardAside, LocalCardBack};
 use api::{ProjectFileId, ProjectId, SessionId, TeamId, Word};
 use rules::Millis;
 use rules::attention::{AsideSubject, Card, put_aside_line, sharing_line, still_aside};
 use rules::project_file::{COPY_NO_ANSWER, COPY_SIGNED_OUT, CopyAnswer};
+use rules::session_link::LinkState;
 
 use crate::app::{AppModel, Msg, Out, Screen, Section, Target};
 use crate::props::Action;
 use crate::sessions::{AnswerProps, CardProps, Entry, SessionsKey, UndoLineProps};
-use crate::undo::{Done, Held, UndoEffect, UndoEvent, undo_step};
+use crate::undo::{Done, Held, Undo, UndoEffect, UndoEvent, undo_step};
 
 /// An aside or a bring-back sent and not answered yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -327,6 +328,13 @@ impl AppModel {
 
     /// Moves the undo and does what the step asks.
     pub(crate) fn step_undo(&mut self, out: &mut Vec<Out>, event: UndoEvent, now: Millis) {
+        // What the core did can't be taken back while it is away: the line stays, for as long as
+        // it would.
+        if matches!((&event, &self.undo), (UndoEvent::Undo, Undo::Done { .. }))
+            && !self.connection.may_write()
+        {
+            return;
+        }
         let (next, effects) = undo_step(&self.undo, event, now);
         self.undo = next;
         for effect in effects {
@@ -353,6 +361,21 @@ impl AppModel {
                 UndoEffect::TakeBack(Done::Aside { card, subject }) => {
                     self.bring_back(out, card, subject)
                 }
+                UndoEffect::TakeBack(Done::Linked {
+                    on,
+                    from,
+                    to,
+                    stopped_at,
+                }) => self.decide_link(
+                    out,
+                    on,
+                    LinkDecision {
+                        from,
+                        to,
+                        stopped_at: stopped_at.into(),
+                        decision: LinkState::Dismissed.into(),
+                    },
+                ),
             }
         }
     }
@@ -383,6 +406,7 @@ impl AppModel {
             || self.confirm_delete_project.is_some()
             || self.team_menu_open
             || self.move_list.open
+            || self.link_picker.is_some()
     }
 
     /// The selected card as drawn, with its buttons.

@@ -80,11 +80,12 @@ pub fn render_window(
 #[derive(Default)]
 struct LastSynced {
     history_search: String,
+    plans_search: String,
+    projects_search: String,
     file_search: String,
     repo_query: String,
     github_address: String,
     add_repo_folder: String,
-    add_repo_project: String,
     create_team_name: String,
     people_email: String,
     new_file_path: String,
@@ -99,11 +100,12 @@ struct LastSynced {
 
 struct Inputs {
     history_search: Entity<InputState>,
+    plans_search: Entity<InputState>,
+    projects_search: Entity<InputState>,
     file_search: Entity<InputState>,
     repo_query: Entity<InputState>,
     github_address: Entity<InputState>,
     add_repo_folder: Entity<InputState>,
-    add_repo_project: Entity<InputState>,
     create_team_name: Entity<InputState>,
     people_email: Entity<InputState>,
     new_file_path: Entity<InputState>,
@@ -176,9 +178,10 @@ impl Root {
         let repo_query = make("Search by name or path", window, cx);
         let github_address = make("owner/repository or GitHub URL", window, cx);
         let history_search = make("Search sessions…", window, cx);
+        let plans_search = make("Search plans…", window, cx);
+        let projects_search = make("Search projects…", window, cx);
         let file_search = make("Filter files…", window, cx);
-        let add_repo_folder = make("/Users/you/Code/my-repo or any folder", window, cx);
-        let add_repo_project = make("New project name (e.g. shop)", window, cx);
+        let add_repo_folder = make("Paste a folder path or browse…", window, cx);
         let create_team_name = make("e.g. Acme Engineering", window, cx);
         let people_email = make("name@example.com", window, cx);
         let new_file_path = make("notes/architecture.md", window, cx);
@@ -264,6 +267,24 @@ impl Root {
         );
         bind(
             &mut subs,
+            &plans_search,
+            Action::SetPlansSearch,
+            None,
+            self.on_action.clone(),
+            window,
+            cx,
+        );
+        bind(
+            &mut subs,
+            &projects_search,
+            Action::SetProjectsSearch,
+            None,
+            self.on_action.clone(),
+            window,
+            cx,
+        );
+        bind(
+            &mut subs,
             &file_search,
             Action::SetFileSearch,
             None,
@@ -275,15 +296,6 @@ impl Root {
             &mut subs,
             &add_repo_folder,
             Action::SetAddRepoFolder,
-            Some(Action::SubmitAddRepo),
-            self.on_action.clone(),
-            window,
-            cx,
-        );
-        bind(
-            &mut subs,
-            &add_repo_project,
-            Action::SetAddRepoProjectName,
             Some(Action::SubmitAddRepo),
             self.on_action.clone(),
             window,
@@ -404,11 +416,12 @@ impl Root {
 
         self.inputs = Some(Inputs {
             history_search,
+            plans_search,
+            projects_search,
             file_search,
             repo_query,
             github_address,
             add_repo_folder,
-            add_repo_project,
             create_team_name,
             people_email,
             new_file_path,
@@ -478,6 +491,28 @@ impl Root {
             window,
             cx,
         );
+        let plans_want = match &self.screen {
+            ScreenProps::Plans(h) => h.search.as_str(),
+            _ => "",
+        };
+        sync(
+            &inputs.plans_search,
+            &mut inputs.last_synced.plans_search,
+            plans_want,
+            window,
+            cx,
+        );
+        let projects_want = match &self.screen {
+            ScreenProps::Files(h) => h.search.as_str(),
+            _ => "",
+        };
+        sync(
+            &inputs.projects_search,
+            &mut inputs.last_synced.projects_search,
+            projects_want,
+            window,
+            cx,
+        );
         let search_want = match &self.screen {
             ScreenProps::Files(f) => f.open.as_ref().map_or("", |o| o.search.as_str()),
             _ => "",
@@ -489,26 +524,11 @@ impl Root {
             window,
             cx,
         );
-        let add_repo =
-            self.shell
-                .add_repo
-                .as_ref()
-                .or(if let ScreenProps::Welcome(w) = &self.screen {
-                    Some(&w.add_repo)
-                } else {
-                    None
-                });
+        let add_repo = self.shell.add_repo.as_ref();
         sync(
             &inputs.add_repo_folder,
             &mut inputs.last_synced.add_repo_folder,
             add_repo.map_or("", |m| m.folder.as_str()),
-            window,
-            cx,
-        );
-        sync(
-            &inputs.add_repo_project,
-            &mut inputs.last_synced.add_repo_project,
-            add_repo.map_or("", |m| m.project_name.as_str()),
             window,
             cx,
         );
@@ -648,16 +668,21 @@ fn launch_model_text<'a>(
         .map(|o| o.model_field.text.as_str())
 }
 
-/// The key of the Sessions screen a keystroke is, if any: 1 to 9 and the arrows without a
-/// modifier, Enter, and Cmd+Z (Ctrl+Z off macOS) for Undo.
-pub fn sessions_key(k: &Keystroke) -> Option<SessionsKey> {
+fn command_key(k: &Keystroke, key: &str) -> bool {
     let m = &k.modifiers;
-    let undo_mod = if cfg!(target_os = "macos") {
+    let command = if cfg!(target_os = "macos") {
         m.platform && !m.control
     } else {
         m.control && !m.platform
     };
-    if k.key == "z" && undo_mod && !m.alt && !m.shift {
+    k.key == key && command && !m.alt && !m.shift && !m.function
+}
+
+/// The key of the Sessions screen a keystroke is, if any: 1 to 9 and the arrows without a
+/// modifier, Enter, and Cmd+Z (Ctrl+Z off macOS) for Undo.
+pub fn sessions_key(k: &Keystroke) -> Option<SessionsKey> {
+    let m = &k.modifiers;
+    if command_key(k, "z") {
         return Some(SessionsKey::Undo);
     }
     if m.platform || m.control || m.alt || m.function {
@@ -706,6 +731,22 @@ impl Render for Root {
                         .into_any_element(),
                 )
                 .with(
+                    "plans-search",
+                    Input::new(&inputs.plans_search)
+                        .h(gpui_kit::px(30.))
+                        .cleanable(true)
+                        .w_full()
+                        .into_any_element(),
+                )
+                .with(
+                    "projects-search",
+                    Input::new(&inputs.projects_search)
+                        .h(gpui_kit::px(30.))
+                        .cleanable(true)
+                        .w_full()
+                        .into_any_element(),
+                )
+                .with(
                     "file-search",
                     Input::new(&inputs.file_search)
                         .small()
@@ -716,13 +757,6 @@ impl Render for Root {
                 .with(
                     "add-repo-folder",
                     Input::new(&inputs.add_repo_folder)
-                        .small()
-                        .w_full()
-                        .into_any_element(),
-                )
-                .with(
-                    "add-repo-project",
-                    Input::new(&inputs.add_repo_project)
                         .small()
                         .w_full()
                         .into_any_element(),
@@ -813,14 +847,44 @@ impl Render for Root {
         let on_sessions = matches!(self.screen, ScreenProps::Now(_));
         // Projects draws the undo line too: Cmd+Z works there.
         let on_projects = matches!(self.screen, ScreenProps::Files(_));
+        let shell = &self.shell;
+        let overlay = shell.team_menu_open
+            || shell.add_repo.is_some()
+            || shell.create_team.is_some()
+            || shell.new_file.is_some()
+            || shell.new_plan.is_some()
+            || shell.new_project.is_some()
+            || shell.move_list.is_some()
+            || shell.link_picker.is_some();
+        let search = self
+            .inputs
+            .as_ref()
+            .filter(|_| !overlay)
+            .and_then(|i| match &self.screen {
+                ScreenProps::Plans(p) if !p.groups.is_empty() || !p.search.is_empty() => Some((
+                    i.plans_search.clone(),
+                    Action::SetPlansSearch(String::new()),
+                )),
+                ScreenProps::Files(p)
+                    if p.open.is_none() && (!p.projects.is_empty() || !p.search.is_empty()) =>
+                {
+                    Some((
+                        i.projects_search.clone(),
+                        Action::SetProjectsSearch(String::new()),
+                    ))
+                }
+                _ => None,
+            });
+        let clear_cb = key_cb.clone();
         let text_fields: Vec<FocusHandle> = self.inputs.as_ref().map_or(Vec::new(), |i| {
             let mut fields = vec![
                 i.history_search.read(cx).focus_handle(cx),
+                i.plans_search.read(cx).focus_handle(cx),
+                i.projects_search.read(cx).focus_handle(cx),
                 i.file_search.read(cx).focus_handle(cx),
                 i.repo_query.read(cx).focus_handle(cx),
                 i.github_address.read(cx).focus_handle(cx),
                 i.add_repo_folder.read(cx).focus_handle(cx),
-                i.add_repo_project.read(cx).focus_handle(cx),
                 i.create_team_name.read(cx).focus_handle(cx),
                 i.people_email.read(cx).focus_handle(cx),
                 i.new_file_path.read(cx).focus_handle(cx),
@@ -844,6 +908,24 @@ impl Render for Root {
         div()
             .size_full()
             .track_focus(&focus)
+            .capture_key_down(move |ev: &KeyDownEvent, window, cx| {
+                let Some((field, clear)) = &search else {
+                    return;
+                };
+                if command_key(&ev.keystroke, "f") {
+                    field.update(cx, |s, cx| {
+                        s.focus(window, cx);
+                        s.select_all(window, cx);
+                    });
+                    cx.stop_propagation();
+                } else if ev.keystroke.key == "escape"
+                    && field.read(cx).focus_handle(cx).is_focused(window)
+                    && !field.read(cx).value().is_empty()
+                {
+                    clear_cb.emit(clear.clone(), window, cx);
+                    cx.stop_propagation();
+                }
+            })
             .on_key_down(move |ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
                     key_cb.emit(Action::DismissOverlay, window, cx);

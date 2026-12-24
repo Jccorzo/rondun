@@ -31,8 +31,6 @@ pub enum MenuAction {
     OpenTools,
     /// Opens Settings.
     OpenSettings,
-    /// Opens the Add repo modal in the window.
-    AddRepo,
     /// Looks for a newer version of rondun.
     CheckForUpdates,
     /// Updates rondun to the version that is ready.
@@ -572,12 +570,6 @@ pub fn menu(parts: &MenuParts) -> Menu {
         ended == 0,
     ));
     out.push(line(
-        "+ Add repo…".into(),
-        MenuSection::Footer,
-        MenuAction::AddRepo,
-        true,
-    ));
-    out.push(line(
         "Open rondun".into(),
         MenuSection::Footer,
         MenuAction::OpenNow,
@@ -648,7 +640,7 @@ mod tests {
         let entries: Vec<Entry> = by_time
             .into_iter()
             .filter(|r| r.group != Group::Ended)
-            .map(|r| Entry::of_session(r, None))
+            .map(|r| Entry::of_session(r, None, false))
             .collect();
         let needs = entries
             .iter()
@@ -798,7 +790,7 @@ mod tests {
             b.repository.name = (*project).to_owned();
             b.sessions = vec![session("working", id, at - i as i64)];
             let row = rows([&b], Offset(0), &Default::default()).remove(0);
-            parts.entries.push(Entry::of_session(row, None));
+            parts.entries.push(Entry::of_session(row, None, false));
         }
         menu(&parts)
     }

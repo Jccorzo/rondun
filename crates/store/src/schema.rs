@@ -22,7 +22,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 28;
+pub const VERSION: i64 = 29;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -55,7 +55,8 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (25, version_removed_projects),
     (26, version_opencode),
     (27, version_message_deliveries),
-    (28, version_one_project),
+    (28, version_session_links),
+    (29, version_one_project),
 ];
 
 /// What one repository needs to be in one project on this machine:
@@ -111,7 +112,47 @@ CREATE INDEX repositories_became ON repositories (became) WHERE became IS NOT NU
         how = check_in::<FolderGone>("how"),
         joined = FolderGone::Joined,
         cleared = FolderGone::Cleared,
-        files = project_files_again("project_files_28"),
+        files = project_files_again("project_files_29"),
+    )
+}
+
+/// Links between sessions (`rules::session_link`):
+/// - a session's mark, its last event that shows work. Empty in a row from before: its last
+///   event stands in, until its next one;
+/// - the first time a session opened or wrote a project file, beside the last one; empty in a
+///   row from before;
+/// - `session_links`: what the person said about a pair, for one mark of the session that
+///   stopped.
+fn version_session_links() -> String {
+    use rules::session_link::LinkState;
+    format!(
+        r#"
+ALTER TABLE sessions ADD COLUMN worked_seq INTEGER;
+ALTER TABLE sessions ADD COLUMN worked_at INTEGER;
+ALTER TABLE session_project_access ADD COLUMN first_at INTEGER;
+
+CREATE TABLE session_links (
+  from_session TEXT NOT NULL REFERENCES sessions ON DELETE CASCADE,
+  -- The mark of from_session it belongs to, and its time.
+  from_mark INTEGER NOT NULL,
+  from_at INTEGER NOT NULL,
+  to_session TEXT NOT NULL REFERENCES sessions ON DELETE CASCADE,
+  -- The mark of to_session when the person said it.
+  to_mark INTEGER NOT NULL,
+  state TEXT NOT NULL {state},
+  plan_file TEXT REFERENCES project_files ON DELETE SET NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (from_session, from_mark, to_session),
+  CHECK (from_session <> to_session),
+  CHECK (state <> '{linked}' OR to_mark > from_mark)
+) STRICT;
+CREATE UNIQUE INDEX session_links_one ON session_links (from_session, from_mark)
+  WHERE state = '{linked}';
+CREATE INDEX session_links_to ON session_links (to_session);
+CREATE INDEX session_links_plan ON session_links (plan_file) WHERE plan_file IS NOT NULL;
+"#,
+        state = check_in::<LinkState>("state"),
+        linked = LinkState::Linked.as_str(),
     )
 }
 
@@ -882,7 +923,6 @@ ALTER TABLE sessions ADD COLUMN files_line_item TEXT;
 /// The SQL of one version's step.
 pub type Step = fn() -> String;
 
-/// `CHECK (<col> IN (…))`, or NULL.
 fn check_in_or_null<T: ClosedList>(column: &str) -> String {
     let words: Vec<String> = T::ALL.iter().map(|w| format!("'{}'", w.as_str())).collect();
     format!(
@@ -1876,7 +1916,7 @@ mod tests {
 mod migration_tests {
     use super::*;
     use crate::Store;
-    use rusqlite::Connection;
+    use rusqlite::{Connection, OptionalExtension};
 
     /// Realistic rows added at each version, in the schema of that version: what a person's
     /// store holds by then. A new version adds its own.
@@ -2158,6 +2198,16 @@ UPDATE team_copies SET messages_seq = last_seq, messages_as_of = as_of;"#,
         ),
         (
             28,
+            r#"UPDATE sessions SET worked_seq = 6, worked_at = 1900 WHERE id = 'sess-working';
+INSERT INTO session_project_access (session_id, project_id, path, access, source, at, first_at)
+  VALUES ('sess-working', 'proj-team', 'plans/shop.md', 'write', 'MCP write', 1900, 1600);
+INSERT INTO session_links VALUES
+  ('sess-paused', 3, 1500, 'sess-working', 6, 'linked', 'file-away', 2100);
+INSERT INTO session_links VALUES
+  ('sess-paused', 3, 1500, 'sess-ended', 2, 'dismissed', NULL, 2000);"#,
+        ),
+        (
+            29,
             "UPDATE project_repositories SET placed_by = 'rondun', placed_at = 700
   WHERE repository_id = 'repo-team';
 INSERT INTO left_projects (repository_id, project_id) VALUES ('repo-team', 'proj-here');
@@ -2300,7 +2350,7 @@ UPDATE repositories SET became = 'repo-team' WHERE id = 'repo-here';",
                     } else {
                         sql
                     };
-                    let sql = if *step < 28 {
+                    let sql = if *step < 29 {
                         sql.replace(",'not_shared'", "")
                     } else {
                         sql
@@ -2419,6 +2469,20 @@ UPDATE repositories SET became = 'repo-team' WHERE id = 'repo-here';",
                     )
                     .unwrap_or_else(|e| panic!("from {at}: {e}"));
             }
+            // From version 28 the person's links are there, with the plan that went along, though
+            // the plans' table is made again after it.
+            let link = store.conn().query_row(
+                "SELECT l.state, f.id, a.first_at FROM session_links l
+                   LEFT JOIN project_files f ON f.id = l.plan_file
+                   JOIN session_project_access a ON a.session_id = l.to_session
+                    AND a.path = 'plans/shop.md'
+                  WHERE l.to_session = 'sess-working'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            );
+            let link: Option<(String, String, i64)> = link.optional().unwrap();
+            let kept = ("linked".to_owned(), "file-away".to_owned(), 1600);
+            assert_eq!(link, (at >= 28).then_some(kept), "from {at}");
             // From version 19 a session keeps when its limit resets; before, none is known.
             assert_eq!(s.limit_resets_at, (at >= 19).then_some(rules::Millis(9000)));
             drop(store);

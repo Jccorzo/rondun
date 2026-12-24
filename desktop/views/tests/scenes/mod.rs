@@ -49,6 +49,11 @@ pub struct FakeFiles {
     pub no_take_over: Vec<String>,
     /// The cards put aside, as the core keeps them.
     pub asides: Vec<Value>,
+    /// This machine's links between sessions and what the core asks about; `None`: a core that
+    /// doesn't know links.
+    pub links: Option<Value>,
+    /// The sessions the picker offers.
+    pub link_choices: Option<Value>,
     /// The repository files a session changed, as the workspace answer lists them, and when
     /// the checkpoint their counts come from was saved.
     pub changed: Vec<Value>,
@@ -318,10 +323,27 @@ impl FakeFiles {
             }
             return Some((200, json!({"server_time": now, "asides": self.asides})));
         }
+        if method == api::Method::Post
+            && path == "/v0/local/links"
+            && let (Some(links), Some(d)) = (&mut self.links, body)
+        {
+            decide_link(links, d);
+            let mut view = links.clone();
+            view["server_time"] = now.into();
+            return Some((200, view));
+        }
+        if method == api::Method::Get
+            && path.starts_with("/v0/local/sessions/")
+            && path.ends_with("/links")
+            && let Some(choices) = &self.link_choices
+        {
+            return Some((200, choices.clone()));
+        }
         if method == api::Method::Get && path == "/v0/local/sessions/summary" {
             return Some((
                 200,
                 json!({
+                    "links": self.links,
                     "server_time": now,
                     "asides": self.asides,
                     "sessions": [{
@@ -499,6 +521,27 @@ impl FakeFiles {
             }
             _ => return None,
         })
+    }
+}
+
+/// What the core does with a decision: a link made or taken back, and the question gone.
+fn decide_link(links: &mut Value, d: &Value) {
+    let pair = |from: &Value, to: &Value| from == &d["from"] && to == &d["to"];
+    let asked = links["suggestions"]
+        .as_array_mut()
+        .expect("a list")
+        .extract_if(.., |s| pair(&s["from"], &s["to"]["session"]))
+        .next();
+    let list = links["links"].as_array_mut().expect("a list");
+    list.retain(|l| !pair(&l["from"]["session"], &l["to"]["session"]));
+    if d["decision"] == "linked" {
+        let asked = asked.expect("the scene links what the core asked about");
+        list.push(json!({
+            "from": {"session": d["from"], "agent": "claude-code", "title": "Checkout fails when the cart is empty"},
+            "to": asked["to"],
+            "stopped_at": d["stopped_at"],
+            "current": true
+        }));
     }
 }
 
@@ -1049,6 +1092,200 @@ pub fn now_ask_review_refused() -> Scene {
         api::SessionId::new(WAITING),
         "Antigravity was not found on this computer.".into(),
     ));
+    s
+}
+
+/// The session of the demo that works in Antigravity.
+pub const WORKING: &str = "5e55a1c0-0000-4000-8000-0000000000a3";
+
+fn link_suggestion(from: &str, to: Value, reason: &str) -> Value {
+    let now = api::examples::NOW.0;
+    json!({
+        "from": from,
+        "stopped_at": now - 4 * 60_000,
+        "to": to,
+        "reason": reason,
+        "at": now - 60_000
+    })
+}
+
+fn antigravity_end() -> Value {
+    json!({"session": WORKING, "agent": "antigravity", "title": "Go on with the empty cart fix"})
+}
+
+/// [`now`] with a core that knows links, and `suggestions` to ask about.
+fn now_with_links(suggestions: Value) -> Scene {
+    let mut s = now();
+    s.files.lock().unwrap().links = Some(json!({
+        "machine": "3ac40000-0000-4000-8000-000000000001",
+        "links": [],
+        "suggestions": suggestions
+    }));
+    s.feed(api::feed::FeedKind::Session, STOPPED);
+    s
+}
+
+/// The stopped session, selected in a wide window: Antigravity worked on its plan after it
+/// stopped, and rondun asks whether the work went on there.
+pub fn now_link_ask() -> Scene {
+    let mut s = now_with_links(json!([link_suggestion(
+        STOPPED,
+        antigravity_end(),
+        "same_plan"
+    )]));
+    s.wide = true;
+    s.send(Msg::SelectSession(api::SessionId::new(STOPPED)));
+    s
+}
+
+/// [`now_link_ask`] in a window of the first size, where the question shows under the list.
+pub fn now_link_ask_small() -> Scene {
+    let mut s = now_link_ask();
+    s.wide = false;
+    s
+}
+
+/// An older chat that went quiet and holds no work: its row has the short question, and beside
+/// the list two sessions fit, so rondun doesn't name one.
+pub fn now_link_which() -> Scene {
+    let quiet = "5e55a1c0-0000-4000-8000-0000000000a2";
+    let mut s = now_with_links(json!([
+        link_suggestion(quiet, antigravity_end(), "same_plan"),
+        link_suggestion(
+            quiet,
+            json!({"session": WAITING, "agent": "claude-code", "title": "Fix the flaky cart test"}),
+            "returned"
+        ),
+    ]));
+    s.wide = true;
+    let board = s
+        .model
+        .boards
+        .get_mut(&api::RepositoryId::new(REPO))
+        .and_then(|b| b.data_mut())
+        .expect("the board");
+    board
+        .items
+        .retain(|i| i.title != "Rename the price helpers");
+    s.send(Msg::SelectSession(api::SessionId::new(quiet)));
+    s
+}
+
+/// The question answered with [Link sessions]: the stopped session left the list, the other one
+/// is selected, and the line at the bottom can undo it.
+pub fn now_linked() -> Scene {
+    let mut s = now_link_ask();
+    press_link(&mut s, "Link sessions");
+    s
+}
+
+/// Presses a button of the question beside the list.
+fn press_link(s: &mut Scene, label: &str) {
+    let action = s
+        .model
+        .now_props(s.now)
+        .selected
+        .and_then(|p| p.link)
+        .and_then(|l| l.ask)
+        .and_then(|a| a.answers.into_iter().find(|b| b.label == label))
+        .expect("the button")
+        .action;
+    let msg = action.msg(s.now, String::new).expect("a message");
+    s.send(msg);
+}
+
+/// The picker, opened from the question, with a session chosen.
+pub fn link_picker() -> Scene {
+    let mut s = now_link_ask();
+    let now = s.now;
+    let at = |min: i64| now.0 - min * 60_000;
+    s.files.lock().unwrap().link_choices = Some(json!({
+        "server_time": now.0,
+        "session": STOPPED,
+        "went_on": [
+            {"other": antigravity_end(), "stopped_at": at(4), "word": "working", "worked_at": at(1),
+             "folder": "/Users/ana/Code/shop", "reason": "same_plan"},
+            {"other": {"session": "5e55a1c0-0000-4000-8000-0000000000a4", "agent": "claude-code",
+                       "title": "Speed up the product search"},
+             "stopped_at": at(4), "word": "working", "worked_at": at(0),
+             "folder": "/Users/ana/Code/shop/wt/checkout"}
+        ],
+        "came_from": [
+            {"other": {"session": WAITING, "agent": "claude-code", "title": "Fix the flaky cart test"},
+             "stopped_at": at(12), "word": "waiting", "worked_at": at(12)},
+            {"other": {"session": "5e55a1c0-0000-4000-8000-0000000000a7", "agent": "opencode"},
+             "stopped_at": at(60 * 30), "word": "ended", "worked_at": at(60 * 30)}
+        ]
+    }));
+    press_link(&mut s, "Choose another session");
+    s.send(Msg::PickLink {
+        went_on: true,
+        other: api::SessionId::new(WORKING),
+    });
+    s
+}
+
+/// The linked session on its own screen: where its work went on, and nothing to hand over.
+pub fn work_linked() -> Scene {
+    let mut s = now_linked();
+    s.wide = false;
+    s.send(Msg::OpenWork {
+        session: api::SessionId::new(STOPPED),
+    });
+    s
+}
+
+/// The session the work went to, on its own screen.
+pub fn work_came_from() -> Scene {
+    let mut s = now_linked();
+    s.wide = false;
+    s.send(Msg::OpenWork {
+        session: api::SessionId::new(WORKING),
+    });
+    s
+}
+
+/// The stopped session, whose work went to the other one after it had come from there: two
+/// lines about one session.
+pub fn work_there_and_back() -> Scene {
+    let mut s = now();
+    let at = api::examples::NOW.0 - 4 * 60_000;
+    let this = json!({"session": STOPPED, "agent": "claude-code", "title": "Checkout fails"});
+    s.files.lock().unwrap().links = Some(json!({
+        "machine": "3ac40000-0000-4000-8000-000000000001",
+        "links": [
+            {"from": this, "to": antigravity_end(), "stopped_at": at, "current": true},
+            {"from": antigravity_end(), "to": this, "stopped_at": at - 60_000, "current": false}
+        ],
+        "suggestions": []
+    }));
+    s.feed(api::feed::FeedKind::Session, STOPPED);
+    s.wide = false;
+    s.send(Msg::OpenWork {
+        session: api::SessionId::new(STOPPED),
+    });
+    s
+}
+
+/// The stopped session on its own screen, with the question.
+pub fn work_link_ask() -> Scene {
+    let mut s = now_link_ask();
+    s.wide = false;
+    s.send(Msg::OpenWork {
+        session: api::SessionId::new(STOPPED),
+    });
+    s
+}
+
+/// History, with the linked session in it.
+pub fn history_linked() -> Scene {
+    let mut s = now_linked();
+    s.wide = false;
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::History,
+        now,
+    });
     s
 }
 
@@ -1923,6 +2160,15 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("now-keeping", now_keeping()),
         ("now-keys", now_keys()),
         ("now-keys-down", now_keys_down()),
+        ("now-link-ask", now_link_ask()),
+        ("now-link-ask-small", now_link_ask_small()),
+        ("now-link-which", now_link_which()),
+        ("now-linked", now_linked()),
+        ("link-picker", link_picker()),
+        ("work-link-ask", work_link_ask()),
+        ("work-linked", work_linked()),
+        ("work-came-from", work_came_from()),
+        ("history-linked", history_linked()),
         ("now-changed", now_changed()),
         ("now-changed-plain", now_changed_plain()),
         ("now-limit-today", now_limit_today()),
@@ -2121,10 +2367,15 @@ pub fn tools_signed_in() -> Scene {
 
 /// Add repo modal opened from Projects.
 pub fn add_repo_modal() -> Scene {
-    let mut s = files_up_to_date();
-    s.account = ana_signed_in();
+    let mut s = files_repos_tab();
     let now = s.now;
-    s.send(Msg::OpenAddRepo { now });
+    s.send(Msg::SetRepoPicker(Some(
+        desktop_model::files::RepoPicker::Local,
+    )));
+    s.send(Msg::OpenAddRepoForProject {
+        project: api::ProjectId::new(PROJECT),
+        now,
+    });
     s
 }
 
@@ -2135,7 +2386,7 @@ pub fn work_project_files() -> Scene {
     s
 }
 
-/// Onboarding Step 4 (Try it handover preview).
+/// Onboarding Step 3 (Try it handover preview).
 pub fn welcome_try_it() -> Scene {
     let mut s = welcome();
     let now = s.now;
@@ -2551,15 +2802,14 @@ pub fn move_moving() -> Scene {
     moves_with(ana_signed_in(), projects, repos, Section::Settings)
 }
 
-/// The first run, signed in, at its step that links a repository: where new repositories go,
-/// and the workspace that follows it.
+/// First run shows the storage preference with providers.
 pub fn move_first_run() -> Scene {
     let mut s = welcome();
     s.account = ana_signed_in();
     s.read_account();
     let now = s.now;
     s.send(Msg::SetOnboardingStep {
-        step: desktop_model::app::OnboardingStep::LinkRepo,
+        step: desktop_model::app::OnboardingStep::Providers,
         now,
     });
     s

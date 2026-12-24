@@ -34,6 +34,8 @@ pub enum Action {
     ShowNow,
     ShowHistory,
     SetHistorySearch(String),
+    SetPlansSearch(String),
+    SetProjectsSearch(String),
     /// Every plan of the workspace, from every provider.
     ShowPlans,
     SetPlansOrder(crate::plans::PlansOrder),
@@ -160,6 +162,27 @@ pub enum Action {
     },
     /// "Show" or "Hide" the cards put aside.
     ShowAside(bool),
+    /// The picker that links a session, by its id, to another one.
+    OpenLinks(String),
+    CloseLinks,
+    /// A session chosen in the picker: the work went on there, or came from there.
+    PickLink {
+        went_on: bool,
+        other: String,
+    },
+    /// [Link sessions] in the picker.
+    SendLink,
+    /// What the person said about a pair of sessions (`rules::session_link::LinkState`'s word),
+    /// on the session `on`.
+    DecideLink {
+        on: String,
+        from: String,
+        to: String,
+        stopped_at: i64,
+        decision: String,
+    },
+    /// [Dismiss] on the question where a session's work went on.
+    DismissLinks(String),
     /// [Undo] on the line at the bottom of Sessions.
     Undo,
     /// A key on Sessions; `typing`: a text field has the focus.
@@ -300,9 +323,7 @@ pub enum Action {
     TrackFolderForNewProject,
     OpenSettingsRepositories,
     /// Add repo / folder picker modal.
-    OpenAddRepo,
     OpenAddRepoForProject(String),
-    UnlockAddRepoProject,
     ScanRepositories,
     CloseAddRepo,
     PickFolder,
@@ -315,10 +336,7 @@ pub enum Action {
     /// Files from this machine dropped on the open project's list, as full paths.
     PutProjectFiles(Vec<String>),
     SetAddRepoFolder(String),
-    SetAddRepoTeam(Option<String>),
-    SetAddRepoProject(Option<String>),
-    SetAddRepoProjectName(String),
-    ToggleAddRepoCli,
+    ClearNewProjectFolder,
     SubmitAddRepo,
     /// Settings tabs & theme.
     SetSettingsTab(SettingsTab),
@@ -351,6 +369,8 @@ impl Action {
                 now,
             },
             Action::SetHistorySearch(q) => Msg::SetHistorySearch(q),
+            Action::SetPlansSearch(q) => Msg::SetPlansSearch(q),
+            Action::SetProjectsSearch(q) => Msg::SetProjectsSearch(q),
             Action::ShowHistory => Msg::Show {
                 section: Section::History,
                 now,
@@ -522,6 +542,32 @@ impl Action {
                 now,
             },
             Action::ShowAside(on) => Msg::ShowAside(on),
+            Action::OpenLinks(s) => Msg::OpenLinks {
+                session: api::SessionId::new(s),
+                now,
+            },
+            Action::CloseLinks => Msg::CloseLinks,
+            Action::PickLink { went_on, other } => Msg::PickLink {
+                went_on,
+                other: api::SessionId::new(other),
+            },
+            Action::SendLink => Msg::SendLink,
+            Action::DecideLink {
+                on,
+                from,
+                to,
+                stopped_at,
+                decision,
+            } => Msg::DecideLink {
+                on: api::SessionId::new(on),
+                decision: api::local::LinkDecision {
+                    from: api::SessionId::new(from),
+                    to: api::SessionId::new(to),
+                    stopped_at: api::Time(stopped_at),
+                    decision: rules::session_link::LinkState::parse(&decision)?.into(),
+                },
+            },
+            Action::DismissLinks(s) => Msg::DismissLinks(api::SessionId::new(s)),
             Action::Undo => Msg::Undo { now },
             Action::SessionsKey { key, typing } => Msg::SessionsKey { key, typing, now },
             Action::SetFollow(p, on) => Msg::SetFollow {
@@ -693,12 +739,10 @@ impl Action {
             },
             Action::TrackFolderForNewProject => Msg::TrackFolderForNewProject { now },
             Action::OpenSettingsRepositories => Msg::OpenSettingsRepositories { now },
-            Action::OpenAddRepo => Msg::OpenAddRepo { now },
             Action::OpenAddRepoForProject(p) => Msg::OpenAddRepoForProject {
                 project: api::ProjectId::new(p),
                 now,
             },
-            Action::UnlockAddRepoProject => Msg::UnlockAddRepoProject,
             Action::ScanRepositories => Msg::ScanRepositories { now },
             Action::CloseAddRepo => Msg::CloseAddRepo,
             Action::PickFolder => Msg::PickFolder,
@@ -712,10 +756,7 @@ impl Action {
             Action::PickProjectFile => Msg::PickProjectFile,
             Action::PutProjectFiles(paths) => Msg::PutProjectFiles { paths, now },
             Action::SetAddRepoFolder(f) => Msg::SetAddRepoFolder(f),
-            Action::SetAddRepoTeam(t) => Msg::SetAddRepoTeam(t.map(api::TeamId::new)),
-            Action::SetAddRepoProject(p) => Msg::SetAddRepoProject(p.map(api::ProjectId::new)),
-            Action::SetAddRepoProjectName(n) => Msg::SetAddRepoProjectName(n),
-            Action::ToggleAddRepoCli => Msg::ToggleAddRepoCli,
+            Action::ClearNewProjectFolder => Msg::ClearNewProjectFolder,
             Action::SubmitAddRepo => Msg::SubmitAddRepo { now },
             Action::SetSettingsTab(tab) => Msg::SetSettingsTab { tab, now },
             Action::ToggleRepoAdvanced(r) => Msg::ToggleRepoAdvanced {
@@ -812,7 +853,7 @@ pub struct StatusProviderProps {
     pub tone: Tone,
 }
 
-/// One scanned folder offered in the Add Repo modal and Onboarding Step 3.
+/// One scanned folder offered in the project folder picker.
 #[derive(Clone, Debug, PartialEq, Eq, HotValue)]
 pub struct ScannedFolderProps {
     pub folder: String,
@@ -822,7 +863,7 @@ pub struct ScannedFolderProps {
     pub selected: bool,
 }
 
-/// One existing project choice in the Add Repo modal.
+/// One project choice in the New Plan dialog.
 #[derive(Clone, Debug, PartialEq, Eq, HotValue)]
 pub struct ProjectChoiceProps {
     pub id: String,
@@ -830,7 +871,7 @@ pub struct ProjectChoiceProps {
     pub selected: bool,
 }
 
-/// Props for the Add Repo / Link Folder modal (also reused inside Onboarding Step 3).
+/// Folder picker for an existing project or a new project draft.
 #[derive(Clone, Debug, PartialEq, Default, HotValue)]
 pub struct AddRepoModalProps {
     pub scanned: Vec<ScannedFolderProps>,
@@ -838,17 +879,7 @@ pub struct AddRepoModalProps {
     /// Why the search for folders found nothing.
     pub scan_failed: Option<String>,
     pub folder: String,
-    pub is_plain_folder: bool,
-    pub teams: Vec<TeamItemProps>,
-    pub selected_team: Option<String>,
-    pub projects: Vec<ProjectChoiceProps>,
-    pub selected_project: Option<String>,
-    /// When opened directly from inside a project, pre-locks the modal to that project's name so
-    /// the user only needs to pick a folder.
     pub locked_project_name: Option<String>,
-    pub project_name: String,
-    pub show_cli: bool,
-    pub cli_command: String,
     pub busy: bool,
     pub error: Option<String>,
     pub can_submit: bool,
@@ -932,7 +963,8 @@ pub struct NewProjectRepoChoice {
 /// Compact removable repository chip shown inside the New Project live preview.
 #[derive(Clone, Debug, PartialEq, Eq, HotValue)]
 pub struct NewProjectRepoChip {
-    pub id: String,
+    /// A folder selected from disk has no repository id until creation.
+    pub id: Option<String>,
     pub name: String,
     pub is_git: bool,
 }
@@ -952,6 +984,7 @@ pub struct NewProjectModalProps {
     pub assigned_count: usize,
     pub selected_count: usize,
     pub selected_chips: Vec<NewProjectRepoChip>,
+    pub folder: Option<String>,
     pub selected_team: Option<String>,
     pub preview_workspace: String,
     pub teams: Vec<TeamItemProps>,
@@ -1008,6 +1041,8 @@ pub struct ShellProps {
     pub new_project: Option<NewProjectModalProps>,
     /// The one list that moves repositories to a team.
     pub move_list: Option<crate::moves::MoveListProps>,
+    /// The picker that links two sessions.
+    pub link_picker: Option<crate::links::LinkPickerProps>,
 }
 
 /// "Invite people…" in the team menu.
@@ -1223,7 +1258,7 @@ pub struct EmptyProps {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, HotValue)]
 pub enum LiveEmptyAction {
-    AddRepo,
+    Projects,
     Connect,
     All,
     Everyone,
@@ -1377,7 +1412,6 @@ pub struct SettingsProps {
     pub account: AccountProps,
     pub repos: Vec<SettingsRepoItemProps>,
     pub selected_repo: Option<SettingsRepoDetailProps>,
-    pub projects: Vec<(String, String)>,
     pub available_teams: Vec<(String, String)>,
     pub repo_manage_error: Option<String>,
     /// [Move to a team]: the one list, while signed in and a repository can move.
@@ -1654,9 +1688,11 @@ pub struct WorkProps {
     pub plan: Option<(String, String)>,
     pub plan_detail: SessionPlanProps,
     pub workspace_detail: SessionWorkspaceProps,
+    /// Where its work went on or came from, and the question about it.
+    pub link: Option<crate::links::LinkProps>,
 }
 
-/// Guided 4-step Onboarding props.
+/// Guided 3-step Onboarding props.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct WelcomeProps {
     pub step: OnboardingStep,
@@ -1670,7 +1706,6 @@ pub struct WelcomeProps {
     pub account: AccountProps,
     pub providers: Vec<ToolRowProps>,
     pub connected_count: u32,
-    pub add_repo: AddRepoModalProps,
     pub demo_phase: DemoPhase,
     pub show_cli: bool,
     pub local_only: bool,
@@ -1707,7 +1742,6 @@ pub fn welcome_props() -> WelcomeProps {
         account: AccountProps::default(),
         providers: Vec::new(),
         connected_count: 0,
-        add_repo: AddRepoModalProps::default(),
         demo_phase: DemoPhase::Working,
         show_cli: false,
         local_only: false,
@@ -1730,6 +1764,18 @@ pub enum ScreenProps {
     Files(crate::files::FilesProps),
     Settings(SettingsProps),
     People(crate::people::PeopleProps),
+}
+
+/// Why a session stopped, as a sentence about its tool.
+fn why_stopped(tool: &str, why: Option<&api::OpenWord<rules::session::PauseReason>>) -> String {
+    use rules::session::PauseReason;
+    match why.and_then(|p| p.known()) {
+        Some(PauseReason::RateLimit) => format!("{tool} hit its usage limit"),
+        Some(PauseReason::Billing) => format!("{tool} stopped for billing"),
+        Some(PauseReason::Error) => format!("{tool} stopped with an error"),
+        Some(reason @ PauseReason::Person) => format!("{tool} was {}", reason.label()),
+        None => format!("{tool} stopped"),
+    }
 }
 
 fn duration_label(ms: i64) -> String {
@@ -1758,7 +1804,6 @@ fn duration_label(ms: i64) -> String {
 
 impl AppModel {
     fn add_repo_modal_props(&self) -> AddRepoModalProps {
-        let account = self.account.props();
         let folder = self.add_repo.folder.clone();
         let scanned_list = self
             .add_repo
@@ -1776,72 +1821,22 @@ impl AppModel {
                 selected: f.folder == folder,
             })
             .collect();
-        let is_plain_folder = !folder.is_empty()
-            && scanned_list
-                .iter()
-                .find(|f| f.folder == folder)
-                .is_some_and(|f| !f.is_git);
-        let projects: Vec<ProjectChoiceProps> = self
-            .files
-            .views()
-            .iter()
-            .map(|v| ProjectChoiceProps {
-                id: v.project.id.as_str().to_owned(),
-                name: v.project.name.clone(),
-                selected: self.add_repo.project.as_ref() == Some(&v.project.id),
-            })
-            .collect();
-        let team_arg = self
-            .add_repo
-            .team
-            .as_ref()
-            .and_then(|tid| account.teams.iter().find(|t| t.id == tid.as_str()))
-            .map(|t| t.name.clone());
-        let cli_command = match (folder.as_str(), team_arg.as_deref()) {
-            ("", Some(t)) => format!("rondun join \"{t}\""),
-            ("", None) => "rondun files new <project>".into(),
-            (f, Some(t)) => format!("cd \"{f}\" && rondun join \"{t}\""),
-            (f, None) => {
-                let pname = if self.add_repo.project_name.is_empty() {
-                    "project"
-                } else {
-                    self.add_repo.project_name.as_str()
-                };
-                format!("cd \"{f}\" && rondun files new \"{pname}\"")
-            }
-        };
         let locked_project_name = self
             .add_repo
-            .locked_project
-            .then(|| {
-                self.add_repo
-                    .project
-                    .as_ref()
-                    .and_then(|pid| self.files.project(pid))
-                    .map(|v| v.project.name.clone())
-            })
-            .flatten();
+            .project
+            .as_ref()
+            .and_then(|pid| self.files.project(pid))
+            .map(|v| v.project.name.clone());
         AddRepoModalProps {
             scanned,
             scanning: self.add_repo.scanned.is_waiting(),
             scan_failed: self.add_repo.scanned.failure().map(|f| f.message.clone()),
             can_submit: !folder.trim().is_empty()
                 && !self.add_repo.busy
-                && self.connection.may_write(),
+                && (self.new_project.open
+                    || (locked_project_name.is_some() && self.connection.may_write())),
             folder,
-            is_plain_folder,
-            teams: account.teams,
-            selected_team: self.add_repo.team.as_ref().map(|t| t.as_str().to_owned()),
-            projects,
-            selected_project: self
-                .add_repo
-                .project
-                .as_ref()
-                .map(|p| p.as_str().to_owned()),
             locked_project_name,
-            project_name: self.add_repo.project_name.clone(),
-            show_cli: self.add_repo.show_cli,
-            cli_command,
             busy: self.add_repo.busy,
             error: self.add_repo.error.clone(),
         }
@@ -1984,11 +1979,10 @@ impl AppModel {
                 error: self.new_file.error.clone(),
             }),
             new_plan: self.new_plan.open.then(|| self.new_plan_modal_props()),
-            new_project: self
-                .new_project
-                .open
+            new_project: (self.new_project.open && !self.add_repo.open)
                 .then(|| self.new_project_modal_props()),
             move_list: self.move_list_props(self.now),
+            link_picker: self.link_picker_props(self.now),
         }
     }
 
@@ -2038,11 +2032,18 @@ impl AppModel {
         let assigned_count = total_repos - available_count;
 
         let mut selected_chips = Vec::new();
+        if let Some(folder) = &self.new_project.folder {
+            selected_chips.push(NewProjectRepoChip {
+                id: None,
+                name: crate::app::suggested_project_name(folder),
+                is_git: false,
+            });
+        }
         let mut moved: Vec<(&str, &str)> = Vec::new();
         for sel_id in &self.new_project.selected_repos {
             if let Some(r) = all_repos.iter().find(|r| r.id == sel_id.as_str()) {
                 selected_chips.push(NewProjectRepoChip {
-                    id: r.id.clone(),
+                    id: Some(r.id.clone()),
                     name: r.name.clone(),
                     is_git: r.is_git,
                 });
@@ -2051,7 +2052,8 @@ impl AppModel {
                 }
             }
         }
-        let selected_count = self.new_project.selected_repos.len();
+        let selected_count =
+            self.new_project.selected_repos.len() + usize::from(self.new_project.folder.is_some());
         let move_warning = match moved.as_slice() {
             [] => None,
             [(repo, from)] if repo == from => Some(format!(
@@ -2148,6 +2150,7 @@ impl AppModel {
             assigned_count,
             selected_count,
             selected_chips,
+            folder: self.new_project.folder.clone(),
             selected_team,
             preview_workspace,
             teams,
@@ -2294,7 +2297,6 @@ impl AppModel {
             .filter(|r| r.tone == Tone::Ok || r.tone == Tone::Wait)
             .count() as u32;
         w.providers = tools.rows;
-        w.add_repo = self.add_repo_modal_props();
         w.demo_phase = self.ob_demo_phase;
         w.show_cli = self.ob_show_cli;
         w.local_only = self.local_only_chosen;
@@ -2344,7 +2346,7 @@ impl AppModel {
                 LiveEmpty {
                     title: "No live sessions".into(),
                     text: "Start a session in a connected provider. It will appear here after the first turn.".into(),
-                    action: LiveEmptyAction::AddRepo,
+                    action: LiveEmptyAction::Projects,
                 }
             } else {
                 LiveEmpty {
@@ -2492,6 +2494,13 @@ impl AppModel {
             self.delete_project_error.clone(),
             plans,
         );
+        p.search.clone_from(&self.projects_search);
+        if p.open.is_none() && !p.search.trim().is_empty() {
+            let query = p.search.to_lowercase();
+            p.projects.retain(|row| {
+                matches_list(&query, std::iter::once(&row.name).chain(&row.repositories))
+            });
+        }
         // A share held for its undo, or on its way: its offer is out of view, as on Sessions.
         p.needs.retain(|n| {
             n.share.is_none() || !self.share_held(&api::ProjectId::new(n.project.clone()))
@@ -2716,13 +2725,6 @@ impl AppModel {
                 proj_by_repo.insert(&r.id, (&v.project.id, v.project.name.as_str(), local_proj));
             }
         }
-        let mut projects: Vec<(String, String)> = self
-            .files
-            .views()
-            .iter()
-            .map(|v| (v.project.id.as_str().to_owned(), v.project.name.clone()))
-            .collect();
-        projects.sort_by(|a, b| a.1.cmp(&b.1));
         let available_teams = self.teams_to_share_with(&account);
         let repos: Vec<SettingsRepoItemProps> = repo_list
             .iter()
@@ -2839,7 +2841,6 @@ impl AppModel {
             account,
             repos,
             selected_repo,
-            projects,
             available_teams,
             repo_manage_error: self.repo_manage_error.clone(),
             move_button: self.move_button(),
@@ -3031,7 +3032,10 @@ impl AppModel {
                 Some(rules::words::SessionWord::Ended | rules::words::SessionWord::TakenOver)
             )
         });
+        let continued = row.filter(|r| r.continued.is_some());
         let (allowed, refused) = match take_over {
+            // The person said where the work went on: the link comes off first.
+            _ if let Some(r) = continued => (false, r.style.word.clone()),
             Some(a) if a.allowed => (true, String::new()),
             Some(a) => (false, a.reason.clone().unwrap_or_default()),
             None if row.is_some() && !is_ended => (true, String::new()),
@@ -3039,36 +3043,44 @@ impl AppModel {
             None => (false, "This session is no longer on the board.".into()),
         };
         let picked = cont.tool();
-        let resume = picked.is_some()
+        let resume = continued.is_none()
+            && picked.is_some()
             && picked == row.and_then(|r| r.session_view.agent.known())
             && current.is_none();
         let suggested_tool = self
             .default_continue_tool(current)
             .map(|a| (a.as_str().to_owned(), a.label().to_owned()));
         let is_stopped = row.is_some_and(|r| r.group == Group::NeedsYou);
-        let stop_headline = row.and_then(|r| match r.session_view.word.known() {
-            Some(rules::words::SessionWord::Stopped) => Some(
-                match r.session_view.pause_reason.as_ref().and_then(|p| p.known()) {
-                    Some(rules::session::PauseReason::RateLimit) => {
-                        format!("{} hit its usage limit", r.tool)
-                    }
-                    Some(rules::session::PauseReason::Billing) => {
-                        format!("{} stopped for billing", r.tool)
-                    }
-                    Some(rules::session::PauseReason::Error) => {
-                        format!("{} stopped with an error", r.tool)
-                    }
-                    Some(reason @ rules::session::PauseReason::Person) => {
-                        format!("{} was {}", r.tool, reason.label())
-                    }
-                    None => format!("{} stopped", r.tool),
-                },
-            ),
+        let stopped = row.and_then(|r| match r.session_view.word.known() {
+            // The board forgets why a session stopped after a while; its link doesn't.
+            _ if let Some(why) = r.continued.as_ref().and_then(|l| l.pause_reason.as_ref()) => {
+                Some(why_stopped(&r.tool, Some(why)))
+            }
+            Some(rules::words::SessionWord::Stopped) => {
+                Some(why_stopped(&r.tool, r.session_view.pause_reason.as_ref()))
+            }
             Some(rules::words::SessionWord::Quiet) if r.group == Group::NeedsYou => {
                 Some(format!("{} went quiet while holding work", r.tool))
             }
             _ => None,
         });
+        // Why it stopped no longer asks for anything once its work went on: a fact like others.
+        let stop_headline = match continued {
+            Some(r) => {
+                if let Some(what) = stopped {
+                    let reset = r
+                        .continued
+                        .as_ref()
+                        .and_then(|l| l.limit_resets_at)
+                        .or(r.session_view.limit_resets_at)
+                        .map(|at| rules::stop::limit_reset_line(at.into(), now, self.offset.0));
+                    let what = reset.map_or(what.clone(), |line| format!("{what}. {line}"));
+                    facts.push(("Stopped".into(), what));
+                }
+                None
+            }
+            None => stopped,
+        };
         let tools = self
             .tool_views()
             .iter()
@@ -3178,7 +3190,7 @@ impl AppModel {
                         _ => entry.session.as_ref() == Some(session),
                     },
                 )
-                .filter(|entry| entry.agents.len() > 1)
+                .filter(|entry| crate::plans::changed_tools(entry))
                 .map(crate::plans::by_line)
         });
         let workspace_detail = match work.workspace.data() {
@@ -3336,7 +3348,9 @@ impl AppModel {
                 | ContinuePhase::Cancelling
         );
         let can_continue = (allowed
-            || row.is_some_and(|r| r.session_view.agent.known().is_some() && current.is_none()))
+            || row.is_some_and(|r| {
+                continued.is_none() && r.session_view.agent.known().is_some() && current.is_none()
+            }))
             && self.connection.may_write()
             && self.offers_continue();
         let back_label = match work.return_to {
@@ -3382,6 +3396,7 @@ impl AppModel {
             plan,
             plan_detail,
             workspace_detail,
+            link: row.and_then(|r| self.link_props(r, now)),
         }
     }
 }
@@ -3403,6 +3418,19 @@ impl Connection {
             Connection::TooOld { .. } => "This app is too old",
         }
     }
+}
+
+/// Each word can match a different field in the same row.
+pub(crate) fn matches_list<'a>(query: &str, fields: impl IntoIterator<Item = &'a String>) -> bool {
+    if query.trim().is_empty() {
+        return true;
+    }
+    let mut text = String::new();
+    for field in fields {
+        text.push_str(&field.to_lowercase());
+        text.push('\n');
+    }
+    query.split_whitespace().all(|word| text.contains(word))
 }
 
 #[cfg(test)]

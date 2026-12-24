@@ -253,7 +253,7 @@ impl Store {
                 (NewRepositoryStep::JoinWorkspace, Some(workspace), _) => {
                     let open = open_items(tx, repository)?;
                     crate::team::join_in(tx, repository, workspace, &open, MoveHistory::All, now)?;
-                    crate::links::goes_along(tx, repository, workspace)?;
+                    crate::project_links::goes_along(tx, repository, workspace)?;
                 }
                 (NewRepositoryStep::AskTeam, _, Some(copy)) => {
                     tx.execute(

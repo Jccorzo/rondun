@@ -39,6 +39,20 @@ impl Store {
         self.write(now, id)
     }
 
+    /// [`Store::machine_id`] for a reader that asks often: it takes the write lock only when the
+    /// machine has no id yet.
+    pub fn this_machine(&mut self, now: Millis) -> Result<String> {
+        let known: Option<String> = self.read(now, |tx| {
+            Ok(tx
+                .query_row("SELECT id FROM machine WHERE one = 1", [], |r| r.get(0))
+                .optional()?)
+        })?;
+        match known {
+            Some(id) => Ok(id),
+            None => self.machine_id(now),
+        }
+    }
+
     /// The server refused this machine's id for good (removed from the team, or another
     /// person's): makes a new id, under the store's write lock, only while the id is still
     /// `refused` (compare and set). Two processes that both saw the refusal get the same new id.

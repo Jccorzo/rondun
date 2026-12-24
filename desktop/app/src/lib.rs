@@ -370,10 +370,6 @@ fn pump(cx: &mut App) {
                     now: t,
                 });
             }
-            MenuAction::AddRepo => {
-                show_window(cx);
-                msgs.push(Msg::OpenAddRepo { now: t });
-            }
             MenuAction::CheckForUpdates => msgs.push(Msg::CheckForUpdates { now: t }),
             MenuAction::Update => msgs.push(Msg::UpdateNow),
             MenuAction::Quit => cx.quit(),

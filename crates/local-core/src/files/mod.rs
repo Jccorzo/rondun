@@ -17,6 +17,7 @@
 //! - [`bucket`], [`upload`], [`previews`]: big files sent to and fetched from the team's file
 //!   storage, and pictures' previews;
 //! - [`stored`]: what a file is and where its bytes are, for the views and the tools;
+//! - [`links`]: the links between sessions, and which plan went along with one;
 //! - `joined`, `left`, `identity`: a repository's one project here, when it joins its team's, when
 //!   its team has it in another, and when the repository gets an address;
 //! - [`mirror`]: two-way repo-local mirror (`.rondun/files/<project>/`) hidden via git exclude.
@@ -30,6 +31,7 @@ pub(crate) mod identity;
 mod joined;
 mod known;
 pub(crate) mod left;
+pub mod links;
 pub mod local;
 pub mod marker;
 pub mod mirror;

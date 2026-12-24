@@ -4,6 +4,7 @@ use crate::load::Look;
 mod cards;
 mod files;
 mod launch;
+mod links;
 mod media;
 mod moves;
 mod people;
@@ -1007,7 +1008,7 @@ fn back_from_a_session_goes_to_the_list_it_was_opened_from() {
 }
 
 #[test]
-fn onboarding_and_add_repo_folder_picker_flow() {
+fn onboarding_skips_linking_and_only_project_creation_writes_the_folder() {
     let mut m = AppModel::new(Offset(0));
     let out = m.update(Msg::Connected {
         core_version: "0.1.0".into(),
@@ -1031,23 +1032,40 @@ fn onboarding_and_add_repo_folder_picker_flow() {
     m.update(Msg::ChooseLocalOnly);
     assert_eq!(m.onboarding_step, OnboardingStep::Providers);
 
-    let out = m.update(Msg::OpenAddRepo { now: T0 });
+    let out = m.update(Msg::SetOnboardingStep {
+        step: OnboardingStep::TryIt,
+        now: T0,
+    });
+    assert!(asks(&out).is_empty());
     assert!(
-        asks(&out)
-            .iter()
-            .any(|a| a.path.ends_with("/local/repositories/scan"))
+        m.update(Msg::TrackFolderForNewProject { now: T0 })
+            .is_empty()
     );
-    let out = m.update(Msg::PickFolder);
-    assert_eq!(out, vec![Out::PickFolder]);
+    assert!(m.update(Msg::PickFolder).is_empty());
+    assert!(m.update(Msg::SubmitAddRepo { now: T0 }).is_empty());
+    assert!(m.shell_props().add_repo.is_none());
+    m.update(Msg::FinishOnboarding { now: T0 });
+    m.update(Msg::OpenNewProject);
+    m.update(Msg::SetNewProjectName("Storefront".into()));
+    let out = m.update(Msg::TrackFolderForNewProject { now: T0 });
+    ask_for(&out, "/local/repositories/scan");
+    assert_eq!(m.update(Msg::PickFolder), vec![Out::PickFolder]);
     m.update(Msg::FolderPicked(Some("/Users/ana/Code/shop-api".into())));
-    assert_eq!(m.add_repo.folder, "/Users/ana/Code/shop-api");
-    assert_eq!(m.add_repo.project_name, "shop-api");
-
-    let out = m.update(Msg::SubmitAddRepo { now: T0 });
-    assert!(
-        asks(&out)
-            .iter()
-            .any(|a| a.path.ends_with("/local/repositories/add"))
+    assert!(m.update(Msg::SubmitAddRepo { now: T0 }).is_empty());
+    let draft = m.shell_props().new_project.unwrap();
+    assert!(draft.can_submit);
+    assert_eq!(draft.name, "Storefront");
+    assert_eq!(draft.selected_count, 1);
+    let out = m.update(Msg::SubmitNewProject {
+        project_id: ProjectId::new("fresh"),
+        now: T0,
+    });
+    let request = ask_for(&out, "/local/repositories/add");
+    assert_eq!(
+        request.body.unwrap(),
+        serde_json::json!({
+            "folder":"/Users/ana/Code/shop-api", "project":"fresh", "project_name":"Storefront"
+        })
     );
 }
 
@@ -1235,6 +1253,21 @@ fn move_file_delete_project_and_quick_link_repo_flow() {
     assert_eq!(open.linkable_repos[0].name, "web");
     assert_eq!(open.other_projects, vec![("p2".into(), "backend".into())]);
 
+    // The open project owns the destination.
+    m.update(Msg::OpenAddRepoForProject {
+        project: ProjectId::new("p2"),
+        now: T0,
+    });
+    assert!(m.shell_props().add_repo.is_none());
+    assert!(
+        m.update(Msg::LinkExistingRepo {
+            repo: RepositoryId::new("r2"),
+            from_project: None,
+            to_project: ProjectId::new("p2"),
+            now: T0
+        })
+        .is_empty()
+    );
     // 1-click link existing repo r2 into p1.
     let out = m.update(Msg::LinkExistingRepo {
         repo: RepositoryId::new("r2"),
@@ -1288,6 +1321,11 @@ fn move_file_delete_project_and_quick_link_repo_flow() {
             .and_then(|a| a.locked_project_name.as_deref()),
         Some("backend")
     );
+    m.update(Msg::SetAddRepoFolder("/Users/ana/api".into()));
+    let out = m.update(Msg::SubmitAddRepo { now: T0 });
+    let body = ask_for(&out, "/local/repositories/add").body.unwrap();
+    assert_eq!(body["project"], "p2");
+    assert!(body.get("project_name").is_none());
     m.update(Msg::CloseAddRepo);
 
     // Two-step remove project.
@@ -1567,6 +1605,24 @@ fn a_project_asked_for_again_after_an_error_is_the_same_one() {
     assert_eq!(m.new_project.error, None);
     let (_, next) = submit(&mut m, "p-3");
     assert_eq!(next, "p-3");
+
+    // The same for a project that starts with a folder.
+    m.update(Msg::CloseNewProject);
+    m.update(Msg::OpenNewProject);
+    m.update(Msg::SetNewProjectName("Notes".into()));
+    m.update(Msg::TrackFolderForNewProject { now: T0 });
+    m.update(Msg::SetAddRepoFolder("/work/notes".into()));
+    m.update(Msg::SubmitAddRepo { now: T0 });
+    let mut sent = |id: &str| {
+        let out = m.update(Msg::SubmitNewProject {
+            project_id: ProjectId::new(id),
+            now: T0,
+        });
+        let ask = ask_for(&out, "/repositories/add");
+        late(&mut m, &ask);
+        ask.body.unwrap()["project"].clone()
+    };
+    assert_eq!((sent("p-4"), sent("p-5")), ("p-4".into(), "p-4".into()));
 }
 
 /// The system asks the person about a folder while the app looks for repositories. The dialog is
@@ -1575,10 +1631,11 @@ fn a_project_asked_for_again_after_an_error_is_the_same_one() {
 #[test]
 fn one_search_for_repositories_goes_on_while_the_dialog_is_closed() {
     let mut m = connected(&[]);
-    let out = m.update(Msg::OpenAddRepo { now: T0 });
+    m.update(Msg::OpenNewProject);
+    let out = m.update(Msg::TrackFolderForNewProject { now: T0 });
     let scan = ask_for(&out, "/repositories/scan");
     m.update(Msg::CloseAddRepo);
-    let out = m.update(Msg::OpenAddRepo { now: T0 });
+    let out = m.update(Msg::TrackFolderForNewProject { now: T0 });
     assert_eq!(asks_ending(&out, "/repositories/scan"), 0);
     let folder = serde_json::json!({
         "folder": "/Users/ana/Code/shop", "name": "shop", "root_key": "k1", "is_git": true, "already_tracked": false,
@@ -1592,7 +1649,8 @@ fn one_search_for_repositories_goes_on_while_the_dialog_is_closed() {
     assert_eq!((shown.scanning, shown.scanned.len()), (false, 1));
 
     // A search that fails says why, and the person can look again.
-    let out = m.update(Msg::OpenAddRepo { now: T0 });
+    m.update(Msg::CloseAddRepo);
+    let out = m.update(Msg::TrackFolderForNewProject { now: T0 });
     m.update(Msg::Answer {
         id: ask_for(&out, "/repositories/scan").id,
         status: 503,
@@ -1685,8 +1743,17 @@ fn new_project_modal_filters_suggests_name_and_warns_on_moves() {
     assert_eq!(modal.repos[1].source_label, "/Users/ana/Documents/notes");
     assert!(!modal.can_submit);
 
-    // Picking a repo before typing offers a one-click name suggestion.
-    m.update(Msg::ToggleNewProjectRepo(RepositoryId::new("r-local-git")));
+    // Picking an already tracked folder uses the same repository and suggestion.
+    for _ in 0..2 {
+        m.update(Msg::TrackFolderForNewProject { now: T0 });
+        m.update(Msg::SetAddRepoFolder("/Users/ana/Code/lignun".into()));
+        assert!(m.update(Msg::SubmitAddRepo { now: T0 }).is_empty());
+    }
+    assert_eq!(
+        m.new_project.selected_repos,
+        [RepositoryId::new("r-local-git")]
+    );
+    assert!(m.new_project.folder.is_none());
     let modal = m.shell_props().new_project.expect("open");
     assert_eq!(modal.suggested_name.as_deref(), Some("lignun"));
     assert_eq!(modal.move_warning, None);
@@ -2203,8 +2270,7 @@ fn a_session_opened_while_the_core_was_away_is_read_when_it_is_back() {
     assert_eq!(m.pending(), asks(&out).len() - 2, "nothing waits unsent");
 }
 
-#[test]
-fn a_plan_no_session_works_on_offers_start_with_the_default_provider() {
+fn model_with_plans() -> AppModel {
     let mut m = connected(&[]);
     let out = m.update(Msg::Show {
         section: Section::Plans,
@@ -2241,6 +2307,34 @@ fn a_plan_no_session_works_on_offers_start_with_the_default_provider() {
             plan(4, "Search", (0, 0), None),
         ]}),
     );
+    m
+}
+
+#[test]
+fn plans_search_matches_across_fields_before_grouping() {
+    let mut m = model_with_plans();
+    m.update(Msg::SetPlansSearch("SHOP   coupon 2.md".into()));
+    let props = m.plans_props(T0);
+    assert_eq!(props.groups.len(), 1);
+    assert_eq!(props.groups[0].rows.len(), 1);
+    assert_eq!(props.groups[0].rows[0].title, "Coupon field");
+    m.update(Msg::SetPlansSearch("absent".into()));
+    let props = m.plans_props(T0);
+    assert!(props.groups.is_empty() && props.empty.is_none());
+    m.update(Msg::SetPlansSearch("  ".into()));
+    assert_eq!(
+        m.plans_props(T0)
+            .groups
+            .iter()
+            .map(|g| g.rows.len())
+            .sum::<usize>(),
+        4
+    );
+}
+
+#[test]
+fn a_plan_no_session_works_on_offers_start_with_the_default_provider() {
+    let m = model_with_plans();
     let props = m.plans_props(T0);
     let row = |title: &str| {
         props
@@ -2272,7 +2366,8 @@ fn a_plan_no_session_works_on_offers_start_with_the_default_provider() {
 fn what_was_asked_while_the_core_was_away_is_sent_when_it_is_back() {
     let mut m = connected(&[]);
     m.update(Msg::Disconnected { now: T0 });
-    let away = m.update(Msg::OpenAddRepo { now: T0 });
+    m.update(Msg::OpenNewProject);
+    let away = m.update(Msg::TrackFolderForNewProject { now: T0 });
     let scan = ask_for(&away, "/repositories/scan");
     m.update(Msg::Show {
         section: Section::Plans,
@@ -2470,24 +2565,44 @@ fn a_rows_short_time_has_hours_and_days_and_an_ended_row_its_date() {
 }
 
 #[test]
-fn a_typed_project_name_is_kept_when_the_folder_is_typed() {
+fn choosing_a_folder_preserves_the_draft_and_cannot_create_a_plan() {
     let mut m = connected(&[]);
-    m.update(Msg::OpenAddRepo { now: T0 });
-    // Until a name is typed, it follows the folder.
-    m.update(Msg::SetAddRepoFolder("/Users/ana/sh".into()));
-    assert_eq!(m.add_repo.project_name, "sh");
-    m.update(Msg::SetAddRepoFolder("/Users/ana/shop".into()));
-    assert_eq!(m.add_repo.project_name, "shop");
-    m.update(Msg::SetAddRepoFolder(String::new()));
-    assert_eq!(m.add_repo.project_name, "");
-    m.update(Msg::SetAddRepoFolder("/Users/ana/shop".into()));
-    assert_eq!(m.add_repo.project_name, "shop");
-    m.update(Msg::SetAddRepoFolder("/Users/ana/Shop Web".into()));
-    assert_eq!(m.add_repo.project_name, "Shop Web");
-    // The person's own name stays.
-    m.update(Msg::SetAddRepoProjectName("storefront".into()));
-    m.update(Msg::SetAddRepoFolder("/Users/ana/shop-web".into()));
-    assert_eq!(m.add_repo.project_name, "storefront");
+    m.update(Msg::OpenNewProject);
+    m.update(Msg::SetNewProjectName("Shop".into()));
+    m.update(Msg::ToggleNewProjectRepo(RepositoryId::new("existing")));
+    m.update(Msg::TrackFolderForNewProject { now: T0 });
+    assert!(m.shell_props().new_project.is_none());
+    m.update(Msg::SetAddRepoFolder("/Users/ana/Code/shop".into()));
+    m.update(Msg::OpenNewPlan {
+        project: None,
+        title: None,
+        now: T0,
+    });
+    assert!(!m.new_plan.open);
+    assert!(
+        m.update(Msg::CreateNewPlan {
+            launch: true,
+            now: T0
+        })
+        .is_empty()
+    );
+    assert!(
+        m.update(Msg::SubmitNewProject {
+            project_id: ProjectId::new("p"),
+            now: T0
+        })
+        .is_empty()
+    );
+    m.update(Msg::DismissOverlay);
+    assert!(m.new_project.folder.is_none());
+    assert_eq!(m.shell_props().new_project.unwrap().name, "Shop");
+    assert!(m.update(Msg::SubmitAddRepo { now: T0 }).is_empty());
+    m.update(Msg::TrackFolderForNewProject { now: T0 });
+    m.update(Msg::SetAddRepoFolder("/Users/ana/Code/shop".into()));
+    m.update(Msg::SubmitAddRepo { now: T0 });
+    assert_eq!(m.shell_props().new_project.unwrap().selected_count, 2);
+    m.update(Msg::ClearNewProjectFolder);
+    assert_eq!(m.shell_props().new_project.unwrap().selected_count, 1);
 }
 
 fn signed_in_with(teams: &[&str]) -> api::local::AccountAnswer {

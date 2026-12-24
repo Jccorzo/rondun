@@ -14,7 +14,8 @@ use crate::word::{OpenWord, Word};
 use rules::attention::Card;
 use rules::launch::{Choice, Effort};
 use rules::project_file::{PlanStep, Visibility};
-use rules::session::Agent;
+use rules::session::{Agent, PauseReason, SessionWord};
+use rules::session_link::{LinkReason, LinkState};
 use rules::settings::{ContinueWith, NewRepositories, PilotPhase, ShareCounts, TeamFeatures};
 use rules::setup::{DiffSide, SetupChange};
 use schemars::JsonSchema;
@@ -300,6 +301,100 @@ pub struct LocalSessionsSummary {
     /// is `rules::attention::still_aside`, decided by the reader from the card's subject now.
     #[serde(default)]
     pub asides: Vec<CardAside>,
+    /// The sessions the person linked, and the ones rondun asks about. `None` from a core that
+    /// doesn't know links yet: offer none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<SessionLinks>,
+}
+
+/// The links between sessions of this machine (`rules::session_link`): work that stopped in one
+/// conversation and went on in another one that rondun didn't start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionLinks {
+    /// This machine. Only its own sessions can be linked, not those a person has on another one.
+    pub machine: MachineId,
+    /// Newest stop first, those of the past too.
+    pub links: Vec<SessionLink>,
+    /// What to ask about sessions that stopped. Two or more for one session: the person chooses.
+    pub suggestions: Vec<LinkSuggestion>,
+}
+
+/// One end of a link. It carries what a line needs, for a session that is on no board any more.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkEnd {
+    pub session: SessionId,
+    pub agent: OpenWord<Agent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionLink {
+    pub from: LinkEnd,
+    pub to: LinkEnd,
+    /// The last work of `from` when the person linked it: with the two sessions, the link's key.
+    pub stopped_at: Time,
+    /// The work is still there (`rules::session_link::is_current`): `from` asks for nothing.
+    /// `false`: `from` worked again since, or rondun continued it. The link is history.
+    pub current: bool,
+    /// Why `from` stopped, while the link is current.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_reason: Option<OpenWord<PauseReason>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_resets_at: Option<Time>,
+}
+
+/// Work rondun saw in another session after `from` stopped. It asks; only the person links.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkSuggestion {
+    pub from: SessionId,
+    pub stopped_at: Time,
+    pub to: LinkEnd,
+    pub reason: OpenWord<LinkReason>,
+    /// When `to` did what the reason says.
+    pub at: Time,
+}
+
+/// `GET /v0/local/sessions/{session}/links`: the sessions the person may link this one to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkChoices {
+    /// The newest session of its conversation: the tool may have closed it and opened it again.
+    /// A link shows there.
+    pub session: SessionId,
+    /// Sessions that worked after this one's last work: it may have gone on there.
+    pub went_on: Vec<LinkChoice>,
+    /// Sessions that did no work after this one's: its work may have come from there.
+    pub came_from: Vec<LinkChoice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkChoice {
+    pub other: LinkEnd,
+    /// What a [`LinkDecision`] sends: the last work of the link's source, which is this session
+    /// in `went_on` and the other one in `came_from`.
+    pub stopped_at: Time,
+    pub word: OpenWord<SessionWord>,
+    /// The last work of the other session.
+    pub worked_at: Time,
+    /// The checkout folder it works in, when a hook named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// Why rondun would ask about it; these come first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<OpenWord<LinkReason>>,
+}
+
+/// `POST /v0/local/links`: what the person says about a pair of sessions. `linked`: the work of
+/// `from` went on in `to`. `dismissed`: it didn't; this puts a suggestion away and takes a link
+/// back. It is history only: no process, claim or takeover changes. Said again, it answers the
+/// same. `409 stale` when `from` worked after `stopped_at`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LinkDecision {
+    pub from: SessionId,
+    pub to: SessionId,
+    pub stopped_at: Time,
+    pub decision: Word<LinkState>,
 }
 
 /// A card of the Sessions screen put aside: which card, what it is about, the mark of its
@@ -362,7 +457,20 @@ pub struct LocalPlanView {
     /// Every tool whose session wrote or carried the plan, the first one first.
     #[serde(default)]
     pub agents: Vec<OpenWord<Agent>>,
+    /// Who had the work, in order, once it moved between sessions by a link or a takeover
+    /// (`rules::session_link::plan_turns`); a tool may come back. The last one is `session`.
+    /// Empty when the work never moved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<PlanTurn>,
     pub changed_at: Time,
+}
+
+/// One turn of a plan: the session that had the work, and since when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanTurn {
+    pub session: SessionId,
+    pub agent: OpenWord<Agent>,
+    pub at: Time,
 }
 
 /// `GET /v0/local/plans`, the plan changed last first.

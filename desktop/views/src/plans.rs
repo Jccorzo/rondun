@@ -257,10 +257,10 @@ fn row(r: &PlanRowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyEl
 pub fn render_plans(
     props: &PlansProps,
     pal: &Palette,
-    _slots: &mut UiSlots,
+    slots: &mut UiSlots,
     on_action: UiCallback<Action>,
-    _window: &mut Window,
-    _cx: &mut App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     let order = |label: &'static str, o: PlansOrder| {
         let cb = on_action.clone();
@@ -280,6 +280,13 @@ pub fn render_plans(
     };
     let list: AnyElement = if props.look.loading {
         parts::loading_rows(4, pal)
+    } else if props.groups.is_empty() && !props.search.trim().is_empty() {
+        parts::no_matches(
+            "No plans match your search",
+            Action::SetPlansSearch(String::new()),
+            pal,
+            &on_action,
+        )
     } else if let Some(e) = &props.empty {
         let accent = pal.signal(Tone::Ok);
         v_flex()
@@ -383,13 +390,14 @@ pub fn render_plans(
                 .border_color(c(pal.line))
                 .flex_wrap()
                 .child(parts::title("Plans", pal))
-                .when(!props.groups.is_empty(), |el| {
+                .when(!props.groups.is_empty() || !props.search.is_empty(), |el| {
                     el.child(
                         parts::quiet(props.sentence.clone(), pal)
                             .min_w_0()
                             .flex_1()
                             .truncate(),
                     )
+                    .child(parts::list_search("plans-search", slots, pal))
                     .when(props.has_projects && !props.read_only, |el| {
                         el.child(parts::plain(
                             "plans-new-plan",
@@ -410,6 +418,12 @@ pub fn render_plans(
         .child(
             div()
                 .id("plans-list")
+                .track_scroll(&parts::search_scroll(
+                    "plans-search-scroll",
+                    &props.search,
+                    window,
+                    cx,
+                ))
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()

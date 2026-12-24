@@ -20,6 +20,7 @@ use std::rc::Rc;
 
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
+use crate::links;
 use crate::parts;
 use crate::shell::person_badge;
 use crate::widgets::{PlanBar, ProviderAvatar, ProviderIcon, UiIcon};
@@ -544,7 +545,7 @@ fn key_hint(key: &str, on_ink: bool, pal: &Palette) -> AnyElement {
 
 /// One answer: the provider's icon and the words, and on the selected card the number of its
 /// key. A disabled answer is drawn faded and does nothing.
-fn answer(
+pub(crate) fn answer(
     a: &AnswerProps,
     keys: bool,
     pal: &Palette,
@@ -597,7 +598,7 @@ fn answer(
 }
 
 /// The quiet button of a card: "Not now", "Leave it", "Clear", or "Bring back".
-fn aside_button(
+pub(crate) fn aside_button(
     a: &AnswerProps,
     keys: bool,
     pal: &Palette,
@@ -704,12 +705,15 @@ fn live_row(
             }
         }
         LiveRow::Session(l) => {
-            let detail = (!matches!(l.status.as_str(), "Working" | "Quiet")
-                && !l.status.starts_with("Quiet since "))
-            .then_some((
-                l.status.strip_prefix("Working · ").unwrap_or(&l.status),
-                l.tone,
-            ));
+            let detail = match &l.asks {
+                Some(asks) => Some((asks.as_str(), Tone::Wait)),
+                None => (!matches!(l.status.as_str(), "Working" | "Quiet")
+                    && !l.status.starts_with("Quiet since "))
+                .then_some((
+                    l.status.strip_prefix("Working · ").unwrap_or(&l.status),
+                    l.tone,
+                )),
+            };
             RowContent {
                 id: format!("line-{}", l.session),
                 title: &l.title,
@@ -1091,6 +1095,12 @@ fn selected(
             current.filter(|(_, group)| *group != Group::YourTurn),
             |el, (k, _)| el.child(decision(k, true, pal, on_action)),
         )
+        .children(
+            sel.link
+                .as_ref()
+                .and_then(|l| links::block(l, pal, on_action))
+                .map(|b| div().pt_3().child(b)),
+        )
         .child(
             h_flex()
                 .py_3()
@@ -1304,6 +1314,12 @@ fn selected(
                 .text_color(c(pal.ink_3))
                 .child(sel.hand_over_note.clone()),
         )
+        .children(
+            sel.link
+                .as_ref()
+                .and_then(|l| links::offer(l, pal, on_action))
+                .map(|b| h_flex().pt_1().child(b)),
+        )
         .into_any_element()
 }
 
@@ -1406,10 +1422,10 @@ pub fn render_now(
         (vec![parts::loading_rows(4, pal)], None)
     } else if let Some(e) = &props.empty {
         let button = match e.action {
-            LiveEmptyAction::AddRepo => parts::plain(
+            LiveEmptyAction::Projects => parts::plain(
                 "empty-button",
-                "+ Add repo",
-                Action::OpenAddRepo,
+                "Open Projects",
+                Action::ShowFiles,
                 &on_action,
             ),
             LiveEmptyAction::Connect => parts::primary(
@@ -1551,17 +1567,25 @@ pub fn render_now(
             |el, note| el.child(parts::banner("review-error", note, Tone::Stop, pal)),
         )
         .when_some(current.filter(|_| !wide), |el, (k, _)| {
+            let link = props
+                .selected
+                .as_ref()
+                .filter(|s| k.session.as_ref() == Some(&s.session))
+                .and_then(|s| s.link.as_ref())
+                .and_then(|l| links::block(l, pal, &on_action));
             el.child(
                 div()
                     .id("session-decision")
-                    .max_h(px(230.))
+                    // Room for the question about a link and its answers under the card.
+                    .max_h(px(if link.is_some() { 320. } else { 230. }))
                     .overflow_y_scroll()
                     .px_6()
                     .pb_3()
                     .border_t_1()
                     .border_color(c(pal.line))
                     .bg(c(pal.surface))
-                    .child(decision(k, false, pal, &on_action)),
+                    .child(decision(k, false, pal, &on_action))
+                    .children(link.map(|b| div().pt_3().child(b))),
             )
         })
         .when_some(props.undo.as_ref(), |el, u| {

@@ -17,6 +17,7 @@ pub mod connection;
 pub mod files;
 pub mod free_space;
 pub mod launch;
+pub mod links;
 pub mod load;
 pub mod login;
 pub mod media;

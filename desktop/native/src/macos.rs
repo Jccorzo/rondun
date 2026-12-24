@@ -1014,7 +1014,6 @@ fn heights(menu: &Menu, layout: &Layout<'_>) -> Heights {
             r.action,
             MenuAction::OpenNow
                 | MenuAction::OpenHistory
-                | MenuAction::AddRepo
                 | MenuAction::OpenSettings
                 | MenuAction::Quit
         )
@@ -1328,13 +1327,6 @@ fn build_popover_view(
             (0., &second),
             "Open Settings",
             MenuAction::OpenSettings,
-        ),
-        (
-            "+ Link",
-            48.,
-            (0.2, &second),
-            "Link a repository or folder",
-            MenuAction::AddRepo,
         ),
     ];
     if left.iter().chain(&right).any(|(.., action)| has(action)) {

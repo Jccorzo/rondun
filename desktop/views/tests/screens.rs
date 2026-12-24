@@ -726,6 +726,170 @@ fn now_changed() {
     );
 }
 
+/// The question beside a stopped session, with the button of each answer.
+fn now_link_ask() {
+    check_without(
+        "now-link-ask",
+        scenes::now_link_ask(),
+        &[
+            "Did you continue in Antigravity?",
+            "Link sessions",
+            "Choose another session",
+            "Dismiss",
+        ],
+        &["Link existing session"],
+    );
+}
+
+fn now_link_ask_small() {
+    check(
+        "now-link-ask-small",
+        scenes::now_link_ask_small(),
+        &["Did you continue in Antigravity?", "Link sessions"],
+    );
+}
+
+fn now_link_which() {
+    check_without(
+        "now-link-which",
+        scenes::now_link_which(),
+        &["Where did you continue?", "Choose session", "Dismiss"],
+        &["Link sessions"],
+    );
+}
+
+/// Linked: the stopped session is out of the list, and the line can undo it.
+fn now_linked() {
+    let scene = scenes::now_linked();
+    let p = scene.model.now_props(scene.now);
+    assert!(
+        p.groups
+            .iter()
+            .flat_map(|g| &g.cards)
+            .all(|c| c.id != testkit::core::STOPPED)
+    );
+    let selected = p.selected.expect("the selection follows the work");
+    assert_eq!(selected.session, scenes::WORKING);
+    let from = "Continued from Claude Code, Checkout fails when the cart is empty · ";
+    let line = &selected.link.unwrap().lines[0];
+    let line = format!("{}, {}", line.text, line.detail);
+    assert!(line.starts_with(from), "{line}");
+    check(
+        "now-linked",
+        scene,
+        &["Sessions linked.", "Undo", &line, "Remove link"],
+    );
+}
+
+fn link_picker() {
+    check(
+        "link-picker",
+        scenes::link_picker(),
+        &[
+            "Link existing session",
+            "Continued in",
+            "Continued from",
+            "Close",
+        ],
+    );
+}
+
+/// Draws a scene in a window, then clicks each of these in turn: each does what it says.
+fn presses(name: &str, scene: Scene, buttons: &[(String, Action)]) {
+    let (shell, screen) = scene.props();
+    let pressed: Arc<std::sync::Mutex<Vec<Action>>> = Arc::default();
+    let seen = pressed.clone();
+    let mut cx = context();
+    let window = cx
+        .open_window(size(px(1320.), px(860.)), move |window, cx| {
+            let on_action = UiCallback::new(move |a: Action, _, _| seen.lock().unwrap().push(a));
+            let view = cx.new(|_| Root::new(shell, screen, on_action));
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .expect("the window opens headless");
+    shoot(&mut cx, window.into(), name, ThemeMode::Light);
+    let taken = || std::mem::take(&mut *pressed.lock().unwrap());
+    for (id, action) in buttons {
+        let at = gpui_kit::SharedString::from(id.clone());
+        cx.update_window(window.into(), |_, window, cx| window.click(at, cx))
+            .unwrap();
+        assert_eq!(taken(), std::slice::from_ref(action), "{id}");
+    }
+}
+
+/// A press on the picker's cross closes it; one on a session picks it.
+fn link_picker_presses() {
+    let pick = Action::PickLink {
+        went_on: false,
+        other: scenes::WAITING.into(),
+    };
+    presses(
+        "link-picker-presses",
+        scenes::link_picker(),
+        &[
+            (format!("link-row-{}", scenes::WAITING), pick),
+            ("close-link-picker".to_owned(), Action::CloseLinks),
+            ("send-link".to_owned(), Action::SendLink),
+        ],
+    );
+}
+
+/// Two lines name one session, and the buttons of both work.
+fn work_there_and_back() {
+    let scene = scenes::work_there_and_back();
+    let desktop_model::props::ScreenProps::Work(work) = scene.props().1 else {
+        panic!("the session's own screen");
+    };
+    let lines = work.link.expect("links").lines;
+    assert_eq!(lines.len(), 2);
+    let buttons: Vec<_> = lines
+        .iter()
+        .flat_map(|l| [&l.open, &l.remove])
+        .map(|a| (format!("answer-{}", a.id), a.action.clone()))
+        .collect();
+    presses("work-there-and-back", scene, &buttons);
+}
+
+fn work_link_ask() {
+    check(
+        "work-link-ask",
+        scenes::work_link_ask(),
+        &["Did you continue in Antigravity?", "Link sessions"],
+    );
+}
+
+/// The linked session says where its work went on, and offers no hand over.
+fn work_linked() {
+    check_without(
+        "work-linked",
+        scenes::work_linked(),
+        &["Open that session", "Remove link", "Link existing session"],
+        &["Continue"],
+    );
+}
+
+fn work_came_from() {
+    check(
+        "work-came-from",
+        scenes::work_came_from(),
+        &["Open that session", "Remove link"],
+    );
+}
+
+fn history_linked() {
+    let scene = scenes::history_linked();
+    let row = scene
+        .model
+        .history_props(scene.now)
+        .days
+        .into_iter()
+        .flat_map(|d| d.rows)
+        .find(|r| r.id == testkit::core::STOPPED)
+        .expect("the linked session is in History");
+    assert_eq!(row.style.word, "Continued in Antigravity");
+    check("history-linked", scene, &[]);
+}
+
 /// No git: the files the session edited, with no counts, no line about them and no warning.
 fn now_changed_plain() {
     let scene = scenes::now_changed_plain();
@@ -1000,6 +1164,55 @@ fn history() {
         &[&label],
         &["Weekly activity", "+ New plan"],
     );
+}
+
+fn list_search_keys() {
+    use desktop_model::Msg;
+    use std::{cell::RefCell, rc::Rc};
+    for (mut scene, query, clear) in [
+        (
+            scenes::plans(),
+            Msg::SetPlansSearch("missing".into()),
+            Action::SetPlansSearch(String::new()),
+        ),
+        (
+            scenes::projects_multi(),
+            Msg::SetProjectsSearch("missing".into()),
+            Action::SetProjectsSearch(String::new()),
+        ),
+    ] {
+        scene.send(query);
+        let (shell, screen) = scene.props();
+        let mut cx = context();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let events = seen.clone();
+        let callback = UiCallback::new(move |action, _, _| events.borrow_mut().push(action));
+        let window: AnyWindowHandle = cx
+            .open_window(size(px(860.), px(620.)), move |window, cx| {
+                let view = cx.new(|_| Root::new(shell, screen, callback));
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap()
+            .into();
+        let find = if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-f"
+        };
+        for key in [find, "escape"] {
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+            })
+            .unwrap();
+        }
+        cx.run_until_parked();
+        assert!(
+            seen.borrow().contains(&clear),
+            "expected {clear:?}, got {seen:?}"
+        );
+    }
 }
 
 fn history_no_match() {
@@ -1571,10 +1784,50 @@ fn work_project_files() {
 }
 
 fn add_repo_modal() {
-    check(
+    let mut scene = scenes::add_repo_modal();
+    scene.send(desktop_model::Msg::SetAddRepoFolder(
+        "/Users/ana/Code/brand-kit".into(),
+    ));
+    check_without(
         "add-repo-modal",
-        scenes::add_repo_modal(),
-        &["Add repository or folder"],
+        scene,
+        &["Add repository or folder", "Link folder"],
+        &["New project", "New plan", "Change"],
+    );
+}
+
+fn new_project_folder() {
+    let mut scene = scenes::new_project_modal();
+    scene.send(desktop_model::Msg::TrackFolderForNewProject { now: scene.now });
+    check_without(
+        "new-project-folder",
+        scene,
+        &["Add repository or folder", "Use folder"],
+        &["New project", "New plan", "Link folder"],
+    );
+}
+
+fn new_project_folder_draft() {
+    let mut scene = scenes::new_project_modal();
+    scene.send(desktop_model::Msg::TrackFolderForNewProject { now: scene.now });
+    scene.send(desktop_model::Msg::SetAddRepoFolder(
+        "/Users/ana/Code/brand-kit".into(),
+    ));
+    scene.send(desktop_model::Msg::SubmitAddRepo { now: scene.now });
+    check_without(
+        "new-project-folder-draft",
+        scene,
+        &["New project", "Remove brand-kit"],
+        &["Add repository or folder", "New plan"],
+    );
+}
+
+fn settings_cannot_link_repositories() {
+    check_without(
+        "settings-no-link",
+        scenes::settings_repositories(),
+        &[],
+        &["Track folder…", "Link project"],
     );
 }
 
@@ -2251,6 +2504,17 @@ const TESTS: &[(&str, fn())] = &[
     ("now_keys_down", now_keys_down),
     ("now_changed", now_changed),
     ("now_changed_plain", now_changed_plain),
+    ("now_link_ask", now_link_ask),
+    ("now_link_ask_small", now_link_ask_small),
+    ("now_link_which", now_link_which),
+    ("now_linked", now_linked),
+    ("link_picker", link_picker),
+    ("link_picker_presses", link_picker_presses),
+    ("work_there_and_back", work_there_and_back),
+    ("work_link_ask", work_link_ask),
+    ("work_linked", work_linked),
+    ("work_came_from", work_came_from),
+    ("history_linked", history_linked),
     ("now_limit_today", now_limit_today),
     ("now_limit_tomorrow", now_limit_tomorrow),
     ("now_limit_reset", now_limit_reset),
@@ -2278,6 +2542,7 @@ const TESTS: &[(&str, fn())] = &[
     ("plans", plans),
     ("plans_by_provider", plans_by_provider),
     ("now_loop_warning", now_loop_warning),
+    ("list_search_keys", list_search_keys),
     ("history_no_match", history_no_match),
     ("files_empty", files_empty),
     ("files_project_empty", files_project_empty),
@@ -2316,6 +2581,12 @@ const TESTS: &[(&str, fn())] = &[
     ("handover_with_plan", handover_with_plan),
     ("work_project_files", work_project_files),
     ("add_repo_modal", add_repo_modal),
+    ("new_project_folder", new_project_folder),
+    ("new_project_folder_draft", new_project_folder_draft),
+    (
+        "settings_cannot_link_repositories",
+        settings_cannot_link_repositories,
+    ),
     ("welcome_try_it", welcome_try_it),
     ("team_popover", team_popover),
     ("files_repos_tab", files_repos_tab),
@@ -2422,7 +2693,12 @@ fn move_moving() {
 /// The first run, signed in: the trial line and where new repositories go.
 fn move_first_run() {
     let scene = scenes::move_first_run();
-    check("move-first-run", scene, &["New repositories"]);
+    check_without(
+        "move-first-run",
+        scene,
+        &["New repositories"],
+        &["Add repo", "Browse…"],
+    );
 }
 
 /// Settings, General: where new repositories go.

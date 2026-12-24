@@ -631,7 +631,13 @@ impl MachineFacts for StoreLocal {
     }
 
     fn session_route(&self, call: &ApiCall<'_>) -> Option<ApiAnswer> {
-        use crate::files::views;
+        use crate::files::{links, views};
+        fn one<T: serde::Serialize>(
+            server_time: api::Time,
+            view: T,
+        ) -> serde_json::Result<serde_json::Value> {
+            serde_json::to_value(One { server_time, view })
+        }
         let folders = self.files_folders()?.clone();
         let matched = api::routes::find(call.method, call.path)?;
         let session = matched.param("session").unwrap_or_default();
@@ -649,16 +655,23 @@ impl MachineFacts for StoreLocal {
             }
             "local_session_plan" => {
                 let read = self.with(|s, now| views::session_plan(s, &folders, session, now));
-                read.map(|read| {
-                    serde_json::to_value(One {
-                        server_time,
-                        view: read(&folders),
-                    })
-                })
+                read.map(|read| one(server_time, read(&folders)))
             }
             "local_session_workspace" => {
                 let view = self.with(|s, now| views::session_workspace(s, &folders, session, now));
-                view.map(|view| serde_json::to_value(One { server_time, view }))
+                view.map(|view| one(server_time, view))
+            }
+            "local_session_links" => {
+                let read = self.with(|s, now| links::choices(s, &folders, session, now));
+                read.map(|read| one(server_time, read(&folders)))
+            }
+            "local_link_decide" => {
+                let Some(decision) = body::<api::local::LinkDecision>(call) else {
+                    return Some(refuse(Code::BadInput, "Not a link between sessions.", None));
+                };
+                let read =
+                    self.with(|s, now| links::decide(s, &folders, &decision, call.surface, now));
+                read.map(|read| one(server_time, read(&folders)))
             }
             _ => return Some(refuse(Code::NotFound, "No such route.", None)),
         };
@@ -1410,7 +1423,9 @@ impl LocalRoutes {
             "local_sessions_summary"
             | "local_plans"
             | "local_session_plan"
-            | "local_session_workspace" => self.facts.session_route(call).unwrap_or_else(|| {
+            | "local_session_workspace"
+            | "local_session_links"
+            | "local_link_decide" => self.facts.session_route(call).unwrap_or_else(|| {
                 refuse(Code::Unavailable, "This core keeps no project files.", None)
             }),
             "local_stops"

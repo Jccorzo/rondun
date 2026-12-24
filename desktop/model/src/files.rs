@@ -1373,6 +1373,7 @@ impl Files {
             .and_then(|id| self.lists.get(id))
             .map(|l| crate::props::look_of(l, now, offset));
         FilesProps {
+            search: String::new(),
             needs: self.need_rows(enabled, needs),
             projects: views
                 .into_iter()
@@ -1871,6 +1872,7 @@ pub struct OpenProjectProps {
 /// Files / Projects.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct FilesProps {
+    pub search: String,
     pub needs: Vec<NeedProps>,
     pub projects: Vec<ProjectRowProps>,
     pub local_only_repos: Vec<UnlinkedRepoProps>,

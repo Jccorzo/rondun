@@ -1,13 +1,10 @@
-//! The window frame: left workspace sidebar (team switcher, navigation, live agents,
-//! Add repo action), connection banner, active screen, overlay modals, and calm bottom status
-//! bar with clickable provider icons. During onboarding, the sidebar hides so the 4-step flow has
-//! full focus.
+//! Window frame, navigation, screen overlays and the bottom status bar.
 
 use desktop_model::app::{NewProjectRepoFilter, Section};
 use desktop_model::moves::{ChoiceProps, MoveListProps, MoveRepoProps};
 use desktop_model::props::{
     Action, AddRepoModalProps, CreateTeamModalProps, InviteMenuProps, NewFileModalProps,
-    NewPlanModalProps, NewProjectModalProps, NewProjectRepoChoice, ShellProps,
+    NewPlanModalProps, NewProjectModalProps, NewProjectRepoChoice, ScannedFolderProps, ShellProps,
 };
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -52,8 +49,65 @@ fn input_box(
         .into_any_element()
 }
 
-/// Shared Add Repo form body — used both in the global Add Repo modal and Onboarding Step 3.
-pub fn add_repo_body(
+fn scanned_folder(
+    i: usize,
+    f: &ScannedFolderProps,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let cb = on_action.clone();
+    let folder = f.folder.clone();
+    h_flex()
+        .id(("scanned-folder", i))
+        .px_3()
+        .h(px(48.))
+        .flex_none()
+        .gap_2()
+        .items_center()
+        .cursor_pointer()
+        .when(i > 0, |r| r.border_t_1().border_color(c(pal.line)))
+        .when(f.selected, |r| r.bg(c(pal.surface_2)))
+        .hover(|s| s.bg(c(pal.surface_2)))
+        .on_click(move |_, window, cx| {
+            cb.emit(Action::SetAddRepoFolder(folder.clone()), window, cx)
+        })
+        .child(UiIcon::muted(if f.is_git { "repo" } else { "folder" }, 13.))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(brand::TEXT_12)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(pal.ink))
+                        .truncate()
+                        .child(f.name.clone()),
+                )
+                .child(
+                    parts::mono(f.folder.clone(), pal)
+                        .text_size(px(11.))
+                        .text_color(c(pal.ink_2))
+                        .truncate(),
+                ),
+        )
+        .when(f.selected, |r| r.child(UiIcon::new("check", 14.)))
+        .when(f.already_tracked, |r| {
+            r.child(
+                div()
+                    .px(px(6.))
+                    .py(px(1.))
+                    .rounded(brand::RADIUS_CONTROL)
+                    .bg(c(pal.surface_2))
+                    .text_size(px(11.))
+                    .text_color(c(pal.ink_2))
+                    .child("Tracked"),
+            )
+        })
+        .into_any_element()
+}
+
+fn add_repo_body(
     m: &AddRepoModalProps,
     pal: &Palette,
     slots: &mut UiSlots,
@@ -62,38 +116,26 @@ pub fn add_repo_body(
     let folder_input = input_box(
         slots.try_take("add-repo-folder"),
         &m.folder,
-        "/Users/you/Code/my-repo or any folder",
+        "Paste a folder path or browse…",
         pal,
     );
-    let project_input = input_box(
-        slots.try_take("add-repo-project"),
-        &m.project_name,
-        "New project name (e.g. shop)",
-        pal,
-    );
-    let team_label = m
-        .selected_team
-        .as_deref()
-        .and_then(|id| m.teams.iter().find(|t| t.id == id))
-        .map_or("Local only", |t| t.name.as_str());
-    let project_label = m
-        .selected_project
-        .as_deref()
-        .and_then(|id| m.projects.iter().find(|p| p.id == id))
-        .map(|p| p.name.as_str())
-        .or_else(|| (!m.project_name.trim().is_empty()).then_some(m.project_name.trim()))
-        .unwrap_or("project");
-    let folder_short = m
-        .folder
-        .trim_end_matches(['/', '\\'])
-        .rsplit(['/', '\\'])
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("folder");
-
     v_flex()
         .w_full()
         .gap_3()
+        .child(
+            v_flex().gap_1().child(parts::heading("Folder", pal)).child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().child(folder_input))
+                    .child(parts::plain(
+                        "pick-folder",
+                        "Browse…",
+                        Action::PickFolder,
+                        on_action,
+                    )),
+            ),
+        )
         .when(m.scanning, |el| {
             el.child(parts::quiet("Scanning common code folders…", pal))
         })
@@ -115,252 +157,32 @@ pub fn add_repo_body(
             el.child(
                 v_flex()
                     .gap_1()
-                    .child(parts::heading("Detected on this computer", pal))
+                    .child(parts::heading("On this computer", pal))
                     .child(
                         div()
                             .id("scanned-folders")
-                            .max_h(px(172.))
+                            .max_h(px(146.))
                             .overflow_y_scroll()
                             .rounded(brand::RADIUS_CONTROL)
                             .border_1()
                             .border_color(c(pal.line))
-                            .child(v_flex().children(m.scanned.iter().enumerate().map(|(i, f)| {
-                                let cb = on_action.clone();
-                                let folder = f.folder.clone();
-                                h_flex()
-                                    .id(("scanned-folder", i))
-                                    .px_3()
-                                    .py(px(6.))
-                                    .gap_2()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .when(i > 0, |r| r.border_t_1().border_color(c(pal.line)))
-                                    .when(f.selected, |r| r.bg(c(pal.surface_2)))
-                                    .hover(|s| s.bg(c(pal.surface)))
-                                    .on_click(move |_, window, cx| {
-                                        cb.emit(Action::SetAddRepoFolder(folder.clone()), window, cx)
-                                    })
-                                    .child(UiIcon::muted(
-                                        if f.is_git { "repo" } else { "folder" },
-                                        13.,
-                                    ))
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(
-                                                div()
-                                                    .text_size(brand::TEXT_12)
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(c(pal.ink))
-                                                    .truncate()
-                                                    .child(f.name.clone()),
-                                            )
-                                            .child(parts::mono(f.folder.clone(), pal).truncate()),
-                                    )
-                                    .when(f.already_tracked, |r| {
-                                        r.child(
-                                            div()
-                                                .px(px(6.))
-                                                .py(px(1.))
-                                                .rounded(brand::RADIUS_CONTROL)
-                                                .bg(c(pal.surface_2))
-                                                .text_size(px(11.))
-                                                .text_color(c(pal.ink_2))
-                                                .child("Tracked"),
-                                        )
-                                    })
-                            }))),
+                            .child(
+                                v_flex().children(
+                                    m.scanned
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, f)| scanned_folder(i, f, pal, on_action)),
+                                ),
+                            ),
                     ),
             )
         })
-        .child(
-            v_flex()
-                .gap_1()
-                .child(parts::heading("Folder or git repository", pal))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(div().flex_1().min_w_0().child(folder_input))
-                        .child(parts::plain(
-                            "pick-folder",
-                            "Browse…",
-                            Action::PickFolder,
-                            on_action,
-                        )),
-                )
-                .when(m.is_plain_folder, |el| {
-                    el.child(parts::quiet(
-                        "Plain folder (not a git repo): tracked directly so plans, notes, and hooks work without git.",
-                        pal,
-                    ))
-                }),
-        )
-        .when_some(m.locked_project_name.clone(), |el, pname| {
-            el.child(
-                h_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .items_center()
-                    .rounded(brand::RADIUS_CONTROL)
-                    .bg(c(pal.surface))
-                    .child(UiIcon::new("project", 14.))
-                    .child(parts::quiet("Linking into project", pal))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(pal.ink))
-                            .child(pname),
-                    )
-                    .child(div().flex_1())
-                    .child(parts::ghost(
-                        "unlock-add-repo-project",
-                        "Change",
-                        Action::UnlockAddRepoProject,
-                        on_action,
-                    )),
-            )
-        })
         .when(m.locked_project_name.is_none(), |el| {
-            el.child(
-                v_flex()
-                    .gap_1()
-                    .child(parts::heading("Project", pal))
-                    .when(!m.projects.is_empty(), |box_el| {
-                        box_el.child(
-                            h_flex()
-                                .gap_2()
-                                .flex_wrap()
-                                .child({
-                                    let selected = m.selected_project.is_none();
-                                    let cb = on_action.clone();
-                                    Button::new("add-repo-proj-new")
-                                        .xsmall()
-                                        .outline()
-                                        .label("+ New project")
-                                        .when(selected, |b| b.primary())
-                                        .on_click(move |_, window, cx| {
-                                            cb.emit(Action::SetAddRepoProject(None), window, cx)
-                                        })
-                                })
-                                .children(m.projects.iter().map(|p| {
-                                    let cb = on_action.clone();
-                                    let id = p.id.clone();
-                                    Button::new(SharedString::from(format!(
-                                        "add-repo-proj-{}",
-                                        p.id
-                                    )))
-                                    .xsmall()
-                                    .outline()
-                                    .label(p.name.clone())
-                                    .when(p.selected, |b| b.primary())
-                                    .on_click(move |_, window, cx| {
-                                        cb.emit(
-                                            Action::SetAddRepoProject(Some(id.clone())),
-                                            window,
-                                            cx,
-                                        )
-                                    })
-                                })),
-                        )
-                    })
-                    .when(m.selected_project.is_none(), |box_el| {
-                        box_el.child(project_input)
-                    }),
-            )
-            // Workspace/team only matters when creating a new project; existing projects already
-            // belong to a workspace.
-            .when(m.selected_project.is_none(), |box_el| {
-                box_el.child(
-                    v_flex()
-                        .gap_1()
-                        .child(parts::heading("Workspace", pal))
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .flex_wrap()
-                                .child({
-                                    let selected = m.selected_team.is_none();
-                                    let cb = on_action.clone();
-                                    Button::new("add-repo-team-local")
-                                        .small()
-                                        .outline()
-                                        .label("Local only")
-                                        .when(selected, |b| b.primary())
-                                        .on_click(move |_, window, cx| {
-                                            cb.emit(Action::SetAddRepoTeam(None), window, cx)
-                                        })
-                                })
-                                .children(m.teams.iter().map(|t| {
-                                    let selected = m.selected_team.as_deref() == Some(t.id.as_str());
-                                    let cb = on_action.clone();
-                                    let id = t.id.clone();
-                                    let label = if t.is_personal {
-                                        format!("{} (Personal)", t.name)
-                                    } else {
-                                        t.name.clone()
-                                    };
-                                    Button::new(SharedString::from(format!(
-                                        "add-repo-team-{}",
-                                        t.id
-                                    )))
-                                    .small()
-                                    .outline()
-                                    .label(label)
-                                    .when(selected, |b| b.primary())
-                                    .on_click(move |_, window, cx| {
-                                        cb.emit(
-                                            Action::SetAddRepoTeam(Some(id.clone())),
-                                            window,
-                                            cx,
-                                        )
-                                    })
-                                })),
-                        ),
-                )
-            })
+            el.child(parts::quiet(
+                "This folder will be linked when you create the project.",
+                pal,
+            ))
         })
-        .child(
-            h_flex()
-                .px_3()
-                .py_2()
-                .gap_2()
-                .items_center()
-                .rounded(brand::RADIUS_CONTROL)
-                .bg(c(pal.surface))
-                .border_1()
-                .border_color(c(pal.line))
-                .text_size(brand::TEXT_12)
-                .child(parts::quiet(team_label.to_owned(), pal))
-                .child(parts::quiet("→", pal))
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(c(pal.ink))
-                        .child(project_label.to_owned()),
-                )
-                .child(parts::quiet("↔", pal))
-                .child(parts::mono(folder_short.to_owned(), pal).truncate()),
-        )
-        .child(
-            v_flex()
-                .gap_1()
-                .child(h_flex().child(parts::ghost(
-                    "toggle-cli-cmd",
-                    if m.show_cli {
-                        "Hide CLI equivalent"
-                    } else {
-                        "Show CLI equivalent"
-                    },
-                    Action::ToggleAddRepoCli,
-                    on_action,
-                )))
-                .when(m.show_cli, |el| {
-                    el.child(parts::copyable("add-repo-cli", &m.cli_command, pal, on_action))
-                }),
-        )
         .when_some(m.error.clone(), |el, err| {
             el.child(parts::banner("add-repo-error", &err, Tone::Stop, pal))
         })
@@ -391,7 +213,9 @@ fn add_repo_modal(
                 .role(Role::Dialog)
                 .aria_label("Add repository or folder")
                 .w(px(540.))
-                .max_h(px(620.))
+                .max_w(relative(0.94))
+                .max_h(relative(0.92))
+                .overflow_hidden()
                 .rounded(brand::RADIUS_OVERLAY)
                 .bg(brand::floating_bg(pal.dark))
                 .border_1()
@@ -400,6 +224,7 @@ fn add_repo_modal(
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(
                     h_flex()
+                        .flex_none()
                         .px_4()
                         .py_3()
                         .items_center()
@@ -408,8 +233,8 @@ fn add_repo_modal(
                         .border_color(c(pal.line))
                         .child(parts::title(
                             match &m.locked_project_name {
-                                Some(name) => format!("Link repository to {name}"),
-                                None => "Link repository or folder".into(),
+                                Some(name) => format!("Link a folder to {name}"),
+                                None => "Choose a folder for the new project".into(),
                             },
                             pal,
                         ))
@@ -431,10 +256,12 @@ fn add_repo_modal(
                 )
                 .child(
                     h_flex()
+                        .flex_none()
                         .px_4()
                         .py_3()
                         .gap_2()
                         .justify_end()
+                        .rounded_b(brand::RADIUS_OVERLAY)
                         .bg(c(pal.surface))
                         .border_t_1()
                         .border_color(c(pal.line))
@@ -448,9 +275,10 @@ fn add_repo_modal(
                             Button::new("submit-add-repo")
                                 .primary()
                                 .small()
-                                .label(match &m.locked_project_name {
-                                    Some(name) => format!("Link to {name}"),
-                                    None => "Link folder".into(),
+                                .label(if m.locked_project_name.is_some() {
+                                    "Link folder"
+                                } else {
+                                    "Use folder"
                                 })
                                 .loading(m.busy)
                                 .disabled(!m.can_submit)
@@ -1429,7 +1257,10 @@ fn new_project_preview(
                         })
                         .children(visible.enumerate().map(|(i, chip)| {
                             let cb = on_action.clone();
-                            let rid = chip.id.clone();
+                            let remove = chip.id.clone().map_or(
+                                Action::ClearNewProjectFolder,
+                                Action::ToggleNewProjectRepo,
+                            );
                             let label = format!("Remove {}", chip.name);
                             h_flex()
                                 .max_w(px(126.))
@@ -1470,11 +1301,7 @@ fn new_project_preview(
                                         .cursor_pointer()
                                         .hover(|st| st.bg(c(pal.surface_2)))
                                         .on_click(move |_, window, cx| {
-                                            cb.emit(
-                                                Action::ToggleNewProjectRepo(rid.clone()),
-                                                window,
-                                                cx,
-                                            )
+                                            cb.emit(remove.clone(), window, cx)
                                         })
                                         .child(UiIcon::muted("close", 9.)),
                                 )
@@ -1633,18 +1460,27 @@ fn new_project_empty_repos(
     pal: &Palette,
     on_action: &UiCallback<Action>,
 ) -> AnyElement {
-    let (title, sub, action_id, action_label, action) = if m.total_repos == 0 {
+    let (title, sub, action_id, action_label, action) = if m.total_repos == 0 && m.folder.is_some()
+    {
+        (
+            "Folder selected".to_owned(),
+            "Create the project to link this folder.",
+            "new-proj-remove-folder",
+            "Remove folder",
+            Action::ClearNewProjectFolder,
+        )
+    } else if m.total_repos == 0 {
         (
             "No repositories tracked yet".to_owned(),
             "Pick a git repository or plain folder on this computer to link with your new project.",
             "new-proj-empty-track",
-            "Track folder from disk…",
+            "Choose a folder…",
             Action::TrackFolderForNewProject,
         )
     } else if !m.query.trim().is_empty() {
         (
             format!("No repositories match “{}”", m.query.trim()),
-            "Try a different search, or track a folder from disk.",
+            "Try a different search, or choose a folder from disk.",
             "new-proj-empty-clear",
             "Clear filter",
             Action::SetNewProjectQuery(String::new()),
@@ -2055,7 +1891,7 @@ fn new_project_modal(
                         .id("new-proj-track-folder")
                         .test_support()
                         .role(Role::Button)
-                        .aria_label("Track a folder from disk")
+                        .aria_label("Choose a folder from disk")
                         .w_full()
                         .h(px(34.))
                         .px(px(10.))
@@ -2071,14 +1907,21 @@ fn new_project_modal(
                             track_cb.emit(Action::TrackFolderForNewProject, window, cx)
                         })
                         .child(UiIcon::muted("folder-open", 13.))
-                        .child("Track a folder from disk…")
-                        .child(div().flex_1())
                         .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(c(pal.ink_3))
-                                .child("Browse →"),
-                        ),
+                            div().flex_1().min_w_0().truncate().child(
+                                m.folder
+                                    .clone()
+                                    .unwrap_or_else(|| "Choose a folder from disk…".into()),
+                            ),
+                        )
+                        .child(parts::quiet(
+                            if m.folder.is_some() {
+                                "Change…"
+                            } else {
+                                "Browse…"
+                            },
+                            pal,
+                        )),
                 ),
         );
 
@@ -3456,6 +3299,9 @@ pub fn render_shell(
         })
         .when_some(props.move_list.as_ref(), |el, m| {
             el.child(move_list_modal(m, pal, &on_action))
+        })
+        .when_some(props.link_picker.as_ref(), |el, p| {
+            el.child(crate::links::picker(p, pal, &on_action))
         })
         .into_any_element()
 }

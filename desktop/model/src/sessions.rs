@@ -59,10 +59,17 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// A session's entry: its group and its card, from its row and its plan.
-    pub fn of_session(row: Row, plan: Option<api::local::LocalPlanView>) -> Entry {
-        let not_approved = plan.as_ref().and_then(|p| plan_approval(p.approved))
-            == Some(PlanApproval::NotApproved);
+    /// A session's entry: its group and its card, from its row and its plan. `linked_here` says
+    /// that the plan came to it by a link the person made: they went on with it already, so
+    /// nothing waits for their yes.
+    pub fn of_session(
+        row: Row,
+        plan: Option<api::local::LocalPlanView>,
+        linked_here: bool,
+    ) -> Entry {
+        let not_approved = !linked_here
+            && plan.as_ref().and_then(|p| plan_approval(p.approved))
+                == Some(PlanApproval::NotApproved);
         let mine = row.person.is_none();
         let card = match row.group {
             Group::NeedsYou if mine => Some(Card::Stopped),
@@ -255,6 +262,8 @@ pub struct LineProps {
     pub short_time: String,
     pub spoken: String,
     pub loop_warning: Option<LoopWarningProps>,
+    /// "Where did you continue?", on a session rondun has that question about.
+    pub asks: Option<String>,
 }
 
 /// One group of the Sessions screen with its count.
@@ -341,6 +350,8 @@ pub struct SelectedProps {
     pub review: Vec<AnswerProps>,
     /// Why the last review asked for did not start.
     pub review_note: Option<String>,
+    /// Where its work went on or came from, and the question about it.
+    pub link: Option<crate::links::LinkProps>,
 }
 
 /// One session in the list of agents of the left panel.
@@ -444,7 +455,12 @@ impl AppModel {
         let mut out: Vec<Entry> = Vec::new();
         for r in rows.iter().filter(|r| r.group != Group::Ended) {
             let plan = self.plan_view(&r.session).cloned();
-            out.push(Entry::of_session(r.clone(), plan));
+            // The person already went on with a plan that came here by a link: another tool
+            // can't be asked to approve it.
+            let linked_here = plan
+                .as_ref()
+                .is_some_and(|p| self.came_by_link(p, &r.session));
+            out.push(Entry::of_session(r.clone(), plan, linked_here));
         }
         out.sort_by(|a, b| {
             let key = |e: &Entry| {
@@ -523,6 +539,7 @@ impl AppModel {
             };
             let stopped = r.session_view.word.known() == Some(SessionWord::Stopped);
             if r.person.is_some()
+                || r.continued.is_some()
                 || !stopped
                 || at.is_after(now)
                 || now - at > LIMIT_NOTICE_WITHIN
@@ -1163,6 +1180,7 @@ impl AppModel {
 
     fn line_props(&self, e: &Entry, r: &Row, teams: bool, now: Millis) -> LineProps {
         let status = self.status(e, r);
+        let asks = self.link_mark(r);
         LineProps {
             session: r.session.0.clone(),
             agent_word: r.session_view.agent.as_str().to_owned(),
@@ -1171,7 +1189,10 @@ impl AppModel {
             is_fallback_title: r.is_fallback_title,
             who: Self::who(r, teams),
             meta: Self::meta(r, None),
-            spoken: format!("{status}, {}, {}", r.title, r.tool),
+            spoken: match &asks {
+                Some(asks) => format!("{status}, {}, {}, {asks}", r.title, r.tool),
+                None => format!("{status}, {}, {}", r.title, r.tool),
+            },
             status,
             tone: dot_tone(e.dot()),
             pulse: r.style.mark == crate::style::Mark::Pulse && !self.reduce_motion,
@@ -1181,6 +1202,7 @@ impl AppModel {
                 .is_some_and(|w| w.session == r.session),
             short_time: r.short_since(now),
             loop_warning: self.loop_warning_of(r),
+            asks,
         }
     }
 
@@ -1441,6 +1463,7 @@ impl AppModel {
             hand_over_note,
             review,
             review_note: self.review_error_of(&r.session),
+            link: work.link.clone(),
         })
     }
 

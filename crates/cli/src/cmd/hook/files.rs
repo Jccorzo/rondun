@@ -200,12 +200,10 @@ fn laptop_line(
     if let Some(sid) = session {
         let t = now();
         if let Some(plan) = &found.plan {
-            let _ =
-                store.record_session_access(sid, &project.id, plan, "read", "Session briefing", t);
+            let _ = store.record_session_access(sid, &project.id, plan, "read", store::BRIEFING, t);
         }
         for path in &found.mentions {
-            let _ =
-                store.record_session_access(sid, &project.id, path, "read", "Session briefing", t);
+            let _ = store.record_session_access(sid, &project.id, path, "read", store::BRIEFING, t);
         }
     }
     let (folder, read_only) = if let Some(wm) = beside() {
@@ -237,44 +235,65 @@ fn laptop_line(
     ))
 }
 
-/// The files an agent wrote inside `<repo>/.rondun/files/`: the project's folder there, and the
-/// path below it.
-fn touched_beside(ev: &Event, repo: &Repo) -> Vec<(String, String)> {
-    let root = ToolPath::new(&repo.root.to_string_lossy());
-    let paths = ev.repo_paths(&root);
-    let prefix = format!("{}/", cloud::FILES_DIR);
-    paths
-        .iter()
-        .filter_map(|p| {
-            let rest = p.strip_prefix(&prefix)?;
-            let (proj_folder, rel) = rest.split_once('/')?;
-            if proj_folder.starts_with('.') || rel.is_empty() {
-                return None;
-            }
-            Some((proj_folder.to_owned(), rel.to_owned()))
-        })
+/// The folders below `<repo>/.rondun/files/` that an agent's edit wrote in.
+fn written_beside(ev: &Event, repo: &Repo) -> Vec<String> {
+    let paths = ev.repo_paths(&beside_top(repo));
+    let below = paths.iter().filter_map(|p| p.split_once('/'));
+    below
+        .filter(|(folder, rel)| !folder.starts_with('.') && !rel.is_empty())
+        .map(|(folder, _)| folder.to_owned())
         .collect()
 }
 
-/// Records live session file access when an agent writes inside `<repo>/.rondun/files/<project>/`.
-fn record_workspace_file_touches(store: &mut Store, touched: &[(String, String)], session: &str) {
-    if touched.is_empty() {
+/// `<repo>/.rondun/files/`.
+fn beside_top(repo: &Repo) -> ToolPath {
+    let root = ToolPath::new(&repo.root.to_string_lossy());
+    root.join(&ToolPath::with_style(cloud::FILES_DIR, root.style))
+}
+
+/// Records the project files an agent's edit wrote: in the checkout's copy
+/// (`<repo>/.rondun/files/<project>/`) or in the project's own folder
+/// (`~/rondun/projects/<project>/`), which prompts and the app name to an agent. An agent that was
+/// told the folder of a project that became part of another writes for that one.
+fn record_workspace_file_touches(
+    store: &mut Store,
+    folders: &Folders,
+    ev: &Event,
+    repo: &Repo,
+    session: &str,
+) {
+    if ev.paths.is_empty() {
         return;
     }
     let Ok(projects) = store.projects() else {
         return;
     };
+    let beside = beside_top(repo);
     let t = now();
-    for (proj_folder, rel) in touched {
-        if let Some(proj) = projects.iter().find(|p| p.folder == *proj_folder) {
-            let _ = store.record_session_access(
-                session,
-                &proj.id,
-                rel,
-                "write",
-                "Workspace file write",
-                t,
-            );
+    for project in projects
+        .iter()
+        .filter(|p| !p.read_only && !p.folder.is_empty())
+    {
+        let own = local_core::files::folder_of(folders, project);
+        let mut places = vec![(own, project.folder.clone())];
+        let old = store.joined_folders(&project.id).unwrap_or_default();
+        places.extend(old.into_iter().map(|f| (folders.projects().join(&f), f)));
+        for (own, folder) in places {
+            let own = ToolPath::new(&own.to_string_lossy());
+            let copy = beside.join(&ToolPath::with_style(&folder, beside.style));
+            for path in [copy, own].iter().flat_map(|top| ev.repo_paths(top)) {
+                if path.starts_with('.') {
+                    continue;
+                }
+                let _ = store.record_session_access(
+                    session,
+                    &project.id,
+                    &path,
+                    "write",
+                    "Workspace file write",
+                    t,
+                );
+            }
         }
     }
 }
@@ -367,10 +386,9 @@ pub fn at_event(
                 )
             })
             .flatten();
-        let touched = touched_beside(ev, repo);
         // A session that was told the folder of another project than its repository's now.
-        let written = touched.iter().filter(|_| ev.tells_of_paths());
-        let moved = written.map(|(folder, _)| folder).find_map(|folder| {
+        let written = ev.tells_of_paths().then(|| written_beside(ev, repo));
+        let moved = written.iter().flatten().find_map(|folder| {
             mirror::moved_from(&mut store, &folders, &repository, &repo.root, folder)
         });
         let lines: Vec<String> = line.into_iter().chain(moved).collect();
@@ -380,7 +398,7 @@ pub fn at_event(
         if ev.event == HookEvent::AfterTools
             && let Some(sid) = ids.session.as_deref()
         {
-            record_workspace_file_touches(&mut store, &touched, sid);
+            record_workspace_file_touches(&mut store, &folders, ev, repo, sid);
         }
         if to_sync
             || matches!(

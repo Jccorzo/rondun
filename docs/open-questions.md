@@ -694,9 +694,9 @@ R7. **Updating the command on Windows.** `install.ps1` does the rename steps wit
     older program refuses a newer store and spools, as plan 01 says.
     *Corrected 2026-12-23:* that is true from 0.2.20 on: its hooks put every event in the spool,
     and a version that knows the schema reads them back. 0.2.19 doesn't. On a store that 0.2.20
-    opened (schema 28) its hooks answer the tool, record nothing and put nothing in the spool, and
-    `rondun board` ends with "the local store was written by a newer rondun (schema 28); update
-    rondun". Both were tried on a Mac with programs in a folder of their own. So nobody goes back
+    opened its hooks answer the tool, record nothing and put nothing in the spool, and `rondun
+    board` ends with "the local store was written by a newer rondun", the schema's number and
+    "update rondun". Both were tried on a Mac with programs in a folder of their own. So nobody goes back
     from 0.2.20 to 0.2.19 by installing it: when 0.2.20 has a bad fault, the way is a 0.2.21. For
     one machine by hand: stop the core, put `backups/local-<n>-v27.db` back as `local.db`, then
     install 0.2.19. What was recorded since the update is lost then.
@@ -2146,7 +2146,7 @@ its edit gave the warning at the next step.
 A repository's first hook used to make a project on this machine without asking the team. When the
 team had the repository in a project already, there were two folders, and the agents of one
 repository read different files. The link between a repository and its project now has one home
-(`store::links`), and `rules::project` decides its moves.
+(`store::project_links`), and `rules::project` decides its moves.
 
 What it does:
 
@@ -2206,3 +2206,59 @@ Left open, each with what the code does:
 11. **Files that differ only in the case of their names** (`Plan.md`, `plan.md`) are held back for
     that reason (`bad_name`), also in a project that is the team's again. The person renames one
     and it is sent like any new file, without the question.
+
+## Links between sessions (2026-12-24)
+
+A person stops in one tool and goes on in another one that rondun didn't start. They can say so:
+a link from the first session to the second, on this machine. The states, the reasons and the
+words are `rules::session_link`; the rows are `session_links` in the store.
+
+LK1. **Decided: a link is not a takeover.** It writes no takeover, claim, item or stop move, and
+    starts or stops nothing. The first session keeps its own state, and while the link is current
+    (`rules::session_link::is_current`) the app shows it as continued. The link is history once
+    the first session works again or rondun continues it.
+LK2. **Decided: rondun asks, only the person links.** A question needs something a hook saw in
+    another attended session of the same repository after the stop: it wrote the same plan (or
+    read it and then edited files), claimed the same item, or is the one the work came from. The
+    same folder or a near time alone asks nothing. It asks only when work stopped in the middle:
+    a limit, an error, a pause, or silence during a turn. A session whose turn had ended, or
+    that was opened again only to read it, is linked by hand.
+LK3. **Open: the two windows.** `SUGGEST_WITHIN` (24 hours after the stop) and `SUGGEST_UNTIL`
+    (7 days) are guesses. No real use has been measured yet.
+LK4. **Open: a switch for the questions.** There is none. If they turn out to be wrong often, a
+    machine setting is the next step; linking by hand would stay.
+LK5. **Open: teams and other machines.** A link stays on this machine. A teammate, the web app
+    and the person's other machine still see both sessions as before. Showing it there needs a
+    server table, a sync kind and a rule for who may link whose session. The picker says "Only
+    this computer shows the link" for a team's repository.
+LK6. **Decided: a link is between conversations.** A conversation closed and opened again has a
+    new session row; the link, its question and its place in Plans are on the newest one. One
+    that rondun continued elsewhere is the end of its own: opened again, it starts anew. **Open:**
+    a conversation used in two repositories has a session in each. Each is linked on its own, and
+    sessions of two repositories can't be linked.
+LK7. **Open: work that stopped before the session's last work.** A link starts at the last work
+    of the first session. If the person came back to it before linking, the earlier stop can't be
+    linked any more.
+LK8. **Open: edit warnings.** Files the first session edited still warn others while it counts
+    as open, linked or not. The link says nothing about who may edit.
+LK9. **Open: a stop the app forgets.** A session stopped at a limit reads as quiet once its lease
+    is over, 15 minutes later, so its card, its reset line and the "limit has reset" notice go.
+    This was so before links. A question about it still shows on its quiet row.
+LK10. **Open: `StopState::Continued` in the app.** The app looks for it in the list of stops to
+    see that a hand over arrived, but the core lists only open stops, so that branch never
+    matches; the board's own word does the work.
+LK11. **Not proven: what each tool really sends.** The tests replay the recorded hook samples of
+    four tools, and input written by hand in the shape OpenCode's plugin sends, in every order.
+    They are not real sessions. Still to see on a real machine: a real usage limit in
+    each tool followed by work in another; Claude Code's desktop app, which may send no attended
+    session and then is never asked about; subagents and failed edits in Codex and Grok Build.
+    OpenCode sends no text of a prompt and no title, so a prompt that names the plan can't lead
+    to a question there. A plan it writes, or opens through rondun before it edits files, the
+    same item, or going back to it can.
+LK12. **Open: the plan of a linked session.** The second session shows the plan that came with
+    the link, even after it opens or writes another one, until the person takes the link back.
+    A person can't choose the plan in the picker.
+LK13. **Decided: no approval asked after a link.** A plan that waits for approval has a card in the
+    session that has it now, also after rondun handed it over. After a link it has none: the
+    person already went on with it in another tool. Plans still says "Not approved". The session
+    that made the plan asks again when the work comes back to it.

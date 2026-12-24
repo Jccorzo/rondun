@@ -12,6 +12,7 @@ pub mod account;
 pub mod files;
 pub mod first_steps;
 pub mod history;
+pub mod links;
 pub mod media;
 pub mod now;
 pub mod people;

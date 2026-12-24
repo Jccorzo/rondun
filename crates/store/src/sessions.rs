@@ -178,9 +178,14 @@ pub struct SessionRow {
     pub title: Option<String>,
     /// While stopped at a usage limit: when it resets, when the tool said.
     pub limit_resets_at: Option<Millis>,
+    /// Its last event that shows work (`rules::session_link::moves_mark`), and when.
+    pub mark: i64,
+    pub worked_at: Millis,
+    /// Another conversation started it (a subagent).
+    pub is_child: bool,
 }
 
-pub(crate) const COLUMNS: &str = "id, repository_id, agent, external_id, machine_id, generation, attended, state, pause_reason, started_at, last_event_at, last_event_seq, ended_at, status, word, share, title, limit_resets_at";
+pub(crate) const COLUMNS: &str = "id, repository_id, agent, external_id, machine_id, generation, attended, state, pause_reason, started_at, last_event_at, last_event_seq, ended_at, status, word, share, title, limit_resets_at, coalesce(worked_seq, last_event_seq), coalesce(worked_at, last_event_at), parent_external_id IS NOT NULL";
 
 pub(crate) fn from_row(r: &Row<'_>) -> Result<SessionRow> {
     let id: String = r.get(0)?;
@@ -208,6 +213,9 @@ pub(crate) fn from_row(r: &Row<'_>) -> Result<SessionRow> {
         share: word(&r.get::<_, String>(15)?)?,
         title: r.get(16)?,
         limit_resets_at: r.get::<_, Option<i64>>(17)?.map(Millis),
+        mark: r.get(18)?,
+        worked_at: Millis(r.get(19)?),
+        is_child: r.get(20)?,
     })
 }
 
@@ -289,12 +297,22 @@ fn start(
     let state = session_step(None, SessionMove::Start)?;
     let length = lease_length(state, e.attended(), repo.lease, repo.idle_lease);
     let id = new_id();
+    let mark: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT coalesce(worked_seq, last_event_seq), coalesce(worked_at, last_event_at)
+             FROM sessions WHERE repository_id = ?1 AND agent = ?2 AND machine_id = ?3
+               AND external_id = ?4 ORDER BY generation DESC LIMIT 1",
+            params![repo.id, e.agent.0.as_str(), machine, e.external_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let (worked_seq, worked_at) = mark.unwrap_or((e.seq, e.at));
     {
         tx.execute(
             "INSERT INTO sessions (id, repository_id, attended, agent, external_id,
                machine_id, generation, state, started_at, last_event_at, last_event_seq,
-               fresh_until, parent_external_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, ?12)",
+               fresh_until, parent_external_id, worked_seq, worked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 id,
                 repo.id,
@@ -309,6 +327,8 @@ fn start(
                 e.seq - 1,
                 (Millis(e.at) + length).0,
                 e.parent_id,
+                worked_seq,
+                worked_at,
             ],
         )?;
     }
@@ -454,7 +474,9 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
         "UPDATE sessions SET state = ?1, pause_reason = ?2, ended_at = ?3,
            last_event_at = max(last_event_at, ?4), last_event_seq = ?5, fresh_until = ?6,
            title = coalesce(title, ?9), transcript_path = coalesce(?10, transcript_path),
-           limit_resets_at = ?11
+           limit_resets_at = ?11, parent_external_id = coalesce(parent_external_id, ?13),
+           worked_seq = iif(?12, ?5, coalesce(worked_seq, last_event_seq)),
+           worked_at = iif(?12, max(coalesce(worked_at, 0), ?4), coalesce(worked_at, last_event_at))
          WHERE id = ?7 AND state = ?8 AND last_event_seq < ?5",
         params![
             to.as_str(),
@@ -468,6 +490,8 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
             title,
             e.transcript_path,
             limit_resets_at,
+            rules::session_link::moves_mark(mv),
+            e.parent_id,
         ],
     )?;
     if changed != 1 {

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use api::local::{SessionLink, SessionLinks};
 use api::requests::Board;
 use api::views::{ItemView, SessionView};
 use api::{ItemId, RepositoryId, SessionId};
@@ -10,6 +11,7 @@ use hot_ui::HotValue;
 use rules::ClosedList;
 use rules::Millis;
 use rules::attention::{SessionGroup, session_group, word_label};
+use rules::session_link::continued_in;
 use rules::words::SessionWord;
 
 use crate::clock::{Offset, hh_mm, length};
@@ -57,11 +59,17 @@ impl Group {
         }
     }
 
-    fn of(word: Option<SessionWord>, has_work: bool, mine: bool, may_take_over: bool) -> Group {
+    fn of(
+        word: Option<SessionWord>,
+        has_work: bool,
+        mine: bool,
+        may_take_over: bool,
+        continued: bool,
+    ) -> Group {
         let Some(word) = word else {
             return Group::Other;
         };
-        match session_group(word, has_work, mine, may_take_over) {
+        match session_group(word, has_work, mine, may_take_over, continued) {
             Some(SessionGroup::NeedsYou) => Group::NeedsYou,
             Some(SessionGroup::YourTurn) => Group::YourTurn,
             Some(SessionGroup::Working) => Group::Working,
@@ -157,6 +165,9 @@ pub struct Row {
     pub session_view: SessionView,
     /// The teammate whose session this is; `None` for the person's own.
     pub person: Option<String>,
+    /// The person said this session's work went on in another one, and it is still there: the
+    /// session asks for nothing and can't be handed over until the link is removed.
+    pub continued: Option<SessionLink>,
 }
 
 impl Row {
@@ -205,11 +216,12 @@ impl Row {
 
     /// True when the core allows taking over this session's item right now (`Action::TakeOver`).
     pub fn may_take_over(&self) -> bool {
-        self.item_view.as_ref().is_some_and(|i| {
-            i.actions
-                .iter()
-                .any(|a| a.action.known() == Some(rules::actions::Action::TakeOver) && a.allowed)
-        })
+        self.continued.is_none()
+            && self.item_view.as_ref().is_some_and(|i| {
+                i.actions.iter().any(|a| {
+                    a.action.known() == Some(rules::actions::Action::TakeOver) && a.allowed
+                })
+            })
     }
 
     /// True when the core allows taking over this session's item right now (`Action::TakeOver`),
@@ -217,7 +229,8 @@ impl Row {
     /// local work item if the session didn't record an edit-path hook yet).
     pub fn can_continue(&self) -> bool {
         self.may_take_over()
-            || (self.person.is_none()
+            || (self.continued.is_none()
+                && self.person.is_none()
                 && self.session_view.word.known() == Some(SessionWord::Stopped))
     }
 }
@@ -252,16 +265,17 @@ pub fn rows<'a>(
     offset: Offset,
     projects: &ProjectNames,
 ) -> Vec<Row> {
-    rows_for(boards, offset, projects, None)
+    rows_for(boards, offset, projects, None, None)
 }
 
 /// Every session of every board, as rows, for the person named `me`: a session whose person
-/// has another name is a teammate's.
+/// has another name is a teammate's. `links`: this machine's links between sessions.
 pub fn rows_for<'a>(
     boards: impl IntoIterator<Item = &'a Board>,
     offset: Offset,
     projects: &ProjectNames,
     me: Option<&str>,
+    links: Option<&SessionLinks>,
 ) -> Vec<Row> {
     let mut out = Vec::new();
     for board in boards {
@@ -309,6 +323,20 @@ pub fn rows_for<'a>(
             if person.is_some() && s.word.known() == Some(SessionWord::Waiting) {
                 style.word = word_label(SessionWord::Waiting, false).to_owned();
             }
+            let continued = links
+                .and_then(|l| l.links.iter().find(|l| l.current && l.from.session == s.id))
+                .cloned();
+            if let Some(link) = &continued {
+                style = StateStyle {
+                    word: went_on_in(link),
+                    ..state_style(StateFacts {
+                        word: &SessionWord::TakenOver.into(),
+                        pause_reason: None,
+                        last_event_at: s.last_event_at.into(),
+                        offset,
+                    })
+                };
+            }
             out.push(Row {
                 session: s.id.clone(),
                 repository: board.repository.id.clone(),
@@ -326,6 +354,7 @@ pub fn rows_for<'a>(
                     item.is_some(),
                     person.is_none(),
                     may_take_over,
+                    continued.is_some(),
                 ),
                 style,
                 last_event_at: s.last_event_at.into(),
@@ -337,6 +366,7 @@ pub fn rows_for<'a>(
                 item_view: item.cloned(),
                 session_view: s.clone(),
                 person,
+                continued,
             });
         }
     }
@@ -345,6 +375,15 @@ pub fn rows_for<'a>(
 
 fn held_by(item: &ItemView, session: &SessionId) -> bool {
     item.holder.as_ref().is_some_and(|h| &h.session == session)
+}
+
+/// "Continued in Codex", for the session a link starts at. For a tool this version doesn't
+/// know, the word of any session that went on elsewhere.
+pub(crate) fn went_on_in(link: &SessionLink) -> String {
+    match (link.to.agent.known(), link.from.agent.known()) {
+        (Some(to), Some(from)) => continued_in(to, from),
+        _ => SessionWord::TakenOver.label().to_owned(),
+    }
 }
 
 /// A tool's name: its label from `rules`, or the word as it is.

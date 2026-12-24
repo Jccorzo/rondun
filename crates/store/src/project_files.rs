@@ -744,6 +744,7 @@ fn rename_file(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
         "UPDATE project_files SET conflict_of = ?2 WHERE conflict_of = ?1",
         params![from, to],
     )?;
+    crate::session_links::plan_is_now(tx, from, to)?;
     Ok(())
 }
 
@@ -1412,8 +1413,8 @@ pub(crate) fn forget_server(tx: &Transaction<'_>, project: &str) -> Result<()> {
 
 /// Files of `from` that `to` has too, with the same name and content, are gone from `from`: `to`'s
 /// is the one that stays when the two become one project. Their history stays, and a session's
-/// saved plan is `to`'s file from now on. A yes for one of them is one for that content: `to`'s
-/// doesn't wait for its own ([`HeldBack::NotShared`]).
+/// saved plan is `to`'s file from now on. A yes for one of them is one for that content: `to`'s doesn't wait for its own
+/// ([`HeldBack::NotShared`]).
 pub(crate) fn yield_twins(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
     let twins: Vec<(String, String, Option<String>)> = {
         let mut stmt = tx.prepare_cached(
@@ -1850,6 +1851,19 @@ impl Store {
             Ok(query(tx, "f.plan_of_session = ?1", [session])?
                 .into_iter()
                 .next())
+        })
+    }
+
+    /// The saved plans of the sessions this conversation had before the tool closed it and
+    /// opened it again.
+    pub fn earlier_plan_files(&mut self, session: &str) -> Result<Vec<FileRow>> {
+        self.read(Millis::ZERO, |tx| {
+            let earlier = format!(
+                "f.plan_of_session IN (SELECT t.id FROM sessions s JOIN sessions t ON {}
+                   AND t.generation < s.generation WHERE s.id = ?1)",
+                crate::session_links::same("t", "s")
+            );
+            query(tx, &earlier, [session])
         })
     }
 

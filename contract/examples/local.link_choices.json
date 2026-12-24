@@ -1,0 +1,30 @@
+{
+  "came_from": [
+    {
+      "other": {
+        "agent": "opencode",
+        "session": "5e55a1c0-0000-4000-8000-000000000004",
+        "title": "Try a login page"
+      },
+      "stopped_at": 1797127200000,
+      "word": "ended",
+      "worked_at": 1797127200000
+    }
+  ],
+  "server_time": 1797163200000,
+  "session": "5e55a1c0-0000-4000-8000-000000000003",
+  "went_on": [
+    {
+      "folder": "/Users/ana/code/app",
+      "other": {
+        "agent": "codex",
+        "session": "5e55a1c0-0000-4000-8000-000000000002",
+        "title": "Go on with the login page"
+      },
+      "reason": "same_plan",
+      "stopped_at": 1797161400000,
+      "word": "working",
+      "worked_at": 1797163080000
+    }
+  ]
+}

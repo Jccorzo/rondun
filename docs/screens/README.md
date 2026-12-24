@@ -50,6 +50,13 @@ is the stopped card of a session whose usage limit resets later today: the line 
 resets at 18:00." and the button "Wait until 18:00", which puts the card aside until then.
 `now-limit-tomorrow-*.png` is the same for a reset tomorrow, and `now-limit-reset-*.png` is the
 card once the time has passed: "The limit has reset." and its usual answers. The selected card shows its keys in the other `now-*` pictures too.
+`now-link-ask-light.png` is a stopped session whose work seems to have gone on in another
+provider: the question "Did you continue in Antigravity?" with its reason, Link sessions, Choose
+another session and Dismiss; `now-link-ask-small-dark.png` the same in a small window.
+`link-picker-light.png` is "Choose another session": the sessions the work may have gone on in or
+come from, and the line that says a link changes only the history. `work-linked-dark.png` is the
+stopped session's own screen once it is linked: "Continued in Antigravity", Open that session and
+Remove link, and nothing left to hand over.
 `move-*.png` are repositories that go to the cloud and to a team. `move-team-has-it-*.png` is
 the card on Sessions for a repository a team has already: "Work on it in Acme?", with Work on it
 in Acme, Keep on this machine and Not now. `move-list-light.png` is "Move to a team" pressed on

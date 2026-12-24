@@ -1754,3 +1754,21 @@ fn web_plans_require_current_consent_and_matching_synced_bytes() {
     m.update(Msg::Disconnected { now: T0 });
     assert!(m.web_plans.is_empty());
 }
+
+#[test]
+fn projects_search_matches_repositories_and_workspace_changes_clear_both_searches() {
+    let mut m = with_projects(
+        &[],
+        &[
+            project("p1", "shop", &[REPO], "ok"),
+            project("p2", "brand", &[], "ok"),
+        ],
+    );
+    m.update(Msg::SetProjectsSearch("SHOP repo-0b8".into()));
+    let rows = files_props(&m).projects;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "shop");
+    m.update(Msg::SetPlansSearch("test".into()));
+    m.update(Msg::SelectLocalWorkspace);
+    assert!(m.projects_search.is_empty() && m.plans_search.is_empty());
+}
