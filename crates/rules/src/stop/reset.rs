@@ -376,7 +376,7 @@ fn spaces(s: &str, at: usize) -> usize {
 }
 
 /// Days since 1970-01-01 of a date; `None` for a date that doesn't exist.
-fn days_from_civil(y: i64, m: u32, d: u32) -> Option<i64> {
+pub(crate) fn days_from_civil(y: i64, m: u32, d: u32) -> Option<i64> {
     if !(1..=12).contains(&m) || d == 0 {
         return None;
     }

@@ -4,8 +4,8 @@ use crate::session::{PauseReason, SessionWord};
 use crate::{Code, Millis, Refusal, closed_list};
 
 mod reset;
-pub(crate) use reset::civil_from_days;
 pub use reset::{PHRASE_MAX, RESET_MAX_AHEAD, reset_at, reset_phrase};
+pub(crate) use reset::{civil_from_days, days_from_civil};
 
 closed_list! {
     pub enum StopKind("stop_kind") {
