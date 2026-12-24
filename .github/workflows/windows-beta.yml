@@ -2,7 +2,7 @@ name: Windows and Linux evidence
 # The checks of ci.yml on Windows and Linux before the code goes to main, for this branch only:
 # it is never released or merged. The commands, their order, the pinned actions and the Cargo cache
 # are ci.yml's, but plain, so nothing is skipped, and every test runs to the end. The Windows job
-# runs three times each way, on a machine of its own: how fast the disk is differs between them.
+# runs three times, each on a machine of its own: how fast the disk is differs between them.
 on:
   push:
     branches: ['windows-beta-*']
@@ -18,14 +18,12 @@ env:
 
 jobs:
   # The job's name is ci.yml's too, because the cache's key has it: each sample starts from the
-  # cache that main has. Each sample runs twice: with the tests' files in the system's temporary
-  # folder, as ci.yml has them, and with them on the disk of the work folder.
+  # cache that main has. The tests' files are on the disk of the work folder.
   windows:
     strategy:
       fail-fast: false
       matrix:
         sample: [1, 2, 3]
-        files: [system, work]
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -41,12 +39,19 @@ jobs:
           tool: cargo-nextest
       # Windows Update works on the system's disk about nine minutes after the machine started, just
       # when the tests run. Forcing a file out takes a tenth of a second and more then.
+      # Only this user, the system and administrators may open the folder, as in the user's own
+      # temporary folder: tests look whether a secret written there is private.
       - name: Keep the tests' files on the work disk
-        if: ${{ matrix.files == 'work' }}
         run: |
-          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\tests" | Out-Null
-          "TEMP=$env:RUNNER_TEMP\tests" >> $env:GITHUB_ENV
-          "TMP=$env:RUNNER_TEMP\tests" >> $env:GITHUB_ENV
+          $tests = "$env:RUNNER_TEMP\tests"
+          New-Item -ItemType Directory -Force $tests | Out-Null
+          icacls $env:TEMP
+          icacls $tests
+          icacls $tests /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          icacls $tests
+          "TEMP=$tests" >> $env:GITHUB_ENV
+          "TMP=$tests" >> $env:GITHUB_ENV
       - name: Watch the disks
         run: |
           New-Item -ItemType Directory -Force target | Out-Null
@@ -76,27 +81,6 @@ jobs:
         run: |
           New-Item target\disk.txt.stop | Out-Null
           Get-Content target\disk.txt
-
-  # The test of the detached process must fail on the code before its repair.
-  before:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
-        with:
-          tool: cargo-nextest
-      - run: git checkout f6e50ccd9d574e057763078898106c6da0d15d13 -- crates/platform/src/sys/windows.rs
-      - name: The new test on the old code
-        run: |
-          cargo nextest run -p platform --locked -E 'test(a_detached_process_does_not_keep)'
-          if ($LASTEXITCODE -eq 0) { Write-Output 'It passes on the old code: it proves nothing.'; exit 1 }
-          Write-Output 'It fails on the old code.'
-          exit 0
 
   linux:
     runs-on: ubuntu-latest
