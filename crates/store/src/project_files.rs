@@ -419,6 +419,9 @@ fn hold_for(
     if row.on_disk && name_is_taken(tx, &row.project_id, &row.path_key, Some(&row.id))? {
         return Ok(Some(HeldBack::BadName));
     }
+    if row_waits(tx, row)? {
+        return Ok(Some(HeldBack::NotShared));
+    }
     if row.on_disk {
         let size = row.disk_size.unwrap_or(0);
         if size > TOP_FILE_BYTES {
@@ -455,9 +458,41 @@ fn size_hold(why: HeldBack) -> bool {
     )
 }
 
-/// What is on disk in `project`, a project of this machine that is the team's from now on, waits
-/// for a person's yes ([`HeldBack::NotShared`]). A second file of a name (`bad_name`) waits already,
-/// for another name.
+/// Whether a content of `project` waits for a person's yes ([`HeldBack::NotShared`]), whatever file
+/// it is in: the one place that says so. One that was never read (no `sha256`) is known by its
+/// size. What the team has in the project needs no yes; what is in a person's own files there, the
+/// team doesn't have.
+fn content_waits(
+    tx: &Transaction<'_>,
+    project: &str,
+    size: Option<i64>,
+    sha256: Option<&str>,
+) -> Result<bool> {
+    Ok(tx
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM waiting_contents WHERE project_id = ?1 AND size = ?2
+                      AND (sha256 = ?3 OR sha256 IS NULL OR ?3 IS NULL))
+               AND NOT EXISTS (SELECT 1 FROM project_files WHERE project_id = ?1 AND personal = 0
+                      AND head_sha256 = ?3)",
+        )?
+        .query_row(params![project, size, sha256], |r| r.get(0))?)
+}
+
+/// [`content_waits`] of what is on disk in this file.
+fn row_waits(tx: &Transaction<'_>, row: &FileRow) -> Result<bool> {
+    Ok(row.on_disk
+        && content_waits(
+            tx,
+            &row.project_id,
+            row.disk_size,
+            row.disk_sha256.as_deref(),
+        )?)
+}
+
+/// What is in `project`, a project of this machine that is the team's from now on, waits for a
+/// person's yes ([`HeldBack::NotShared`]): each file on disk, and each content that was saved in it,
+/// under whatever name it comes back. A second file of a name (`bad_name`) waits already, for
+/// another name.
 pub(crate) fn wait_for_a_yes(tx: &Transaction<'_>, project: &str) -> Result<()> {
     for from in [FileSync::Pending, FileSync::HeldBack] {
         let to = file_sync_step(from, SyncMove::Hold(HeldBack::NotShared))?;
@@ -473,10 +508,42 @@ pub(crate) fn wait_for_a_yes(tx: &Transaction<'_>, project: &str) -> Result<()> 
             ],
         )?;
     }
+    tx.execute(
+        "INSERT OR IGNORE INTO waiting_contents (project_id, size, sha256)
+         SELECT f.project_id, v.size, v.sha256
+           FROM project_file_versions v JOIN project_files f ON f.id = v.file_id
+          WHERE f.project_id = ?1 AND v.sha256 IS NOT NULL AND v.size IS NOT NULL
+         UNION
+         SELECT project_id, disk_size, disk_sha256 FROM project_files
+          WHERE project_id = ?1 AND disk = 'present' AND disk_size IS NOT NULL",
+        [project],
+    )?;
     Ok(())
 }
 
-/// The person's yes for one file that waited for it: it is sent, or held back for what is in it.
+/// `from` becomes part of `to`: what waits for a yes in either waits in `to`. But a yes is for a
+/// content: what is in a file of one of them and doesn't wait there, doesn't in the other.
+pub(crate) fn join_waiting(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
+    for (waits_in, other) in [(to, from), (from, to)] {
+        tx.execute(
+            "DELETE FROM waiting_contents WHERE project_id = ?1 AND sha256 IN (
+               SELECT f.disk_sha256 FROM project_files f
+                WHERE f.project_id = ?2 AND f.disk = 'present' AND f.held IS NOT 'not_shared'
+                  AND NOT EXISTS (SELECT 1 FROM waiting_contents w
+                                   WHERE w.project_id = ?2 AND w.sha256 = f.disk_sha256))",
+            [waits_in, other],
+        )?;
+    }
+    // One that waits in both is there already: the rest goes with `from`.
+    tx.execute(
+        "UPDATE OR IGNORE waiting_contents SET project_id = ?2 WHERE project_id = ?1",
+        [from, to],
+    )?;
+    Ok(())
+}
+
+/// The person's yes for one file that waited for it, whose content waits no more: it is sent, or
+/// held back for what is in it.
 fn let_go(tx: &Transaction<'_>, row: &FileRow, project: &crate::ProjectRow) -> Result<()> {
     match hold_for(tx, row, project.read_only, project.bucket)? {
         Some(why) => hold_row(tx, row, why),
@@ -563,6 +630,14 @@ fn record_change(tx: &Transaction<'_>, c: &DiskChange, now: Millis) -> Result<Fi
     let over_top = stat.size > TOP_FILE_BYTES;
     let sha = if over_top { None } else { stat.sha256.clone() };
     let too_large = sha.is_none();
+    // What takes the place of a content that waits for a yes waits too, also in a file held back
+    // for another reason, or with a write on its way.
+    let in_place_of_one = match &row {
+        Some(r) if r.sync != FileSync::Synced => {
+            r.held.is_some_and(HeldBack::outlives_a_change) || row_waits(tx, r)?
+        }
+        _ => false,
+    };
     let id = match &row {
         Some(r) => {
             if r.on_disk && r.disk_sha256 == sha && sha.is_some() && r.executable == stat.executable
@@ -614,6 +689,8 @@ fn record_change(tx: &Transaction<'_>, c: &DiskChange, now: Millis) -> Result<Fi
             let key = path_key(&c.path);
             let first_hold = if name_is_taken(tx, &c.project, &key, None)? {
                 Some(HeldBack::BadName)
+            } else if content_waits(tx, &c.project, Some(stat.size), sha.as_deref())? {
+                Some(HeldBack::NotShared)
             } else if over_top {
                 Some(HeldBack::OverTop)
             } else if too_large {
@@ -659,6 +736,12 @@ fn record_change(tx: &Transaction<'_>, c: &DiskChange, now: Millis) -> Result<Fi
                 session: c.session.as_deref(),
                 server_version: None,
             },
+        )?;
+    }
+    if in_place_of_one {
+        tx.execute(
+            "INSERT OR IGNORE INTO waiting_contents (project_id, size, sha256) VALUES (?1, ?2, ?3)",
+            params![c.project, stat.size, sha],
         )?;
     }
     let r = get(tx, &id)?;
@@ -715,7 +798,13 @@ fn claim_write(tx: &Transaction<'_>, id: &str, new_write_id: &str) -> Result<Opt
         return Ok(None);
     }
     let project = crate::projects::get(tx, &r.project_id)?;
-    if let Some(why) = hold_for(tx, &r, false, project.bucket)?.filter(|w| size_hold(*w)) {
+    // What waits for a yes can have come into this file while another write of it was on its way.
+    let why = if row_waits(tx, &r)? {
+        Some(HeldBack::NotShared)
+    } else {
+        hold_for(tx, &r, false, project.bucket)?.filter(|w| size_hold(*w))
+    };
+    if let Some(why) = why {
         hold_row(tx, &r, why)?;
         return Ok(None);
     }
@@ -1506,6 +1595,10 @@ pub(crate) fn left_cleared(tx: &Transaction<'_>, project: &str) -> Result<()> {
 /// [`Store::share_waiting`], inside a write.
 fn share_waiting(tx: &Transaction<'_>, project: &str) -> Result<usize> {
     let p = crate::projects::get(tx, project)?;
+    tx.execute(
+        "DELETE FROM waiting_contents WHERE project_id = ?1",
+        [project],
+    )?;
     let waiting = query(
         tx,
         "f.project_id = ?1 AND f.held = 'not_shared' ORDER BY f.path, f.id",
@@ -2282,6 +2375,64 @@ mod tests {
             (FileSync::Pending, None)
         );
         assert_eq!(save("plan.md", None, Some("ee")), bad_name);
+    }
+
+    /// What waits for a person's yes is copied over a file that is on its way to the team. The
+    /// first write is finished, and what waits isn't sent after it. What the team has already
+    /// needs no yes.
+    #[test]
+    fn what_waits_is_not_sent_in_a_file_on_its_way_or_that_the_team_has() {
+        let mut s = store();
+        s.create_project("p", "app", "app").unwrap();
+        for (path, sha) in [("mine.md", "mm"), ("local.md", "tt")] {
+            s.record_change(&change("p", path, None, Some(sha)), T0)
+                .unwrap();
+        }
+        let project = serde_json::from_value(serde_json::json!({
+            "id": "p", "team": "team-1", "name": "app", "state": "active", "seq": 1,
+            "live_files": 0, "stored_bytes": 0, "max_files": 100, "max_bytes": 1000,
+            "repositories": [], "created_at": 0, "actions": [],
+        }))
+        .unwrap();
+        assert!(s.back_in_team(&project).unwrap());
+        let waits = (FileSync::HeldBack, Some(HeldBack::NotShared));
+        let is = |f: &FileRow| (f.sync, f.held);
+        for (n, again) in ["mm", "m2"].into_iter().enumerate() {
+            let path = format!("team-{n}.md");
+            let f = s
+                .record_change(&change("p", &path, None, Some("aa")), T0)
+                .unwrap();
+            let write = format!("w-{n}");
+            s.claim_write(&f.id, &write).unwrap().unwrap();
+            s.record_change(&change("p", &path, Some("aa"), Some("mm")), T0)
+                .unwrap();
+            // Changed again meanwhile, or not.
+            s.record_change(&change("p", &path, Some("mm"), Some(again)), T0)
+                .unwrap();
+            accepted(&mut s, &write, &view(&f.id, &path, 1, Some("aa"))).unwrap();
+            assert_eq!(s.claim_write(&f.id, "w-next").unwrap(), None, "{again}");
+            assert_eq!(is(&s.file(&f.id).unwrap()), waits, "{again}");
+        }
+
+        // A file of the team with the same content as one that waits: it is renamed as any other.
+        s.record_head("p", &view("f-t", "teams.md", 1, Some("tt")), false)
+            .unwrap();
+        s.pulled("f-t", 1, Some("tt"), Some(&stat("tt")), None, T0)
+            .unwrap();
+        s.record_change(&change("p", "teams.md", Some("tt"), None), T0)
+            .unwrap();
+        let f = s
+            .record_change(&change("p", "renamed.md", None, Some("tt")), T0)
+            .unwrap();
+        assert_eq!(is(&f), (FileSync::Pending, None));
+        // In a person's own files the team doesn't have it.
+        let mut own = view("f-own", "personal/own.md", 1, Some("mm"));
+        own.visibility = Visibility::Personal.into();
+        s.record_head("p", &own, false).unwrap();
+        let f = s
+            .record_change(&change("p", "from-own.md", None, Some("mm")), T0)
+            .unwrap();
+        assert_eq!(is(&f), waits);
     }
 
     #[test]

@@ -10,6 +10,7 @@ use super::Exit;
 use local_core::files::{self, FilesError, views};
 use rules::actions::Surface;
 use rules::project::{FolderChoice, FolderState, Follow, ProjectLink};
+use rules::project_file::HeldBack;
 use rules::project_presence::Presence;
 use rules::{ClosedList, Millis};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -428,6 +429,15 @@ fn go(what: What) -> Result<(), Stop> {
             }
             .map_err(said)?;
             let size = rules::project_file::size_words(row.disk_size.unwrap_or_default());
+            // The core doesn't send it before a person says yes; `status` has the command.
+            if row.held == Some(HeldBack::NotShared) {
+                println!(
+                    "{}: saved, {size}. Not sent: {}",
+                    row.path,
+                    HeldBack::NotShared.label()
+                );
+                return Ok(());
+            }
             // In a cloud sandbox, whose passes send no big file by themselves: sent now.
             if !move_asked(&mut c, &p, &row.path)? {
                 println!("{}: saved, {size}. The core sends it.", row.path);

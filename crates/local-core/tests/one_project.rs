@@ -854,6 +854,78 @@ async fn a_project_the_team_has_is_the_teams_again() {
     assert!(view["share_to"].is_null());
 }
 
+/// What waits for a person's yes waits under another name too: renamed, renamed again, copied and
+/// the first deleted, moved to another folder, in the project's folder or in its copy beside a
+/// checkout, or saved by an agent's tool. The same yes sends it all.
+#[tokio::test]
+async fn what_waits_for_a_yes_waits_under_another_name() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    let first = on_another_machine(&fake, &ana, &workspace).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    mini.rounds().await;
+    let checkout = mini.repository("app", Some(APP));
+    let (repo, _) = mini.hook(&checkout);
+    mini.rounds().await;
+    let folder = mini.folder(&repo);
+    let leave = rules::project::ProjectHomeMove::Leave;
+    mini.store
+        .project_home(first.as_str(), leave, None)
+        .unwrap();
+    let texts_here = ["renamed", "copied", "moved", "beside", "told"];
+    for text in texts_here {
+        save(&folder.join(format!("plans/{text}.md")), text);
+    }
+    for _ in 0..2 {
+        mini.rounds().await;
+    }
+    assert_eq!(mini.project(&repo), (first.to_string(), Home::Team));
+    let beside = checkout.join(".rondun/files/app");
+    assert_eq!(files_in(&beside)["plans/beside.md"], "beside");
+
+    let rename = |dir: &Path, from: &str, to: &str| {
+        let to = dir.join(to);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::rename(dir.join(from), to).unwrap();
+    };
+    rename(&folder, "plans/renamed.md", "plans/other.md");
+    save(&folder.join("plans/copy.md"), "copied");
+    rename(&folder, "plans/moved.md", "notes/old/moved.md");
+    rename(&beside, "plans/beside.md", "plans/beside-2.md");
+    mini.write_file(&repo, "plans/by-a-tool.md", "told");
+    mini.rounds().await;
+    rename(&folder, "plans/other.md", "other.md");
+    std::fs::remove_file(folder.join("plans/copied.md")).unwrap();
+    mini.rounds().await;
+    rename(&folder, "plans/copy.md", "plans/copy-2.md");
+    save(&folder.join("plans/new.md"), "new");
+    mini.rounds().await;
+
+    let sent = texts(&[("plans/first.md", "first"), ("plans/new.md", "new")]);
+    assert_eq!(there(&fake, &first), sent);
+    for text in texts_here {
+        assert!(!fake.any_body_holds(text.as_bytes()), "{text}");
+    }
+    let view = mini.view(first.as_str());
+    assert_eq!(view["counts"]["held_back"], 6);
+    assert_eq!(view["share_to"]["id"], workspace.as_str());
+
+    mini.share(first.as_str(), &workspace);
+    mini.rounds().await;
+    let all = texts(&[
+        ("notes/old/moved.md", "moved"),
+        ("other.md", "renamed"),
+        ("plans/beside-2.md", "beside"),
+        ("plans/by-a-tool.md", "told"),
+        ("plans/copy-2.md", "copied"),
+        ("plans/first.md", "first"),
+        ("plans/new.md", "new"),
+        ("plans/told.md", "told"),
+    ]);
+    assert_eq!(there(&fake, &first), all);
+    assert_eq!(files_in(&folder), all);
+}
+
 /// The other pair of the old version: only this machine's project, with nothing in it, and the
 /// team's never came here. One folder before and after, and it is the team's.
 #[tokio::test]

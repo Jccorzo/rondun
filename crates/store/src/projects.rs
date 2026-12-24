@@ -258,6 +258,7 @@ fn merge_into(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
         .into());
     }
     crate::project_files::forget_server(tx, from)?;
+    crate::project_files::join_waiting(tx, from, to)?;
     crate::project_files::yield_twins(tx, from, to)?;
     crate::links::becomes_part_of(tx, from, to)?;
     tx.execute(
@@ -1267,6 +1268,21 @@ mod tests {
         s.record_change(&change, T0).unwrap()
     }
 
+    /// `path` is gone from the folder.
+    fn gone(s: &mut crate::Store, project: &str, path: &str) {
+        let was = s.file_at(project, path).unwrap().unwrap();
+        let change = crate::DiskChange {
+            project: project.into(),
+            path: path.into(),
+            new_id: "unused".into(),
+            content: None,
+            seen: was.disk_sha256,
+            made_by: rules::project_file::VersionSource::Folder,
+            session: None,
+        };
+        s.record_change(&change, T0).unwrap();
+    }
+
     /// Each file of `project` as `path sync held`.
     fn files(s: &mut crate::Store, project: &str) -> Vec<String> {
         let rows = s.files(project).unwrap();
@@ -1330,16 +1346,10 @@ mod tests {
         }
         s.record_change(&big, T0).unwrap();
         assert_eq!(files(&mut s, "p-team"), all, "changed again, they wait");
-        save(&mut s, "p-team", "new.md", "aa");
+        save(&mut s, "p-team", "new.md", "cc");
         all.insert(3, "new.md pending".into());
         // Gone before anybody said yes: nothing is left to say it for.
-        let gone = crate::DiskChange {
-            path: "gone.md".into(),
-            seen: Some("aa".into()),
-            content: None,
-            ..big.clone()
-        };
-        s.record_change(&gone, T0).unwrap();
+        gone(&mut s, "p-team", "gone.md");
         assert!(s.claim_write("p-team:gone.md", "w-1").unwrap().is_none());
         all[2] = "gone.md synced".into();
         assert_eq!(files(&mut s, "p-team"), all);
@@ -1374,6 +1384,125 @@ mod tests {
         assert_eq!(files(&mut s, "p-team"), [waits("a.md")]);
     }
 
+    /// What waits for a person's yes is what was saved, not its name: renamed, copied or put back,
+    /// it waits as before. What is new doesn't, and after the yes nothing does.
+    #[test]
+    fn what_waits_for_a_yes_waits_under_every_name() {
+        let mut s = store();
+        s.create_project("p-team", "app", "app").unwrap();
+        let saved = [
+            ("a.md", "a1"),
+            ("b.md", "b1"),
+            ("away.md", "c1"),
+            ("twin.md", "d1"),
+            ("TWIN.md", "e1"),
+        ];
+        for (path, sha) in saved {
+            save(&mut s, "p-team", path, sha);
+        }
+        gone(&mut s, "p-team", "away.md");
+        assert!(s.back_in_team(&view("p-team", "app")).unwrap());
+        let now = |s: &mut crate::Store, path: &str| {
+            let f = s.file_at("p-team", path).unwrap().unwrap();
+            assert_eq!(f.path, path);
+            let held = f.held.map(|h| format!(" {h}")).unwrap_or_default();
+            let claimed = s.claim_write(&f.id, &format!("w-{path}")).unwrap();
+            assert_eq!(
+                claimed.is_some(),
+                f.sync == rules::project_file::FileSync::Pending
+            );
+            format!("{}{held}", f.sync)
+        };
+        let waits = "held_back not_shared";
+        // A scan records what is gone before what is new.
+        let renamed = |s: &mut crate::Store, from: &str, to: &str, sha: &str| {
+            gone(s, "p-team", from);
+            save(s, "p-team", to, sha);
+            assert_eq!(now(s, to), waits, "{from} is {to} now");
+        };
+        renamed(&mut s, "a.md", "renamed.md", "a1");
+        renamed(&mut s, "renamed.md", "notes/again.md", "a1");
+        save(&mut s, "p-team", "notes/again.md", "a2");
+        renamed(&mut s, "notes/again.md", "changed.md", "a2");
+        renamed(&mut s, "changed.md", "as-it-was.md", "a1");
+        save(&mut s, "p-team", "copy.md", "b1");
+        for path in ["b.md", "copy.md"] {
+            gone(&mut s, "p-team", path);
+        }
+        save(&mut s, "p-team", "of-the-copy.md", "b1");
+        assert_eq!(now(&mut s, "of-the-copy.md"), waits);
+        // Not in the folder when the team had the project again, but saved before.
+        save(&mut s, "p-team", "away.md", "c1");
+        assert_eq!(now(&mut s, "away.md"), waits);
+        // Held back for its name, which says nothing of what is in it.
+        save(&mut s, "p-team", "TWIN.md", "e2");
+        renamed(&mut s, "TWIN.md", "free.md", "e2");
+
+        save(&mut s, "p-team", "new.md", "f1");
+        gone(&mut s, "p-team", "free.md");
+        save(&mut s, "p-team", "new-too.md", "e3");
+        for path in ["new.md", "new-too.md"] {
+            assert_eq!(now(&mut s, path), "pending", "{path}");
+        }
+
+        assert_eq!(s.share_waiting("p-team").unwrap(), 4);
+        save(&mut s, "p-team", "late.md", "b1");
+        let all = [
+            "as-it-was.md",
+            "away.md",
+            "late.md",
+            "of-the-copy.md",
+            "twin.md",
+        ];
+        for path in all {
+            let f = s.file_at("p-team", path).unwrap().unwrap();
+            assert!(
+                s.claim_write(&f.id, &format!("y-{path}"))
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
+
+    /// A big file is known by its size until it is read.
+    #[test]
+    fn a_big_file_that_waits_unread_waits_under_every_name() {
+        let mut s = store();
+        s.create_project("p-team", "app", "app").unwrap();
+        let film = |s: &mut crate::Store, path: &str, sha: Option<&str>, size: i64| {
+            let was = s.file_at("p-team", path).unwrap();
+            let change = crate::DiskChange {
+                project: "p-team".into(),
+                path: path.into(),
+                new_id: format!("p-team:{path}"),
+                content: Some(crate::DiskStat {
+                    sha256: sha.map(str::to_owned),
+                    size,
+                    mtime_ns: 1,
+                    executable: false,
+                }),
+                seen: was.and_then(|f| f.disk_sha256),
+                made_by: rules::project_file::VersionSource::Folder,
+                session: None,
+            };
+            let f = s.record_change(&change, T0).unwrap();
+            let held = f.held.map(|h| format!(" {h}")).unwrap_or_default();
+            format!("{}{held}", f.sync)
+        };
+        film(&mut s, "film.mov", None, 9_000_000);
+        assert!(s.back_in_team(&view("p-team", "app")).unwrap());
+        s.conn()
+            .execute("UPDATE projects SET bucket = 1", [])
+            .unwrap();
+        gone(&mut s, "p-team", "film.mov");
+        let waits = "held_back not_shared";
+        assert_eq!(film(&mut s, "cut.mov", Some("a1"), 9_000_000), waits);
+        assert_eq!(film(&mut s, "cut.mov", Some("a2"), 9_000_001), waits);
+        gone(&mut s, "p-team", "cut.mov");
+        assert_eq!(film(&mut s, "last.mov", Some("a2"), 9_000_001), waits);
+        assert_eq!(film(&mut s, "other.mov", Some("b1"), 8_000_000), "pending");
+    }
+
     /// A project that a person shares joins one that is only this machine's here, and the team
     /// has. The yes was for the files of the first: those of the other wait for their own, but for
     /// one that both have.
@@ -1388,6 +1517,7 @@ mod tests {
         };
         s.create_project("p-team", "app", "app").unwrap();
         save(&mut s, "p-team", "both.md", "aa");
+        save(&mut s, "p-team", "kept.md", "cc");
         save(&mut s, "p-team", "kept.md", "aa");
         let r = repo(&mut s);
         s.ensure_project(&r.id, &free, "p-own", T0).unwrap();
@@ -1409,6 +1539,19 @@ mod tests {
             "shared.md pending",
         ];
         assert_eq!(there, want);
+        // What the person shared is sent, though a file that waits holds the same.
+        for path in ["both.md", "shared.md"] {
+            let f = s.file_at("p-team", path).unwrap().unwrap();
+            assert!(
+                s.claim_write(&f.id, &format!("w-{path}"))
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        gone(&mut s, "p-team", "kept.md");
+        save(&mut s, "p-team", "kept-too.md", "cc");
+        let f = s.file_at("p-team", "kept-too.md").unwrap().unwrap();
+        assert_eq!(f.held, Some(rules::project_file::HeldBack::NotShared));
     }
 
     fn other_repo(s: &mut crate::Store, name: &str) -> crate::RepositoryRow {
