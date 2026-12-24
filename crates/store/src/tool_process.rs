@@ -26,6 +26,9 @@ pub enum SessionAbove {
     /// The nearest that is holds several, which can't be told apart. An agent of one of them runs
     /// it, not a person.
     Several,
+    /// Nobody can tell: what started the command has ended (`platform::is_orphan`), as the shell of
+    /// one that an agent sent to the background.
+    Unknown,
 }
 
 impl SessionAbove {
@@ -38,7 +41,7 @@ impl SessionAbove {
     pub fn one(self) -> Option<String> {
         match self {
             SessionAbove::One(id) => Some(id),
-            SessionAbove::None | SessionAbove::Several => None,
+            SessionAbove::None | SessionAbove::Several | SessionAbove::Unknown => None,
         }
     }
 }
@@ -72,7 +75,8 @@ impl Store {
     }
 
     /// Whether a live session's tool is one of `ancestors` (a command's own, nearest first). The
-    /// nearest that is one decides.
+    /// nearest that is one decides. Never [`SessionAbove::Unknown`]: the caller knows whether
+    /// `ancestors` are all there were.
     pub fn session_above(
         &mut self,
         ancestors: &[ToolProcess],
