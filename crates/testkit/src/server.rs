@@ -2049,10 +2049,12 @@ fn apply_change(
                 SessionMove::Pause(r) => Some(r),
                 _ => None,
             };
-            let at = Millis::from(change.at);
+            // No later than now: a machine's clock may be ahead.
+            let at = Millis::from(change.at).min(now);
             let worked = rules::session_link::moves_mark(Some(mv)).then_some(at);
             if from.is_none() {
-                // Its first event is its first work, unless the conversation ran before.
+                // Opening a conversation is no work: one opened again last worked when its last
+                // session did, and a new one didn't yet.
                 let before = w
                     .sessions
                     .values()
@@ -2061,7 +2063,7 @@ fn apply_change(
                             && &s.external_id == external_id
                     })
                     .max_by_key(|s| s.generation)
-                    .map_or(Some(at), |s| s.worked_at);
+                    .and_then(|s| s.worked_at);
                 w.sessions.insert(
                     session.clone(),
                     Session {
@@ -2084,8 +2086,11 @@ fn apply_change(
                         worked_at: before.max(worked),
                     },
                 );
+                // A link may come before the session it names, and shows its run's newest.
+                w.tell_other_boards(session, None, now);
             } else {
                 let s = w.sessions.get_mut(session).expect("session");
+                let before = s.worked_at;
                 s.state = to;
                 s.pause_reason = pause_reason;
                 s.last_event_at = now;
@@ -2094,6 +2099,9 @@ fn apply_change(
                 s.worked_at = s.worked_at.max(worked);
                 if !to.is_open() {
                     s.ended_at = Some(now);
+                }
+                if let Some(at) = worked {
+                    w.tell_other_boards(session, Some((before, at)), now);
                 }
             }
             if !to.is_open() {
@@ -2534,6 +2542,7 @@ fn takeover_accept(
         from_session.as_str(),
         now,
     );
+    w.tell_other_boards(&from_session, None, now);
     takeover_accept_answer(w, id, &req.claim, &item, now)
 }
 
@@ -3210,16 +3219,64 @@ mod tests {
 
     /// A prompt in `session` of `machine`, `minute` minutes from [`NOW`].
     fn works(s: &mut Setup, repo: &RepositoryId, session: &str, conversation: &str, minute: i64) {
+        let status = does(s, repo, (session, conversation, 1), "prompt", minute);
+        assert_eq!(status, 201);
+    }
+
+    /// An event of a session: its id, its conversation and its generation.
+    fn does(
+        s: &mut Setup,
+        repo: &RepositoryId,
+        (session, conversation, generation): (&str, &str, i32),
+        event: &str,
+        minute: i64,
+    ) -> u64 {
         let at = NOW.0 + minute * 60_000;
         let change = j!({
             "id": new_id(), "seq": at, "at": at, "kind": "session_event", "session": session,
-            "agent": "codex", "external_id": conversation, "generation": 1, "attended": true,
-            "event": "prompt",
+            "agent": "codex", "external_id": conversation, "generation": generation,
+            "attended": true, "event": event,
         });
         let body = j!({ "machine": s.machine, "changes": [change] });
         let path = format!("/v0/teams/{}/repositories/{repo}/batch", s.team);
         let answer = s.call(Method::Post, &path, None, body);
-        assert_eq!(answer.1["results"][0]["status"], 201, "{}", answer.1);
+        answer.1["results"][0]["status"].as_u64().unwrap()
+    }
+
+    /// Links `from` to `to`: when the first stopped and the other one worked, and when it was
+    /// said, in minutes from [`NOW`].
+    fn link_of(
+        s: &mut Setup,
+        repo: &RepositoryId,
+        (from, to): (&str, &str),
+        (stopped, worked, said): (i64, i64, i64),
+    ) {
+        let path = format!(
+            "/v0/teams/{}/repositories/{repo}/sessions/{from}/links/{to}",
+            s.team
+        );
+        let at = |minute: i64| NOW.0 + minute * 60_000;
+        let body = j!({
+            "stopped_at": at(stopped), "to_worked_at": at(worked), "said_at": at(said),
+            "state": "linked",
+        });
+        assert_eq!(s.call(Method::Put, &path, Some("app"), body).0, 200);
+    }
+
+    /// The board's links that say `linked`, and whether each is current.
+    fn current(s: &mut Setup, repo: &RepositoryId) -> Vec<(String, String, bool)> {
+        let path = format!("/v0/teams/{}/repositories/{repo}/board", s.team);
+        let board = s.call(Method::Get, &path, None, j!(null)).1;
+        let links = board["links"].as_array().unwrap().iter();
+        let id = |v: &serde_json::Value| v["session"].as_str().unwrap().to_owned();
+        links
+            .filter(|l| l["state"] == "linked")
+            .map(|l| &l["link"])
+            .map(|l| {
+                let current = l["current"].as_bool().unwrap();
+                (id(&l["from"]), id(&l["to"]), current)
+            })
+            .collect()
     }
 
     /// Says `state` about `from` and `to`, for the stop at minute 0, at `minute`.
@@ -3311,5 +3368,68 @@ mod tests {
         s.w.links.off = true;
         let unknown = says(&mut s, &repo, ("a", "b"), "linked", 9);
         assert_eq!((unknown.0, code(&unknown)), (404, "not_found"));
+    }
+
+    #[test]
+    fn a_stop_that_two_clocks_name_has_one_link() {
+        let mut s = setup();
+        let (repo, _) = s.join(&s.team.clone(), "github:1", j!({}));
+        for (id, minute) in [("a", -60), ("b", -50), ("c", -9), ("d", -8)] {
+            works(&mut s, &repo, id, id, minute);
+        }
+        link_of(&mut s, &repo, ("a", "b"), (-60, -50, -45));
+        assert_eq!(does(&mut s, &repo, ("a", "a", 1), "prompt", -10), 200);
+        link_of(&mut s, &repo, ("a", "c"), (-10, -9, -7));
+        // The machine of `a` has it one second later.
+        link_of(&mut s, &repo, ("a", "d"), (-10, -8, -6));
+        let ends = |from: &str, to: &str, current| (from.to_owned(), to.to_owned(), current);
+        let both = [ends("a", "d", true), ends("a", "b", false)];
+        assert_eq!(current(&mut s, &repo), both);
+        link_of(&mut s, &repo, ("a", "c"), (-11, -9, -5));
+        let both = [ends("a", "c", true), ends("a", "b", false)];
+        assert_eq!(current(&mut s, &repo), both);
+    }
+
+    #[test]
+    fn opening_a_conversation_is_no_work_and_its_links_say_when_it_worked() {
+        let mut s = setup();
+        let (repo, _) = s.join(&s.team.clone(), "github:1", j!({}));
+        assert_eq!(does(&mut s, &repo, ("a", "a", 1), "start", -20), 201);
+        for (id, minute) in [("b", -8), ("c", -7)] {
+            works(&mut s, &repo, id, id, minute);
+        }
+        let path = format!("/v0/teams/{}/repositories/{repo}/board", s.team);
+        let board = s.call(Method::Get, &path, None, j!(null)).1;
+        let sessions = board["sessions"].as_array().unwrap().iter();
+        let worked = sessions.filter(|v| v.get("worked_at").is_some());
+        assert_eq!(worked.count(), 2);
+        link_of(&mut s, &repo, ("a", "b"), (-10, -8, -6));
+        let link = |to: &str, current| ("a".to_owned(), to.to_owned(), current);
+        assert_eq!(current(&mut s, &repo), [link("b", true)]);
+        // Work came back to it later.
+        link_of(&mut s, &repo, ("c", "a"), (-7, -4, -3));
+        assert!(current(&mut s, &repo).contains(&link("b", false)));
+    }
+
+    #[test]
+    fn the_board_of_the_other_repository_hears_what_ends_a_link() {
+        let mut s = setup();
+        let (shop, _) = s.join(&s.team.clone(), "github:1", j!({}));
+        let (api, _) = s.join(&s.team.clone(), "github:2", j!({}));
+        let heard = |s: &Setup| s.w.repositories[&api].events.len();
+        works(&mut s, &shop, "a", "a", -20);
+        works(&mut s, &api, "b", "b", -10);
+        link_of(&mut s, &shop, ("a", "b"), (-20, -10, -9));
+        let before = heard(&s);
+        // Work from before the other session's says nothing new; the first one past it does.
+        for (minute, told) in [(-15, 0), (-8, 1), (-7, 1)] {
+            does(&mut s, &shop, ("a", "a", 1), "prompt", minute);
+            assert_eq!(heard(&s) - before, told, "{minute}");
+        }
+        // The board shows the newest session of a conversation.
+        does(&mut s, &shop, ("a", "a", 1), "end", -6);
+        assert_eq!(does(&mut s, &shop, ("a2", "a", 2), "start", -5), 201);
+        assert_eq!(heard(&s) - before, 2);
+        assert_eq!(current(&mut s, &api)[0].0, "a2");
     }
 }

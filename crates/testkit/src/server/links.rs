@@ -6,6 +6,7 @@ use super::*;
 use rules::actions::{Actor, Surface, session_link_actions};
 use rules::session_link::{self as link, LinkState};
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub(super) struct Links {
@@ -25,6 +26,26 @@ struct Link {
     plan: Option<ProjectFileId>,
     state: LinkState,
     said_at: Millis,
+}
+
+impl Link {
+    /// Whether the two are links of one stop of their source, which last worked at `worked_at`:
+    /// two machines may know a stop by two times. Those of the stop it is at now name later work
+    /// than its last; those of an earlier one overlap.
+    fn same_stop(&self, other: &Link, worked_at: Option<Millis>) -> bool {
+        let is_present = |l: &Link| {
+            l.back_at.is_none()
+                && worked_at.is_some_and(|at| link::is_current(false, at.0, l.to_worked_at.0))
+        };
+        self.stopped_at == other.stopped_at
+            || match (is_present(self), is_present(other)) {
+                (true, true) => true,
+                (false, false) => {
+                    self.stopped_at < other.to_worked_at && other.stopped_at < self.to_worked_at
+                }
+                _ => false,
+            }
+    }
 }
 
 impl FakeServer {
@@ -63,6 +84,18 @@ impl World {
         a == b || (key(a).is_some() && key(a) == key(b))
     }
 
+    /// Whether two sessions are of one conversation, and no takeover continued it in another
+    /// session between them.
+    fn same_run(&self, a: &SessionId, b: &SessionId) -> bool {
+        let of = |id: &SessionId| self.sessions.get(id).map_or(0, |s| s.generation);
+        let between = of(a).min(of(b))..of(a).max(of(b));
+        let mut sessions = self.sessions.keys();
+        self.same_conversation(a, b)
+            && !sessions.any(|o| {
+                between.contains(&of(o)) && self.same_conversation(o, a) && self.was_taken_over(o)
+            })
+    }
+
     /// Whether a takeover continued this session, before or after it ended.
     fn was_taken_over(&self, id: &SessionId) -> bool {
         let accepted = |t: &Takeover| {
@@ -72,17 +105,59 @@ impl World {
         self.sessions[id].state == SessionState::TakenOver || self.takeovers.values().any(accepted)
     }
 
-    /// The newest session of a conversation: the last one before a takeover continued it.
+    /// The newest session of a run.
     fn newest_of(&self, id: &SessionId) -> SessionId {
-        let of = |id: &SessionId| self.sessions[id].generation;
-        let mut later: Vec<&SessionId> = self
-            .sessions
-            .keys()
-            .filter(|o| self.same_conversation(o, id) && of(o) >= of(id))
-            .collect();
-        later.sort_by_key(|o| of(o));
-        let last = later.iter().find(|o| self.was_taken_over(o));
-        (*last.or(later.last()).expect("the session itself")).clone()
+        let run = self.sessions.keys().filter(|o| self.same_run(o, id));
+        let newest = run.max_by_key(|o| self.sessions[*o].generation);
+        newest.expect("the session itself").clone()
+    }
+
+    /// When the run of its newest session `id` last worked. The server has no work time of one
+    /// that a join carried or that was only opened: it worked at least as late as any link says.
+    fn last_work(&self, id: &SessionId) -> Option<Millis> {
+        let said = || {
+            let links = self.links.kept.iter();
+            links.flat_map(|l| [(&l.from, l.stopped_at), (&l.to, l.to_worked_at)])
+        };
+        let of_the_run = |(end, at): (&SessionId, Millis)| self.same_run(end, id).then_some(at);
+        let known = self.sessions[id].worked_at;
+        known.or_else(|| said().filter_map(of_the_run).max())
+    }
+
+    /// Tells the boards of other repositories that a session changed in a way that shows in its
+    /// links with their sessions. `worked`: it only worked, last before at the first time and now
+    /// at the second, which matters to a link once, when it passes the work the link names.
+    pub(super) fn tell_other_boards(
+        &mut self,
+        id: &SessionId,
+        worked: Option<(Option<Millis>, Millis)>,
+        now: Millis,
+    ) {
+        let s = &self.sessions[id];
+        let mut told = BTreeSet::new();
+        for l in &self.links.kept {
+            let passes = l.state == LinkState::Linked
+                && worked.is_some_and(|(before, now)| {
+                    l.to_worked_at <= now && before.is_none_or(|before| before < l.to_worked_at)
+                });
+            for (end, other, is_source) in [(&l.from, &l.to, true), (&l.to, &l.from, false)] {
+                let Some(o) = self.sessions.get(other) else {
+                    continue;
+                };
+                if (worked.is_none() || (is_source && passes))
+                    && o.repository != s.repository
+                    && self.same_run(end, id)
+                    && self
+                        .role(&self.repositories[&o.repository].team, &s.user)
+                        .is_some()
+                {
+                    told.insert((o.repository.clone(), other.clone()));
+                }
+            }
+        }
+        for (repo, other) in told {
+            self.event(&repo, api::feed::FeedKind::Session, other.as_str(), now);
+        }
     }
 
     /// A session's last work, for a reader who may link it: their own, the newest of its
@@ -154,8 +229,9 @@ impl World {
             {
                 continue;
             }
-            let worked_at = f.worked_at.max(l.back_at).unwrap_or(l.stopped_at);
+            let worked_at = self.last_work(&from).unwrap_or(l.stopped_at);
             let current = linked
+                && l.back_at.is_none()
                 && link::is_current(self.was_taken_over(&from), worked_at.0, l.to_worked_at.0);
             let end = |id: &SessionId, s: &Session| LinkEnd {
                 session: id.clone(),
@@ -235,68 +311,82 @@ pub(super) fn session_link(
         (200, json(&answer))
     };
 
-    let stopped_at = Millis::from(req.stopped_at);
-    let of_the_stop: Vec<usize> = (0..w.links.kept.len())
-        .filter(|n| {
-            let l = &w.links.kept[*n];
-            l.stopped_at == stopped_at && w.same_conversation(&l.from, &from)
-        })
-        .collect();
-    let is_pair = |n: &&usize| w.same_conversation(&w.links.kept[**n].to, &to);
-    let pair = of_the_stop.iter().find(is_pair).copied();
-    let replaced = of_the_stop
-        .iter()
-        .copied()
-        .find(|n| Some(*n) != pair && w.links.kept[*n].state == LinkState::Linked);
-    let kept = pair.map(|n| &w.links.kept[n]);
-    let mut state = req.state.0;
-    let mut said_at = req.said_at.map_or(now, |t| Millis::from(t).min(now));
-    if state == LinkState::Dismissed && kept.is_none() {
-        return answer(state);
-    }
-    if !link::said_wins(kept.map(|l| l.said_at), said_at) {
-        return answer(kept.map_or(state, |l| l.state));
-    }
-    let other = replaced.filter(|_| state == LinkState::Linked);
-    let newer = other.map(|n| w.links.kept[n].said_at);
-    if let Some(since) = newer.filter(|_| !link::said_wins(newer, said_at)) {
-        // It arrived late: the newer link of the stop stands.
-        (state, said_at) = (LinkState::Dismissed, since);
-    }
-    let new = match pair.map(|n| &w.links.kept[n]) {
-        // Taking a link back changes nothing else of it.
-        Some(kept) if req.state.0 == LinkState::Dismissed => Link {
-            state,
-            said_at,
-            ..kept.clone()
-        },
-        _ => Link {
-            from: from.clone(),
-            to: to.clone(),
-            stopped_at,
-            to_worked_at: Millis::from(req.to_worked_at).min(now),
-            back_at: req.back_at.map(Into::into),
-            plan: req.plan,
-            state,
-            said_at,
-        },
+    let run = w.sessions.iter().filter(|(id, _)| w.same_run(id, &from));
+    let worked_at = run.filter_map(|(_, s)| s.worked_at).max();
+    let mut new = Link {
+        from: from.clone(),
+        to: to.clone(),
+        stopped_at: req.stopped_at.into(),
+        to_worked_at: Millis::from(req.to_worked_at).min(now),
+        back_at: req.back_at.map(Into::into),
+        plan: req.plan,
+        state: req.state.0,
+        said_at: req.said_at.map_or(now, |t| Millis::from(t).min(now)),
     };
-    match pair {
+    // What was said of this pair, and the other links of the stop.
+    let kept = w.links.kept.iter().enumerate();
+    let mut kept: Vec<(usize, &Link)> = kept.filter(|(_, l)| w.same_run(&l.from, &from)).collect();
+    kept.sort_by_key(|(_, l)| (Reverse(l.said_at), l.state != LinkState::Linked));
+    let is_pair = |l: &Link| l.stopped_at == new.stopped_at && w.same_run(&l.to, &to);
+    let pair = kept.iter().find(|(_, l)| is_pair(l)).copied();
+    let linked: Vec<(usize, Millis)> = kept
+        .iter()
+        .filter(|(n, l)| {
+            Some(*n) != pair.map(|(n, _)| n)
+                && l.state == LinkState::Linked
+                && l.same_stop(&new, worked_at)
+        })
+        .map(|(n, l)| (*n, l.said_at))
+        .collect();
+    if req.state.0 == LinkState::Dismissed && pair.is_none() {
+        return answer(LinkState::Dismissed);
+    }
+    if let Some((_, l)) = pair {
+        if !link::said_wins(Some(l.said_at), new.said_at) {
+            return answer(l.state);
+        }
+        new = match req.state.0 {
+            // Taking a link back changes nothing else of it.
+            LinkState::Dismissed => Link {
+                state: new.state,
+                said_at: new.said_at,
+                ..l.clone()
+            },
+            LinkState::Linked => Link {
+                from: l.from.clone(),
+                to: l.to.clone(),
+                ..new
+            },
+        };
+    }
+    let newer = linked.iter().map(|(_, at)| *at).max();
+    if new.state == LinkState::Linked && !link::said_wins(newer, new.said_at) {
+        // It arrived late: the newer link of the stop stands.
+        new.state = LinkState::Dismissed;
+        new.said_at = newer.expect("a newer link");
+    }
+    let (state, said_at) = (new.state, new.said_at);
+    let (stopped_at, to_worked_at) = (new.stopped_at, new.to_worked_at);
+    match pair.map(|(n, _)| n) {
         Some(n) if w.links.kept[n] == new => return answer(state),
         Some(n) => w.links.kept[n] = new,
         None => w.links.kept.push(new),
     }
-    if let Some(n) = other.filter(|_| state == LinkState::Linked) {
-        let other = &mut w.links.kept[n];
-        (other.state, other.said_at) = (LinkState::Dismissed, said_at);
-        let id = other.to.clone();
-        if let Some(repo) = w.sessions.get(&id).map(|s| s.repository.clone()) {
-            w.event(&repo, api::feed::FeedKind::Session, id.as_str(), now);
+    for (n, _) in linked {
+        if state == LinkState::Linked {
+            let other = &mut w.links.kept[n];
+            (other.state, other.said_at) = (LinkState::Dismissed, said_at);
+            let id = other.to.clone();
+            if let Some(repo) = w.sessions.get(&id).map(|s| s.repository.clone()) {
+                w.event(&repo, api::feed::FeedKind::Session, id.as_str(), now);
+            }
         }
     }
     w.event(repo, api::feed::FeedKind::Session, from.as_str(), now);
+    w.tell_other_boards(&from, Some((worked_at, stopped_at)), now);
     if let Some(there) = there {
         w.event(&there, api::feed::FeedKind::Session, to.as_str(), now);
+        w.tell_other_boards(&to, Some((None, to_worked_at)), now);
     }
     answer(state)
 }
