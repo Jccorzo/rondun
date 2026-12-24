@@ -7249,6 +7249,10 @@
     "LocalPlanOrder": {
       "description": "The lines about order in a plan's file: `rules::plan_lines` reads them, and\n`rules::plan_order` says what they mean beside the other plans.",
       "properties": {
+        "folder": {
+          "description": "The folder of the plan's project under `rondun/projects/` on this machine: a full path in a\nline says by it which project it means.",
+          "type": "string"
+        },
         "lines": {
           "description": "As they stand in the file, in its order.",
           "items": {
@@ -7263,6 +7267,7 @@
       },
       "required": [
         "lines",
+        "folder",
         "saved_by_session"
       ],
       "type": "object"
@@ -7340,7 +7345,7 @@
           ]
         },
         "written": {
-          "description": "For `did_it`, and for a `no_wait` without `plan`: the wait, as the file has it.",
+          "description": "For `did_it`, and for a `no_wait` without `plan`: one text of the wait, as the file has it.\nEvery item that means the same goes with it (`rules::plan_order::WaitToEnd`).",
           "type": [
             "string",
             "null"

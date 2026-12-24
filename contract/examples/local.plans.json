@@ -7,6 +7,7 @@
       "changed_at": 1797156600000,
       "file": "f11e0000-0000-4000-8000-000000000011",
       "order": {
+        "folder": "shop",
         "lines": [],
         "saved_by_session": false
       },
@@ -31,6 +32,7 @@
       "changed_at": 1797156000000,
       "file": "f11e0000-0000-4000-8000-000000000012",
       "order": {
+        "folder": "shop",
         "lines": [
           "Waits for: plans/order-online.md"
         ],
@@ -55,6 +57,7 @@
       "changed_at": 1797155400000,
       "file": "f11e0000-0000-4000-8000-000000000013",
       "order": {
+        "folder": "shop",
         "lines": [
           "Waits for: the owner: buy the card reader"
         ],
@@ -79,6 +82,7 @@
       "changed_at": 1797154800000,
       "file": "f11e0000-0000-4000-8000-000000000014",
       "order": {
+        "folder": "shop",
         "lines": [],
         "saved_by_session": false
       },
@@ -101,6 +105,7 @@
       "changed_at": 1797154200000,
       "file": "f11e0000-0000-4000-8000-000000000015",
       "order": {
+        "folder": "shop",
         "lines": [
           "Part of: plans/spring-launch.md",
           "Waits for: nothing"
@@ -126,6 +131,7 @@
       "changed_at": 1797153600000,
       "file": "f11e0000-0000-4000-8000-000000000016",
       "order": {
+        "folder": "shop",
         "lines": [
           "Done: 2026-12-12"
         ],
@@ -152,6 +158,7 @@
       "changed_at": 1797153000000,
       "file": "f11e0000-0000-4000-8000-000000000017",
       "order": {
+        "folder": "shop",
         "lines": [],
         "saved_by_session": true
       },

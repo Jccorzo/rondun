@@ -1,6 +1,7 @@
 {
   "changed": true,
   "order": {
+    "folder": "shop",
     "lines": [
       "Waits for: plans/order-online.md",
       "Waits for: @Luis: order two scanners"

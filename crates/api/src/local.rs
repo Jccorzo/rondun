@@ -488,6 +488,9 @@ pub struct LocalPlanView {
 pub struct LocalPlanOrder {
     /// As they stand in the file, in its order.
     pub lines: Vec<String>,
+    /// The folder of the plan's project under `rondun/projects/` on this machine: a full path in a
+    /// line says by it which project it means.
+    pub folder: String,
     /// A session saves this plan by itself: its order can't be changed here, and a plan can still
     /// wait for it.
     pub saved_by_session: bool,
@@ -502,7 +505,8 @@ pub struct LocalPlanOrderChange {
     /// The other plan: for `wait_for` and `no_wait`, and always for `part_of`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<ProjectFileId>,
-    /// For `did_it`, and for a `no_wait` without `plan`: the wait, as the file has it.
+    /// For `did_it`, and for a `no_wait` without `plan`: one text of the wait, as the file has it.
+    /// Every item that means the same goes with it (`rules::plan_order::WaitToEnd`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written: Option<String>,
     /// For a `wait_for` without `plan`: who does it, as it goes into the file (`@Ana`). `None`:

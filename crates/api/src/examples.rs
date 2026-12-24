@@ -1506,6 +1506,7 @@ fn plan_order_examples(out: &mut Vec<Example>) {
     let id = |n: u8| ProjectFileId::new(format!("f11e0000-0000-4000-8000-0000000000{n:02}"));
     let order = |lines: &[&str]| LocalPlanOrder {
         lines: lines.iter().map(|l| (*l).to_owned()).collect(),
+        folder: "shop".into(),
         saved_by_session: false,
     };
     let plan = |n: u8, path: &str, title: &str, steps: (u32, u32, u32), lines: &[&str]| {
