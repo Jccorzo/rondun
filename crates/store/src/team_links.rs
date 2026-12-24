@@ -23,6 +23,9 @@ use std::collections::HashSet;
 
 /// The route that tells the server of a link.
 const ROUTE: &str = "session_link";
+/// Whether the saved copy of a team's board (`team_copies`) says what links there are: not when
+/// an older server sent it, or an older core saved it.
+const LISTS_LINKS: &str = "json_type(board, '$.links') = 'array'";
 /// The most links of the team read at once, the newest stop first.
 const LINKS_LIMIT: i64 = 500;
 /// The most sessions of other machines the person chooses from.
@@ -150,7 +153,7 @@ pub(crate) fn queue(tx: &Transaction<'_>, now: Millis) -> Result<usize> {
                  ELSE l.sent IS 'linked' END
            AND {known}
            AND EXISTS (SELECT 1 FROM team_copies c WHERE c.repository_id = f.repository_id
-                         AND json_type(c.board, '$.links') = 'array')
+                         AND {LISTS_LINKS})
          ORDER BY l.at, l.rowid",
         worked_at = links::worked_at("t"),
         to_in_team = in_team("t"),
@@ -753,6 +756,19 @@ fn is_mine(view: &SessionLink, is_here: bool, person: &Option<String>) -> bool {
 }
 
 impl Store {
+    /// The core reads the boards that list no links again at its next round, also when nothing
+    /// changed in their repositories since. It calls this at its start: an older core went on
+    /// saving such boards until then, and the server may know links by now.
+    pub fn read_boards_again_for_links(&mut self, now: Millis) -> Result<()> {
+        self.write(now, |tx| {
+            tx.execute(
+                &format!("UPDATE team_copies SET last_seq = 0 WHERE ({LISTS_LINKS}) IS NOT TRUE"),
+                [],
+            )?;
+            Ok(())
+        })
+    }
+
     /// The team's links that say `linked`, those of teammates too, the newest stop first. A link
     /// on the boards of two repositories is there once.
     pub fn team_links(&mut self, now: Millis) -> Result<Vec<TeamLinkRow>> {
@@ -1201,6 +1217,16 @@ mod tests {
         accept_all(&mut s, &r);
         shows(&mut s, &r, None, vec![]);
         assert_eq!(own_state(&s), "linked");
+    }
+
+    #[test]
+    fn only_the_boards_that_list_no_links_are_read_again() {
+        let mut s = store();
+        let (new, old) = (shared(&mut s, "app"), shared(&mut s, "web"));
+        shows(&mut s, &old, None, vec![]);
+        s.read_boards_again_for_links(T0).unwrap();
+        assert_eq!(s.feed_position(&new.id, T0).unwrap(), 1);
+        assert_eq!(s.feed_position(&old.id, T0).unwrap(), 0);
     }
 
     #[test]

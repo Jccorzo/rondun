@@ -28,6 +28,22 @@ fn open_store(folders: &Folders) -> Result<store::Store, String> {
     store::Store::open(&folders.data().join(store::FILE_NAME)).map_err(|e| e.to_string())
 }
 
+/// The store of the one core that runs, put right where only it can: call it with the core's
+/// lock held.
+fn open_core_store(folders: &Folders) -> Result<store::Store, String> {
+    let mut store = open_store(folders)?;
+    // A disk copied from another machine gets a new machine id here, before anything is sent.
+    let hardware = platform::hardware_id().map_err(|e| e.to_string())?;
+    store
+        .check_machine(&hardware, system_now())
+        .map_err(|e| e.to_string())?;
+    // Retire any legacy Seatbelt-fenced launches left open from older versions.
+    let _ = store.end_stale_fenced_launches(system_now());
+    // An older core may have run until now, beside a newer command.
+    let _ = store.read_boards_again_for_links(system_now());
+    Ok(store)
+}
+
 /// How `rondun core` ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CoreEnd {
@@ -43,15 +59,7 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
     let Some(lock) = CoreLock::try_acquire(folders).map_err(|e| e.to_string())? else {
         return Ok(CoreEnd::AlreadyRunning);
     };
-    let mut store = open_store(folders)?;
-    // A disk copied from another machine gets a new machine id here, before anything is sent.
-    let hardware = platform::hardware_id().map_err(|e| e.to_string())?;
-    store
-        .check_machine(&hardware, system_now())
-        .map_err(|e| e.to_string())?;
-    // Retire any legacy Seatbelt-fenced launches left open from older versions.
-    let _ = store.end_stale_fenced_launches(system_now());
-    let local = Arc::new(StoreLocal::new(store, system_now));
+    let local = Arc::new(StoreLocal::new(open_core_store(folders)?, system_now));
     local.keep_files_in(folders.clone());
     // Project files get their own connection: a pass holds it while it waits on the network.
     let files_store = open_store(folders)?;
@@ -141,4 +149,41 @@ pub fn run_mcp(folders: &Folders) -> Result<(), String> {
             .await
             .map_err(|e| e.to_string())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_core_starts_with_the_boards_that_list_no_links_to_read_again() {
+        let root = std::env::temp_dir().join(format!("rondun-start-{}", store::new_id()));
+        let vars = platform::Vars {
+            rondun_home: Some(root.clone()),
+            user_id: Some("test".into()),
+            ..Default::default()
+        };
+        let folders = Folders::resolve(platform::Os::current(), &vars).unwrap();
+        let example = api::examples::all()
+            .into_iter()
+            .find(|e| e.name == "board")
+            .expect("an example board");
+        let mut board: api::requests::Board = serde_json::from_value(example.json).unwrap();
+        board.links = None;
+        let shop = store::RepositorySpec {
+            root_key: "path:/work/shop".into(),
+            name: "shop".into(),
+        };
+        // An older core saved it, on a store that a newer command had already moved on.
+        let mut store = open_store(&folders).unwrap();
+        let now = system_now();
+        let shop = store.ensure_repository(&shop, now).unwrap().id;
+        store.save_copy(&shop, &board, 7, now, now).unwrap();
+        drop(store);
+
+        let mut store = open_core_store(&folders).unwrap();
+        assert_eq!(store.feed_position(&shop, now).unwrap(), 0);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

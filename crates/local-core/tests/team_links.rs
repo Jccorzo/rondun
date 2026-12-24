@@ -508,6 +508,30 @@ async fn an_older_server_gets_no_link_until_it_is_new() {
     assert_eq!(laptop.asks("shop"), (0, 0));
 }
 
+/// The board here is one an older core saved, though the server knows links, and nothing changes
+/// in the repository.
+#[tokio::test]
+async fn a_core_reads_a_board_without_links_again_when_it_starts() {
+    let w = World::new().await;
+    w.fake.set_links(false);
+    let (laptop, _desk, old, _) = w.stopped_here_went_on_there().await;
+    let here = laptop.works("shop", Agent::Codex, "here");
+    laptop.links_pair(&old, &here);
+    laptop.round().await;
+    w.fake.set_links(true);
+    laptop.round().await;
+    laptop.round().await;
+    assert!(w.linked().is_empty());
+
+    laptop
+        .local
+        .with(|s, now| s.read_boards_again_for_links(now))
+        .unwrap();
+    laptop.round().await;
+    laptop.round().await;
+    assert_eq!(w.linked(), [(old.id, here.id)]);
+}
+
 #[tokio::test]
 async fn a_decision_made_offline_arrives_late_and_the_last_word_stands() {
     let w = World::new().await;

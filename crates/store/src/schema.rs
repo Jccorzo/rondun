@@ -68,8 +68,7 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
 /// - `session_links.back_at`: a link of such a stop, and when its session worked again;
 /// - `session_links.sent`: what the team server was last told of a link;
 /// - `team_links`: the links with a session that is not this machine's;
-/// - `machine.person_id`: who is signed in here;
-/// - every copy of a team's board is read again: one saved before knew no links.
+/// - `machine.person_id`: who is signed in here.
 fn version_links_everywhere() -> String {
     use rules::session_link::LinkState;
     use rules::settings::LinkQuestions;
@@ -125,8 +124,6 @@ CREATE INDEX team_links_from ON team_links (from_session);
 -- The person signed in on this machine, as `GET /v0/me` named them: their sessions on other
 -- machines are theirs to link. NULL while nobody is.
 ALTER TABLE machine ADD COLUMN person_id TEXT;
-
-UPDATE team_copies SET last_seq = 0;
 "#,
         asks = LinkQuestions::default().as_str(),
         asking = check_in::<LinkQuestions>("link_questions"),
