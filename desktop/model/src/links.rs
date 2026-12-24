@@ -12,6 +12,7 @@ use api::requests::One;
 use hot_ui::HotValue;
 use rules::session::Agent;
 use rules::session_link::{self as words, LinkReason, LinkState};
+pub use rules::settings::{LINK_QUESTIONS_LABEL, LINK_QUESTIONS_NOTE};
 use rules::{ClosedList, Millis};
 
 use crate::app::{AppModel, Msg, Out, Screen, Section, Target};

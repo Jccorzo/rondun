@@ -797,3 +797,65 @@ fn a_plan_keeps_its_author_first_and_a_link_asks_for_no_approval() {
     assert_eq!(row.agents, ["claude-code", "codex"]);
     assert_eq!(m.needs_you_parts().0, 1, "its own plan waits for an answer");
 }
+
+// ---- The switch for the questions ----
+
+fn settings(link_questions: Option<&str>) -> Value {
+    let mut s = testkit::example("local.settings");
+    match link_questions {
+        Some(on) => s["link_questions"] = on.into(),
+        None => drop(s.as_object_mut().unwrap().remove("link_questions")),
+    }
+    s
+}
+
+#[test]
+fn the_questions_have_a_switch_and_the_core_is_asked_again_after_it() {
+    let mut m = linked(
+        &[("stopped", "a"), ("working", "b")],
+        links(json!([]), json!([suggestion("a", "b")])),
+    );
+    // An older core has no such setting: no switch, and it is never sent.
+    assert_eq!(m.settings_props(T0).link_questions, None);
+    assert!(asks(&press(&mut m, Action::SetLinkQuestions(false))).is_empty());
+    let save = |m: &mut AppModel, action: Action, saved: Value| {
+        let sent = ask_for(&press(m, action), "/local/settings");
+        let out = answer(m, &sent, saved);
+        (sent.body.unwrap(), out)
+    };
+    let other = Action::SetContinueWith("ask".into());
+    let (body, _) = save(&mut m, other.clone(), settings(Some("on")));
+    assert_eq!(body.get("link_questions"), None);
+    assert_eq!(m.settings_props(T0).link_questions, Some(true));
+
+    let (body, out) = save(
+        &mut m,
+        Action::SetLinkQuestions(false),
+        settings(Some("off")),
+    );
+    assert_eq!(body["link_questions"], "off");
+    assert_eq!(body["seen_version"], 3);
+    assert_eq!(
+        body["team_features"], "on",
+        "the others are sent as they are"
+    );
+    assert_eq!(m.settings_props(T0).link_questions, Some(false));
+    // The question shows until the core says there is none.
+    assert!(select(&mut m, "a").link.unwrap().ask.is_some());
+    let read = ask_for(&out, "/sessions/summary");
+    let l = links(json!([]), json!([]));
+    answer(
+        &mut m,
+        &read,
+        json!({"server_time": T0.0, "sessions": [], "links": l}),
+    );
+    let l = select(&mut m, "a").link.unwrap();
+    assert!(
+        l.ask.is_none() && l.offer.is_some(),
+        "linking by hand stays"
+    );
+
+    // Another setting asks for no new read.
+    let (_, out) = save(&mut m, other, settings(Some("off")));
+    assert!(asks(&out).is_empty(), "{out:?}");
+}

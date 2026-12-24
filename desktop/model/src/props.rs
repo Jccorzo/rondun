@@ -79,6 +79,8 @@ pub enum Action {
     SetContinueWith(String),
     /// Turn "Share counts with rondun's owner" on or off (pilot only).
     SetShareCounts(bool),
+    /// Turn the questions about where stopped work went on, on or off.
+    SetLinkQuestions(bool),
     /// The answer to the restatement question: the takeover and the grade's word.
     GradeRestatement(String, String),
     /// "Report this to rondun's owner" (pilot only).
@@ -437,6 +439,7 @@ impl Action {
                 now,
             },
             Action::SetShareCounts(on) => Msg::SetShareCounts { on, now },
+            Action::SetLinkQuestions(on) => Msg::SetLinkQuestions { on, now },
             Action::GradeRestatement(takeover, grade) => Msg::GradeRestatement {
                 takeover: api::TakeoverId::new(takeover),
                 grade: grade.parse().ok()?,
@@ -1424,6 +1427,8 @@ pub struct SettingsProps {
     pub continue_with_error: Option<String>,
     /// "Share counts with rondun's owner": `Some(on)` only while this machine is in the pilot.
     pub share_counts: Option<bool>,
+    /// Whether rondun asks where stopped work went on; `None` hides the switch.
+    pub link_questions: Option<bool>,
     /// What notifications do here, or why there are none.
     pub notifications: String,
     /// The person won't get notifications: the line shows as a warning.
@@ -2851,6 +2856,7 @@ impl AppModel {
                 (s.pilot_phase.known() != Some(rules::settings::PilotPhase::None))
                     .then(|| s.share_counts.known() == Some(rules::settings::ShareCounts::On))
             }),
+            link_questions: self.link_questions(),
             notifications: self.notification_access.line().into(),
             notifications_off: self.notification_access.off(),
             fetch_up_to: self.files.media.settings_props(self.connection.may_write()),

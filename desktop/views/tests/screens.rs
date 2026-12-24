@@ -232,6 +232,23 @@ fn settings_controls() {
     );
 }
 
+/// The switch of the questions about links; a core without the setting has none.
+fn settings_link_questions() {
+    let label = desktop_model::links::LINK_QUESTIONS_LABEL;
+    check_without("settings-fetch", scenes::settings_fetch(), &[], &[label]);
+    check(
+        "settings-link-questions",
+        scenes::settings_link_questions(),
+        &[label],
+    );
+    let off = Action::SetLinkQuestions(false);
+    presses(
+        "settings-link-questions-presses",
+        scenes::settings_link_questions(),
+        &[("link-questions".to_owned(), off)],
+    );
+}
+
 fn settings_notifications_off() {
     let scene = scenes::settings_notifications_off();
     let p = settings(&scene);
@@ -2510,6 +2527,7 @@ const TESTS: &[(&str, fn())] = &[
     ("now_linked", now_linked),
     ("link_picker", link_picker),
     ("link_picker_presses", link_picker_presses),
+    ("settings_link_questions", settings_link_questions),
     ("work_there_and_back", work_there_and_back),
     ("work_link_ask", work_link_ask),
     ("work_linked", work_linked),

@@ -2,6 +2,7 @@
 //! for its rules and cloud agent access.
 
 use desktop_model::app::{SettingsTab, ThemeChoice};
+use desktop_model::links::{LINK_QUESTIONS_LABEL, LINK_QUESTIONS_NOTE};
 use desktop_model::moves::{NEW_REPOSITORIES_HEADING, NewRepositoriesProps};
 use desktop_model::props::{Action, SettingsProps, SettingsRepoDetailProps, SettingsRepoItemProps};
 use desktop_model::style::Tone;
@@ -223,6 +224,11 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                     )),
             )
         })
+        .when_some(props.link_questions, |el, on| {
+            let may_change = props.may_write && !props.continue_with_busy;
+            el.child(rule(pal))
+                .child(link_questions(on, may_change, pal, on_action))
+        })
         .when_some(props.fetch_up_to.as_ref(), |el, f| {
             el.child(rule(pal)).child(fetch_up_to(f, pal, on_action))
         })
@@ -260,6 +266,32 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
             el.child(section_card("Pilot privacy", pal, privacy))
         })
         .child(section_card("Updates", pal, updates))
+        .into_any_element()
+}
+
+/// Whether rondun asks where stopped work went on.
+fn link_questions(
+    on: bool,
+    may_change: bool,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let cb = on_action.clone();
+    v_flex()
+        .gap_1()
+        .child(
+            row().child(parts::body(LINK_QUESTIONS_LABEL, pal)).child(
+                Switch::new("link-questions")
+                    .small()
+                    .accessibility_label(LINK_QUESTIONS_LABEL)
+                    .checked(on)
+                    .disabled(!may_change)
+                    .on_change(move |value, w, cx| {
+                        cb.emit(Action::SetLinkQuestions(*value), w, cx)
+                    }),
+            ),
+        )
+        .child(parts::quiet(LINK_QUESTIONS_NOTE, pal))
         .into_any_element()
 }
 

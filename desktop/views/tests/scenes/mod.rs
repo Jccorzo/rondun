@@ -62,6 +62,8 @@ pub struct FakeFiles {
     pub limit_resets: Vec<(String, i64)>,
     /// Where new repositories go, as `GET /v0/local/settings` answers it.
     pub new_repositories: Option<&'static str>,
+    /// Whether the core asks where stopped work went on; `None`: one without the setting.
+    pub link_questions: Option<&'static str>,
     /// What Get, Free and Cancel of a file answer, `(status, body)`.
     pub presence: Option<(u16, Value)>,
     /// What `GET /v0/local/transfers` lists.
@@ -285,6 +287,9 @@ impl FakeFiles {
             });
             if let Some(n) = self.new_repositories {
                 settings["new_repositories"] = n.into();
+            }
+            if let Some(q) = self.link_questions {
+                settings["link_questions"] = q.into();
             }
             return Some((200, settings));
         }
@@ -1221,6 +1226,18 @@ pub fn link_picker() -> Scene {
     s.send(Msg::PickLink {
         went_on: true,
         other: api::SessionId::new(WORKING),
+    });
+    s
+}
+
+/// Settings of a core that has the switch for the questions.
+pub fn settings_link_questions() -> Scene {
+    let mut s = now();
+    s.files.lock().unwrap().link_questions = Some("on");
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Settings,
+        now,
     });
     s
 }
@@ -2165,6 +2182,7 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("now-link-which", now_link_which()),
         ("now-linked", now_linked()),
         ("link-picker", link_picker()),
+        ("settings-link-questions", settings_link_questions()),
         ("work-link-ask", work_link_ask()),
         ("work-linked", work_linked()),
         ("work-came-from", work_came_from()),
