@@ -21,7 +21,8 @@ pub const SUGGEST_WITHIN: Millis = Millis(24 * 60 * 60 * 1000);
 pub const SUGGEST_UNTIL: Millis = Millis(7 * 24 * 60 * 60 * 1000);
 
 /// Whether a session's move is work, so its mark goes to this event. The event that makes the
-/// session always sets it.
+/// session sets it too, unless the conversation ran before: then it keeps its earlier mark, so
+/// one opened again only to read it did no work.
 ///
 /// Only a prompt and the use of tools are work. Opening or closing the conversation is not. Nor
 /// is a failure: OpenCode tries again by itself during a limit, and Claude Code's missed limit is
@@ -165,7 +166,7 @@ pub struct After {
     pub attended: bool,
     /// Whether both work in the same checkout folder; `None` when one of them isn't known.
     pub same_folder: Option<bool>,
-    /// A link says the source's work came from this session.
+    /// A link says the source's work came from this session's conversation.
     pub came_from: bool,
     /// Its first work.
     pub worked_at: Option<Millis>,
@@ -177,7 +178,7 @@ pub struct After {
     /// The last time it edited a file of the repository. Project files don't count: a review of
     /// the plan is written there.
     pub edited_at: Option<Millis>,
-    /// When it claimed an item the source had held.
+    /// When it claimed the item the source held last.
     pub claimed_item_at: Option<Millis>,
 }
 
@@ -213,6 +214,9 @@ pub struct PlanSession<'a> {
     pub session: &'a str,
     pub open: bool,
     pub word: SessionWord,
+    /// It did more than read the plan: the plan was saved from it, or it wrote the plan's file
+    /// or edited files.
+    pub worked: bool,
     /// Its work is somewhere else now: a current link leaves it, or a takeover continued it.
     pub moved_on: bool,
     pub started_at: Millis,
@@ -229,13 +233,15 @@ pub struct Moved<'a> {
 }
 
 /// The session that works on a plan now, or did last: an open one before an ended one, then the
-/// newest event. Once the work moved, only the sessions it moved between count, so one that just
-/// reads the plan never stands in for them; of two at work, the one it moved to last.
+/// newest event. Once the work moved, one that only read the plan doesn't stand in for the
+/// sessions it moved between, unless all of those ended or went quiet; of two at work, the one
+/// it moved to last.
 pub fn plan_session<'a>(sessions: &[PlanSession<'a>], moves: &[Moved<'a>]) -> Option<&'a str> {
+    let has_it = sessions
+        .iter()
+        .any(|s| s.open && !s.moved_on && s.word != SessionWord::Quiet && is_in(moves, s.session));
     let key = |s: &PlanSession<'a>| {
-        let moved = moves
-            .iter()
-            .any(|m| m.to == s.session || m.from == s.session);
+        let moved = is_in(moves, s.session);
         let live = moved && matches!(s.word, SessionWord::Working | SessionWord::Waiting);
         let arrived = moves
             .iter()
@@ -243,7 +249,7 @@ pub fn plan_session<'a>(sessions: &[PlanSession<'a>], moves: &[Moved<'a>]) -> Op
             .map(|m| m.at)
             .max();
         (
-            moved,
+            moves.is_empty() || moved || s.worked || (s.open && !has_it),
             !s.moved_on,
             s.open,
             live,
@@ -255,9 +261,15 @@ pub fn plan_session<'a>(sessions: &[PlanSession<'a>], moves: &[Moved<'a>]) -> Op
     sessions.iter().max_by_key(|s| key(s)).map(|s| s.session)
 }
 
+/// Whether work moved to or from this session.
+fn is_in(moves: &[Moved<'_>], session: &str) -> bool {
+    moves.iter().any(|m| m.from == session || m.to == session)
+}
+
 /// The turns of a plan, in order: which session had the work, and since when. Empty when the
-/// work never moved. The last turn is [`plan_session`]'s, so a person who went back to the first
-/// conversation sees it twice.
+/// work never moved. A session that worked on it with no link or takeover has a turn from its
+/// start. The last turn is [`plan_session`]'s, so a person who went back to the first
+/// conversation sees it twice; one that only read the plan has none.
 pub fn plan_turns<'a>(sessions: &[PlanSession<'a>], moves: &[Moved<'a>]) -> Vec<(&'a str, Millis)> {
     let find = |id: &str| sessions.iter().find(|s| s.session == id);
     let mut moves: Vec<Moved<'a>> = moves
@@ -284,11 +296,27 @@ pub fn plan_turns<'a>(sessions: &[PlanSession<'a>], moves: &[Moved<'a>]) -> Vec<
     }
     turns.extend(moves.iter().map(|m| (m.to, m.at)));
     turns.sort_by_key(|(_, at)| *at);
-    if let Some(now) = plan_session(sessions, &moves)
-        && turns.last().is_some_and(|(last, _)| *last != now)
+    let last = turns.last().map_or(Millis::ZERO, |(_, at)| *at);
+    let now = plan_session(sessions, &moves).and_then(find);
+    if let Some(s) = now
+        && turns.last().is_some_and(|(id, _)| *id != s.session)
     {
-        let at = find(now).map_or(Millis::ZERO, |s| s.last_event_at);
-        turns.push((now, at));
+        if is_in(&moves, s.session) {
+            turns.push((s.session, s.last_event_at.max(last)));
+        } else if s.worked {
+            turns.push((s.session, s.started_at.max(last)));
+        }
+    }
+    let last = turns.last().map_or(Millis::ZERO, |(_, at)| *at);
+    let before = sessions
+        .iter()
+        .filter(|s| s.worked && !is_in(&moves, s.session) && last.is_after(s.started_at));
+    let before: Vec<_> = before.map(|s| (s.session, s.started_at)).collect();
+    if let Some(now) = turns.pop() {
+        let seen = |s: &(&str, Millis)| s.0 != now.0;
+        turns.extend(before.into_iter().filter(seen));
+        turns.sort_by_key(|(_, at)| *at);
+        turns.push(now);
     }
     turns.dedup_by(|b, a| a.0 == b.0);
     turns
@@ -319,7 +347,7 @@ pub const CAME_FROM: &str = "Continued from";
 /// Under a source whose link is current, before the button that opens the other session.
 pub const OPEN_IT: &str = "Open that session";
 /// The picker with nothing to show.
-pub const NOTHING_TO_LINK: &str = "rondun hasn't seen work in another conversation here yet.";
+pub const NOTHING_TO_LINK: &str = "There is no other session here to link yet.";
 /// The undo line after a link was made.
 pub const LINKED: &str = "Sessions linked.";
 
@@ -542,10 +570,15 @@ mod tests {
             session,
             open: !matches!(word, SessionWord::Ended | SessionWord::TakenOver),
             word,
+            worked: false,
             moved_on: false,
             started_at: Millis(at.0),
             last_event_at: Millis(at.1),
         }
+    }
+
+    fn worked<'a>(s: PlanSession<'a>) -> PlanSession<'a> {
+        PlanSession { worked: true, ..s }
     }
 
     fn gone<'a>(s: PlanSession<'a>) -> PlanSession<'a> {
@@ -584,13 +617,11 @@ mod tests {
         // Claude Code stopped at 10 and Codex, open since 5, went on.
         let a = gone(plan("a", SessionWord::Stopped, (1, 10)));
         let b = plan("b", SessionWord::Working, (5, 15));
-        // One that only reads the plan is never the one at work, even when the other ended.
+        // One that only reads the plan is not the one at work.
         let reader = plan("r", SessionWord::Working, (12, 18));
         let there = [moved("a", "b", 10)];
         assert_eq!(plan_session(&[a, b, reader], &there), Some("b"));
         assert_eq!(names(&plan_turns(&[a, b, reader], &there)), ["a", "b"]);
-        let ended = plan("b", SessionWord::Ended, (5, 15));
-        assert_eq!(plan_session(&[a, ended, reader], &there), Some("b"));
 
         // Back in the first conversation, before anyone links it.
         let a = plan("a", SessionWord::Working, (1, 30));
@@ -601,6 +632,44 @@ mod tests {
         let back = [moved("b", "a", 20), moved("a", "b", 10)];
         assert_eq!(names(&plan_turns(&[a, b], &back)), ["a", "b", "a"]);
         assert_eq!(plan_session(&[a, b], &back), Some("a"));
+    }
+
+    #[test]
+    fn a_later_session_has_the_plan_once_the_ones_it_moved_between_ended() {
+        let a = gone(plan("a", SessionWord::Ended, (1, 10)));
+        let b = plan("b", SessionWord::Ended, (5, 20));
+        let there = [moved("a", "b", 10)];
+        // Started on the plan the next day: at work before its first edit, a turn after it.
+        let c = plan("c", SessionWord::Working, (50, 55));
+        assert_eq!(plan_session(&[a, b, c], &there), Some("c"));
+        assert_eq!(names(&plan_turns(&[a, b, c], &there)), ["a", "b"]);
+        let c = worked(c);
+        assert_eq!(names(&plan_turns(&[a, b, c], &there)), ["a", "b", "c"]);
+        // Ended too: it still had the plan last. A later one that only read it didn't.
+        let c = PlanSession {
+            open: false,
+            word: SessionWord::Ended,
+            ..c
+        };
+        let reader = plan("r", SessionWord::Ended, (60, 70));
+        assert_eq!(plan_session(&[a, b, c, reader], &there), Some("c"));
+        assert_eq!(
+            names(&plan_turns(&[a, b, c, reader], &there)),
+            ["a", "b", "c"]
+        );
+        // While the one it moved to is at work, that one has it.
+        let b = plan("b", SessionWord::Working, (5, 60));
+        assert_eq!(plan_session(&[a, b, c], &there), Some("b"));
+        assert_eq!(names(&plan_turns(&[a, b, c], &there)), ["a", "b"]);
+    }
+
+    #[test]
+    fn who_made_the_plan_comes_first_when_the_work_moved_later() {
+        let author = worked(plan("x", SessionWord::Ended, (1, 5)));
+        let a = gone(plan("a", SessionWord::Stopped, (10, 20)));
+        let b = plan("b", SessionWord::Working, (30, 40));
+        let there = [moved("a", "b", 20)];
+        assert_eq!(names(&plan_turns(&[author, a, b], &there)), ["x", "a", "b"]);
     }
 
     #[test]
