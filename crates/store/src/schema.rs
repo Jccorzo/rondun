@@ -22,7 +22,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 28;
+pub const VERSION: i64 = 29;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -56,7 +56,36 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (26, version_opencode),
     (27, version_message_deliveries),
     (28, version_one_project),
+    (29, version_waiting_contents),
 ];
+
+/// What waits for a person's yes as `not_shared` (`rules::project_file::HeldBack`), by its content,
+/// so that it waits under every name. An empty file isn't in it: it tells nobody anything, and any
+/// new file is empty at first.
+///
+/// A store of version 28 can have files that wait already. What was saved in them, and never sent,
+/// waits from now on.
+fn version_waiting_contents() -> String {
+    "
+CREATE TABLE waiting_contents (
+  project_id TEXT NOT NULL REFERENCES projects ON DELETE CASCADE ON UPDATE CASCADE,
+  size INTEGER NOT NULL CHECK (size > 0),
+  -- Null for a big file that was never read: only its size is known.
+  sha256 TEXT CHECK (length(sha256) > 0)
+) STRICT;
+CREATE UNIQUE INDEX waiting_contents_once
+  ON waiting_contents (project_id, size, coalesce(sha256, ''));
+INSERT INTO waiting_contents (project_id, size, sha256)
+  SELECT f.project_id, v.size, v.sha256
+    FROM project_file_versions v JOIN project_files f ON f.id = v.file_id
+   WHERE f.held = 'not_shared' AND v.sha256 IS NOT NULL AND v.size > 0
+     AND v.server_version IS NULL
+  UNION
+  SELECT project_id, disk_size, disk_sha256 FROM project_files
+   WHERE held = 'not_shared' AND disk = 'present' AND disk_size > 0;
+"
+    .to_owned()
+}
 
 /// What one repository needs to be in one project on this machine:
 ///
@@ -69,8 +98,6 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
 ///   (`rules::project::FolderGone`): with the project it joined, or, for one that was cleared, with
 ///   a repository that had left it. That one is known as long as the repository is;
 /// - `project_files` made again for the word `not_shared` (`rules::project_file::HeldBack`);
-/// - `waiting_contents`: what waits for a person's yes as `not_shared`, by its content, so that it
-///   waits under every name;
 /// - `repositories.became`: the same repository under its address, for one rondun first saw before
 ///   it had any (`path:…`), and `checkouts.git_made_at`, by which that is found out.
 ///
@@ -103,14 +130,6 @@ CREATE TABLE gone_folders (
   CHECK (how = '{cleared}' OR repository_id IS NULL)
 ) STRICT;
 CREATE INDEX gone_folders_project ON gone_folders (project_id);
-CREATE TABLE waiting_contents (
-  project_id TEXT NOT NULL REFERENCES projects ON DELETE CASCADE ON UPDATE CASCADE,
-  size INTEGER NOT NULL CHECK (size >= 0),
-  -- Null for a big file that was never read: only its size is known.
-  sha256 TEXT CHECK (length(sha256) > 0)
-) STRICT;
-CREATE UNIQUE INDEX waiting_contents_once
-  ON waiting_contents (project_id, size, coalesce(sha256, ''));
 ALTER TABLE checkouts ADD COLUMN git_made_at INTEGER;
 ALTER TABLE repositories ADD COLUMN became TEXT REFERENCES repositories ON DELETE SET NULL
   CHECK (became IS NULL OR became <> id);
@@ -2179,9 +2198,12 @@ INSERT INTO project_files (id, project_id, path, path_key, personal, disk, disk_
     changed_at)
   VALUES ('file-meanwhile', 'proj-team', 'meanwhile.mov', 'meanwhile.mov', 0, 'present', 90000000,
     'held_back', 'not_shared', 900);
-INSERT INTO waiting_contents (project_id, size) VALUES ('proj-team', 90000000);
-INSERT INTO waiting_contents (project_id, size, sha256) VALUES ('proj-team', 3, 'aa');
 UPDATE repositories SET became = 'repo-team' WHERE id = 'repo-here';",
+        ),
+        (
+            29,
+            "INSERT INTO waiting_contents (project_id, size) VALUES ('proj-team', 80000000);
+INSERT INTO waiting_contents (project_id, size, sha256) VALUES ('proj-team', 3, 'aa');",
         ),
     ];
 
@@ -2246,6 +2268,46 @@ UPDATE repositories SET became = 'repo-team' WHERE id = 'repo-here';",
         };
         assert_eq!(row("s-stale"), ("clear".into(), None));
         assert_eq!(row("s-real"), ("warned".into(), Some(2)));
+    }
+
+    /// A store of version 28, in which only the row said that a file waits for a person's yes. What
+    /// was saved in it waits from now on; what the team has, and what doesn't wait, isn't listed.
+    #[test]
+    fn version_29_lists_what_waits_already() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        for (_, step) in MIGRATIONS.iter().take(28) {
+            conn.execute_batch(&step()).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO projects(id,name,folder,home) VALUES ('p','shop','shop','machine');
+             INSERT INTO project_files(id,project_id,path,path_key,personal,disk,disk_sha256,
+                 disk_size,sync,held,changed_at)
+               VALUES ('waits','p','a.md','a.md',0,'present','a2',5,'held_back','not_shared',1),
+                      ('empty','p','b.md','b.md',0,'present','b1',0,'held_back','not_shared',1),
+                      ('unread','p','c.mov','c.mov',0,'present',NULL,9000,'held_back','not_shared',1),
+                      ('secret','p','d.md','d.md',0,'present','d1',6,'held_back','secret',1);
+             INSERT INTO project_file_versions(file_id,n,kind,sha256,size,at,made_by,server_version)
+               VALUES ('waits',1,'write','team',4,1,'team',1),
+                      ('waits',2,'write','a1',4,1,'folder',NULL),
+                      ('waits',3,'write','a2',5,1,'folder',NULL),
+                      ('empty',1,'write','b1',0,1,'folder',NULL),
+                      ('secret',1,'write','d1',6,1,'folder',NULL);
+             PRAGMA user_version=28;",
+        )
+        .unwrap();
+        let db = Store::setup(conn).unwrap();
+        let mut stmt = db
+            .conn()
+            .prepare("SELECT size, sha256 FROM waiting_contents ORDER BY size")
+            .unwrap();
+        let listed: Vec<(i64, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let want = [(4, Some("a1".into())), (5, Some("a2".into())), (9000, None)];
+        assert_eq!(listed, want);
     }
 
     #[test]
