@@ -1012,7 +1012,8 @@ impl World {
             .filter(|(_, m)| &m.repository == repo && m.state == MessageState::Open)
             .map(|(id, _)| id)
             .collect();
-        questions.sort();
+        questions.sort_by_key(|id| (self.messages[*id].created_at, *id));
+        questions.truncate(rules::message::QUESTIONS_LISTED);
         let questions: Vec<MessageView> = questions
             .into_iter()
             .map(|id| self.message_view(id, now))
@@ -2550,7 +2551,12 @@ fn message_put(
     now: Millis,
 ) -> Answer {
     if let Some(m) = w.messages.get(&id) {
-        return if m.body == req.body && m.to_item == req.to_item && m.to_session == req.to_session {
+        let same = m.body == req.body
+            && m.to_item == req.to_item
+            && m.to_session == req.to_session
+            && m.from_session == req.from_session
+            && m.from_user == caller.user;
+        return if same {
             (
                 200,
                 json(&One {
@@ -2559,7 +2565,8 @@ fn message_put(
                 }),
             )
         } else {
-            refusal(Refusal::new(Code::IdReused))
+            let current = Current::Message(w.message_view(&id, now));
+            refusal_with(Refusal::new(Code::IdReused), current)
         };
     }
     if req.to_item.is_some() && req.to_session.is_some() {
