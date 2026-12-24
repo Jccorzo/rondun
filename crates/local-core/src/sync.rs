@@ -8,7 +8,7 @@
 //!    settles its row in the store. The first row without an answer stops the round, so rows
 //!    never overtake each other; the next round sends it again with the same ids, and the server
 //!    gives the same answer;
-//! 2. read `GET /feed?after=<n>`; when something changed (or on the first read), read the board
+//! 2. read `GET /feed?after=<n>`; when its number moved (or on the first read), read the board
 //!    and save it as the copy, with the feed number;
 //! 3. when the copy moved, or a hook gave an agent a message, tell the team which messages were
 //!    given and read what this machine's sessions haven't been shown ([`api::delivery`]). The
@@ -454,7 +454,10 @@ impl<L: Local> Sync<L> {
                 };
             }
         };
-        if feed.events.is_empty() && !feed.reset && after != 0 {
+        // The number moves also for what this person may not see. The board is read then too: the
+        // number may have been put back to have it read again (`store::team_links::answered`).
+        let is_same = feed.events.is_empty() && feed.last_seq == after;
+        if is_same && !feed.reset && after != 0 {
             return Ok(Pulled::Same);
         }
         let board: Reply<Board> = self

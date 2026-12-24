@@ -572,6 +572,34 @@ async fn a_refused_link_blocks_nothing_and_the_next_board_shows_the_truth() {
     assert_eq!(laptop.asks("shop"), (1, 1));
 }
 
+/// The last change in the repository is one of a session that only its own person sees.
+#[tokio::test]
+async fn a_refused_link_goes_also_when_the_last_change_is_hidden_from_the_reader() {
+    let w = World::new().await;
+    let (laptop, _desk, old, _) = w.stopped_here_went_on_there().await;
+    let bos = Machine::new(&w.fake, &w.bo, "tower");
+    bos.shares("shop", &w.team).await;
+    let works = async || {
+        let private = bos.works("shop", Agent::Codex, "private");
+        w.fake.make_private(&SessionId::new(&private.id));
+        bos.round().await;
+    };
+    works().await;
+    laptop.round().await;
+    laptop.links_to(&old, &elsewhere(laptop.choices(&old).went_on)[0]);
+    let no = rules::Refusal::new(Code::NotAllowed);
+    w.fake.refuse_once("session_link", no);
+    laptop.round().await;
+    assert!(laptop.links().is_empty());
+    // A hidden change has the board read once, not at every round after it.
+    works().await;
+    let before = w.fake.count("board");
+    for _ in 0..3 {
+        laptop.round().await;
+    }
+    assert_eq!(w.fake.count("board"), before + 1);
+}
+
 #[tokio::test]
 async fn work_that_went_on_elsewhere_is_not_asked_about_and_leaves_the_plan() {
     let w = World::new().await;
