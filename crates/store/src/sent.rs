@@ -40,8 +40,8 @@ use api::views::MessageView;
 use api::{MessageId, SessionId, Word};
 use rules::actions::Surface;
 use rules::message::{
-    DeliveryState, Fate, Followed, Line, MessageKind, NotArrived, Passing, Reach, SentMove,
-    SentState, Way, answer_for_successor, answer_id, fate, for_successor, goes_on,
+    Address, DeliveryState, Fate, Followed, Line, MessageKind, NotArrived, Passing, Reach,
+    SentMove, SentState, Way, answer_for_successor, answer_id, fate, for_successor, goes_on,
     heard_after_all_line, message_key, others_may_pass_on, passed_on, passed_on_id, passed_on_line,
     send, sent_step, unlisted_is_closed, waits_line, way,
 };
@@ -360,12 +360,18 @@ impl Own {
         })
     }
 
-    /// Whether `m` is one of them. The answer to an own question isn't.
+    /// Whether `m` is one of them. The answer to an own question isn't. A message that names no
+    /// session is one only when the connector could have sent it as this conversation's notice.
     pub(crate) fn has(&self, m: &MessageView) -> bool {
-        let by_session = m.from_session.as_ref();
-        m.answer.is_none()
-            && (by_session.is_some_and(|s| self.sessions.contains(s.as_str()))
-                || self.messages.contains(m.id.as_str()))
+        match &m.from_session {
+            _ if m.answer.is_some() => false,
+            Some(session) => self.sessions.contains(session.as_str()),
+            None => {
+                m.is_notice()
+                    && m.address() == Address::Everyone
+                    && self.messages.contains(m.id.as_str())
+            }
+        }
     }
 }
 
