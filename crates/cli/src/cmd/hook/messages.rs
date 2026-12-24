@@ -3,18 +3,23 @@
 //!
 //! They wait in the store (`store::Store::take_messages`), put there by the core on a person's
 //! machine and by this hook in a cloud sandbox. The hook takes them right before it prints its
-//! answer and notes right after that it did; what it took and didn't print is given by a later
-//! hook, and so is what it printed and couldn't note. The report to the team server, which makes
-//! a message shown, goes with the core's next round, which the hook asks for at once
-//! ([`Waking`]), or in a sandbox with the request after the answer. Until then another machine
-//! may give the message to a session that takes the work over.
+//! answer and then notes that it did; what it took and didn't print is given by a later hook, and
+//! so is what it printed and couldn't note. The report to the team server, which makes a message
+//! shown, goes with the core's next round, which the hook asks for at once ([`Waking`]). Until then
+//! another machine may give the message to a session that takes the work over.
+//!
+//! In a sandbox the hook goes on for some seconds after its answer: the project files, and the
+//! request to the team server. A tool that stops a hook drops what it printed (Claude Code's hooks
+//! reference: "cancels it and discards its output"). So there the note is the last thing the hook
+//! does ([`Unnoted`]), and the report goes with the next event's request. A hook that is stopped
+//! leaves the message waiting.
 //!
 //! A hook also runs for a subagent, which would get a message meant for the session: often after
 //! a tool, and in Claude Code at a start, when the subagent compacts. After a tool nothing is
 //! given unless the input proves the main thread, and at a start or a prompt nothing is given
 //! when it proves a subagent (`rules::message::given_at`). The message waits for the next event.
 
-use super::limits::Deadline;
+use super::limits::{Deadline, NOTE_WAIT};
 use api::routes::route;
 use api::socket::{Hello, SocketRequest};
 use api::version::Version;
@@ -22,8 +27,8 @@ use local_core::cloud_pair::{Hears, Moment, Pairing};
 use local_core::daemon::system_now;
 use platform::Folders;
 use std::io::{BufRead, BufReader, Write};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::time::{Duration, Instant};
 use store::{Store, TakenMessages};
 
 /// How long the hook waits for the core to take [`Waking`]'s request, at its end.
@@ -80,7 +85,39 @@ fn ask_for_a_round(core: &platform::CoreAddress) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The messages a sandbox's hook printed and hasn't noted yet: noted when the hook ends by itself,
+/// also when its time is over, and never when the tool stops it.
+#[derive(Clone, Default)]
+pub struct Unnoted(Arc<Mutex<Option<(Messages, TakenMessages)>>>);
+
+impl Unnoted {
+    fn lock(&self) -> MutexGuard<'_, Option<(Messages, TakenMessages)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn keep(&self, messages: Messages, taken: TakenMessages) {
+        *self.lock() = Some((messages, taken));
+    }
+
+    /// The hook is done: notes them, tried again until its deadline ([`Messages::printed`]).
+    pub fn note(&self, deadline: &Deadline) {
+        let mut unnoted = self.lock();
+        if let Some((messages, taken)) = unnoted.take() {
+            deadline.extend_to(Instant::now() + NOTE_WAIT);
+            messages.printed(&taken, deadline);
+        }
+    }
+
+    /// The hook's time is over: one try, unless [`Unnoted::note`] did it.
+    pub fn note_now(&self) {
+        if let Some((messages, taken)) = self.lock().take() {
+            messages.note(&taken);
+        }
+    }
+}
+
 /// The messages of one session. Every failure leaves them where they are, for the next event.
+#[derive(Clone)]
 pub struct Messages {
     file: std::path::PathBuf,
     session: String,
@@ -113,10 +150,22 @@ impl Messages {
     /// stopped between the print and the note, the agent gets the message a second time. That is
     /// better than to note it before the print, which could lose it.
     pub fn printed(&self, taken: &TakenMessages, deadline: &Deadline) {
-        deadline.retry(|| {
-            self.with(|s| s.messages_printed(&self.session, &taken.messages, system_now()))
-                .is_some()
-        });
+        deadline.retry(|| self.note(taken));
+    }
+
+    /// One try of [`Messages::printed`]: whether the store has the note.
+    fn note(&self, taken: &TakenMessages) -> bool {
+        self.with(|s| s.messages_printed(&self.session, &taken.messages, system_now()))
+            .is_some()
+    }
+
+    /// The session's agent sent these notices through the connector: they aren't given back to it.
+    /// Noted before anything is taken or asked for. Tried once, because the tool waits: with a busy
+    /// store the agent gets its own words back once.
+    pub fn sent(&self, notices: &[api::MessageId]) {
+        if !notices.is_empty() {
+            self.with(|s| s.sent_through_connector(&self.session, notices, system_now()));
+        }
     }
 
     fn hears(&self) -> Hears {

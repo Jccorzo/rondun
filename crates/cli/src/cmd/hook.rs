@@ -89,6 +89,7 @@ pub fn run(cmd: Command) -> Exit {
     let deadline = Deadline::new(started, Limits::named(&event));
 
     let unsaved = Unsaved::default();
+    let unnoted = messages::Unnoted::default();
 
     // The watchdog: whatever still runs at the deadline, the tool gets its answer and the hook
     // ends. An event the store hasn't taken by then goes to the spool.
@@ -97,20 +98,24 @@ pub fn run(cmd: Command) -> Exit {
         let quiet = quiet.clone();
         let deadline = deadline.clone();
         let unsaved = unsaved.clone();
+        let unnoted = unnoted.clone();
         std::thread::spawn(move || {
             out_of_time(&deadline, &answer, &quiet);
             unsaved.spool();
+            unnoted.note_now();
             std::process::exit(0);
         });
     }
 
     // Nothing the hook does may reach the tool as an error.
     std::panic::set_hook(Box::new(|_| {}));
-    let _ =
-        std::panic::catch_unwind(|| handle(flag, &event, started, &answer, &deadline, &unsaved));
+    let kept = (&unsaved, &unnoted);
+    let _ = std::panic::catch_unwind(|| handle(flag, &event, started, &answer, &deadline, kept));
     // Whatever happened, the tool has its answer, and the event is kept.
     answer.give(&quiet);
     unsaved.spool();
+    // The last thing: from here on nobody stops the hook any more.
+    unnoted.note(&deadline);
     Exit::Done
 }
 
@@ -232,7 +237,7 @@ fn handle(
     started: Instant,
     answer: &Answer,
     deadline: &Deadline,
-    unsaved: &Unsaved,
+    (unsaved, unnoted): (&Unsaved, &messages::Unnoted),
 ) -> Option<()> {
     let bytes =
         input::read(READ_WAIT.min(deadline.get().saturating_duration_since(Instant::now())))?;
@@ -387,6 +392,9 @@ fn handle(
         .as_ref()
         .zip(session.as_ref())
         .map(|(f, row)| messages::Messages::of(f, &row.id));
+    if let Some(messages) = &messages {
+        messages.sent(&ev.sent_to_everyone);
+    }
     let gives = ev.gives_messages();
     // A message sent to a cloud session while it was idle is asked for now: the tool waits, so
     // only for a moment.
@@ -430,9 +438,14 @@ fn handle(
                 deadline.extend_to(Instant::now() + NOTE_WAIT);
             }
         });
-        if printed && let (Some(m), Some(taken)) = (&messages, &taken) {
-            m.printed(taken, deadline);
-            waking = core.map(messages::Waking::start);
+        if printed && let (Some(m), Some(taken)) = (&messages, taken) {
+            match core {
+                Some(core) => {
+                    m.printed(&taken, deadline);
+                    waking = Some(messages::Waking::start(core));
+                }
+                None => unnoted.keep(m.clone(), taken),
+            }
         }
         // After the answer: the tool goes on while a checkpoint is saved by a process of its
         // own.

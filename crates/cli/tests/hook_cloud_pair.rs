@@ -33,12 +33,23 @@ struct Fake {
     messages: Arc<Mutex<Messages>>,
 }
 
+/// The most messages the real server lists for a session at once, the oldest first.
+const LISTED_MAX: usize = 50;
+
+/// One notice to everyone, as the server has it.
+struct Notice {
+    id: String,
+    body: String,
+    sent_at: i64,
+}
+
 /// What the fake server knows of messages, and how it fails.
 #[derive(Default)]
 struct Messages {
-    /// `(id, body)`, for the session that asks. `None`: a server from before messages.
-    waiting: Option<Vec<(String, String)>>,
-    shown: Vec<String>,
+    /// What every session hears that hasn't been shown it. `None`: a server from before messages.
+    waiting: Option<Vec<Notice>>,
+    /// `(session, id)`, in the order of the reports.
+    shown: Vec<(String, String)>,
     /// The next requests get no answer.
     lose_answers: usize,
     /// The next requests that report something get no answer, and the report is lost.
@@ -55,22 +66,31 @@ impl Messages {
             self.lose_reports -= 1;
             return None;
         }
-        let shown = shown.iter().filter_map(|id| id.as_str());
-        self.shown.extend(shown.map(str::to_owned));
+        let session = body["session"].as_str();
+        for id in shown.iter().filter_map(|id| id.as_str()) {
+            let session = session.expect("a report names its session");
+            self.shown.push((session.to_owned(), id.to_owned()));
+        }
         if self.lose_answers > 0 {
             self.lose_answers -= 1;
             return None;
         }
-        let (Some(waiting), Some(session)) = (&self.waiting, body["session"].as_str()) else {
+        let (Some(waiting), Some(session)) = (&self.waiting, session) else {
             return Some(None);
+        };
+        let was_shown = |m: &&Notice| {
+            self.shown
+                .iter()
+                .any(|(to, id)| to == session && *id == m.id)
         };
         let listed = waiting
             .iter()
-            .filter(|(id, _)| !self.shown.contains(id))
-            .map(|(id, body)| {
-                json!({"id": id, "kind": "notice", "word": "sent", "to_session": session,
-                       "from_person": {"id": "u-1", "name": "Bob"}, "body": body,
-                       "created_at": now_ms(), "actions": []})
+            .filter(|m| !was_shown(m))
+            .take(LISTED_MAX)
+            .map(|m| {
+                json!({"id": m.id, "kind": "notice", "word": "sent",
+                       "from_person": {"id": "u-1", "name": "Bob"}, "body": m.body,
+                       "created_at": m.sent_at, "actions": []})
             })
             .collect();
         Some(Some(listed))
@@ -115,12 +135,25 @@ impl Fake {
     }
 
     fn message(&self, id: &str, body: &str) {
-        let one = (id.to_owned(), body.to_owned());
+        self.message_of(id, body, now_ms());
+    }
+
+    fn message_of(&self, id: &str, body: &str, sent_at: i64) {
+        let (id, body) = (id.to_owned(), body.to_owned());
+        let one = Notice { id, body, sent_at };
         self.inbox(|m| m.waiting.as_mut().unwrap().push(one));
     }
 
+    /// `n` long notices, `m-0` the oldest, a minute apart until a minute ago.
+    fn backlog(&self, n: usize) {
+        for i in 0..n {
+            let sent_at = now_ms() - (n - i) as i64 * 60_000;
+            self.message_of(&format!("m-{i}"), &old(i), sent_at);
+        }
+    }
+
     fn shown(&self) -> Vec<String> {
-        self.inbox(|m| m.shown.clone())
+        self.inbox(|m| m.shown.iter().map(|(_, id)| id.clone()).collect())
     }
 
     fn all(&self) -> usize {
@@ -287,6 +320,27 @@ impl World {
     fn secret_file(&self) -> PathBuf {
         self.dir
             .join(format!("home/.rondun/cloud/pair-{CLOUD_SESSION}"))
+    }
+
+    /// The time a hook has to print the messages it took (`rules::message::GIVING_FOR`) has passed.
+    fn giving_is_over(&self) {
+        let mut folders = vec![self.dir.join("home")];
+        let store = loop {
+            let folder = folders.pop().expect("the sandbox has a store");
+            let here = folder.join(store::FILE_NAME);
+            if here.is_file() {
+                break here;
+            }
+            let inside = std::fs::read_dir(folder).unwrap().flatten();
+            folders.extend(inside.map(|f| f.path()).filter(|p| p.is_dir()));
+        };
+        let db = rusqlite::Connection::open(store).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        let changed = db.execute(
+            "UPDATE message_deliveries SET giving_until = 0 WHERE state = 'giving'",
+            [],
+        );
+        assert_eq!(changed.unwrap(), 1);
     }
 
     /// Sends a saved Claude Code event in a cloud sandbox of `fake`; returns stdout.
@@ -524,7 +578,7 @@ fn a_host_with_no_connection_is_asked_for_too() {
 const PROMPT: &str = "claude-code/user-prompt-submit";
 
 /// A message sent while the session was idle is given at its very next prompt, marked as others'
-/// words, once, and reported right after. An edit's check and a subagent's tools give nothing,
+/// words, once, and reported with the next event. An edit's check and a subagent's tools give nothing,
 /// and a subagent's don't ask the server either.
 #[test]
 fn a_message_reaches_the_agent_at_its_next_prompt_and_is_then_reported() {
@@ -550,11 +604,14 @@ fn a_message_reaches_the_agent_at_its_next_prompt_and_is_then_reported() {
         "{out}"
     );
     assert!(out.contains("not from your person"), "{out}");
-    assert_eq!(fake.shown(), ["m-1"], "reported once it was printed");
+    assert!(
+        fake.shown().is_empty(),
+        "the tool may still drop the answer"
+    );
     for again in [PROMPT, "claude-code/stop", PROMPT] {
         assert!(!w.send(&fake, again).contains("The tests moved"));
+        assert_eq!(fake.shown(), ["m-1"], "reported with the next event, once");
     }
-    assert_eq!(fake.shown(), ["m-1"]);
 }
 
 #[test]
@@ -563,6 +620,7 @@ fn a_message_that_waits_at_the_start_is_given_there() {
     let w = World::new();
     let out = w.send(&fake, "claude-code/session-start");
     assert!(out.contains("> The build is red."), "{out}");
+    assert!(!w.send(&fake, PROMPT).contains("The build is red"));
     assert_eq!(fake.shown(), ["m-1"]);
 }
 
@@ -586,6 +644,7 @@ fn a_lost_answer_or_report_gives_the_message_once() {
     fake.inbox(|m| m.lose_reports = 1);
     let out = w.send(&fake, "claude-code/session-start");
     assert_eq!(told_count(&out, "> And the docs."), 1, "{out}");
+    assert_eq!(w.send(&fake, BATCH), "");
     assert!(fake.shown().is_empty());
     // The missed request makes the hook wait before it asks again; the wait is over.
     let state = w
@@ -638,6 +697,148 @@ fn a_slow_server_does_not_hold_the_prompt_up() {
 
 const BATCH: &str = "claude-code/post-tool-batch-bash";
 
+/// Claude Code drops what a hook printed when it stops that hook: the person stops the turn, or the
+/// hook's time is over. The message in it is still unread then, for the store and for the server,
+/// and the agent gets it later.
+#[test]
+fn a_hook_the_tool_stops_after_it_printed_loses_no_message() {
+    for event in [PROMPT, BATCH] {
+        let fake = Fake::with_messages(&[]);
+        let w = World::new();
+        w.send(&fake, "claude-code/session-start");
+        fake.message("m-1", "The tests moved.");
+        w.send(&fake, "claude-code/stop");
+        // The hook waits for the server after its answer.
+        fake.inbox(|m| m.slow = Duration::from_secs(3));
+        let mut hook = w.spawn(&fake.url, event);
+        let mut out = vec![0; 1 << 16];
+        let n = hook.stdout.as_mut().unwrap().read(&mut out).unwrap();
+        let out = String::from_utf8_lossy(&out[..n]).into_owned();
+        assert!(out.contains("> The tests moved."), "{event}: {out}");
+        std::thread::sleep(Duration::from_millis(300));
+        hook.kill().unwrap();
+        hook.wait().unwrap();
+        fake.inbox(|m| m.slow = Duration::ZERO);
+        // Until its time to print is over, the message counts as being given.
+        w.giving_is_over();
+        let out = w.send(&fake, BATCH);
+        assert_eq!(told_count(&out, "> The tests moved."), 1, "{event}: {out}");
+        assert!(fake.shown().is_empty(), "{event}");
+        assert_eq!(w.send(&fake, BATCH), "", "{event}");
+        assert_eq!(fake.shown(), ["m-1"], "{event}");
+    }
+}
+
+/// The text of old message `i`: about ten of them fill an answer.
+fn old(i: usize) -> String {
+    format!("Old news {i}. {}", "x".repeat(800))
+}
+
+/// Which of the first `n` old messages are in a hook's answer.
+fn old_ones(out: &str, n: usize) -> Vec<usize> {
+    (0..n)
+        .filter(|i| out.contains(&format!("> Old news {i}. ")))
+        .collect()
+}
+
+/// A sandbox that sleeps closes the session, and the next message opens the conversation again:
+/// for rondun a new session. Its agent still has what it was given before.
+#[test]
+fn a_session_that_comes_back_gets_only_what_it_was_not_given() {
+    const N: usize = 25;
+    let fake = Fake::with_messages(&[]);
+    fake.backlog(N);
+    let w = World::new();
+    let mut given = old_ones(&w.send(&fake, "claude-code/session-start"), N);
+    while given.len() < N {
+        let page = old_ones(&w.send(&fake, PROMPT), N);
+        assert!(!page.is_empty(), "{given:?}");
+        given.extend(page);
+    }
+    given.sort();
+    assert_eq!(given, (0..N).collect::<Vec<_>>(), "each once");
+    for round in 0..2 {
+        w.send(&fake, "claude-code/session-end");
+        let new = format!("News {round} while it slept.");
+        fake.message(&format!("n-{round}"), &new);
+        let out = w.send(&fake, "claude-code/session-start");
+        assert_eq!(old_ones(&out, N), [0; 0], "{out}");
+        assert!(out.contains(&format!("> {new}")), "{out}");
+        for event in [PROMPT, BATCH, PROMPT] {
+            assert_eq!(told_count(&w.send(&fake, event), "> "), 0, "{event}");
+        }
+    }
+}
+
+/// What the conversation wasn't given yet still waits after it comes back.
+#[test]
+fn a_session_that_comes_back_still_gets_the_rest() {
+    const N: usize = 25;
+    let fake = Fake::with_messages(&[]);
+    fake.backlog(N);
+    let w = World::new();
+    let mut given = old_ones(&w.send(&fake, "claude-code/session-start"), N);
+    assert!(given.len() < N);
+    w.send(&fake, "claude-code/session-end");
+    for event in ["claude-code/session-start", PROMPT, BATCH, BATCH, PROMPT] {
+        given.extend(old_ones(&w.send(&fake, event), N));
+    }
+    given.sort();
+    assert_eq!(given, (0..N).collect::<Vec<_>>(), "each once");
+}
+
+/// A message that comes while old ones still wait is in the very next answer.
+#[test]
+fn a_new_message_does_not_wait_behind_old_ones() {
+    const N: usize = 40;
+    let fake = Fake::with_messages(&[]);
+    fake.backlog(N);
+    let w = World::new();
+    let first = old_ones(&w.send(&fake, "claude-code/session-start"), N);
+    assert!(first.contains(&(N - 1)) && !first.contains(&0), "{first:?}");
+    fake.message("m-new", "The build is red.");
+    let out = w.send(&fake, PROMPT);
+    assert!(out.contains("> The build is red."), "{out}");
+    assert!(out.contains("older messages wait"), "{out}");
+    let mut given = [first, old_ones(&out, N)].concat();
+    // A long turn: the rest comes after its tools.
+    for _ in 0..5 {
+        given.extend(old_ones(&w.send(&fake, BATCH), N));
+    }
+    given.sort();
+    assert_eq!(given, (0..N).collect::<Vec<_>>(), "each once");
+}
+
+/// The connector doesn't tell the server which session sends, so the server lists a session's own
+/// notice for it too. The agent doesn't get it back, and it isn't reported as shown: only its
+/// sender has read it.
+#[test]
+fn a_session_does_not_get_its_own_notice_back() {
+    const SENT: &str = "claude-code/post-tool-batch-sync-message";
+    let own = sample(SENT);
+    let call = &own.json()["tool_calls"][0];
+    let body = call["tool_input"]["body"].as_str().unwrap().to_owned();
+    let id = own.expect["sent_to_everyone"][0].as_str().unwrap();
+    let fake = Fake::with_messages(&[]);
+    let w = World::new();
+    w.send(&fake, "claude-code/session-start");
+    fake.message(id, &body);
+    fake.message("m-1", "The build is red.");
+    let mut out = w.send(&fake, SENT);
+    for event in [
+        BATCH,
+        PROMPT,
+        "claude-code/session-end",
+        "claude-code/session-start",
+        PROMPT,
+    ] {
+        out.push_str(&w.send(&fake, event));
+    }
+    assert_eq!(told_count(&out, "> The build is red."), 1, "{out}");
+    assert_eq!(told_count(&out, &body), 0, "{out}");
+    assert!(!fake.shown().contains(&id.to_owned()), "{:?}", fake.shown());
+}
+
 /// A message sent during a long turn: the request after one tool brings it, and the next tool's
 /// answer gives it, once. The same hook then reports it. No event sends more than one request,
 /// and none goes before a tool's answer.
@@ -660,12 +861,11 @@ fn a_message_sent_during_a_long_turn_is_given_after_a_later_tool() {
     let out = w.send(&fake, BATCH);
     assert!(out.contains("> The tests moved to ./check."), "{out}");
     assert!(out.contains("not from your person"), "{out}");
-    assert_eq!(fake.shown(), ["m-1"], "reported once it was printed");
     assert_eq!(fake.events().len(), before + 3, "one request an event");
     for again in [BATCH, PROMPT, BATCH] {
         assert!(!w.send(&fake, again).contains("The tests moved"));
+        assert_eq!(fake.shown(), ["m-1"], "reported with the next event, once");
     }
-    assert_eq!(fake.shown(), ["m-1"]);
 }
 
 /// The start that Claude Code sends when a subagent compacts neither asks the server for messages
@@ -688,6 +888,7 @@ fn a_compacting_subagent_neither_asks_for_nor_gets_a_message() {
     assert_eq!(asked(), before);
     assert!(fake.shown().is_empty());
     assert!(w.send(&fake, BATCH).contains("> The tests moved."));
+    assert_eq!(w.send(&fake, BATCH), "");
     assert_eq!(fake.shown(), ["m-1"]);
 }
 

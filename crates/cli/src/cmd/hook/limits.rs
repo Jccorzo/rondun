@@ -256,6 +256,10 @@ mod tests {
         if cloud_pair::sends(event) {
             at += cloud_pair::REQUEST_WAIT + PAIR_MARGIN;
         }
+        // The messages it printed are noted last.
+        if rules::message::given_at(event, Thread::Main) {
+            at += NOTE_WAIT;
+        }
         limits.latest.map_or(at, |latest| at.min(latest))
     }
 
