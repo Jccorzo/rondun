@@ -989,6 +989,109 @@ fn a_limit_stays_visible_after_the_tool_shuts_down() {
     }
 }
 
+/// With each tool's real events: work stops on a limit in one tool and goes on in any other. The
+/// events tell rondun which session worked after which, and closing the old one changes nothing.
+#[test]
+fn work_that_stopped_in_any_tool_is_linked_to_the_one_it_went_on_in() {
+    use rules::session_link::LinkState;
+    let w = World::new("links");
+    let cwd = w.repo.to_string_lossy().into_owned();
+    let open_code = |session: &str, event: &str, fields: Value| {
+        let mut input = json!({"session_id": session, "cwd": cwd, "prompt_id": store::new_id()});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let (out, code, _) = w.hook("opencode", event, &input, &[]);
+        assert_eq!(code, 0, "{event}: {out}");
+    };
+    let tools = [
+        ("claude-code", "stop-failure-rate-limit"),
+        ("codex", "post-model-request-rate-limited"),
+        ("grok", "stop-failure"),
+        ("antigravity", "stop-error-quota"),
+        ("opencode", ""),
+    ];
+    let prompt = |tool: &str, session: &str| match tool {
+        "opencode" => open_code(session, "UserPromptSubmit", json!({"prompt": "Go on."})),
+        "antigravity" => drop(w.send("antigravity/pre-invocation-first", session)),
+        _ => drop(w.prompt(tool, session)),
+    };
+    let named = |tool: &str, which: &str| match tool {
+        "opencode" => format!("ses_{which}b2c3d4e5f6a7b8c9d0e1f2b"),
+        _ => format!("{tool}-{which}"),
+    };
+    let id = |session: &str| -> String {
+        let (mut db, repo, now) = w.store();
+        db.open_sessions(&repo, now)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.external_id == session)
+            .unwrap_or_else(|| panic!("no session {session}"))
+            .id
+    };
+    for (tool, limit) in tools {
+        let session = named(tool, "old");
+        prompt(tool, &session);
+        if tool == "opencode" {
+            let error = "Rate limit reached for requests. Please try again later.";
+            open_code(
+                &session,
+                "SessionRetry",
+                json!({"error": error, "retry_in_ms": 60_000}),
+            );
+        } else {
+            w.send(&format!("{tool}/{limit}"), &session);
+        }
+    }
+    let old: Vec<String> = tools.iter().map(|(t, _)| id(&named(t, "old"))).collect();
+    for (tool, _) in tools {
+        prompt(tool, &named(tool, "new"));
+    }
+    let new: Vec<String> = tools.iter().map(|(t, _)| id(&named(t, "new"))).collect();
+
+    let (mut db, _, now) = w.store();
+    let stops = |db: &mut store::Store| -> Vec<String> {
+        db.open_stops(now)
+            .unwrap()
+            .iter()
+            .map(|s| s.session.to_string())
+            .collect()
+    };
+    for from in &old {
+        let session = db.session(from, now).unwrap();
+        for to in &new {
+            for (state, hidden) in [(LinkState::Linked, true), (LinkState::Dismissed, false)] {
+                db.decide_link(from, to, session.worked_at, state, None, now)
+                    .unwrap_or_else(|e| panic!("{} to {to}: {e}", session.agent));
+                assert_eq!(!stops(&mut db).contains(from), hidden, "{}", session.agent);
+            }
+        }
+        db.decide_link(
+            from,
+            &new[0],
+            session.worked_at,
+            LinkState::Linked,
+            None,
+            now,
+        )
+        .unwrap();
+    }
+    assert!(stops(&mut db).is_empty());
+    for tool in ["claude-code", "codex", "grok"] {
+        w.send(&format!("{tool}/session-end"), &named(tool, "old"));
+    }
+    let current = |db: &mut store::Store| {
+        let (_, _, now) = w.store();
+        let links = db.session_links(now).unwrap();
+        links.iter().filter(|l| l.current).count()
+    };
+    assert_eq!(current(&mut db), 5);
+    // The person works in one of them again: only that link is over.
+    prompt("codex", &named("codex", "old"));
+    assert_eq!(current(&mut db), 4);
+}
+
 /// A message the core fetched is given to its session's agent at the next prompt, once, and then
 /// waits to be reported. Another session's prompt and a tool's events give nothing.
 #[test]

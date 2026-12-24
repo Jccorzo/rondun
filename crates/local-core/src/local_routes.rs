@@ -960,7 +960,14 @@ fn session_answer(
     call: &ApiCall<'_>,
     now: Millis,
 ) -> ApiAnswer {
-    use crate::files::views;
+    use crate::files::{links, views};
+    fn one<T: serde::Serialize>(view: T, now: Millis) -> serde_json::Value {
+        serde_json::to_value(One {
+            server_time: now.into(),
+            view,
+        })
+        .unwrap_or_default()
+    }
     let Some(matched) = api::routes::find(call.method, call.path) else {
         return refuse(Code::NotFound, "No such route.", None);
     };
@@ -971,21 +978,21 @@ fn session_answer(
         "local_plans" => {
             views::plans(s, folders, now).map(|v| serde_json::to_value(v).unwrap_or_default())
         }
-        "local_session_plan" => views::session_plan(s, folders, &param("session"), now).map(|v| {
-            serde_json::to_value(One {
-                server_time: now.into(),
-                view: v,
-            })
-            .unwrap_or_default()
-        }),
-        "local_session_workspace" => views::session_workspace(s, folders, &param("session"), now)
-            .map(|v| {
-                serde_json::to_value(One {
-                    server_time: now.into(),
-                    view: v,
-                })
-                .unwrap_or_default()
-            }),
+        "local_session_plan" => {
+            views::session_plan(s, folders, &param("session"), now).map(|v| one(v, now))
+        }
+        "local_session_workspace" => {
+            views::session_workspace(s, folders, &param("session"), now).map(|v| one(v, now))
+        }
+        "local_session_links" => {
+            links::choices(s, folders, &param("session"), now).map(|v| one(v, now))
+        }
+        "local_link_decide" => {
+            let Some(decision) = body::<api::local::LinkDecision>(call) else {
+                return refuse(Code::BadInput, "Not a link between sessions.", None);
+            };
+            links::decide(s, folders, &decision, call.surface, now).map(|v| one(v, now))
+        }
         _ => return refuse(Code::NotFound, "No such route.", None),
     };
     match result {
@@ -1392,7 +1399,9 @@ impl LocalRoutes {
             "local_sessions_summary"
             | "local_plans"
             | "local_session_plan"
-            | "local_session_workspace" => self.facts.session_route(call).unwrap_or_else(|| {
+            | "local_session_workspace"
+            | "local_session_links"
+            | "local_link_decide" => self.facts.session_route(call).unwrap_or_else(|| {
                 refuse(Code::Unavailable, "This core keeps no project files.", None)
             }),
             "local_stops"

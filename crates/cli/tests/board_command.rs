@@ -87,6 +87,38 @@ fn start(s: &mut store::Store, root_key: &str, conv: &str, seq: i64) -> String {
 }
 
 #[test]
+fn the_board_says_where_the_person_went_on() {
+    let place = Place::new("board-links");
+    assert!(place.run("repo", &["board"], None).status.success());
+    let mut s = place.store();
+    let repo = s.repositories(now()).unwrap().remove(0);
+    let mut ids = Vec::new();
+    for (conversation, seq) in [("conv-1", 1), ("conv-2", 2)] {
+        let handle = start(&mut s, &repo.root_key, conversation, seq);
+        ids.push(s.session(&handle, now()).unwrap());
+    }
+    let linked = rules::session_link::LinkState::Linked;
+    s.decide_link(
+        &ids[0].id,
+        &ids[1].id,
+        ids[0].worked_at,
+        linked,
+        None,
+        now(),
+    )
+    .unwrap();
+    drop(s);
+    let out = place.run("repo", &["board"], None);
+    let board = text(&out.stdout);
+    let line = |s: &store::SessionRow| {
+        let line = board.lines().find(|l| l.contains(&s.handle));
+        line.unwrap_or_else(|| panic!("{board}")).to_owned()
+    };
+    assert!(line(&ids[0]).contains("Continued in another Claude Code conversation"));
+    assert!(!line(&ids[1]).contains("Continued"), "{board}");
+}
+
+#[test]
 fn claim_board_and_release_from_the_command_line() {
     let place = Place::new("board");
     let out = place.run("repo", &["board"], None);

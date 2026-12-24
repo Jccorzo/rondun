@@ -23,6 +23,7 @@ pub mod blobs;
 pub mod bucket;
 pub mod cloud;
 pub mod find;
+pub mod links;
 pub mod local;
 pub mod marker;
 pub mod mirror;

@@ -135,7 +135,8 @@ fn word<T: ClosedList>(w: &api::OpenWord<T>) -> String {
     }
 }
 
-fn print_board(b: &api::requests::Board, now: Millis) {
+/// `links`: the sessions the person linked. One whose work went on elsewhere says where.
+fn print_board(b: &api::requests::Board, links: &[store::LinkRow], now: Millis) {
     println!("{} ({})", b.repository.name, word(&b.repository.home));
     if let Some(at) = b.as_of {
         println!("The team's state as of {} ago.", minutes(now.0 - at.0));
@@ -183,11 +184,15 @@ fn print_board(b: &api::requests::Board, now: Millis) {
                 .as_ref()
                 .map(|r| format!(" ({})", word(r)))
                 .unwrap_or_default();
+            let went_on = links
+                .iter()
+                .find(|l| l.current && l.from.id == s.id.as_str())
+                .map(|l| rules::session_link::continued_in(l.to.agent, l.from.agent));
             println!(
                 "  {:<9} {:<12} {:<16} {item}",
                 s.handle.as_str(),
                 word(&s.agent),
-                format!("{}{reason}", word(&s.word))
+                went_on.unwrap_or_else(|| format!("{}{reason}", word(&s.word)))
             );
         }
     }
@@ -205,7 +210,8 @@ fn run_inner(cmd: Command) -> Result<(), Stop> {
                     serde_json::to_string_pretty(&board).expect("a board is JSON")
                 );
             } else {
-                print_board(&board, now);
+                let links = store.session_links(now).map_err(fail)?;
+                print_board(&board, &links, now);
             }
         }
         Command::Claim {

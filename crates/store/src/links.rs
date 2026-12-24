@@ -5,7 +5,7 @@ use crate::{Result, SessionRow, Store, sessions};
 use rules::session_link::{self as link, LinkState};
 use rules::takeover::TakeoverState;
 use rules::{ClosedList, Code, Millis, Refusal, session::SessionState};
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use std::collections::HashSet;
 
 /// The most links and the most sessions of one list the store reads at once. Newest first.
@@ -94,6 +94,38 @@ pub(crate) fn continued(tx: &Transaction<'_>) -> Result<HashSet<String>> {
         .filter(|l| l.current)
         .map(|l| l.from.id)
         .collect())
+}
+
+/// The sessions `this` may be linked to: `after`, those that worked after it, or those that
+/// didn't and whose work is still theirs. `until`: only those that had started by then.
+fn candidates(
+    tx: &Transaction<'_>,
+    this: &SessionRow,
+    after: bool,
+    until: Option<Millis>,
+) -> Result<Vec<SessionRow>> {
+    let mut stmt = tx.prepare_cached(&format!(
+        "SELECT {} FROM temp.session_now
+         WHERE repository_id = ?1 AND (coalesce(worked_seq, last_event_seq) > ?2) = ?3
+           AND (?4 IS NULL OR started_at <= ?4)
+         ORDER BY coalesce(worked_seq, last_event_seq) DESC, id",
+        sessions::COLUMNS
+    ))?;
+    let until = until.map(|t| t.0);
+    let mut rows = stmt.query(params![this.repository_id, this.mark, after, until])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()?
+        && out.len() < CANDIDATES_LIMIT
+    {
+        let s = sessions::from_row(r)?;
+        if link::may_pair(&end(this), &end(&s)).is_ok()
+            && s.mark != this.mark
+            && (after || !(taken_over(tx, &s)? || is_continued(tx, &s.id)?))
+        {
+            out.push(s);
+        }
+    }
+    Ok(out)
 }
 
 fn end(s: &SessionRow) -> link::End<'_> {
@@ -201,32 +233,34 @@ impl Store {
     ) -> Result<(Vec<SessionRow>, Vec<SessionRow>)> {
         self.read(now, |tx| {
             let this = sessions::get(tx, session)?;
-            let list = |after: bool| -> Result<Vec<SessionRow>> {
-                let mut stmt = tx.prepare_cached(&format!(
-                    "SELECT {} FROM temp.session_now
-                     WHERE repository_id = ?1
-                       AND (coalesce(worked_seq, last_event_seq) > ?2) = ?3
-                     ORDER BY coalesce(worked_seq, last_event_seq) DESC, id",
-                    sessions::COLUMNS
-                ))?;
-                let mut rows = stmt.query(params![this.repository_id, this.mark, after])?;
-                let mut out = Vec::new();
-                while let Some(r) = rows.next()? {
-                    let s = sessions::from_row(r)?;
-                    if out.len() == CANDIDATES_LIMIT {
-                        break;
-                    }
-                    if link::may_pair(&end(&this), &end(&s)).is_err()
-                        || s.mark == this.mark
-                        || (!after && (taken_over(tx, &s)? || is_continued(tx, &s.id)?))
-                    {
-                        continue;
-                    }
-                    out.push(s);
-                }
-                Ok(out)
-            };
-            Ok((list(true)?, list(false)?))
+            Ok((
+                candidates(tx, &this, true, None)?,
+                candidates(tx, &this, false, None)?,
+            ))
+        })
+    }
+
+    /// Of [`Store::link_candidates`], the ones that worked after this session and had started
+    /// by `until`.
+    pub fn worked_after(
+        &mut self,
+        session: &SessionRow,
+        until: Millis,
+        now: Millis,
+    ) -> Result<Vec<SessionRow>> {
+        self.read(now, |tx| candidates(tx, session, true, Some(until)))
+    }
+
+    /// The plan that came to a session with the newest link to it. It stays the session's plan
+    /// until the person takes the link back.
+    pub fn linked_plan(&mut self, to: &str) -> Result<Option<String>> {
+        self.read(Millis::ZERO, |tx| {
+            let mut stmt = tx.prepare_cached(
+                "SELECT plan_file FROM session_links
+                 WHERE to_session = ?1 AND state = 'linked' AND plan_file IS NOT NULL
+                 ORDER BY from_at DESC, from_session LIMIT 1",
+            )?;
+            Ok(stmt.query_row([to], |r| r.get(0)).optional()?)
         })
     }
 
