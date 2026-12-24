@@ -354,7 +354,7 @@ impl Store {
             // What waits for `from` goes to `to`, or comes back. No event of the team brings a
             // round that would see to it.
             if let Some((board, seq)) = sent::copy(tx, &from.repository_id)? {
-                deliveries::hand_on(tx, &from.repository_id, &board, seq, now)?;
+                deliveries::hand_on(tx, &from.repository_id, &board, seq, false, now)?;
             }
             Ok(())
         })

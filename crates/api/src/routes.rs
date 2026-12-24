@@ -162,6 +162,7 @@ routes! {
     "local_stops" Get "/v0/local/stops" - => "LocalStops" Local,
     "local_stop_notified" Post "/v0/local/stops/{stop}/notified" - => "StopViewAnswer" Local,
     "local_stop_drop" Post "/v0/local/stops/{stop}/drop" - => "StopViewAnswer" Local,
+    "local_sync" Post "/v0/local/sync" - => "LocalSyncAnswer" Local,
     "local_settings" Get "/v0/local/settings" - => "MachineSettings" Local,
     "local_settings_change" Put "/v0/local/settings" "MachineSettingsChange" => "MachineSettings" Local,
     "local_continue_start" Post "/v0/local/continue/start" "ContinueStart" => "ContinueStarted" Local,

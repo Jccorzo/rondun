@@ -14,6 +14,7 @@ use crate::StoreError;
 use rules::ClosedList;
 use rules::claim::{ClaimState, PathMode};
 use rules::item::{Intake, PullRequestState, Source, TrackerState};
+use rules::message::SentState;
 use rules::project::{FolderGone, PlacedBy};
 use rules::repository::{Home, Overlap, UploadState, Watching};
 use rules::session::{Agent, PauseReason, SessionState};
@@ -24,7 +25,7 @@ use rules::sql::{
 use rusqlite::Connection;
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 32;
+pub const VERSION: i64 = 33;
 
 /// The versions the releases of rondun have made, the oldest first: the newest is 0.2.19's. The
 /// commit of a release adds [`VERSION`] (docs/owner-steps.md, "Releases"; without it
@@ -39,7 +40,7 @@ pub const RELEASED: &[i64] = &[7, 8, 9, 10, 11, 14, 21, 24, 25, 26, 27];
 /// The [`mark`] of [`VERSION`] and its tables. A store has its own beside its number, in
 /// `PRAGMA application_id`, so one that is up to date is told without reading its tables, which
 /// every hook would wait for. The test `the_mark_is_of_the_newest_tables` says the new one.
-const MARK: i32 = 2_004_961_015;
+const MARK: i32 = -1_171_927_607;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -77,6 +78,7 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (30, version_settings_words),
     (31, version_waiting_contents),
     (32, version_replaced_sessions),
+    (33, version_followed_further),
 ];
 
 /// What waits for a person's yes as `not_shared` (`rules::project_file::HeldBack`), by its content,
@@ -178,7 +180,91 @@ ALTER TABLE message_deliveries ADD COLUMN for_session TEXT
 "#,
         why = check_in::<rules::message::Followed>("why"),
         kind = check_in::<rules::message::MessageKind>("kind"),
-        state = check_in::<rules::message::SentState>("state"),
+        // The words of this step's day: the next one makes the table again, with today's.
+        state = "CHECK (state IN ('queued','under_way','heard','not_arrived','told'))",
+    )
+}
+
+/// `sent_messages` made again, for messages that are followed further after their sender was told
+/// that nobody heard them (`rules::message::SentState::given_up`): such a row keeps the text and
+/// what a followed one has. And a machine that finds a message with a later session on its way than
+/// the one it follows it from follows it from there too (`since`).
+///
+/// A row of version 32 that was given up has no text any more, so it can't be followed further: it
+/// becomes `refused`, and what its sender is still to be told stays.
+fn version_followed_further() -> String {
+    let columns = "id, key, repository_id, why, kind, from_session, from_whom, named, first_to, \
+        under_id, to_session, body, sent_at, taken_seq, done_at, line";
+    format!(
+        r#"
+CREATE TABLE sent_messages_33 (
+  row INTEGER PRIMARY KEY,
+  -- As its sender sent it.
+  id TEXT NOT NULL,
+  -- What it and every notice that passes it on have in common (`rules::message::message_key`).
+  key TEXT NOT NULL,
+  repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
+  why TEXT NOT NULL {why},
+  kind TEXT NOT NULL {kind},
+  from_session TEXT,
+  -- Who sent it, as what passes it on says it.
+  from_whom TEXT,
+  -- The session its sender named, and the one it was sent to: another one when the first was
+  -- replaced by then. None of them: it is to an item or to everyone.
+  named TEXT,
+  first_to TEXT,
+  -- The session this machine follows it from: the one it was sent to, or one it was found with
+  -- when nothing here says how it got there.
+  since TEXT,
+  state TEXT NOT NULL {state},
+  -- The message that is with the team server now, and to whom: this one, or the notice that
+  -- passes it on.
+  under_id TEXT NOT NULL,
+  to_session TEXT,
+  -- Its own text, until nothing more is to be done.
+  body TEXT,
+  -- When the team server took it, by this machine's clock, and the feed number of the board's
+  -- copy by then: a later copy knows it.
+  sent_at INTEGER,
+  taken_seq INTEGER,
+  -- When it was heard, refused or given up. It is forgotten a while after that.
+  done_at INTEGER,
+  -- What the session that sent it is to be told, until a hook gave it to that one's agent or to
+  -- the one that goes on with its work.
+  line TEXT,
+  CHECK ((first_to IS NOT NULL) = (named IS NOT NULL)),
+  CHECK ((since IS NOT NULL) = (named IS NOT NULL)),
+  CHECK (why = 'found' OR since IS first_to),
+  CHECK ((to_session IS NOT NULL) = (named IS NOT NULL)),
+  CHECK (named IS NOT NULL OR (why = 'sent' AND under_id = id)),
+  CHECK ((body IS NULL) = (state IN ({done}))),
+  CHECK ((sent_at IS NOT NULL) = (state IN ({followed}))),
+  CHECK ((taken_seq IS NOT NULL) = (state IN ({followed}))),
+  CHECK ((done_at IS NOT NULL) = (state IN ({done}) OR state IN ({given_up}))),
+  -- Only a session of this machine is told, and it always is when its message didn't arrive.
+  CHECK (line IS NULL OR (why = 'sent' AND from_session IS NOT NULL)),
+  CHECK (state <> 'not_arrived' OR line IS NOT NULL OR why = 'found' OR from_session IS NULL),
+  CHECK (state <> 'told' OR (line IS NULL AND why = 'sent' AND from_session IS NOT NULL))
+) STRICT;
+INSERT INTO sent_messages_33 (state, since, {columns})
+  SELECT CASE WHEN state IN ({given_up}) THEN '{refused}' ELSE state END, first_to, {columns}
+    FROM sent_messages ORDER BY rowid;
+DROP TABLE sent_messages;
+ALTER TABLE sent_messages_33 RENAME TO sent_messages;
+-- Followed once from each session.
+CREATE UNIQUE INDEX sent_messages_once ON sent_messages (key, ifnull(since, ''));
+CREATE INDEX sent_messages_under ON sent_messages (under_id);
+CREATE INDEX sent_messages_followed ON sent_messages (repository_id) WHERE body IS NOT NULL;
+-- Looked at by every hook event.
+CREATE INDEX sent_messages_to_tell ON sent_messages (repository_id) WHERE line IS NOT NULL;
+"#,
+        why = check_in::<rules::message::Followed>("why"),
+        kind = check_in::<rules::message::MessageKind>("kind"),
+        state = check_in::<SentState>("state"),
+        done = crate::sent::states(SentState::is_done),
+        followed = crate::sent::states(SentState::is_followed),
+        given_up = crate::sent::states(SentState::given_up),
+        refused = SentState::Refused,
     )
 }
 
@@ -2496,6 +2582,31 @@ INSERT INTO sent_messages (id, key, repository_id, why, kind, from_session, from
 INSERT INTO message_deliveries (session_id, message_id, state, view, sent_at, for_session)
   VALUES ('sess-working', 'message-8', 'waiting', '{}', 2003, 'sess-elsewhere');"#,
         ),
+        (
+            33,
+            r#"INSERT INTO sent_messages (id, key, repository_id, why, kind, from_session, named, first_to,
+    since, state, under_id, to_session, body, sent_at, taken_seq, done_at, line)
+  VALUES ('message-12', 'message-12', 'repo-team', 'sent', 'notice', 'sess-working',
+    'sess-elsewhere', 'sess-elsewhere', 'sess-elsewhere', 'not_arrived', 'message-12',
+    'sess-elsewhere', 'The tests moved.', 2700, 8, 2800, 'Your notice was not heard yet.');
+INSERT INTO sent_messages (id, key, repository_id, why, kind, from_session, named, first_to,
+    since, state, under_id, to_session, body, sent_at, taken_seq, done_at)
+  VALUES ('message-13', 'message-13', 'repo-team', 'sent', 'notice', 'sess-working',
+    'sess-elsewhere', 'sess-elsewhere', 'sess-elsewhere', 'told', 'message-13',
+    'sess-elsewhere', 'The docs moved.', 2700, 8, 2800);
+INSERT INTO sent_messages (id, key, repository_id, why, kind, from_session, named, first_to,
+    since, state, under_id, to_session, done_at, line)
+  VALUES ('message-14', 'message-14', 'repo-team', 'sent', 'notice', 'sess-working',
+    'sess-elsewhere', 'sess-elsewhere', 'sess-elsewhere', 'refused', 'message-14',
+    'sess-elsewhere', 2800, 'The team refused it.');
+-- Found with two sessions on its way.
+INSERT INTO sent_messages (id, key, repository_id, why, kind, from_whom, named, first_to, since,
+    state, under_id, to_session, body, sent_at, taken_seq)
+  VALUES ('message-15', 'message-15', 'repo-team', 'found', 'notice', 'Ana', 'sess-elsewhere',
+    'sess-elsewhere', 'sess-elsewhere', 'under_way', 'message-15', 'sess-elsewhere', 'Hi', 2700, 8),
+    ('message-15', 'message-15', 'repo-team', 'found', 'notice', 'Ana', 'sess-elsewhere',
+    'sess-elsewhere', 'sess-other', 'under_way', 'message-16', 'sess-other', 'Hi', 2700, 8);"#,
+        ),
     ];
 
     #[test]
@@ -2601,6 +2712,57 @@ INSERT INTO message_deliveries (session_id, message_id, state, view, sent_at, fo
         assert_eq!(listed, want);
     }
 
+    /// A store of version 32, where a message that was given up kept no text. It isn't followed
+    /// further, and its sender is still told what waited; the others are followed as before.
+    #[test]
+    fn version_33_keeps_what_was_followed_and_told() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        for (_, step) in MIGRATIONS.iter().take(32) {
+            conn.execute_batch(&step()).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO repositories(id,root_key,name) VALUES ('r','path:/shop','shop');
+             INSERT INTO sent_messages(id,key,repository_id,why,kind,from_session,named,first_to,
+                 state,under_id,to_session,body,sent_at,taken_seq,done_at,line)
+               VALUES ('z','z','r','sent','notice','s','a','a','queued','z','a','T',NULL,NULL,NULL,NULL),
+                      ('w','w','r','sent','notice','s','a','a','under_way','w2','b','T',5,6,NULL,'goes'),
+                      ('h','h','r','sent','notice','s','a','a','heard','h','a',NULL,NULL,NULL,7,NULL),
+                      ('n','n','r','sent','notice','s','a','a','not_arrived','n','a',NULL,NULL,NULL,7,'no'),
+                      ('f','f','r','found','notice',NULL,'a','a','not_arrived','f','a',NULL,NULL,NULL,7,NULL),
+                      ('t','t','r','sent','notice','s','a','a','told','t','a',NULL,NULL,NULL,7,NULL),
+                      ('i','i','r','sent','question','s',NULL,NULL,'under_way','i',NULL,'Q',5,6,NULL,NULL);
+             PRAGMA user_version=32;",
+        )
+        .unwrap();
+        let db = Store::setup(conn).unwrap();
+        let mut stmt = db
+            .conn()
+            .prepare("SELECT id, state, since, line, body FROM sent_messages ORDER BY row")
+            .unwrap();
+        let rows: Vec<[String; 5]> = stmt
+            .query_map([], |r| {
+                let text = |at| {
+                    r.get::<_, Option<String>>(at)
+                        .map(Option::unwrap_or_default)
+                };
+                Ok([text(0)?, text(1)?, text(2)?, text(3)?, text(4)?])
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let want = [
+            ["z", "queued", "a", "", "T"],
+            ["w", "under_way", "a", "goes", "T"],
+            ["h", "heard", "a", "", ""],
+            ["n", "refused", "a", "no", ""],
+            ["f", "refused", "a", "", ""],
+            ["t", "refused", "a", "", ""],
+            ["i", "under_way", "", "", "Q"],
+        ];
+        assert_eq!(rows, want);
+    }
+
     #[test]
     fn versions_are_numbered_one_by_one_up_to_the_newest() {
         let steps: Vec<i64> = MIGRATIONS.iter().map(|(v, _)| *v).collect();
@@ -2619,6 +2781,14 @@ INSERT INTO message_deliveries (session_id, message_id, state, view, sent_at, fo
     fn the_mark_is_of_the_newest_tables() {
         let now = mark(VERSION, &shape_at(MIGRATIONS, VERSION).unwrap());
         assert_eq!(MARK, now, "the newest tables are others: MARK is {now} now");
+    }
+
+    /// The steps up to 32 are fixed. A store that an earlier build made with them opens only while
+    /// they make the tables that it has.
+    #[test]
+    fn the_tables_of_version_32_stay_as_they_were() {
+        let then = mark(32, &shape_at(MIGRATIONS, 32).unwrap());
+        assert_eq!(then, 2_004_961_015);
     }
 
     /// While no release has had the newest number, its tables are looked at too. A store that has

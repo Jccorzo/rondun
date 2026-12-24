@@ -536,7 +536,7 @@ impl Store {
             )?;
             if n == 1 {
                 agree_on_closed_sessions(tx, repository, board, now)?;
-                crate::deliveries::hand_on(tx, repository, board, last_seq, now)?;
+                crate::deliveries::hand_on(tx, repository, board, last_seq, true, now)?;
             }
             Ok(n == 1)
         })

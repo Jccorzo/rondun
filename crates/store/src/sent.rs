@@ -6,7 +6,7 @@
 //! finds it waiting for a session that is over ([`take_up`]), because a sender in the web app, the
 //! connector or a rondun before 0.2.20 follows nothing. Every round of the core asks
 //! `rules::message::fate` what becomes of it, passes it on to the session that goes on with the
-//! work, or tells its sender that it didn't arrive. When both sessions are of this machine, the
+//! work, or tells its sender that nobody heard it. When both sessions are of this machine, the
 //! new one gets what waits for the old one without the team server ([`crate::deliveries`]).
 //!
 //! Who goes on with the work is known from three things, in this order: a takeover, the same
@@ -14,6 +14,12 @@
 //! person can take a link back, so it is read each time and never kept as a successor. It is this
 //! machine's only: nothing is sent to the linked session by the team server, and what waits for the
 //! old one is given to it here.
+//!
+//! No machine knows all sessions on a message's way: that a conversation was closed and opened
+//! again is known only to its own machine. So the message goes to the last session known, also when
+//! that one is over, and that one's machine sees to it from there. When a later session heard it,
+//! each machine on the way says to the team server that its own was shown it
+//! ([`deliveries::heard_later`]), and so the news comes back to the sender the same way.
 //!
 //! However many machines see to a message, it is heard once: it has one id for each session it is
 //! passed on to, whoever does it, and [`heard`] asks of every session on its way whether that one
@@ -23,7 +29,8 @@
 //! agent, or to the one that goes on with that one's work by then ([`take_lines`]). So a message of
 //! a session is followed also when it is to an item or to everyone: until the team server has it,
 //! and a question until its answer is on its way to whoever goes on with the work of the one who
-//! asked.
+//! asked. That nobody heard a message is no end: it is followed further, and its sender is told
+//! when it is heard after all.
 
 use crate::deliveries;
 use crate::error::word;
@@ -34,15 +41,16 @@ use api::{MessageId, SessionId, Word};
 use rules::actions::Surface;
 use rules::message::{
     DeliveryState, Fate, Followed, Line, MessageKind, NotArrived, Passing, Reach, SentMove,
-    SentState, Way, answer_for_successor, answer_id, fate, for_successor, message_key, passed_on,
-    passed_on_id, passed_on_line, send, sent_step, unlisted_is_closed, way,
+    SentState, Way, answer_for_successor, answer_id, fate, for_successor, goes_on,
+    heard_after_all_line, message_key, passed_on, passed_on_id, passed_on_line, send, sent_step,
+    unlisted_is_closed, waits_line, way,
 };
 use rules::session::{SessionState, SessionWord, handle};
 use rules::{ClosedList, Code, Millis, Refusal};
 use rusqlite::{OptionalExtension, Transaction, params};
 
-/// How long a message is remembered after it was heard or given up, and how long what its sender
-/// is to be told waits for that one's conversation to be opened again.
+/// How long a message is remembered after it was heard, refused or given up, and how long what its
+/// sender is to be told waits for that one's conversation to be opened again.
 const KEEP: Millis = Millis::days(30);
 
 /// The most characters of lines about messages that one hook event gives. The others wait for the
@@ -52,6 +60,13 @@ const LINES_MAX_CHARS: usize = 4_000;
 /// The messages the team server was asked about ([`Store::sent_to_read`]), each as it is now, or
 /// `None` when the server has none with that id.
 pub type ReadMessages = [(MessageId, Option<MessageView>)];
+
+/// The states for which `is` holds, as SQL text.
+pub(crate) fn states(is: fn(SentState) -> bool) -> String {
+    let states = SentState::ALL.iter().filter(|s| is(**s));
+    let quoted: Vec<String> = states.map(|s| format!("'{}'", s.as_str())).collect();
+    quoted.join(",")
+}
 
 /// What this machine knows of a repository's sessions.
 pub(crate) struct Lines<'a> {
@@ -101,6 +116,15 @@ impl Lines<'_> {
             .query_row(params![session, self.repository], |r| r.get(0))?)
     }
 
+    /// Whether `session` is over on another machine, which alone knows whether its conversation was
+    /// opened again.
+    fn over_elsewhere(&self, tx: &Transaction<'_>, session: &str) -> Result<bool> {
+        Ok(matches!(
+            self.way(tx, session)?.reach,
+            Reach::OverElsewhere(_)
+        ))
+    }
+
     /// Only sessions of this repository follow each other here: whoever may write to one may
     /// write to the other. `links`: whether the links the person made count.
     fn line(&self, tx: &Transaction<'_>, session: &str, links: bool) -> Result<Line<String>> {
@@ -136,7 +160,7 @@ impl Lines<'_> {
                 match on_board {
                     Some((SessionWord::TakenOver, _)) => Line::TakenOver,
                     Some((SessionWord::Ended, at)) => {
-                        Line::Over(at.map_or(Millis::ZERO, Into::into))
+                        Line::OverElsewhere(at.map_or(Millis::ZERO, Into::into))
                     }
                     _ => return Ok(Line::Open),
                 }
@@ -193,7 +217,8 @@ pub(crate) fn copy(tx: &Transaction<'_>, repository: &str) -> Result<Option<(Boa
 
 /// Whether a session on a message's way heard it.
 pub(crate) enum Heard {
-    Yes,
+    /// This one did, the first of them.
+    By(String),
     No,
     /// Not known here: the team server has these messages, and says of each whether it was shown.
     Ask(Vec<String>),
@@ -218,7 +243,7 @@ pub(crate) fn heard(
     for session in through {
         if lines.here(tx, session)? {
             if deliveries::was_given(tx, session, &key, now)? {
-                return Ok(Heard::Yes);
+                return Ok(Heard::By(session.clone()));
             }
             continue;
         }
@@ -237,7 +262,7 @@ pub(crate) fn heard(
                 .or(on_board.map(|_| false)),
         };
         match known {
-            Some(true) => return Ok(Heard::Yes),
+            Some(true) => return Ok(Heard::By(session.clone())),
             Some(false) => {}
             None => ask.push(under),
         }
@@ -247,6 +272,33 @@ pub(crate) fn heard(
     } else {
         Heard::Ask(ask)
     })
+}
+
+/// Whether an open question goes on to `next` ([`goes_on`]): not when another session of `next`'s own
+/// conversation was given it. Only that one's machine knows that.
+pub(crate) fn question_goes_on(
+    tx: &Transaction<'_>,
+    next: &str,
+    key: &str,
+    now: Millis,
+) -> Result<bool> {
+    // A link leads to the newest session of a conversation, so the ones before aren't on the way.
+    let others: Vec<String> = tx
+        .prepare_cached(&format!(
+            "SELECT s.id FROM sessions n JOIN sessions s ON {} AND s.id <> n.id WHERE n.id = ?1",
+            session_links::same("n", "s")
+        ))?
+        .query_map([next], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut by_conversation = false;
+    for session in others {
+        by_conversation |= deliveries::has_it(tx, &session, key, now)?;
+    }
+    Ok(goes_on(
+        MessageKind::Question,
+        by_conversation,
+        by_conversation,
+    ))
 }
 
 /// The id under which the team server has message `id`, sent to `first_to`, for `session`.
@@ -260,7 +312,9 @@ fn under(id: &str, first_to: &str, session: &str) -> Option<String> {
 /// Where the message with `key` is, when this machine follows it.
 pub(crate) fn followed(tx: &Transaction<'_>, key: &str) -> Result<Option<SentState>> {
     let state: Option<String> = tx
-        .prepare_cached("SELECT state FROM sent_messages WHERE key = ?1")?
+        .prepare_cached(
+            "SELECT state FROM sent_messages WHERE key = ?1 ORDER BY state = 'heard' DESC LIMIT 1",
+        )?
         .query_row([key], |r| r.get(0))
         .optional()?;
     state.map(|s| word(&s)).transpose()
@@ -300,13 +354,16 @@ pub(crate) fn passing(
         }
     }
     let row: Option<(String, bool)> = tx
-        .prepare_cached("SELECT state, under_id <> id FROM sent_messages WHERE key = ?1")?
-        .query_row([&key], |r| Ok((r.get(0)?, r.get(1)?)))
+        .prepare_cached(
+            "SELECT state, under_id <> id FROM sent_messages WHERE key = ?1
+              ORDER BY state = 'heard' DESC, since IS ?2 DESC, row LIMIT 1",
+        )?
+        .query_row([&key, to], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     Ok(match row {
         Some((state, passed_on)) => match word::<SentState>(&state)? {
             SentState::Heard if passed_on => Passing::Heard,
-            SentState::NotArrived | SentState::Told => Passing::GivenUp,
+            SentState::NotArrived | SentState::Told | SentState::Refused => Passing::GivenUp,
             SentState::Heard | SentState::Queued | SentState::UnderWay => Passing::On,
         },
         None if on => Passing::On,
@@ -321,12 +378,15 @@ struct Sessions {
     /// The one it was sent to under its own id: another one when the named one was replaced
     /// already.
     first: String,
+    /// The one this machine follows it from.
+    since: String,
     /// The one it is with now, under the id the team server has it.
     now: String,
 }
 
 /// A message that this machine follows.
 struct SentRow {
+    row: i64,
     /// Its id as its sender sent it.
     id: String,
     repository: String,
@@ -350,18 +410,25 @@ struct SentRow {
 fn on_their_way(tx: &Transaction<'_>, filter: &str, value: &str) -> Result<Vec<SentRow>> {
     let mut stmt = tx.prepare_cached(&format!(
         "SELECT id, repository_id, why, kind, from_session, from_whom, named, first_to, state,
-                under_id, to_session, body, coalesce(sent_at, 0), coalesce(taken_seq, 0)
-           FROM sent_messages WHERE body IS NOT NULL AND {filter} ORDER BY sent_at, id"
+                under_id, to_session, body, coalesce(sent_at, 0), coalesce(taken_seq, 0), since,
+                row
+           FROM sent_messages WHERE body IS NOT NULL AND {filter} ORDER BY sent_at, id, row"
     ))?;
     let mut rows = stmt.query([value])?;
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
-        let to: (Option<_>, Option<_>, Option<_>) = (r.get(6)?, r.get(7)?, r.get(10)?);
+        let to: [Option<String>; 4] = [r.get(6)?, r.get(7)?, r.get(14)?, r.get(10)?];
         let to = match to {
-            (Some(named), Some(first), Some(now)) => Some(Sessions { named, first, now }),
+            [Some(named), Some(first), Some(since), Some(now)] => Some(Sessions {
+                named,
+                first,
+                since,
+                now,
+            }),
             _ => None,
         };
         out.push(SentRow {
+            row: r.get(15)?,
             id: r.get(0)?,
             repository: r.get(1)?,
             why: word(&r.get::<_, String>(2)?)?,
@@ -379,22 +446,38 @@ fn on_their_way(tx: &Transaction<'_>, filter: &str, value: &str) -> Result<Vec<S
     Ok(out)
 }
 
-fn under_way(tx: &Transaction<'_>, repository: &str) -> Result<Vec<SentRow>> {
-    on_their_way(tx, "repository_id = ?1 AND state = 'under_way'", repository)
+/// Those the team server has and nobody is known to have heard (`SentState::is_followed`).
+fn followed_ones(tx: &Transaction<'_>, repository: &str) -> Result<Vec<SentRow>> {
+    let followed = states(SentState::is_followed);
+    let filter = format!("repository_id = ?1 AND state IN ({followed})");
+    on_their_way(tx, &filter, repository)
 }
 
-/// What is to be done now about a message that is under way.
+/// What is to be done now about a message this machine follows.
 enum Next {
     /// Nothing: it waits for whom it is with, or for a newer copy of the board.
     Waits,
     /// The team server is asked about these messages first.
     Ask(Vec<String>),
-    /// Heard, or a question that is closed: nothing more to do.
-    Heard,
+    /// A notice that this one of the sessions on its way heard.
+    Heard(String),
+    /// Nothing more to do: a question that is closed, a notice to nobody in particular, or one
+    /// whose sender goes on with the work itself.
+    Done,
     /// The question of a session of this machine was answered.
     Answered(Box<MessageView>),
     PassOn(String),
     GiveUp(NotArrived),
+}
+
+/// What a move does with the line its sender is still to be told.
+#[derive(Clone, Copy)]
+enum Says<'a> {
+    /// It stays as it is.
+    Same,
+    /// It isn't so any more.
+    Nothing,
+    This(&'a str),
 }
 
 impl SentRow {
@@ -425,41 +508,102 @@ impl SentRow {
             // The team server gives it to whoever is there: only a question is still followed, for
             // its answer.
             return Ok(match self.kind {
-                MessageKind::Notice => Next::Heard,
+                MessageKind::Notice => Next::Done,
                 MessageKind::Question => Next::Waits,
             });
         };
-        let with = lines.way(tx, &to.now)?;
-        let fate = fate(self.kind, false, Some(with.reach), self.sent_at, now);
-        if fate == Fate::Waits {
-            return Ok(Next::Waits);
-        }
-        // An open question may go on to the next session, also when an earlier one read it.
+        let through = self.through(tx, lines)?;
+        let mut ask = Vec::new();
         if self.kind == MessageKind::Notice {
-            let mut through = lines.way(tx, &to.first)?.through;
-            for s in with.through {
+            match heard(tx, lines, (&self.id, &to.first), &through, read, now)? {
+                Heard::By(session) => return Ok(Next::Heard(session)),
+                Heard::Ask(ids) => ask = ids,
+                Heard::No => {}
+            }
+        }
+        let reach = lines.way(tx, &to.now)?.reach;
+        let fate = fate(self.kind, false, Some(reach), self.sent_at, now);
+        if let Fate::PassOn(next) | Fate::HandOn(next) = &fate
+            // Who sent it goes on with the work now, and knows it.
+            && self.from_session.as_ref() == Some(next)
+        {
+            return Ok(Next::Done);
+        }
+        if let Fate::PassOn(next) = &fate {
+            let key = message_key(&self.id, &to.first);
+            if self.kind == MessageKind::Question && !question_goes_on(tx, next, &key, now)? {
+                return Ok(Next::Waits);
+            }
+        }
+        Ok(match fate {
+            Fate::Heard => Next::Done,
+            // Of one to a linked session: a hook of this machine gives it there ([`deliveries`]).
+            Fate::Waits | Fate::HandOn(_) => Next::Waits,
+            // Its sender knows that already, or will be told.
+            Fate::NotArrived(_) if self.state.given_up() => Next::Waits,
+            Fate::PassOn(_) | Fate::NotArrived(_) if !ask.is_empty() => Next::Ask(ask),
+            Fate::PassOn(next) => Next::PassOn(next),
+            Fate::NotArrived(why) => Next::GiveUp(why),
+        })
+    }
+
+    /// The sessions on its way, by what is known here: from the one it was sent to, from the one
+    /// this machine follows it from, and from the one it is with now.
+    fn through(&self, tx: &Transaction<'_>, lines: &Lines<'_>) -> Result<Vec<String>> {
+        let Some(to) = &self.to else {
+            return Ok(Vec::new());
+        };
+        let mut through = lines.way(tx, &to.first)?.through;
+        for from in [&to.since, &to.now] {
+            for s in lines.way(tx, from)?.through {
                 if !through.contains(&s) {
                     through.push(s);
                 }
             }
-            match heard(tx, lines, (&self.id, &to.first), &through, read, now)? {
-                Heard::Yes => return Ok(Next::Heard),
-                Heard::Ask(ids) => return Ok(Next::Ask(ids)),
-                Heard::No => {}
+        }
+        Ok(through)
+    }
+
+    /// Session `by` heard it. Its sender is told when it was told before that nobody did, and the
+    /// team server that it counts as shown to the sessions of this machine before that one.
+    fn is_heard(
+        &self,
+        tx: &Transaction<'_>,
+        lines: &Lines<'_>,
+        by: &str,
+        now: Millis,
+    ) -> Result<()> {
+        let Some(to) = &self.to else {
+            return Ok(());
+        };
+        let after_all = heard_after_all_line(&handle(&to.named), &self.body);
+        let says = match self.state {
+            SentState::Told => Says::This(&after_all),
+            SentState::NotArrived => Says::Nothing,
+            _ => Says::Same,
+        };
+        if !self.moves(tx, SentMove::Heard, says)? {
+            return Ok(());
+        }
+        let through = self.through(tx, lines)?;
+        for session in through.into_iter().take_while(|s| s != by) {
+            if lines.here(tx, &session)?
+                && let Some(under) = under(&self.id, &to.first, &session)
+            {
+                deliveries::heard_later(tx, &session, &under, self.sent_at, false, now)?;
             }
         }
-        Ok(match fate {
-            Fate::Waits => Next::Waits,
-            Fate::Heard => Next::Heard,
-            // Who sent it goes on with the work now, and knows it.
-            Fate::PassOn(to) | Fate::HandOn(to) if self.from_session.as_ref() == Some(&to) => {
-                Next::Heard
-            }
-            Fate::PassOn(to) => Next::PassOn(to),
-            // A hook of this machine gives it there ([`deliveries`]).
-            Fate::HandOn(_) => Next::Waits,
-            Fate::NotArrived(why) => Next::GiveUp(why),
-        })
+        Ok(())
+    }
+
+    /// Nothing more is to be done with it, and what its sender wasn't told yet isn't so any more.
+    fn is_done(&self, tx: &Transaction<'_>) -> Result<()> {
+        let says = match self.state {
+            SentState::NotArrived => Says::Nothing,
+            _ => Says::Same,
+        };
+        self.moves(tx, SentMove::Heard, says)?;
+        Ok(())
     }
 
     /// Of a question: what is to be done when it is closed, or not known to be open. `None`: it is
@@ -478,7 +622,7 @@ impl SentRow {
         if let Some(asker) = self.asker()
             && deliveries::has_answer(tx, asker, &self.id)?
         {
-            return Ok(Some(Next::Heard));
+            return Ok(Some(Next::Done));
         }
         let Some(board) = lines.board.filter(|_| copy_seq > self.taken_seq) else {
             return Ok(Some(Next::Waits));
@@ -487,49 +631,57 @@ impl SentRow {
             return Ok(None);
         }
         if self.asker().is_none() {
-            return Ok(Some(Next::Heard));
+            return Ok(Some(Next::Done));
         }
         let read = read.iter().find(|(id, _)| id.as_str() == self.id);
         Ok(Some(match read {
             None => Next::Ask(vec![self.id.clone()]),
             Some((_, Some(m))) if m.answer.is_some() => Next::Answered(Box::new(m.clone())),
-            Some(_) => Next::Heard,
+            Some(_) => Next::Done,
         }))
     }
 
-    /// Moves it, guarded by the state and the message it was read with. Whether it moved. `line`:
-    /// what its sender is to be told of the move, in the place of a line it wasn't given yet.
+    /// Moves it, guarded by the state and the message it was read with. Whether it moved. `says`:
+    /// what becomes of the line its sender wasn't given yet.
     ///
-    /// Under way, it keeps when that was, by this machine's clock, which says when a day has
-    /// passed, and the feed number: only a copy of the board read later knows the message.
-    fn moves(&self, tx: &Transaction<'_>, mv: SentMove, line: Option<&str>) -> Result<bool> {
+    /// While it is followed, it keeps since when, by this machine's clock, which says when a day
+    /// has passed, and the feed number by then: only a copy of the board read later knows it.
+    fn moves(&self, tx: &Transaction<'_>, mv: SentMove, says: Says<'_>) -> Result<bool> {
         let Some(to) = sent_step(self.state, mv) else {
             return Ok(false);
         };
-        let line = line.filter(|_| self.asker().is_some());
+        let (new_line, line) = match says {
+            _ if self.asker().is_none() => (true, None),
+            Says::Same => (false, None),
+            Says::Nothing => (true, None),
+            Says::This(line) => (true, Some(line)),
+        };
         let n = tx.execute(
             "UPDATE sent_messages SET state = ?1,
-                 sent_at = CASE WHEN ?1 = 'under_way' THEN (SELECT now FROM temp.clock) END,
-                 taken_seq = CASE WHEN ?1 = 'under_way' THEN coalesce(
+                 sent_at = CASE WHEN ?7 THEN coalesce(sent_at, (SELECT now FROM temp.clock)) END,
+                 taken_seq = CASE WHEN ?7 THEN coalesce(taken_seq,
                    (SELECT last_seq FROM team_copies c
                      WHERE c.repository_id = sent_messages.repository_id), 0) END,
-                 body = CASE WHEN ?1 IN ('queued', 'under_way') THEN body END,
-                 done_at = CASE WHEN ?1 NOT IN ('queued', 'under_way')
-                   THEN (SELECT now FROM temp.clock) END,
-                 line = coalesce(?5, line)
-              WHERE id = ?2 AND state = ?3 AND under_id = ?4",
+                 done_at = CASE WHEN ?8 THEN (SELECT now FROM temp.clock) END,
+                 body = CASE WHEN NOT ?9 THEN body END,
+                 line = CASE WHEN ?5 THEN ?6 ELSE line END
+              WHERE row = ?2 AND state = ?3 AND under_id = ?4",
             params![
                 to.as_str(),
-                self.id,
+                self.row,
                 self.state.as_str(),
                 self.under_id,
-                line
+                new_line,
+                line,
+                to.is_followed(),
+                to.given_up() || to.is_done(),
+                to.is_done(),
             ],
         )?;
         Ok(n == 1)
     }
 
-    /// What its sender is told when nobody hears it.
+    /// What its sender is told when nobody heard it.
     fn not_arrived(&self, why: NotArrived) -> Option<String> {
         let to = self.to.as_ref()?;
         Some(why.line(self.kind, &handle(&to.named), &handle(&to.now), &self.body))
@@ -544,8 +696,10 @@ impl SentRow {
         if lines.leads_to(tx, asker, &to.now)? {
             return Ok(None);
         }
+        let over = lines.over_elsewhere(tx, &to.now)?;
         let (named, by) = (handle(&to.named), handle(&to.now));
-        Ok(Some(passed_on_line(self.kind, &named, &by, &self.body)))
+        let line = passed_on_line(self.kind, &named, &by, over, &self.body);
+        Ok(Some(line))
     }
 
     /// Sends it again, to the session that goes on with the work. From nobody: its text says from
@@ -554,13 +708,14 @@ impl SentRow {
         let Some(Sessions { named, first, .. }) = &self.to else {
             return Ok(());
         };
-        if !self.moves(tx, SentMove::PassOn, None)? {
+        // Where it is once the team server has it is told then.
+        if !self.moves(tx, SentMove::PassOn, Says::Nothing)? {
             return Ok(());
         }
         let id = passed_on_id(&self.id, first, to).unwrap_or_else(crate::new_id);
         tx.execute(
-            "UPDATE sent_messages SET under_id = ?1, to_session = ?2 WHERE id = ?3",
-            params![id, to, self.id],
+            "UPDATE sent_messages SET under_id = ?1, to_session = ?2 WHERE row = ?3",
+            params![id, to, self.row],
         )?;
         let from = self.from_whom.as_deref();
         let body = passed_on(self.kind, &self.id, from, &handle(named), &self.body);
@@ -628,31 +783,35 @@ pub(crate) fn answered(tx: &Transaction<'_>, under_id: &str, answer: Answered<'_
                     board: copy.as_ref().map(|(b, _)| b),
                 };
                 let line = row.went_on(tx, &lines)?;
-                row.moves(tx, SentMove::Accepted, line.as_deref())?;
+                let says = line.as_deref().map_or(Says::Nothing, Says::This);
+                row.moves(tx, SentMove::Accepted, says)?;
             }
             Answered::Accepted => {
-                row.moves(tx, SentMove::Accepted, None)?;
+                row.moves(tx, SentMove::Accepted, Says::Same)?;
             }
             Answered::Refused(_) if passes_on => {
                 let line = row.not_arrived(NotArrived::Refused);
-                row.moves(tx, SentMove::Refused, line.as_deref())?;
+                let says = line.as_deref().map_or(Says::Nothing, Says::This);
+                row.moves(tx, SentMove::NotPassedOn, says)?;
             }
             Answered::Refused(words) => {
-                row.moves(tx, SentMove::Refused, Some(words))?;
+                row.moves(tx, SentMove::Refused, Says::This(words))?;
             }
         }
     }
     Ok(!rows.is_empty())
 }
 
-/// Follows `m`, which was found waiting for session `to`, one that is over
-/// ([`Followed::Found`]). When this machine follows it already, nothing changes. `copy_seq`: the
-/// feed number of the board's copy, which knows the message already.
+/// Follows `m`, a message to session `to` which was found with session `since`, one that is over
+/// ([`Followed::Found`]): `to` itself, or one it was passed on to. When this machine follows it
+/// from there already, or from a session before that one, nothing changes. Otherwise it is followed
+/// from there too: what became of it before is seen to by the machines that know that part of its
+/// way. `copy_seq`: the feed number of the board's copy, which knows the message already.
 pub(crate) fn take_up(
     tx: &Transaction<'_>,
-    repository: &str,
+    lines: &Lines<'_>,
     m: &MessageView,
-    to: &str,
+    (to, since): (&str, &str),
     copy_seq: i64,
 ) -> Result<()> {
     let (id, kind, from_session, from_whom, body) = match &m.answer {
@@ -680,17 +839,26 @@ pub(crate) fn take_up(
             )
         }
     };
+    let key = message_key(&id, to);
+    for row in on_their_way(tx, "key = ?1", &key)? {
+        if row.through(tx, lines)?.iter().any(|s| s == since) {
+            return Ok(());
+        }
+    }
+    let Some(under_id) = under(&id, to, since) else {
+        return Ok(());
+    };
     tx.execute(
         "INSERT INTO sent_messages
            (id, key, repository_id, why, kind, from_session, from_whom, named, first_to, state,
-            under_id, to_session, body, sent_at, taken_seq)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?1, ?8, ?10,
-                 (SELECT now FROM temp.clock), ?11)
+            body, sent_at, taken_seq, since, under_id, to_session)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10,
+                 (SELECT now FROM temp.clock), ?11, ?12, ?13, ?12)
          ON CONFLICT DO NOTHING",
         params![
             id,
-            message_key(&id, to),
-            repository,
+            key,
+            lines.repository,
             Followed::Found.as_str(),
             kind.as_str(),
             from_session,
@@ -699,6 +867,8 @@ pub(crate) fn take_up(
             SentState::UnderWay.as_str(),
             body,
             copy_seq - 1,
+            since,
+            under_id,
         ],
     )?;
     Ok(())
@@ -723,8 +893,8 @@ impl Queued<'_> {
         tx.execute(
             "INSERT INTO sent_messages
                (id, key, repository_id, why, kind, from_session, from_whom, named, first_to, state,
-                under_id, to_session, body)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?1, ?9, ?11)
+                under_id, to_session, body, since)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?1, ?9, ?11, ?9)
              ON CONFLICT DO NOTHING",
             params![
                 self.id,
@@ -746,7 +916,7 @@ impl Queued<'_> {
 
 /// What the sender of a message is still to be told of it.
 struct Untold {
-    id: String,
+    row: i64,
     state: SentState,
     from: String,
     line: String,
@@ -754,20 +924,20 @@ struct Untold {
 
 /// The lines about messages of `repository` that no hook has given yet, the oldest first.
 fn untold(tx: &Transaction<'_>, repository: &str) -> Result<Vec<Untold>> {
-    let rows: Vec<(String, String, String, String)> = tx
+    let rows: Vec<(i64, String, String, String)> = tx
         .prepare_cached(
-            "SELECT id, state, from_session, line FROM sent_messages
-              WHERE repository_id = ?1 AND line IS NOT NULL ORDER BY rowid",
+            "SELECT row, state, from_session, line FROM sent_messages
+              WHERE repository_id = ?1 AND line IS NOT NULL ORDER BY row",
         )?
         .query_map([repository], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
     rows.into_iter()
-        .map(|(id, state, from, line)| {
+        .map(|(row, state, from, line)| {
             let state = word(&state)?;
             Ok(Untold {
-                id,
+                row,
                 state,
                 from,
                 line,
@@ -782,8 +952,8 @@ impl Untold {
         let to = sent_step(self.state, SentMove::Told).unwrap_or(self.state);
         tx.execute(
             "UPDATE sent_messages SET state = ?1, line = NULL
-              WHERE id = ?2 AND state = ?3 AND line = ?4",
-            params![to.as_str(), self.id, self.state.as_str(), self.line],
+              WHERE row = ?2 AND state = ?3 AND line = ?4",
+            params![to.as_str(), self.row, self.state.as_str(), self.line],
         )?;
         Ok(())
     }
@@ -855,14 +1025,16 @@ fn tell_elsewhere(tx: &Transaction<'_>, lines: &Lines<'_>, now: Millis) -> Resul
 pub struct QueuedMessage {
     /// The outbox row's number.
     pub seq: i64,
-    /// What its sender must know: it goes to another session than the one it named.
+    /// What its sender must know: the session it named is over, and which one gets it instead, if
+    /// another goes on with the work.
     pub instead: Option<String>,
 }
 
 impl Store {
     /// Queues a message of an agent or a person here, in one write with the decision who gets it:
     /// one to a session that was replaced goes to the session that goes on with its work, and
-    /// one that nobody would hear is refused.
+    /// one that nobody would hear is refused. That is said only of a session of this machine: of
+    /// another one it isn't known whether its conversation was opened again.
     pub fn send_message(
         &mut self,
         repository: &str,
@@ -888,6 +1060,9 @@ impl Store {
                 let name = handle(to);
                 match lines.way(tx, to)?.reach {
                     Reach::Itself => {}
+                    Reach::OverElsewhere(_) => {
+                        instead = Some(waits_line(put.kind.0, &name, &first_body));
+                    }
                     Reach::Successor(s) | Reach::Linked(s)
                         if from.as_deref() == Some(s.as_str()) =>
                     {
@@ -900,15 +1075,17 @@ impl Store {
                     Reach::Successor(s) => {
                         put.body = for_successor(&name, &put.body);
                         send(put.kind.0, &put.body, put.due_at.map(Into::into))?;
-                        let by = handle(&s);
-                        instead = Some(passed_on_line(put.kind.0, &name, &by, &first_body));
+                        let (by, over) = (handle(&s), lines.over_elsewhere(tx, &s)?);
+                        let line = passed_on_line(put.kind.0, &name, &by, over, &first_body);
+                        instead = Some(line);
                         put.to_session = Some(SessionId::new(s));
                     }
                     // The team gets it for the session it is to. Only its sender reads, here, where
                     // it goes.
                     Reach::Linked(s) => {
                         let by = handle(&s);
-                        instead = Some(passed_on_line(put.kind.0, &name, &by, &first_body));
+                        let line = passed_on_line(put.kind.0, &name, &by, false, &first_body);
+                        instead = Some(line);
                     }
                     Reach::Unknown => return Err(NotArrived::Unknown.refusal(&name).into()),
                     Reach::Nobody(_) => return Err(NotArrived::Over.refusal(&name).into()),
@@ -939,7 +1116,7 @@ impl Store {
     /// question.
     pub fn sent_to_read(&mut self, repository: &str, now: Millis) -> Result<Vec<MessageId>> {
         self.read(now, |tx| {
-            let rows = under_way(tx, repository)?;
+            let rows = followed_ones(tx, repository)?;
             if rows.is_empty() {
                 return Ok(Vec::new());
             }
@@ -959,6 +1136,65 @@ impl Store {
         })
     }
 
+    /// The notices this machine follows of which only the team server knows whether a session
+    /// heard them: those among `changed`, the messages that changed there, or all for `None`.
+    pub fn sent_changed(
+        &mut self,
+        repository: &str,
+        changed: Option<&[MessageId]>,
+        now: Millis,
+    ) -> Result<Vec<MessageId>> {
+        if changed.is_some_and(<[MessageId]>::is_empty) {
+            return Ok(Vec::new());
+        }
+        self.read(now, |tx| {
+            let rows = followed_ones(tx, repository)?;
+            if rows.is_empty() {
+                return Ok(Vec::new());
+            }
+            let copy = copy(tx, repository)?;
+            let lines = Lines {
+                repository,
+                board: copy.as_ref().map(|(b, _)| b),
+            };
+            let mut out: Vec<MessageId> = Vec::new();
+            for row in rows.iter().filter(|r| r.kind == MessageKind::Notice) {
+                let Some(to) = &row.to else { continue };
+                let through = row.through(tx, &lines)?;
+                if let Heard::Ask(ids) =
+                    heard(tx, &lines, (&row.id, &to.first), &through, &[], now)?
+                {
+                    out.extend(ids.into_iter().map(MessageId::new));
+                }
+            }
+            out.retain(|id| changed.is_none_or(|c| c.contains(id)));
+            Ok(out)
+        })
+    }
+
+    /// Takes what the team server says of the messages of [`Store::sent_changed`]: a notice that
+    /// was shown is heard, also when its sender was told before that nobody heard it.
+    pub fn sent_heard(&mut self, repository: &str, read: &ReadMessages, now: Millis) -> Result<()> {
+        self.write(now, |tx| {
+            let copy = copy(tx, repository)?;
+            let lines = Lines {
+                repository,
+                board: copy.as_ref().map(|(b, _)| b),
+            };
+            for row in followed_ones(tx, repository)? {
+                let Some(to) = row.to.as_ref().filter(|_| row.kind == MessageKind::Notice) else {
+                    continue;
+                };
+                let through = row.through(tx, &lines)?;
+                let heard = heard(tx, &lines, (&row.id, &to.first), &through, read, now)?;
+                if let Heard::By(session) = heard {
+                    row.is_heard(tx, &lines, &session, now)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// Decides what becomes of the messages this machine follows in `repository`
     /// (`rules::message::fate`) and does it. `read`: the messages of [`Store::sent_to_read`] as
     /// the team server has them. What needs one that wasn't read waits for the next round.
@@ -970,7 +1206,7 @@ impl Store {
         now: Millis,
     ) -> Result<bool> {
         self.write(now, |tx| {
-            let rows = under_way(tx, repository)?;
+            let rows = followed_ones(tx, repository)?;
             let copy = if rows.is_empty() && untold(tx, repository)?.is_empty() {
                 None
             } else {
@@ -986,16 +1222,15 @@ impl Store {
             for row in &rows {
                 match row.next(tx, &lines, seq, read, now)? {
                     Next::Waits | Next::Ask(_) => {}
-                    Next::Heard => {
-                        row.moves(tx, SentMove::Heard, None)?;
-                    }
+                    Next::Heard(by) => row.is_heard(tx, &lines, &by, now)?,
+                    Next::Done => row.is_done(tx)?,
                     // It waits for the one who asked, also when that one is over: then for
                     // whoever goes on with its work.
                     Next::Answered(m) => {
                         if let Some(asker) = row.asker() {
                             deliveries::wait_for(tx, asker, &m)?;
                         }
-                        row.moves(tx, SentMove::Heard, None)?;
+                        row.is_done(tx)?;
                         answers = true;
                     }
                     Next::PassOn(to) => {
@@ -1004,12 +1239,13 @@ impl Store {
                     }
                     Next::GiveUp(why) => {
                         let line = row.not_arrived(why);
-                        row.moves(tx, SentMove::GiveUp, line.as_deref())?;
+                        let says = line.as_deref().map_or(Says::Nothing, Says::This);
+                        row.moves(tx, SentMove::GiveUp, says)?;
                     }
                 }
             }
             if let (true, Some((board, seq))) = (answers, &copy) {
-                deliveries::hand_on(tx, repository, board, *seq, now)?;
+                deliveries::hand_on(tx, repository, board, *seq, false, now)?;
             }
             queued |= tell_elsewhere(tx, &lines, now)?;
             tx.execute(
@@ -1113,7 +1349,7 @@ mod tests {
         }
     }
 
-    fn states(s: &Store) -> Vec<(String, String)> {
+    fn rows(s: &Store) -> Vec<(String, String)> {
         s.conn()
             .prepare("SELECT id, state FROM sent_messages ORDER BY id")
             .unwrap()
@@ -1232,17 +1468,17 @@ mod tests {
             s.settle(sent.seq, answer, why, T0).unwrap();
         }
         let under_way = SentState::UnderWay.as_str().to_owned();
-        let gone = SentState::NotArrived.as_str().to_owned();
+        let gone = SentState::Refused.as_str().to_owned();
         assert_eq!(
-            states(&s),
+            rows(&s),
             [("m-1".to_owned(), under_way), ("m-2".to_owned(), gone)]
         );
         // The same id again changes nothing.
         s.send_message(&r, "m-2", notice(&me, ELSEWHERE), Surface::Agent, T0)
             .unwrap();
-        assert_eq!(states(&s)[1].1, "not_arrived");
+        assert_eq!(rows(&s)[1].1, "refused");
         s.not_a_member(&r, T0).unwrap();
-        assert!(states(&s).is_empty());
+        assert!(rows(&s).is_empty());
     }
 
     fn board_with(questions: usize) -> Board {
@@ -1283,16 +1519,16 @@ mod tests {
             .unwrap();
         assert!(s.sent_to_read(&r, T0).unwrap().is_empty());
         s.follow_sent(&r, &[], T0).unwrap();
-        assert_eq!(states(&s), under_way);
+        assert_eq!(rows(&s), under_way);
         // A whole list lacks it: it is closed. Until it was read, nothing is decided.
         s.save_copy(&r, &board_with(QUESTIONS_LISTED - 1), 4, T0, T0)
             .unwrap();
         let read = s.sent_to_read(&r, T0).unwrap();
         assert_eq!(read, [MessageId::new("m-1")]);
         s.follow_sent(&r, &[], T0).unwrap();
-        assert_eq!(states(&s), under_way);
+        assert_eq!(rows(&s), under_way);
         s.follow_sent(&r, &[(read[0].clone(), None)], T0).unwrap();
-        assert_eq!(states(&s)[0].1, "heard");
+        assert_eq!(rows(&s)[0].1, "heard");
     }
 
     /// Each line is told once, to its own sender, and many of them in several goes.
@@ -1327,7 +1563,7 @@ mod tests {
         for n in 0..60 {
             assert_eq!(all.matches(&format!("No {n}.")).count(), 1, "{n}: {all}");
         }
-        assert!(states(&s).iter().all(|(_, state)| state == "told"));
+        assert!(rows(&s).iter().all(|(_, state)| state == "refused"));
     }
 
     #[test]

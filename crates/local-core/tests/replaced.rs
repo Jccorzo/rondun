@@ -4,7 +4,8 @@
 //!
 //! A message to a session that was replaced goes to the one that goes on with its work, once, and
 //! says for whom it was, however the session was replaced and whenever the message was sent.
-//! Where no session goes on with the work, its sender is told that it didn't arrive.
+//! Where no session goes on with the work, its sender is told that it didn't arrive, and when it is
+//! heard later, that too. Of a session of another machine it is told no more than is known.
 //!
 //! `old_sender` is a rondun from before this: it writes to the session it knows, and never looks
 //! again.
@@ -486,11 +487,15 @@ async fn a_message_to_a_session_that_ended_is_refused_or_its_sender_told() {
     let told = w.ana.hears("other");
     assert_eq!(times(&told, "The tests moved."), 1, "{told}");
     assert_eq!(times(&told, "Which port?"), 1, "{told}");
-    assert_eq!(times(&told, "didn't arrive"), 2, "{told}");
+    assert_eq!(times(&told, "didn't arrive"), 1, "{told}");
+    assert_eq!(times(&told, "has no answer"), 1, "{told}");
     assert_eq!(w.ana.word("The tests moved."), "undeliverable");
     assert_eq!(w.ana.word("Which port?"), "undeliverable");
-    w.ana.round().await;
-    assert!(!w.ana.hears("other").contains("didn't arrive"), "told once");
+    assert_eq!(
+        times(&w.ana.listens("other").await, "Your "),
+        0,
+        "told once"
+    );
 
     let (status, answer) = w.ana.notice(&w.other, &w.old.handle, "And the docs.");
     assert_eq!(status, 409, "{answer}");
@@ -532,8 +537,179 @@ async fn the_sender_hears_that_a_quiet_session_heard_nothing() {
     assert_eq!(times(&told, "didn't arrive"), 1, "{told}");
     // It comes back after all, and hears it.
     assert!(w.ana.hears("old").contains("The tests moved."));
+    let told = w.ana.listens("other").await;
+    assert_eq!(times(&told, "The tests moved."), 1, "{told}");
+    assert_eq!(times(&told, "was heard after all"), 1, "{told}");
+}
+
+/// Its sender knows already that a notice didn't arrive, and the person opens the conversation
+/// again: the sender is told where it goes.
+#[tokio::test]
+async fn the_sender_is_told_that_a_notice_goes_on_after_all() {
+    let w = world().await;
+    w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    w.ana.question(&w.other, &w.old.handle, "Which port?");
     w.ana.round().await;
-    assert!(!w.ana.hears("other").contains("The tests moved."));
+    w.ana.event("old", HookEvent::End);
+    w.ana.round().await;
+    w.later(Millis::minutes(30));
+    let told = w.ana.listens("other").await;
+    assert_eq!(times(&told, "didn't arrive"), 1, "{told}");
+    w.later(Millis::minutes(30));
+    let again = w.ana.start("old");
+    let heard = w.ana.listens("old").await;
+    assert_eq!(times(&heard, "The tests moved."), 1, "{heard}");
+    assert_eq!(times(&heard, "Which port?"), 1, "{heard}");
+    let told = w.ana.listens("other").await;
+    let goes = format!("goes to {}", again.handle);
+    assert_eq!(times(&told, &goes), 2, "{told}");
+    assert_eq!(times(&told, "Your "), 2, "{told}");
+    assert_eq!(w.ana.word("The tests moved."), "shown");
+}
+
+// ---- Only its own machine knows that a conversation was opened again ----
+
+/// A sender on another machine sees the session it wrote to closed: it is told no more than that,
+/// may write again, and hears when the conversation heard it.
+#[tokio::test]
+async fn a_sender_elsewhere_is_not_told_that_nobody_goes_on() {
+    let w = world().await;
+    let cid = w.teammate("Cid").await;
+    let asks = cid.start("asks");
+    cid.round().await;
+    cid.notice(&asks, &w.old.handle, "The tests moved.");
+    cid.round().await;
+    w.ana.round().await;
+    w.ana.event("old", HookEvent::End);
+    w.ana.round().await;
+    // Opened again, and its person writes nothing for half an hour.
+    w.later(Millis::minutes(1));
+    let again = w.ana.start("old");
+    assert_ne!(again.id, w.old.id);
+    w.ana.round().await;
+    cid.round().await;
+    w.later(Millis::minutes(29));
+    w.ana.round().await;
+    let told = cid.listens("asks").await;
+    assert_eq!(times(&told, "wasn't heard yet"), 1, "{told}");
+    let (status, answer) = cid.notice(&asks, &w.old.handle, "And the docs.");
+    assert_eq!(status, 202, "{answer}");
+    let waits = answer["message"].as_str().unwrap_or_default();
+    assert!(waits.contains("may still hear"), "{answer}");
+    cid.round().await;
+    for text in [&told, waits] {
+        assert_eq!(times(text, "didn't arrive"), 0, "{text}");
+        assert_eq!(times(text, "no other session"), 0, "{text}");
+    }
+
+    let heard = w.ana.listens("old").await;
+    assert_eq!(times(&heard, "The tests moved."), 1, "{heard}");
+    assert_eq!(times(&heard, "And the docs."), 1, "{heard}");
+    let told = cid.listens("asks").await;
+    assert_eq!(times(&told, "was heard after all"), 1, "{told}");
+    assert_eq!(times(&told, "Your "), 1, "{told}");
+}
+
+/// Taken over by a teammate, or on another machine of the same person, whose conversation is then
+/// closed and opened again. Written to the first session from the web, from a third machine and
+/// from the first one's own.
+#[tokio::test]
+async fn a_notice_reaches_the_conversation_that_took_over_and_was_opened_again() {
+    for teammate in [true, false] {
+        let w = world().await;
+        let (cid, web) = (w.teammate("Cid").await, w.teammate("Dan").await);
+        let bob = if teammate {
+            w.bob().await
+        } else {
+            w.anas_desktop().await
+        };
+        let asks = cid.start("asks");
+        cid.round().await;
+        web.old_sender(&w.fake, MessageKind::Notice, &w.old, "Before.")
+            .await;
+        w.ana.stops("old").await;
+        bob.takes_over(&w.fake, &w.old, "new").await;
+        bob.event("new", HookEvent::End);
+        let again = bob.start("new");
+        bob.round().await;
+        cid.round().await;
+        web.old_sender(&w.fake, MessageKind::Notice, &w.old, "From the web.")
+            .await;
+        for (m, from, body) in [(&cid, &asks, "From Cid."), (&w.ana, &w.other, "From Ana.")] {
+            m.round().await;
+            let (status, answer) = m.notice(from, &w.old.handle, body);
+            assert_eq!(status, 202, "{answer}");
+            assert!(!answer.to_string().contains("no other session"), "{answer}");
+            m.round().await;
+        }
+        let bodies = ["Before.", "From the web.", "From Cid.", "From Ana."];
+        let mut heard = String::new();
+        for _ in 0..3 {
+            w.ana.round().await;
+            cid.round().await;
+            heard += &bob.listens("new").await;
+        }
+        for body in bodies {
+            assert_eq!(times(&heard, &format!("> {body}")), 1, "{heard}");
+        }
+        assert_eq!(bob.start("new").id, again.id);
+        // Nobody is told anything else, and the board says that it was heard.
+        w.later(Millis::minutes(20));
+        let told = cid.listens("asks").await + &w.ana.listens("other").await;
+        assert_eq!(times(&told, "didn't arrive"), 0, "{told}");
+        assert_eq!(times(&told, "wasn't heard"), 0, "{told}");
+        for body in ["Before.", "From the web."] {
+            assert_eq!(w.ana.word(body), "shown", "{body}");
+        }
+    }
+}
+
+/// The conversation that was opened again is taken over in its turn, and that one too: a message
+/// goes the whole way, though no machine knows all of it, and an open question to every one.
+#[tokio::test]
+async fn a_message_goes_on_from_a_conversation_that_was_opened_again() {
+    let w = world().await;
+    let (bob, web) = (w.bob().await, w.teammate("Dan").await);
+    let desktop = w.anas_desktop().await;
+    w.ana.stops("old").await;
+    let second = bob.takes_over(&w.fake, &w.old, "second").await;
+    bob.event("second", HookEvent::End);
+    let again = bob.start("second");
+    let claim = json!({"session": again.handle, "item": "#42"});
+    let (status, claimed) = bob.call("sync_claim", claim);
+    assert!((200..300).contains(&status), "{claimed}");
+    bob.stops("second").await;
+    let third = w.ana.takes_over(&w.fake, &again, "third").await;
+    web.old_sender(&w.fake, MessageKind::Notice, &w.old, "First.")
+        .await;
+    web.old_sender(&w.fake, MessageKind::Question, &w.old, "Which port?")
+        .await;
+    let mut heard = String::new();
+    for _ in 0..3 {
+        w.ana.round().await;
+        bob.round().await;
+        heard += &w.ana.listens("third").await;
+    }
+    assert_eq!(times(&heard, "> First."), 1, "{heard}");
+    assert_eq!(times(&heard, "> Which port?"), 1, "{heard}");
+
+    // Its own machine follows this one from `second`, and then sees it come back with `third`.
+    let (status, answer) = w.ana.notice(&w.other, &second.handle, "Second.");
+    assert_eq!(status, 202, "{answer}");
+    web.old_sender(&w.fake, MessageKind::Notice, &w.old, "Third.")
+        .await;
+    w.ana.stops("third").await;
+    desktop.takes_over(&w.fake, &third, "fourth").await;
+    let mut heard = String::new();
+    for _ in 0..4 {
+        w.ana.round().await;
+        bob.round().await;
+        heard += &desktop.listens("fourth").await;
+    }
+    assert_eq!(times(&heard, "> First."), 0, "{heard}");
+    for body in ["> Second.", "> Third.", "> Which port?"] {
+        assert_eq!(times(&heard, body), 1, "{body} {heard}");
+    }
 }
 
 #[tokio::test]
@@ -718,7 +894,7 @@ async fn a_notice_that_the_new_session_heard_is_not_given_to_the_one_after_it() 
     let third = w.ana.takes_over(&w.fake, &second, "third").await;
     let all = w.ana.listens("third").await;
     assert_eq!(times(&all, "The tests moved."), 0, "{all}");
-    assert_eq!(w.ana.word("The tests moved."), "passed_on");
+    assert_eq!(w.ana.word("The tests moved."), "shown");
     // And once more, by the agent's own program: the conversation is closed and opened again.
     w.ana.event("third", HookEvent::End);
     let again = w.ana.start("third");
@@ -807,8 +983,9 @@ async fn a_notice_from_the_web_to_a_session_a_teammate_took_over_goes_to_the_new
     assert_eq!(times(&text, "After."), 1, "{text}");
     assert!(text.contains("From Cid to"), "whose words they are: {text}");
     w.ana.round().await;
+    w.ana.round().await;
     for body in ["Before.", "After."] {
-        assert_eq!(w.ana.word(body), "passed_on");
+        assert_eq!(w.ana.word(body), "shown");
     }
 }
 
@@ -840,7 +1017,33 @@ async fn two_machines_that_pass_one_message_on_send_it_once() {
     assert_eq!((w.ana.refused(), cid.refused()), (0, 0));
 }
 
-/// That another session goes on with the work is no proof that the message went there.
+/// The notice went to a teammate's session, and was heard there: every machine that has it on its
+/// board says the same, the one that passed it on and one that only sees the takeover.
+#[tokio::test]
+async fn every_board_has_the_same_word_for_a_notice_that_went_on() {
+    let w = world().await;
+    let (bob, desktop) = (w.bob().await, w.anas_desktop().await);
+    w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    w.ana.round().await;
+    w.ana.stops("old").await;
+    bob.takes_over(&w.fake, &w.old, "new").await;
+    desktop.round().await;
+    // Nothing is known there of what becomes of it.
+    assert_eq!(desktop.word("The tests moved."), "sent");
+    w.ana.round().await;
+    assert_eq!(w.ana.word("The tests moved."), "passed_on");
+    assert_eq!(times(&bob.listens("new").await, "> The tests moved."), 1);
+    for _ in 0..2 {
+        w.ana.round().await;
+        desktop.round().await;
+    }
+    for m in [&w.ana, &desktop] {
+        assert_eq!(m.word("The tests moved."), "shown");
+    }
+}
+
+/// That another session goes on with the work is no proof that the message went there, nor that
+/// nobody hears it.
 #[tokio::test]
 async fn a_message_that_nobody_passes_on_is_not_said_to_be() {
     let w = world().await;
@@ -853,7 +1056,7 @@ async fn a_message_that_nobody_passes_on_is_not_said_to_be() {
     // Neither the machine of the old session nor the one of the new one is there to see to it.
     cid.round().await;
     cid.round().await;
-    assert_eq!(cid.word("Which port?"), "undeliverable");
+    assert_eq!(cid.word("Which port?"), "waiting");
     w.ana.round().await;
     assert_eq!(w.ana.word("Which port?"), "passed_on");
 }
@@ -1000,6 +1203,69 @@ async fn an_answer_after_the_asker_was_continued_here_goes_to_the_new_session() 
     w.ana.takes_over(&w.fake, &new, "newer").await;
     let all = w.ana.listens("newer").await;
     assert_eq!(times(&all, "Port 8080."), 0, "{all}");
+}
+
+/// Its asker was told that the question has no answer, and is continued before somebody answers it
+/// on the board.
+#[tokio::test]
+async fn an_answer_to_a_question_that_was_given_up_goes_to_the_new_session() {
+    for by_teammate in [false, true] {
+        let w = world().await;
+        let bob = w.bob().await;
+        let gone = w.ana.start("gone");
+        w.ana.question(&w.old, &gone.handle, "Which port?");
+        w.ana.round().await;
+        let board =
+            |s: &mut Store, now| s.board(&w.ana.repo, rules::actions::Surface::Command, now);
+        let id = w.ana.local.with(board).unwrap().questions[0].id.clone();
+        w.ana.event("gone", HookEvent::End);
+        w.ana.round().await;
+        w.later(rules::message::COMES_BACK);
+        w.ana.round().await;
+        let told = w.ana.hears("old");
+        assert_eq!(times(&told, "has no answer"), 1, "{told}");
+        let m = if by_teammate { &bob } else { &w.ana };
+        w.ana.stops("old").await;
+        m.takes_over(&w.fake, &w.old, "new").await;
+        w.ana.round().await;
+        answers(&w, id.as_str()).await;
+        w.ana.round().await;
+        let all = m.listens("new").await;
+        assert_eq!(times(&all, "Port 8080."), 1, "{all}");
+        assert!(all.contains(&w.old.handle), "for whom it was: {all}");
+        w.ana.round().await;
+        assert_eq!(times(&m.listens("new").await, "Port 8080."), 0);
+    }
+}
+
+/// Whoever goes on with the work gets the open question, but no conversation gets it again because
+/// it was closed and opened.
+#[tokio::test]
+async fn an_open_question_is_given_once_to_each_conversation() {
+    let w = world().await;
+    let bob = w.bob().await;
+    w.ana.question(&w.other, &w.old.handle, "Which port?");
+    let mut heard = vec![times(&w.ana.listens("old").await, "Which port?")];
+    let mut last = w.old.clone();
+    for _ in 0..3 {
+        w.ana.event("old", HookEvent::End);
+        last = w.ana.start("old");
+        heard.push(times(&w.ana.listens("old").await, "Which port?"));
+    }
+    assert_eq!(heard, [1, 0, 0, 0]);
+    let (status, claimed) = w
+        .ana
+        .call("sync_claim", json!({"session": last.handle, "item": "#42"}));
+    assert!((200..300).contains(&status), "{claimed}");
+    w.ana.stops("old").await;
+    bob.takes_over(&w.fake, &last, "new").await;
+    w.ana.round().await;
+    let text = bob.listens("new").await;
+    assert_eq!(times(&text, "Which port?"), 1, "{text}");
+    bob.event("new", HookEvent::End);
+    bob.start("new");
+    let text = bob.listens("new").await;
+    assert_eq!(times(&text, "Which port?"), 0, "{text}");
 }
 
 #[tokio::test]
@@ -1298,6 +1564,77 @@ async fn a_notice_heard_by_a_linked_session_is_not_given_again() {
     assert_eq!(times(&all, "The tests moved."), 0, "{all}");
     let told = w.ana.listens("other").await;
     assert!(!told.contains("didn't arrive"), "{told}");
+    the_team_knows_of_no_link(&w, &new);
+}
+
+/// The person links the session only after the sender was told that nobody heard its message. The
+/// linked one hears it, and the sender is told that too.
+#[tokio::test]
+async fn a_link_made_after_the_sender_was_told_still_leads_the_message_on() {
+    let w = world().await;
+    w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    w.ana.question(&w.other, &w.old.handle, "Which port?");
+    w.ana.round().await;
+    w.ana.event("old", HookEvent::End);
+    w.ana.round().await;
+    w.later(Millis::minutes(30));
+    let told = w.ana.listens("other").await;
+    assert_eq!(times(&told, "didn't arrive"), 1, "{told}");
+    assert_eq!(w.ana.word("The tests moved."), "undeliverable");
+
+    let new = linked(&w).await;
+    let heard = w.ana.listens("new").await;
+    for body in ["The tests moved.", "Which port?"] {
+        assert_eq!(times(&heard, body), 1, "{heard}");
+    }
+    assert_eq!(w.ana.word("The tests moved."), "shown");
+    let told = w.ana.listens("other").await;
+    assert_eq!(times(&told, "was heard after all"), 1, "{told}");
+    assert_eq!(times(&told, "didn't arrive"), 0, "{told}");
+    the_team_knows_of_no_link(&w, &new);
+}
+
+/// A teammate wrote it, whose machine knows of no link: it reads that nobody heard the message yet,
+/// and later that it was heard.
+#[tokio::test]
+async fn a_sender_elsewhere_hears_that_a_linked_session_heard_it() {
+    let w = world().await;
+    let cid = w.teammate("Cid").await;
+    let asks = cid.start("asks");
+    cid.round().await;
+    cid.notice(&asks, &w.old.handle, "The tests moved.");
+    cid.round().await;
+    w.ana.round().await;
+    w.ana.event("old", HookEvent::End);
+    w.ana.round().await;
+    cid.round().await;
+    w.later(Millis::minutes(30));
+    let told = cid.listens("asks").await;
+    assert_eq!(times(&told, "wasn't heard yet"), 1, "{told}");
+    let new = linked(&w).await;
+    let heard = w.ana.listens("new").await;
+    assert_eq!(times(&heard, "The tests moved."), 1, "{heard}");
+    let told = cid.listens("asks").await;
+    assert_eq!(times(&told, "was heard after all"), 1, "{told}");
+    the_team_knows_of_no_link(&w, &new);
+}
+
+/// An open question that the linked session heard: not again when that one is closed and opened,
+/// and once by its own conversation when that works again.
+#[tokio::test]
+async fn a_question_that_a_linked_session_heard_still_comes_to_its_own_conversation() {
+    let w = world().await;
+    w.ana.question(&w.other, &w.old.handle, "Which port?");
+    w.ana.round().await;
+    w.ana.event("old", HookEvent::End);
+    let new = linked(&w).await;
+    let mut heard = vec![times(&w.ana.listens("new").await, "Which port?")];
+    w.ana.event("new", HookEvent::End);
+    heard.push(times(&w.ana.opens_again("new").await, "Which port?"));
+    heard.push(times(&w.ana.opens_again("old").await, "Which port?"));
+    w.ana.event("old", HookEvent::End);
+    heard.push(times(&w.ana.opens_again("old").await, "Which port?"));
+    assert_eq!(heard, [1, 0, 1, 0]);
     the_team_knows_of_no_link(&w, &new);
 }
 

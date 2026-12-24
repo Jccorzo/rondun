@@ -186,11 +186,13 @@ mod tests {
         assert_eq!(word(&sent, Some(Reach::Itself), day), "undeliverable");
         assert_eq!(word(&sent, None, day), "sent", "not to a session");
         assert_eq!(word(&sent, Some(Reach::Successor(2)), at), "passed_on");
-        // Another session goes on with the work, but nothing takes the message there.
-        assert_eq!(
-            on(&sent, Some(Reach::Successor(2)), Passing::Nobody, at),
-            "undeliverable"
-        );
+        // Another session goes on with the work, or its conversation may be open again on its own
+        // machine: what became of the message isn't known here, and nothing is claimed.
+        for reach in [Reach::Successor(2), Reach::OverElsewhere(Millis::ZERO)] {
+            assert_eq!(on(&sent, Some(reach), Passing::Nobody, day), "sent");
+        }
+        let gave_up = Some(Reach::OverElsewhere(Millis::ZERO));
+        assert_eq!(on(&sent, gave_up, Passing::GivenUp, day), "undeliverable");
         assert_eq!(
             word(&sent, Some(Reach::Nobody(Millis::ZERO)), at),
             "undeliverable"
@@ -207,6 +209,9 @@ mod tests {
         let question = example("message.undeliverable");
         assert_eq!(word(&question, Some(Reach::Successor(2)), at), "passed_on");
         assert_eq!(word(&question, Some(Reach::Itself), at), "undeliverable");
+        for reach in [Reach::Successor(2), Reach::OverElsewhere(Millis::ZERO)] {
+            assert_eq!(on(&question, Some(reach), Passing::Nobody, at), "waiting");
+        }
         let answered = example("message.answered");
         assert_eq!(
             word(&answered, Some(Reach::Nobody(Millis::ZERO)), at),

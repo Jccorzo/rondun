@@ -1,5 +1,6 @@
 //! The socket's own routes, through the socket, on a real store and a temporary home: the
-//! tools' settings files are previewed and written only as the person saw them.
+//! tools' settings files are previewed and written only as the person saw them, and a hook gets the
+//! core's next round at once.
 
 use api::Version;
 use api::routes::route;
@@ -48,6 +49,8 @@ struct Socket {
     r: BufReader<ReadHalf<DuplexStream>>,
     w: WriteHalf<DuplexStream>,
     next: u64,
+    /// What begins the core's next round.
+    poke: Arc<tokio::sync::Notify>,
     /// The live feed's sender: the connection ends when it is dropped.
     _events: tokio::sync::broadcast::Sender<api::socket::SocketEvent>,
 }
@@ -83,6 +86,7 @@ impl Socket {
             now,
         };
         let (events_tx, events) = tokio::sync::broadcast::channel(1);
+        let poke = Arc::new(tokio::sync::Notify::new());
         let (client, core_end) = tokio::io::duplex(1 << 20);
         tokio::spawn(serve(
             core_end,
@@ -92,7 +96,7 @@ impl Socket {
                 source: None,
                 events,
                 now,
-                poke: None,
+                poke: Some(poke.clone()),
                 routes: Some(Arc::new(routes)),
                 files: None,
                 me: None,
@@ -117,6 +121,7 @@ impl Socket {
             r,
             w,
             next: 1,
+            poke,
             _events: events_tx,
         }
     }
@@ -373,4 +378,15 @@ async fn a_project_file_and_an_unknown_tool_are_refused() {
         )
         .await;
     assert_eq!(status, 404);
+}
+
+#[tokio::test]
+async fn a_round_that_is_asked_for_begins_at_once() {
+    let mut s = Socket::open("sync").await;
+    let (status, body) = s.ask("local_sync", &[], None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["server_time"], T0.0);
+    let begins = std::time::Duration::from_secs(5);
+    let began = tokio::time::timeout(begins, s.poke.notified()).await;
+    assert!(began.is_ok());
 }
