@@ -2167,6 +2167,10 @@ What it does:
 - A project the team has again, after this machine kept it as its own, is the team's again
   (`ProjectHomeMove::BackInTeam`). What was saved in between waits for the person's yes
   (`HeldBack::NotShared`): `rondun files status` and the app say so.
+- What waits is the content, not the name (`waiting_contents` in the store). A file that waits can
+  be renamed, copied, moved to another folder of the project, put back after it was away, or copied
+  over a file the team has: it waits as before, and is told with the same command. A file that waits
+  and is changed goes on waiting, and then the new content does too. The yes is for all of it.
 - A repository that gets a remote has a second key in the store. It is taken for the same one when
   its `.git` folder says so (`files::identity`), never by its name.
 
@@ -2204,5 +2208,19 @@ Left open, each with what the code does:
     folder name, because an agent may still write in the old one. A project that still has a
     repository here, or files, keeps its folder and its name.
 11. **Files that differ only in the case of their names** (`Plan.md`, `plan.md`) are held back for
-    that reason (`bad_name`), also in a project that is the team's again. The person renames one
-    and it is sent like any new file, without the question.
+    that reason (`bad_name`), also in a project that is the team's again. The person renames one,
+    and then it waits for the yes as the others do.
+12. **A file that waits for a yes gets another name and another content at once.** Nothing says then
+    that it is the same file, so it is a new one of the team's project, and it is sent without a
+    yes. "At once" means between two looks of the core at the folder, which are seconds apart; while
+    no core runs, it is the whole time. The same goes for a file that is deleted, and one with
+    another content that takes its name after the core saw it gone. When the core sees the new name
+    first and the change later, the file waits. To do, if it matters: ask before anything new is sent
+    from a project in which something waits.
+13. **A file that waits is moved into the folder of another project.** It is that project's file
+    then, and goes where its files go: a person or an agent put it there.
+14. **A big file that was never read is known by its size** (`waiting_contents`). Another one of
+    exactly the same size waits too, until the yes. While a project is only on this machine, files
+    over 1 MiB aren't read.
+15. **What the team has already needs no yes.** A file of the project that the team can see has the
+    same content as one that waits: a further copy of it is sent.
