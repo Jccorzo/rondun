@@ -666,7 +666,7 @@ impl Store {
         })
     }
 
-    /// Takes the messages that wait for `session`, oldest first, as many as fit whole in `room`
+    /// Takes the messages that wait for `session`, the newest first, as many as fit whole in `room`
     /// characters, for the hook to print. Another hook can't take them until [`GIVING_FOR`] has
     /// passed. `None` when nothing waits or fits. Without a message it is one read.
     pub fn take_messages(
@@ -691,7 +691,7 @@ impl Store {
             let rows: Vec<(String, String, Option<String>)> = tx
                 .prepare_cached(&format!(
                     "SELECT message_id, view, for_session FROM message_deliveries WHERE {WAITING}
-                      ORDER BY sent_at, message_id"
+                      ORDER BY sent_at DESC, message_id DESC"
                 ))?
                 .query_map(params![session, now.0], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -725,8 +725,11 @@ impl Store {
                     }
                 }
             }
-            let told = views.iter().map(|(m, to)| m.told(to.as_ref()));
-            let Some((text, n)) = api::delivery::told_in(told, room) else {
+            let told: Vec<String> = views
+                .iter()
+                .map(|(m, to)| m.told(to.as_ref(), now))
+                .collect();
+            let Some((text, n)) = api::delivery::told_in(&told, room) else {
                 return Ok(None);
             };
             let mut messages = Vec::with_capacity(n);
@@ -1044,11 +1047,55 @@ mod tests {
         };
         s.save_messages(&me, &[second, message("m-1", "First")], &[], T0)
             .unwrap();
-        let taken = s.take_messages(&me, 500, T0).unwrap().unwrap();
-        assert_eq!(taken.messages, ids(&["m-1"]), "the oldest first");
-        assert!(taken.text.chars().count() <= 500);
-        assert_eq!(s.take_messages(&me, 100, T0).unwrap(), None);
+        assert_eq!(s.take_messages(&me, 500, T0).unwrap(), None);
+        let taken = s.take_messages(&me, 750, T0).unwrap().unwrap();
+        assert_eq!(taken.messages, ids(&["m-0"]), "the newest first");
+        assert!(taken.text.chars().count() <= 750);
         let rest = s.take_messages(&me, 10_000, T0).unwrap().unwrap();
-        assert_eq!(rest.messages, ids(&["m-0"]));
+        assert_eq!(rest.messages, ids(&["m-1"]));
+    }
+
+    /// `n` notices to everyone, a minute apart, the oldest first.
+    fn notices(n: usize) -> Vec<MessageView> {
+        let one = |i: usize| MessageView {
+            to_session: None,
+            created_at: api::Time(T0.0 + i as i64 * 60_000),
+            ..message(&format!("m-{i:03}"), &format!("{i} {}", "y".repeat(900)))
+        };
+        (0..n).map(one).collect()
+    }
+
+    /// Takes and prints until nothing waits: the ids of each page.
+    fn pages(s: &mut Store, session: &str, now: Millis) -> Vec<Vec<MessageId>> {
+        let mut out = Vec::new();
+        while let Some(taken) = s.take_messages(session, 10_000, now).unwrap() {
+            s.messages_printed(session, &taken.messages, now).unwrap();
+            out.push(taken.messages);
+        }
+        out
+    }
+
+    #[test]
+    fn a_new_message_never_waits_behind_a_long_backlog() {
+        let mut s = store();
+        let me = session(&mut s, "conv-1", 1);
+        let now = after(3_600_000);
+        s.save_messages(&me, &notices(40), &[], now).unwrap();
+        let first = s.take_messages(&me, 10_000, now).unwrap().unwrap();
+        assert_eq!(first.messages[0].as_str(), "m-039");
+        s.messages_printed(&me, &first.messages, now).unwrap();
+        // One more is sent while 30 old ones still wait.
+        let given = first.messages.len();
+        s.save_messages(&me, &notices(41), &first.messages, now)
+            .unwrap();
+        let next = s.take_messages(&me, 10_000, now).unwrap().unwrap();
+        assert_eq!(next.messages[0].as_str(), "m-040");
+        s.messages_printed(&me, &next.messages, now).unwrap();
+        // The old ones follow, each once.
+        let mut all: Vec<MessageId> = pages(&mut s, &me, now).concat();
+        all.extend(first.messages);
+        all.extend(next.messages);
+        assert_eq!(all.len(), 41, "{given} at first");
+        assert_eq!(all.iter().collect::<HashSet<_>>().len(), 41);
     }
 }

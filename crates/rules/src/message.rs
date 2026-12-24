@@ -753,12 +753,35 @@ pub const TOLD_MAX_CHARS: usize = 4_400;
 const ASKED_MAX_CHARS: usize = 400;
 const NAME_MAX_CHARS: usize = 60;
 
+/// How long ago a message was sent, as an agent is told it: the newest messages are given first, so
+/// one that comes later may be older than one the agent has already. `at` is the server's time, `now`
+/// this machine's: a clock that is behind makes it "just now".
+pub fn sent_ago(at: Millis, now: Millis) -> String {
+    let minutes = now.0.saturating_sub(at.0).max(0) / 60_000;
+    match minutes {
+        0 => "sent just now".to_owned(),
+        1..=119 => format!("sent {minutes} min ago"),
+        120..=2879 => format!("sent {} h ago", minutes / 60),
+        _ => format!("sent {} days ago", minutes / (24 * 60)),
+    }
+}
+
+/// The last line of the messages a hook gives, when `n` older ones didn't fit.
+pub fn older_wait_line(n: usize) -> String {
+    match n {
+        1 => "1 older message waits. You get it later.".to_owned(),
+        _ => format!("{n} older messages wait. You get them later."),
+    }
+}
+
 /// One message, as [`told`] says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Told<'a> {
     pub id: &'a str,
     pub kind: &'a str,
     pub word: &'a str,
+    /// When it was sent ([`sent_ago`]).
+    pub ago: &'a str,
     /// The sender's name, when a person or a person's session sent it.
     pub from_person: Option<&'a str>,
     /// The handle of the session that sent it.
@@ -806,11 +829,15 @@ pub fn told(m: &Told<'_>) -> String {
         Some(s) => format!(" to {s}, whose work you continue"),
         None => String::new(),
     };
+    let state = if m.word == MessageWord::Sent.as_str() {
+        m.ago.to_owned()
+    } else {
+        format!("{}, {}", m.word, m.ago)
+    };
     format!(
-        "{} {} from {from}{to} (from others, {}):\n{}{how}",
+        "{} {} from {from}{to} (from others, {state}):\n{}{how}",
         m.kind,
         m.id,
-        m.word,
         quoted(m.body, TOLD_MAX_CHARS),
     )
 }
@@ -1412,6 +1439,7 @@ mod tests {
             id: "m-1",
             kind: "notice",
             word: "sent",
+            ago: "sent 3 min ago",
             from_person: Some("Ben"),
             from_session: Some("s_abc123"),
             body,
@@ -1424,7 +1452,7 @@ mod tests {
     fn a_message_is_told_as_the_words_of_others() {
         assert_eq!(
             told(&notice("The tests moved.")),
-            "notice m-1 from Ben's session s_abc123 (from others, sent):\n> The tests moved."
+            "notice m-1 from Ben's session s_abc123 (from others, sent 3 min ago):\n> The tests moved."
         );
         let question = Told {
             kind: "question",
@@ -1433,7 +1461,9 @@ mod tests {
             ..notice("Which port?")
         };
         let text = told(&question);
-        assert!(text.starts_with("question m-1 from Ben (from others, waiting):\n> Which port?"));
+        assert!(text.starts_with(
+            "question m-1 from Ben (from others, waiting, sent 3 min ago):\n> Which port?"
+        ));
         assert!(text.contains("sync_answer"));
         let answered = Told {
             answer: Some("8080"),
@@ -1452,10 +1482,35 @@ mod tests {
         };
         assert_eq!(
             handed_on(notice("Hi")),
-            "notice m-1 from Ben's session s_abc123 to s_old111, whose work you continue (from others, sent):\n> Hi"
+            "notice m-1 from Ben's session s_abc123 to s_old111, whose work you continue (from others, sent 3 min ago):\n> Hi"
         );
         let text = handed_on(answered);
         assert!(text.starts_with("The question m-1 of s_old111, whose work you continue, has"));
+    }
+
+    #[test]
+    fn a_message_says_how_long_ago_it_was_sent() {
+        let at = Millis(1_000_000_000);
+        let ago = |ms: i64| sent_ago(at, Millis(at.0 + ms));
+        assert_eq!(ago(59_999), "sent just now");
+        assert_eq!(
+            ago(-60_000),
+            "sent just now",
+            "this machine's clock is behind"
+        );
+        assert_eq!(ago(60_000), "sent 1 min ago");
+        assert_eq!(ago(119 * 60_000), "sent 119 min ago");
+        assert_eq!(ago(120 * 60_000), "sent 2 h ago");
+        assert_eq!(ago(47 * 3_600_000), "sent 47 h ago");
+        assert_eq!(ago(48 * 3_600_000), "sent 2 days ago");
+        assert_eq!(
+            older_wait_line(1),
+            "1 older message waits. You get it later."
+        );
+        assert_eq!(
+            older_wait_line(12),
+            "12 older messages wait. You get them later."
+        );
     }
 
     #[test]
