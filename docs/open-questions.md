@@ -2276,17 +2276,21 @@ Left open, each with what the code does:
     sending there. From one team into another, the old project asks first.
 24. **Two machines make a file with one path before either has the other's.** The team has one file
     at a path, and both machines have that one from then on, by the team's id: the second one's
-    text is a conflict copy. Before, the second machine kept an id of its own for the file. It got
-    nothing more of what others saved in it, read as up to date, and each save there became one more
-    copy. A store with such a file reads the files of the team's projects once more (its version
-    36) and has the team's newest text then. What was edited there and not sent yet becomes a copy.
-    **Open:** when the team deleted such a file before the update, it stays in that machine's folder
-    as up to date. Nothing in the store says for sure that the two were one file. Saved again
-    there, it is a new file of the team.
+    text is a conflict copy. Before 0.2.21, the second machine kept an id of its own for the file.
+    It got nothing more of what others saved in it, read as up to date, and each save there became
+    one more copy. A store with such a file reads the files of the team's projects once more (its
+    version 36). Then the file is the team's: it has the newest text, or goes when the team deleted
+    it. The team can have deleted several files at one path, so the machine first asks whether the
+    team has a file of the id that it knows. What was edited there and not sent yet becomes a copy
+    of the team's file, or a file of the team again when there is none.
 25. **The team deleted a file and made another at its path.** A machine that hears of both at once
-    removes the first and has the second a pass later. Before, it never got the second. **Open:**
-    when the first was edited there and that edit is held back (it waits for a yes, say), the
-    second comes with the yes, or when somebody changes it next.
+    removes the first and has the second a pass later. Before 0.2.21, it never got the second.
+    **Open:** when the first was edited there and that edit is held back (it waits for a yes, say),
+    the second comes with the yes, or when somebody changes it next.
+26. **The team goes on while a conflict waits to be put in place** (the team's text didn't arrive, or
+    a program on Windows has the file open). The conflict ends with the newest that the team has at
+    the path by then, or with nothing there when the team deleted it. Before 0.2.21, it ended with
+    the text of the first answer and read as up to date.
 
 ## A message to a session that is over (2026-12-24)
 

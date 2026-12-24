@@ -1034,6 +1034,81 @@ async fn a_conflict_keeps_both_big_files() {
     assert_eq!((again.sent, again.changed), (0, 0), "{again:?}");
 }
 
+/// A big file made here where the team made a small one, whose text doesn't arrive at first. The
+/// team deletes its file meanwhile: the copy keeps the big one, and nothing is at the path.
+#[tokio::test]
+async fn a_big_files_conflict_that_waits_ends_with_the_teams_delete() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let (status, _) = fake.save_project_file(&ana, &project, "a.bin", b"small", 0);
+    assert_eq!(status, 200);
+    m.put("a.bin", &big(19));
+    fake.lose_answer_once("project_file");
+    m.pass().await;
+    assert_eq!(m.row("a.bin").sync, FileSync::Conflict);
+    let id = on_server(&fake, &project, "a.bin").unwrap().id;
+    assert_eq!(fake.delete_project_file(&ana, &id).0, 200);
+    fake.lose_answer_once("project_file");
+    m.pass().await;
+    for _ in 0..2 {
+        let r = m.pass().await;
+        assert_eq!(r.failed, None, "{r:?}");
+    }
+    assert_eq!(m.read("a.bin"), None);
+    let row = m.row("a.bin");
+    assert_eq!((row.id.as_str(), row.on_disk), (id.as_str(), false));
+    assert_eq!((row.sync, row.presence), (FileSync::Synced, None));
+    assert_eq!((row.base_version, row.base_deleted), (2, true));
+    let copy = copy_of(&fake, &project, "a.bin");
+    assert!(m.read(&copy.path).as_deref() == Some(big(19).as_slice()));
+    let again = m.pass().await;
+    assert_eq!((again.sent, again.changed), (0, 0), "{again:?}");
+}
+
+/// As a rondun before 0.2.21 left a big file that two machines had made at one path: not in the
+/// folder, under an id of its own. It takes the team's when the list is read again, and is one file
+/// here, or none once the team deleted it.
+#[tokio::test]
+async fn a_big_file_not_here_under_an_id_of_its_own_takes_the_teams() {
+    for deleted in [false, true] {
+        let fake = FakeServer::start().await;
+        let (ana, team, project) = team(&fake).await;
+        let mut m = Machine::of(&fake, &ana, &team, &project).await;
+        let s = m.store.files_settings().unwrap();
+        m.store
+            .change_files_settings(s.version, rules::project_presence::FETCH_UP_TO_MIN)
+            .unwrap();
+        fake.save_big_file(&ana, &project, "a.mp4", &big(20), 0);
+        m.pass().await;
+        assert_eq!(m.row("a.mp4").presence, Some(Presence::NotHere));
+        let id = m.row("a.mp4").id;
+        let db = m.folders.data().join(store::FILE_NAME);
+        let db = rusqlite::Connection::open(db).unwrap();
+        db.execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF;
+             UPDATE project_files SET id = 'own' WHERE id = '{id}';
+             UPDATE project_file_versions SET file_id = 'own' WHERE file_id = '{id}';"
+        ))
+        .unwrap();
+        match deleted {
+            true => fake.delete_project_file(&ana, &api::ProjectFileId::new(&id)),
+            false => fake.save_big_file(&ana, &project, "a.mp4", &big(21), 1),
+        };
+        m.store.reset_cursor(&m.project).unwrap();
+        for _ in 0..2 {
+            let r = m.pass().await;
+            assert_eq!((&r.failed, r.sent), (&None, 0), "{r:?}");
+        }
+        let rows = m.store.files(&m.project).unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!((&rows[0].id, rows[0].head_version), (&id, 2));
+        let want = (!deleted).then_some(Presence::NotHere);
+        assert_eq!((rows[0].presence, rows[0].head_deleted), (want, deleted));
+    }
+}
+
 /// A PNG of `w` × `h`.
 fn png(w: u32, h: u32) -> Vec<u8> {
     let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([x as u8, y as u8, 90]));

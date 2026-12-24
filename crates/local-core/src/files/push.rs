@@ -9,6 +9,7 @@ use api::{Current, ErrorBody, FileWriteId};
 use base64::Engine as _;
 use rules::Code;
 use rules::project_file::{self as pf, HeldBack};
+use store::WriteAnswer;
 
 /// The body of a write: the bytes as base64, with their SHA-256.
 pub fn write_body(
@@ -88,8 +89,9 @@ pub fn secret_kind(path: &str, bytes: &[u8]) -> Option<String> {
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sent {
-    /// 200: stored (or `unchanged`): the file as the server has it now.
-    Stored(ProjectFileView),
+    /// 200: stored (or `unchanged`), as the store settles it: the file as the server has it now,
+    /// and whether this write made it.
+    Stored(WriteAnswer),
     /// 409 `stale`: the file now, and the conflict copy that keeps what was sent (none for a
     /// delete that met a newer edit).
     Stale {
@@ -149,10 +151,18 @@ fn refused(status: u16, body: ErrorBody) -> Sent {
     }
 }
 
+/// A write, or an upload's commit, that the server took.
+pub(super) fn stored(written: ProjectFileWritten) -> Sent {
+    Sent::Stored(match written.created {
+        true => WriteAnswer::Created(written.file),
+        false => WriteAnswer::Stored(written.file),
+    })
+}
+
 /// Sorts the answer to `project_file_write`.
 pub fn sort_write(reply: Reply<One<ProjectFileWritten>>) -> Sent {
     match reply {
-        Reply::Done { answer, .. } => Sent::Stored(answer.view.file),
+        Reply::Done { answer, .. } => stored(answer.view),
         Reply::Refused { status, body } => refused(status, body),
         Reply::SignedOut => Sent::Wait(Wait::SignedOut),
         Reply::NotMember(body) => Sent::NotMember(body),
@@ -164,7 +174,7 @@ pub fn sort_write(reply: Reply<One<ProjectFileWritten>>) -> Sent {
 /// Sorts the answer to `project_file_delete`.
 pub fn sort_delete(reply: Reply<One<ProjectFileView>>) -> Sent {
     match reply {
-        Reply::Done { answer, .. } => Sent::Stored(answer.view),
+        Reply::Done { answer, .. } => Sent::Stored(WriteAnswer::Stored(answer.view)),
         Reply::Refused { status, body } => refused(status, body),
         Reply::SignedOut => Sent::Wait(Wait::SignedOut),
         Reply::NotMember(body) => Sent::NotMember(body),
