@@ -24,9 +24,6 @@ use std::cmp::Reverse;
 use std::path::Path;
 use store::{FileRow, ProjectRow, Store, StoreError};
 
-/// The longest text of what a person does, as [`order::ONE_LINE_ONLY`] says it.
-const WHAT_MAX: usize = 200;
-
 /// What the text of a plan's file says about the order.
 pub(super) fn of_file(project: &ProjectRow, file: &FileRow, text: &str) -> LocalPlanOrder {
     LocalPlanOrder {
@@ -120,7 +117,8 @@ impl<'a> Ask<'a> {
         Ok(match (body.change.0, plan, written, who, what, day) {
             (PlanChange::WaitFor, Some(plan), None, None, None, None) => Ask::WaitForPlan(plan),
             (PlanChange::WaitFor, None, None, who, Some(what), None) => {
-                Ask::WaitFor(does(who, what)?)
+                let does = order::person_does(who, what);
+                Ask::WaitFor(does.map_err(|why| refused(Code::BadInput, why))?)
             }
             (PlanChange::NoWait, Some(plan), None, None, None, None) => Ask::NoWaitForPlan(plan),
             (PlanChange::NoWait, None, Some(written), None, None, None) => Ask::NoWait(written),
@@ -160,25 +158,9 @@ impl<'a> Ask<'a> {
     }
 }
 
-/// What a person does, as a line says it. Without `who` it is the person whose plan it is.
-fn does(who: Option<&str>, what: &str) -> Result<Waited, FilesError> {
-    let what = what.trim().to_owned();
-    if what.is_empty() || what.chars().count() > WHAT_MAX || what.contains(char::is_control) {
-        return Err(refused(Code::BadInput, order::ONE_LINE_ONLY));
-    }
-    Ok(match who {
-        Some(who) => Waited::Named {
-            who: who.trim().to_owned(),
-            what,
-        },
-        None => Waited::Owner(what),
-    })
-}
-
-/// What an agent is told of the order in the text that it saves as the plan at `path`: how its
+/// What an agent is told of the order in the text that it saves as the file at `path`: how its
 /// lines were read, and which are gone. A shared plan that would name a private one is refused.
-/// Asked with the project's lock and before the write, so that the old text is still there. Empty
-/// for another file.
+/// Asked with the project's lock and before the write, so that the old text is still there.
 pub(super) fn told(
     store: &mut Store,
     folders: &platform::Folders,

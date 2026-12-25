@@ -20,9 +20,6 @@ use serde_json::Value;
 
 use super::{FakeCore, State, ok, refuse};
 
-/// The longest text of what a person does, as [`order::ONE_LINE_ONLY`] says it.
-const WHAT_MAX: usize = 200;
-
 /// How the next change of a plan's lines fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OrderFailure {
@@ -273,7 +270,10 @@ fn changed(
         return Err((Code::BadInput, why));
     }
     let does = match &body.what {
-        Some(what) => Some(does(body.who.as_deref(), what)?),
+        Some(what) => {
+            let does = order::person_does(body.who.as_deref(), what);
+            Some(does.map_err(|why| (Code::BadInput, why.to_owned()))?)
+        }
         None => None,
     };
     let plans = newest_first(&s.plans);
@@ -380,21 +380,6 @@ fn changed(
             n,
             seen: plan.sha256(),
         }),
-    })
-}
-
-/// What a person does, as a line says it. Without `who` it is the person whose plan it is.
-fn does(who: Option<&str>, what: &str) -> Result<Waited, Refused> {
-    let what = what.trim().to_owned();
-    if what.is_empty() || what.chars().count() > WHAT_MAX || what.contains(char::is_control) {
-        return Err((Code::BadInput, order::ONE_LINE_ONLY.to_owned()));
-    }
-    Ok(match who {
-        Some(who) => Waited::Named {
-            who: who.trim().to_owned(),
-            what,
-        },
-        None => Waited::Owner(what),
     })
 }
 
