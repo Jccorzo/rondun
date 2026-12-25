@@ -12,16 +12,22 @@
 //! no answer leaves it for the next pass. Then, for every session with checkpoints on this
 //! machine whose repository is a team's:
 //!
-//! 1. it waits while the repository's outbox has rows to send, so a checkpoint never reaches
-//!    the server before the session events saved before it;
-//! 2. `rules::checkpoint::upload_plan` picks the newest checkpoint to send and skips the older
-//!    waiting ones as superseded;
-//! 3. it reads the repository's setting: `off` skips it; `code` sends the facts without prompt
+//! 1. the store says whether the session may send at all (its repository, the team's cloud, a
+//!    join that left it behind). None of its files is opened before that;
+//! 2. `rules::checkpoint::upload_plan` picks the newest checkpoint to send and the older waiting
+//!    ones to skip as superseded, from what `Shelf::uploads` finds at the top. A session with
+//!    nothing to send ends here;
+//! 3. it waits while the repository's outbox has rows to send, so a checkpoint never reaches
+//!    the server before the session events saved before it. Asked once a pass, and only after the
+//!    checkpoints of all sessions were listed: one saved since, while another is uploaded, isn't
+//!    in that list and waits for the next pass;
+//! 4. it skips the older ones. While a hook holds the session's lock, the newest waits with them;
+//! 5. it reads the repository's setting: `off` skips it; `code` sends the facts without prompt
 //!    or answer text, the bundle, and the session's `plan.md` when it has one; `requests` adds
 //!    what the person typed, redacted, in its own file (`checkpoint::requests`); `conversation`
 //!    sends the facts with their text and adds the redacted conversation. The plan goes in every
 //!    mode: it is the agent's summary of the work, not the conversation;
-//! 4. it uploads (`upload::upload`) and settles the record with the server's answer.
+//! 6. it uploads (`upload::upload`) and settles the record with the server's answer.
 //!
 //! What is sent is written into the checkpoint's folder at the first try and read back at each
 //! retry, so a retry sends the same bytes and the server answers the same. No answer leaves the
@@ -39,7 +45,9 @@ use api::{ItemId, RepositoryId, SessionId};
 use checkpoint::shelf::{CONVERSATION_FILE, PLAN_FILE, SettleError, team_facts_file};
 use checkpoint::{Saved, Shelf};
 use rules::Millis;
-use rules::checkpoint::{CheckpointMode, REQUESTS_FILE, UploadMove, UploadSkip, upload_plan};
+use rules::checkpoint::{
+    CheckpointMode, REQUESTS_FILE, UploadMove, UploadPlan, UploadSkip, upload_plan,
+};
 use rules::repository::{CheckpointSetting, Home};
 use std::collections::HashMap;
 
@@ -118,44 +126,58 @@ pub async fn pass_waiting<L: Local>(
         settle_withdrawal(shelf, &session, seq)?;
         done.withdrawn.push((session, seq));
     }
-    let mut settings: HashMap<RepositoryId, Option<CheckpointSetting>> = HashMap::new();
-    let mut busy: HashMap<RepositoryId, bool> = HashMap::new();
-    for session in shelf.sessions() {
-        let list = shelf.uploads(&session, now);
-        if list.is_empty() {
-            continue;
-        }
-        let Some(repo_id) = local.session_repository(&SessionId::new(&session))? else {
-            continue;
-        };
-        let Some(repo) = repos.get(&repo_id) else {
-            continue;
+    // The repository and team of a session that may send now.
+    let may_send = |session: &str| -> Result<_, Stop> {
+        let session = SessionId::new(session);
+        let repo = local.session_repository(&session)?;
+        let Some(repo) = repo.and_then(|id| repos.get(&id)) else {
+            return Ok(None);
         };
         let Some((team, team_repo)) = repo.server_segments() else {
-            continue;
+            return Ok(None);
         };
         let team_id = api::TeamId::new(team);
-        if !waits.may_send(&team_id, now) || local.left_behind(&SessionId::new(&session))? {
+        let may = waits.may_send(&team_id, now) && !local.left_behind(&session)?;
+        Ok(may.then_some((repo, team_id, team, team_repo)))
+    };
+    // Every session is listed before the first outbox is asked, and an upload takes a while: what
+    // is saved after this is for the next pass, with its events.
+    let mut due = Vec::new();
+    for session in shelf.sessions() {
+        if may_send(&session)?.is_none() {
             continue;
         }
-        if *busy
-            .entry(repo_id.clone())
-            .or_insert(!local.pending(&repo_id, 1)?.is_empty())
-        {
-            continue;
+        let plan = upload_plan(&shelf.uploads(&session, now));
+        if plan != UploadPlan::default() {
+            due.push((session, plan));
         }
-        let plan = upload_plan(&list);
-        for seq in plan.superseded {
-            if settle(
-                shelf,
-                &session,
-                seq,
-                UploadMove::Skip(UploadSkip::Superseded),
-                None,
-                now,
-            )? {
-                done.skipped.push((session.clone(), seq));
+    }
+    let mut settings: HashMap<RepositoryId, Option<CheckpointSetting>> = HashMap::new();
+    let mut busy: HashMap<RepositoryId, bool> = HashMap::new();
+    for (session, plan) in due {
+        // Asked again: the uploads before this one may have said that the team's cloud ended.
+        let Some((repo, team_id, team, team_repo)) = may_send(&session)? else {
+            continue;
+        };
+        let repo_id = repo.id.clone();
+        let has_rows = match busy.get(&repo_id) {
+            Some(b) => *b,
+            None => {
+                let b = !local.pending(&repo_id, 1)?.is_empty();
+                busy.insert(repo_id.clone(), b);
+                b
             }
+        };
+        if has_rows {
+            continue;
+        }
+        match shelf.skip_superseded(&session, &plan.superseded, now) {
+            Ok(skipped) => done
+                .skipped
+                .extend(skipped.into_iter().map(|seq| (session.clone(), seq))),
+            // Sent now, the newest would cover the older ones, and they would wait for ever.
+            Err(SettleError::Busy) => continue,
+            Err(e) => return Err(Stop::Local(LocalError(e.to_string()))),
         }
         let Some(seq) = plan.send else {
             continue;

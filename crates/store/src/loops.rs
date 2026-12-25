@@ -60,46 +60,45 @@ impl Watch {
 }
 
 pub(crate) fn find(tx: &Transaction<'_>, session: &str) -> Result<Option<Watch>> {
-    tx.query_row(
+    tx.prepare_cached(
         "SELECT w.transcript_offset, w.failing_fingerprint, w.failing_repeats,
            w.command_fingerprint, w.command_repeats, w.tool_calls_since_change,
            w.tool_fingerprint, w.tool_repeats, w.last_tool_at, w.state, w.warned_at,
            w.pause_pid, w.pause_started, s.repository_id, w.folder, s.agent,
            s.transcript_path, s.state
          FROM loop_watch w JOIN sessions s ON s.id = w.session_id WHERE w.session_id = ?1",
-        [session],
-        |row| {
-            let pid: Option<i64> = row.get(11)?;
-            let started: Option<i64> = row.get(12)?;
-            Ok((
-                Watch {
-                    session: session.to_owned(),
-                    repository: row.get(13)?,
-                    session_state: SessionState::Working,
-                    offset: row.get::<_, i64>(0)? as u64,
-                    hook_events: row.get(5)?,
-                    facts: LoopFacts {
-                        failing_fingerprint: row.get(1)?,
-                        failing_repeats: row.get(2)?,
-                        command_fingerprint: row.get(3)?,
-                        same_command_repeats: row.get(4)?,
-                        tool_fingerprint: row.get(6)?,
-                        same_tool_repeats: row.get(7)?,
-                        last_tool_at: row.get::<_, Option<i64>>(8)?.map(Millis),
-                    },
-                    state: LoopState::Clear,
-                    warned_at: row.get::<_, Option<i64>>(10)?.map(Millis),
-                    paused_process: pid.zip(started),
-                    folder: row.get(14)?,
-                    agent: Agent::ClaudeCode,
-                    transcript: row.get(16)?,
+    )?
+    .query_row([session], |row| {
+        let pid: Option<i64> = row.get(11)?;
+        let started: Option<i64> = row.get(12)?;
+        Ok((
+            Watch {
+                session: session.to_owned(),
+                repository: row.get(13)?,
+                session_state: SessionState::Working,
+                offset: row.get::<_, i64>(0)? as u64,
+                hook_events: row.get(5)?,
+                facts: LoopFacts {
+                    failing_fingerprint: row.get(1)?,
+                    failing_repeats: row.get(2)?,
+                    command_fingerprint: row.get(3)?,
+                    same_command_repeats: row.get(4)?,
+                    tool_fingerprint: row.get(6)?,
+                    same_tool_repeats: row.get(7)?,
+                    last_tool_at: row.get::<_, Option<i64>>(8)?.map(Millis),
                 },
-                row.get::<_, String>(9)?,
-                row.get::<_, String>(15)?,
-                row.get::<_, String>(17)?,
-            ))
-        },
-    )
+                state: LoopState::Clear,
+                warned_at: row.get::<_, Option<i64>>(10)?.map(Millis),
+                paused_process: pid.zip(started),
+                folder: row.get(14)?,
+                agent: Agent::ClaudeCode,
+                transcript: row.get(16)?,
+            },
+            row.get::<_, String>(9)?,
+            row.get::<_, String>(15)?,
+            row.get::<_, String>(17)?,
+        ))
+    })
     .optional()?
     .map(|(mut w, state, agent, session_state)| {
         w.state = state.parse()?;

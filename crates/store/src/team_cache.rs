@@ -189,9 +189,8 @@ impl Store {
     pub fn team_name(&mut self, team_id: &str) -> Result<Option<String>> {
         self.read(Millis(0), |tx| {
             Ok(tx
-                .query_row("SELECT name FROM teams WHERE id = ?1", [team_id], |r| {
-                    r.get(0)
-                })
+                .prepare_cached("SELECT name FROM teams WHERE id = ?1")?
+                .query_row([team_id], |r| r.get(0))
                 .optional()?)
         })
     }

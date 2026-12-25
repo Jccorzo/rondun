@@ -22,8 +22,44 @@ pub struct Found {
     /// Its modification time, in nanoseconds since 1970. Compared only for equality and for
     /// "less than [`rules::project_file::SETTLE`] old", on this machine.
     pub mtime_ns: i64,
+    /// When it last changed in any way, and its number, where the system has them
+    /// ([`platform::changed_at_ns`], [`platform::file_number`]).
+    pub changed_ns: Option<i64>,
+    pub number: Option<u64>,
     /// `None` on a system without the bit (Windows).
     pub executable: Option<bool>,
+}
+
+impl Found {
+    pub fn stamp(&self) -> Stamp {
+        Stamp {
+            size: self.size,
+            mtime_ns: self.mtime_ns,
+            changed_ns: self.changed_ns,
+            number: self.number,
+        }
+    }
+}
+
+/// What tells that a file changed without reading it. The same stamp isn't yet the same content:
+/// see [`super::seen`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub changed_ns: Option<i64>,
+    pub number: Option<u64>,
+}
+
+impl Stamp {
+    pub fn of(meta: &std::fs::Metadata) -> Stamp {
+        Stamp {
+            size: meta.len(),
+            mtime_ns: mtime_ns(meta),
+            changed_ns: platform::changed_at_ns(meta),
+            number: platform::file_number(meta),
+        }
+    }
 }
 
 /// What a walk of a project folder found.
@@ -93,11 +129,14 @@ pub fn walk(root: &Path, ignored: &dyn Fn(&str) -> bool) -> io::Result<Walked> {
                     folders.push((disk, child));
                 }
             } else if kind.is_file() {
+                let stamp = Stamp::of(&meta);
                 out.files.push(Found {
                     path: child,
                     disk,
-                    size: meta.len(),
-                    mtime_ns: mtime_ns(&meta),
+                    size: stamp.size,
+                    mtime_ns: stamp.mtime_ns,
+                    changed_ns: stamp.changed_ns,
+                    number: stamp.number,
                     executable: platform::is_executable(&meta),
                 });
             } else {
@@ -197,13 +236,13 @@ pub enum Depth {
     Last,
 }
 
-fn ns_to_millis(ns: i64) -> Millis {
+pub(super) fn ns_to_millis(ns: i64) -> Millis {
     Millis(ns / 1_000_000)
 }
 
-/// Reads a file whole, then checks it didn't change while it was read. `None`: it changed, or
-/// went away; the next scan takes it.
-fn read_still(path: &Path, found: &Found) -> io::Result<Option<Vec<u8>>> {
+/// Reads a file whole, then checks it didn't change while it was read: it still has the stamp
+/// `was`. `None`: it changed, or went away; the next scan takes it.
+pub(super) fn read_still(path: &Path, was: Stamp) -> io::Result<Option<Vec<u8>>> {
     let path = platform::long_path(path);
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
@@ -215,10 +254,7 @@ fn read_still(path: &Path, found: &Found) -> io::Result<Option<Vec<u8>>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-    let same = after.is_file()
-        && after.len() == found.size
-        && bytes.len() as u64 == found.size
-        && mtime_ns(&after) == found.mtime_ns;
+    let same = after.is_file() && Stamp::of(&after) == was && bytes.len() as u64 == was.size;
     Ok(same.then_some(bytes))
 }
 
@@ -393,7 +429,7 @@ pub fn scan_with(
             out.unsettled += 1;
             continue;
         }
-        let Some(bytes) = read_still(&root.join(&f.disk), f)? else {
+        let Some(bytes) = read_still(&root.join(&f.disk), f.stamp())? else {
             out.unsettled += 1;
             continue;
         };

@@ -80,8 +80,11 @@ fn event(external_id: &str, kind: HookEvent, seq: i64) -> Event {
 }
 
 /// A past session with one checkpoint, then a join to the person's own workspace (`true`) or a
-/// team "only from now on"; the session's id and whether its checkpoint was sent.
-async fn join_with_a_past_session(to_workspace: bool) -> (FakeServer, SessionId, CheckpointUpload) {
+/// team "only from now on"; the session's id, whether its checkpoint was sent, and how many of the
+/// checkpoint's files the pass opened.
+async fn join_with_a_past_session(
+    to_workspace: bool,
+) -> (FakeServer, SessionId, CheckpointUpload, u64) {
     let root = std::env::temp_dir().join(format!("join-past-{}", new_id()));
     std::fs::create_dir_all(&root).unwrap();
     let fake = FakeServer::start().await;
@@ -150,21 +153,23 @@ async fn join_with_a_past_session(to_workspace: bool) -> (FakeServer, SessionId,
         local.with(|s, now| s.repository(&repo, now)).unwrap().home,
         Home::Team
     );
+    let before = shelf.opened();
     transfer::pass(local.as_ref(), &server, &shelf, now())
         .await
         .unwrap();
+    let opened = shelf.opened() - before;
     let upload = shelf
         .upload_record(&session.id, seq)
         .and_then(|r| r.upload())
         .unwrap();
     // Git's object files are read-only, which some Windows won't delete as they are.
     platform::remove_tree(&root).unwrap();
-    (fake, SessionId::new(&session.id), upload)
+    (fake, SessionId::new(&session.id), upload, opened)
 }
 
 #[tokio::test]
 async fn a_join_to_the_workspace_carries_a_past_session_and_sends_its_newest_checkpoint() {
-    let (fake, session, upload) = join_with_a_past_session(true).await;
+    let (fake, session, upload, _) = join_with_a_past_session(true).await;
     assert_eq!(fake.session_carried(&session), Some(true));
     assert_eq!(upload, CheckpointUpload::Sent);
     assert_eq!(fake.count("checkpoint_begin"), 1);
@@ -172,8 +177,9 @@ async fn a_join_to_the_workspace_carries_a_past_session_and_sends_its_newest_che
 
 #[tokio::test]
 async fn a_join_to_a_team_from_now_on_leaves_the_past_session_and_its_checkpoints_here() {
-    let (fake, session, upload) = join_with_a_past_session(false).await;
+    let (fake, session, upload, opened) = join_with_a_past_session(false).await;
     assert_eq!(fake.session_carried(&session), None);
     assert_eq!(upload, CheckpointUpload::Waiting);
     assert_eq!(fake.count("checkpoint_begin"), 0);
+    assert_eq!(opened, 0);
 }

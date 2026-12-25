@@ -82,11 +82,8 @@ fn get(tx: &Transaction<'_>, id: &str) -> Result<ClaimRow> {
 /// The item the session holds, if any.
 pub(crate) fn held_item(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
     Ok(tx
-        .query_row(
-            "SELECT item_id FROM claims WHERE session_id = ?1 AND state = 'held'",
-            [session],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT item_id FROM claims WHERE session_id = ?1 AND state = 'held'")?
+        .query_row([session], |r| r.get(0))
         .optional()?)
 }
 
@@ -117,11 +114,10 @@ pub(crate) fn renew(
     now: Millis,
 ) -> Result<()> {
     let current: Option<(String, i64)> = tx
-        .query_row(
+        .prepare_cached(
             "SELECT id, lease_until FROM claims WHERE session_id = ?1 AND state = 'held'",
-            [session],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        )?
+        .query_row([session], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     if let Some((id, until)) = current {
         claim_step(
@@ -311,11 +307,8 @@ pub(crate) fn release(
     now: Millis,
 ) -> Result<Option<ClaimRow>> {
     let held: Option<String> = tx
-        .query_row(
-            "SELECT id FROM claims WHERE session_id = ?1 AND state = 'held'",
-            [session],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT id FROM claims WHERE session_id = ?1 AND state = 'held'")?
+        .query_row([session], |r| r.get(0))
         .optional()?;
     let Some(id) = held else {
         return Ok(None);
@@ -688,11 +681,8 @@ impl Store {
     pub fn held_claim(&mut self, session: &str, now: Millis) -> Result<Option<ClaimRow>> {
         self.read(now, |tx| {
             let id: Option<String> = tx
-                .query_row(
-                    "SELECT id FROM claims WHERE session_id = ?1 AND state = 'held'",
-                    [session],
-                    |r| r.get(0),
-                )
+                .prepare_cached("SELECT id FROM claims WHERE session_id = ?1 AND state = 'held'")?
+                .query_row([session], |r| r.get(0))
                 .optional()?;
             id.map(|id| get(tx, &id)).transpose()
         })

@@ -19,6 +19,8 @@ uuid.workspace = true
 
 [dev-dependencies]
 testkit.workspace = true
+# Tells a test which statements ran, and whether they were kept (`kept_tests`).
+rusqlite = { workspace = true, features = ["trace"] }
 
 [lints]
 workspace = true

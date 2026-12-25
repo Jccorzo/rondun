@@ -22,6 +22,12 @@ use std::time::{Duration, Instant};
 /// How long [`replace_file`] retries a busy file.
 const BUSY_RETRY: Duration = Duration::from_secs(1);
 
+/// The longest name of a file that every disk takes.
+const NAME_BYTES: usize = 255;
+
+/// How many times [`replace_file_if`] looks at a file that comes or goes right then.
+const LOOKS: usize = 10;
+
 /// Whether an error means the file was busy: in use by another program, or locked by another
 /// rondun process for longer than the caller waited.
 pub fn is_busy(err: &io::Error) -> bool {
@@ -50,17 +56,15 @@ fn temporary_beside(path: &Path) -> io::Result<PathBuf> {
     Ok(path.with_file_name(tmp))
 }
 
-/// New bytes for a file, flushed to disk in a temporary one beside it, which goes away with this
-/// unless it took the place.
-struct Beside(PathBuf);
-
-impl Beside {
-    fn write(path: &Path, bytes: &[u8], private: bool) -> io::Result<Beside> {
-        let beside = Beside(temporary_beside(path)?);
+/// `bytes` in a temporary file beside `path`, flushed to disk, with the mode of the file it is to
+/// replace.
+fn write_beside(path: &Path, bytes: &[u8], private: bool) -> io::Result<PathBuf> {
+    let tmp = temporary_beside(path)?;
+    let written = (|| {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         crate::sys::private_file_options(&mut options, private);
-        let mut file = options.open(&beside.0)?;
+        let mut file = options.open(&tmp)?;
         if !private {
             // Keep the mode of the file it replaces (a settings file stays as the person set it).
             if let Ok(meta) = fs::metadata(path) {
@@ -68,42 +72,159 @@ impl Beside {
             }
         }
         file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(beside)
+        file.sync_all()
+    })();
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
     }
+    Ok(tmp)
+}
 
-    /// Renames it over `path`.
-    fn take_the_place_of(&self, path: &Path) -> io::Result<()> {
-        crate::sys::before_replace(path)?;
-        let start = Instant::now();
-        loop {
-            match fs::rename(&self.0, path) {
-                Ok(()) => break,
-                Err(e) if crate::sys::rename_may_succeed_later(&e) => {
-                    if start.elapsed() >= BUSY_RETRY {
-                        return Err(busy(path, "is in use by another program"));
-                    }
-                    std::thread::sleep(Duration::from_millis(25));
+/// What `step` gives. While it fails because another program has the file at `path` open, it is
+/// tried again, for up to [`BUSY_RETRY`].
+fn retry_busy<T>(path: &Path, mut step: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let start = Instant::now();
+    loop {
+        match step() {
+            Err(e) if crate::sys::rename_may_succeed_later(&e) => {
+                if start.elapsed() >= BUSY_RETRY {
+                    return Err(busy(path, "is in use by another program"));
                 }
-                Err(e) => return Err(e),
+                std::thread::sleep(Duration::from_millis(25));
             }
+            done => return done,
         }
-        sync_folder_of(path)
     }
 }
 
-impl Drop for Beside {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+fn sync_parent(path: &Path) -> io::Result<()> {
+    match path.parent() {
+        Some(parent) => crate::sys::sync_dir(parent),
+        None => Ok(()),
     }
-}
-
-fn sync_folder_of(path: &Path) -> io::Result<()> {
-    path.parent().map_or(Ok(()), crate::sys::sync_dir)
 }
 
 fn replace(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
-    Beside::write(path, bytes, private)?.take_the_place_of(path)
+    let tmp = write_beside(path, bytes, private)?;
+    let renamed = retry_busy(path, || {
+        crate::sys::before_replace(path)?;
+        fs::rename(&tmp, path)
+    });
+    if let Err(e) = renamed {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    sync_parent(path)
+}
+
+fn number_at(path: &Path) -> Option<u64> {
+    fs::symlink_metadata(path)
+        .ok()
+        .and_then(|m| file_number(&m))
+}
+
+/// A file as [`give_back`] knows it again: its number and its bytes. The number alone doesn't
+/// tell that somebody wrote into it.
+type Held = (Option<u64>, Option<Vec<u8>>);
+
+fn held_at(path: &Path) -> Held {
+    (number_at(path), fs::read(path).ok())
+}
+
+/// Moves the file at `from` to `to`, where nothing may be. `false`: something is, and `from` stays.
+fn move_where_nothing_is(from: &Path, to: &Path) -> io::Result<bool> {
+    // A second name for a file is only made where nothing is.
+    match fs::hard_link(from, to) {
+        Ok(()) => {
+            let _ = fs::remove_file(from);
+            Ok(true)
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        // The disk has no such names.
+        Err(_) => fs::rename(from, to).map(|()| true),
+    }
+}
+
+/// Swaps the new file at `tmp` with the one at `path`. `Ok(false)` when the disk or the system can't.
+///
+/// The order of the two names counts. Linux tells the programs that watch the folder of two moves,
+/// and the second is the one to the first name: they hear last that a file came to `path`. The
+/// other way round it is that `path` went away, and some then say nothing of the change
+/// (@parcel/watcher, which VS Code uses).
+fn swap_in(tmp: &Path, path: &Path) -> io::Result<bool> {
+    crate::sys::exchange(path, tmp)
+}
+
+/// Puts the new file at `tmp` where `path` is, if `still` allows it. `None`: something came or went
+/// there meanwhile, so it has to look again.
+fn take_place(
+    tmp: &Path,
+    path: &Path,
+    bytes: &[u8],
+    still: &mut impl FnMut(&Path) -> io::Result<bool>,
+) -> io::Result<Option<bool>> {
+    // Before `still` looks: a file that comes after this is seen by it, or found in the way below.
+    let there = match fs::symlink_metadata(path) {
+        // A rename fails there, and an exchange doesn't.
+        Ok(meta) if meta.is_dir() => return Err(io::ErrorKind::IsADirectory.into()),
+        Ok(_) => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+    if !still(path)? {
+        return Ok(Some(false));
+    }
+    if !there {
+        return Ok(move_where_nothing_is(tmp, path)?.then_some(true));
+    }
+    let ours = number_at(tmp);
+    match swap_in(tmp, path) {
+        // Now the file that was there is at `tmp`, with whatever somebody saved since the look.
+        Ok(true) => {}
+        // The disk or the system can't: what is saved between the look and this is lost.
+        Ok(false) => {
+            crate::sys::before_replace(path)?;
+            return fs::rename(tmp, path).map(|()| Some(true));
+        }
+        // Nothing is at `path` any more. Without the new file there is nothing to put there.
+        Err(e) if e.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(tmp).is_ok() => {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    }
+    let is_folder = fs::symlink_metadata(tmp).is_ok_and(|m| m.is_dir());
+    if !is_folder && matches!(still(tmp), Ok(true)) {
+        let _ = fs::remove_file(tmp);
+        return Ok(Some(true));
+    }
+    give_back(tmp, path, (ours, Some(bytes.to_vec())))?;
+    Ok(Some(false))
+}
+
+/// Somebody's text came out of `path` when `ours` took its place: it goes back there. They may
+/// save again before it does. Then that text comes out, which is the newer one, and goes back in
+/// its turn, until what comes out is what was put there last.
+fn give_back(tmp: &Path, path: &Path, ours: Held) -> io::Result<()> {
+    let mut there = ours;
+    loop {
+        let theirs = held_at(tmp);
+        match swap_in(tmp, path) {
+            Ok(true) => {}
+            // They removed the file, perhaps to save a new one.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if move_where_nothing_is(tmp, path)? {
+                    return Ok(());
+                }
+                continue;
+            }
+            _ => return fs::rename(tmp, path),
+        }
+        if held_at(tmp) == there {
+            return fs::remove_file(tmp);
+        }
+        there = theirs;
+    }
 }
 
 /// Replaces `path` with `bytes`, whole: a temporary file beside it, flushed, then renamed. The
@@ -116,64 +237,71 @@ pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     replace(path, bytes, false)
 }
 
-/// [`replace_file`], but only while `path` still holds `old`; `None`: while no file is there.
-/// `false`: another program saved it since `old` was read, and what it saved is there.
+/// [`replace_file`] for a file that a person or another program may write to at any time, without
+/// a lock. `still` says of the file at the path it gets whether that one may be written over. When
+/// it says no, nothing changed and the answer is `false`.
 ///
-/// `path` is read again once the new bytes are on the disk, right before they take the place. On
-/// macOS the two files change places in one step, so what came out is read too, and a save of that
-/// last moment is put back. Elsewhere such a save is lost.
-pub fn replace_file_if(path: &Path, bytes: &[u8], old: Option<&[u8]>) -> io::Result<bool> {
-    replace_if(path, bytes, old, || {})
-}
-
-/// [`replace_file_if`]. `last_moment` runs between the last look at `path` and the change.
-fn replace_if(
+/// It is asked right before the new file takes the place, after the slow part: the new bytes are
+/// written and flushed by then. On macOS and Linux the two files then swap their names, and it is
+/// asked once more, of the old file under its new name: what somebody saved since the first look
+/// goes back to its place. Where nothing is, the new file never takes the place of one that
+/// comes. On Windows, and on disks that can't swap two names, there is no second look.
+pub fn replace_file_if(
     path: &Path,
     bytes: &[u8],
-    old: Option<&[u8]>,
-    last_moment: impl FnOnce(),
+    mut still: impl FnMut(&Path) -> io::Result<bool>,
 ) -> io::Result<bool> {
-    let holds = |path: &Path, wanted: Option<&[u8]>| match fs::read(path) {
-        Ok(now) => Ok(wanted == Some(now.as_slice())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(wanted.is_none()),
-        Err(e) => Err(e),
-    };
-    let beside = Beside::write(path, bytes, false)?;
-    if !holds(path, old)? {
-        return Ok(false);
-    }
-    last_moment();
-    let swapped = match old {
-        Some(_) => crate::sys::exchange(&beside.0, path),
-        None => Ok(false),
-    };
-    match swapped {
-        Ok(true) => {}
-        Ok(false) => return beside.take_the_place_of(path).map(|()| true),
-        // It was taken away.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e),
-    }
-    // Whoever had the file open at that moment writes into what came out, and is done by now.
-    let on_disk = sync_folder_of(path);
-    // It is somebody's save, unless it is known to be the old file.
-    let is_old = holds(&beside.0, old).unwrap_or(false);
-    if !is_old {
-        let put_back = || -> io::Result<()> {
-            crate::sys::exchange(&beside.0, path)?;
-            // Saved once more, over the new bytes: that later save is the one that stays.
-            if !holds(&beside.0, Some(bytes))? {
-                crate::sys::exchange(&beside.0, path)?;
-            }
-            sync_folder_of(path)
-        };
-        if let Err(e) = put_back() {
-            // The save is in the temporary file, and must not go away with it.
-            std::mem::forget(beside);
-            return Err(e);
+    let tmp = write_beside(path, bytes, false)?;
+    let ours = number_at(&tmp);
+    let mut written = Ok(None);
+    for _ in 0..LOOKS {
+        written = retry_busy(path, || take_place(&tmp, path, bytes, &mut still));
+        if !matches!(written, Ok(None)) {
+            break;
         }
     }
-    on_disk.map(|()| is_old)
+    // A file that came or went each time is left as it is.
+    let written = written.map(|w| w.unwrap_or(false));
+    if matches!(written, Ok(true)) {
+        sync_parent(path)?;
+    } else if number_at(&tmp) == ours {
+        // Never another file than the new one: a text that couldn't go back stays there.
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// Removes the file at `path`, which a person or another program may write to at any time. `still`
+/// says of the file at the path it gets whether that one may go. When it says no, the file stays
+/// and the answer is `false`.
+///
+/// It is asked twice. After the first look the file moves aside, where nobody saves to it by its
+/// name, and what is there now is looked at again: what somebody saved in between goes back. With a
+/// name so long that none fits beside it, it is asked once.
+pub fn remove_file_if(
+    path: &Path,
+    mut still: impl FnMut(&Path) -> io::Result<bool>,
+) -> io::Result<bool> {
+    if !still(path)? {
+        return Ok(false);
+    }
+    let aside = temporary_beside(path)?;
+    if aside.file_name().is_some_and(|n| n.len() > NAME_BYTES) {
+        crate::sys::before_replace(path)?;
+        return fs::remove_file(path).map(|()| true);
+    }
+    fs::rename(path, &aside)?;
+    if matches!(still(&aside), Ok(true)) {
+        let gone = crate::sys::before_replace(&aside).and_then(|()| fs::remove_file(&aside));
+        if gone.is_ok() {
+            return Ok(true);
+        }
+    }
+    if !move_where_nothing_is(&aside, path)? {
+        // They saved again meanwhile, and that is the newer one.
+        fs::remove_file(&aside)?;
+    }
+    Ok(false)
 }
 
 /// [`replace_file`] for a file only this user may read: mode `0600` on Unix. On Windows files
@@ -586,6 +714,13 @@ pub fn file_number(meta: &fs::Metadata) -> Option<u64> {
     crate::sys::file_number(meta)
 }
 
+/// When a file last changed in any way, its content, its dates or its rights, in nanoseconds since
+/// 1970 (its ctime). The system sets it, and no program can set it back: it tells an edit whose date
+/// was put back. `None` on Windows, which gives it only with unstable APIs.
+pub fn changed_at_ns(meta: &fs::Metadata) -> Option<i64> {
+    crate::sys::changed_at_ns(meta)
+}
+
 /// Whether a file may be run as a program. `None` on Windows, which has no such bit: there the
 /// caller keeps the bit it knew (plan 07, 5.7).
 pub fn is_executable(meta: &fs::Metadata) -> Option<bool> {
@@ -645,58 +780,411 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_another_program_saved_is_not_replaced() {
+    fn a_file_that_may_not_be_written_over_stays_as_it_is() {
         let dir = TestDir::new("replace-if");
         let file = dir.path().join("plan.md");
-        let names = || -> Vec<std::ffi::OsString> {
-            let all = fs::read_dir(dir.path()).unwrap();
-            all.map(|e| e.unwrap().file_name()).collect()
-        };
-        assert!(replace_file_if(&file, b"one", None).unwrap());
-        assert!(
-            !replace_file_if(&file, b"two", None).unwrap(),
-            "it is there"
-        );
-        assert!(!replace_file_if(&file, b"two", Some(b"zero")).unwrap());
-        assert_eq!(fs::read(&file).unwrap(), b"one");
-        assert!(replace_file_if(&file, b"two", Some(b"one")).unwrap());
-        assert_eq!(fs::read(&file).unwrap(), b"two");
-        assert_eq!(names(), ["plan.md"]);
-
-        // It is taken away in the last moment, or before.
-        let gone = replace_if(&file, b"three", Some(b"two"), || {
-            fs::remove_file(&file).unwrap();
+        fs::write(&file, b"one").unwrap();
+        // Asked once the new bytes are on the disk, with the old ones still in place.
+        let mut asked = 0;
+        let written = replace_file_if(&file, b"two", |old| {
+            asked += 1;
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+            assert!(asked > 1 || old == file);
+            Ok(fs::read(old)? == b"one")
         });
-        if Os::current() == Os::MacOs {
-            assert!(!gone.unwrap());
-            assert!(names().is_empty());
-        }
-        let _ = fs::remove_file(&file);
-        assert!(!replace_file_if(&file, b"three", Some(b"two")).unwrap());
-        assert!(names().is_empty());
+        assert!(written.unwrap());
+        assert_eq!(all(&dir), ["plan.md: two"]);
+        let written = replace_file_if(&file, b"three", |old| Ok(fs::read(old)? == b"one"));
+        assert!(!written.unwrap());
+        assert!(replace_file_if(&file, b"three", |_| Err(io::Error::other("no answer"))).is_err());
+        assert_eq!(all(&dir), ["plan.md: two"]);
     }
 
+    /// Every file in `dir`: its name and its text.
+    fn all(dir: &TestDir) -> Vec<String> {
+        let mut out: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| {
+                let path = e.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                format!("{name}: {}", fs::read_to_string(path).unwrap())
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Whether the disk of `dir` swaps two files in one call.
+    fn swaps(dir: &TestDir) -> bool {
+        let [a, b] = ["a", "b"].map(|n| dir.path().join(n));
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        let swapped = crate::sys::exchange(&a, &b).unwrap();
+        assert_eq!(fs::read(&a).unwrap() == b"b", swapped);
+        fs::remove_file(&a).unwrap();
+        fs::remove_file(&b).unwrap();
+        swapped
+    }
+
+    /// A program saves `text` as many do: a new file that takes the place of the old one.
+    fn save(file: &Path, text: &str) {
+        let new = file.with_extension("new");
+        fs::write(&new, text).unwrap();
+        fs::rename(&new, file).unwrap();
+    }
+
+    /// Whether the file at `at` holds these bytes; `None`: whether no file is there.
+    fn holds(at: &Path, bytes: Option<&[u8]>) -> io::Result<bool> {
+        match fs::read(at) {
+            Ok(there) => Ok(bytes == Some(there.as_slice())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(bytes.is_none()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Somebody saves between the last look at the file and the moment the new one takes its
+    /// place. Their text is there afterwards, and nothing else.
     #[test]
-    fn a_save_in_the_last_moment_is_put_back() {
-        // Only there two files change places in one step.
-        if Os::current() != Os::MacOs {
+    fn a_save_after_the_last_look_is_not_written_over() {
+        let dir = TestDir::new("replace-late");
+        let file = dir.path().join("plan.md");
+        // Where there was no file yet, on every disk: a new one never takes another's place.
+        let mut looks = 0;
+        let written = replace_file_if(&file, b"ours", |old| {
+            looks += 1;
+            let nothing = !old.exists();
+            if looks == 1 {
+                fs::write(&file, b"theirs").unwrap();
+            }
+            Ok(nothing)
+        });
+        assert!(!written.unwrap());
+        assert_eq!(all(&dir), ["plan.md: theirs"]);
+        if !swaps(&dir) {
             return;
         }
+        // Saved as a new file, in place, and by a program that had the file open already.
+        for how in ["new", "in place", "open"] {
+            fs::write(&file, b"one").unwrap();
+            let mut open = OpenOptions::new().append(true).open(&file).unwrap();
+            let mut looks = 0;
+            let written = replace_file_if(&file, b"ours", |old| {
+                looks += 1;
+                let known = fs::read(old)? == b"one";
+                match (looks, how) {
+                    (1, "new") => save(&file, "theirs"),
+                    (1, "in place") => fs::write(&file, b"theirs").unwrap(),
+                    (1, _) => open.write_all(b" and theirs").unwrap(),
+                    _ => {}
+                }
+                Ok(known)
+            });
+            assert!(!written.unwrap(), "{how}");
+            let text = if how == "open" {
+                "one and theirs"
+            } else {
+                "theirs"
+            };
+            assert_eq!(all(&dir), [format!("plan.md: {text}")], "{how}");
+        }
+    }
+
+    /// The same for a writer that knows the file by the bytes it read, twice in a row.
+    #[test]
+    fn a_save_in_the_last_moment_is_put_back() {
         let dir = TestDir::new("replace-last-moment");
+        if !swaps(&dir) {
+            return;
+        }
         let file = dir.path().join("plan.md");
-        let beside = dir.path().join("editor");
         fs::write(&file, b"one").unwrap();
-        let saved = |text: &[u8]| {
-            fs::write(&beside, text).unwrap();
-            fs::rename(&beside, &file).unwrap();
+        let replace = |read: &[u8], last_moment: &dyn Fn()| {
+            let mut looks = 0;
+            let written = replace_file_if(&file, b"two", |there| {
+                looks += 1;
+                let known = holds(there, Some(read));
+                if looks == 1 {
+                    last_moment();
+                }
+                known
+            });
+            written.unwrap()
         };
-        assert!(!replace_if(&file, b"two", Some(b"one"), || saved(b"typed")).unwrap());
-        assert_eq!(fs::read(&file).unwrap(), b"typed");
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(!replace(b"one", &|| save(&file, "typed")));
+        assert_eq!(all(&dir), ["plan.md: typed"]);
         // In place, as some editors write.
         let in_place = || fs::write(&file, b"typed more").unwrap();
-        assert!(!replace_if(&file, b"two", Some(b"typed"), in_place).unwrap());
-        assert_eq!(fs::read(&file).unwrap(), b"typed more");
+        assert!(!replace(b"typed", &in_place));
+        assert_eq!(all(&dir), ["plan.md: typed more"]);
+    }
+
+    /// And while their text goes back to its place, they save again, or delete the file.
+    #[test]
+    fn a_save_while_a_text_goes_back_is_not_written_over() {
+        let dir = TestDir::new("replace-back");
+        if !swaps(&dir) {
+            return;
+        }
+        let file = dir.path().join("plan.md");
+        for (then, left) in [
+            ("again", ["plan.md: again"]),
+            // The same text as the new file, which must not be taken for it.
+            ("ours", ["plan.md: ours"]),
+            // It went away while rondun had its place: what they had saved is kept.
+            ("", ["plan.md: theirs"]),
+        ] {
+            fs::write(&file, b"one").unwrap();
+            let mut looks = 0;
+            let written = replace_file_if(&file, b"ours", |old| {
+                looks += 1;
+                let known = fs::read(old)? == b"one";
+                match (looks, then) {
+                    (1, _) => save(&file, "theirs"),
+                    (2, "") => fs::remove_file(&file).unwrap(),
+                    (2, _) => save(&file, then),
+                    _ => {}
+                }
+                Ok(known)
+            });
+            assert!(!written.unwrap(), "{then}");
+            assert_eq!(looks, 2, "{then}");
+            assert_eq!(all(&dir), left, "{then}");
+        }
+    }
+
+    /// The new file went away before it could take the place, as when somebody clears out temporary
+    /// files. That is an error, and not a reason to look for ever.
+    #[test]
+    fn a_new_file_that_went_away_ends_the_replacing() {
+        let dir = TestDir::new("replace-tmp-gone");
+        let file = dir.path().join("plan.md");
+        fs::write(&file, b"one").unwrap();
+        let mut looks = 0;
+        let written = replace_file_if(&file, b"ours", |_| {
+            looks += 1;
+            for e in fs::read_dir(dir.path()).unwrap() {
+                let path = e.unwrap().path();
+                if path.extension().is_some_and(|e| e == "tmp") {
+                    fs::remove_file(path).unwrap();
+                }
+            }
+            if looks > 100 {
+                return Err(io::Error::other("it never ends"));
+            }
+            Ok(true)
+        });
+        assert_eq!(written.unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(all(&dir), ["plan.md: one"]);
+    }
+
+    /// The writer read the file, or found none, before it made the new text of it.
+    #[test]
+    fn a_file_that_another_program_saved_is_not_replaced() {
+        let dir = TestDir::new("replace-read");
+        let file = dir.path().join("plan.md");
+        let replace = |new: &[u8], read: Option<&[u8]>| {
+            replace_file_if(&file, new, |there| holds(there, read)).unwrap()
+        };
+        assert!(replace(b"one", None));
+        assert!(!replace(b"two", None), "it is there");
+        assert!(!replace(b"two", Some(b"zero")));
+        assert_eq!(all(&dir), ["plan.md: one"]);
+        assert!(replace(b"two", Some(b"one")));
+        assert_eq!(all(&dir), ["plan.md: two"]);
+
+        // It is taken away in the last moment, or before.
+        if swaps(&dir) {
+            let mut looks = 0;
+            let gone = replace_file_if(&file, b"three", |there| {
+                looks += 1;
+                let known = holds(there, Some(b"two"));
+                if looks == 1 {
+                    fs::remove_file(&file).unwrap();
+                }
+                known
+            });
+            assert!(!gone.unwrap());
+            assert!(all(&dir).is_empty());
+        }
+        let _ = fs::remove_file(&file);
+        assert!(!replace(b"three", Some(b"two")));
+        assert!(all(&dir).is_empty());
+    }
+
+    /// The file comes and goes each time it is looked at: another pass has to do it.
+    #[test]
+    fn a_file_that_comes_and_goes_is_left_alone_in_the_end() {
+        let dir = TestDir::new("replace-restless");
+        if !swaps(&dir) {
+            return;
+        }
+        let file = dir.path().join("plan.md");
+        let mut looks = 0;
+        let written = replace_file_if(&file, b"ours", |_| {
+            looks += 1;
+            if looks > 100 {
+                return Err(io::Error::other("it never ends"));
+            }
+            if file.exists() {
+                fs::remove_file(&file).unwrap();
+            } else {
+                fs::write(&file, b"theirs").unwrap();
+            }
+            Ok(true)
+        });
+        assert!(!written.unwrap());
+        assert!(all(&dir).iter().all(|f| f == "plan.md: theirs"));
+    }
+
+    /// What happened to the names in `dir` while `act` ran, as the kernel tells the programs that
+    /// watch the folder.
+    #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
+    fn told_of(dir: &Path, act: impl FnOnce()) -> Vec<(String, u32)> {
+        use std::io::Read;
+        use std::os::fd::FromRawFd;
+        use std::os::unix::ffi::OsStrExt as _;
+        let folder = std::ffi::CString::new(dir.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a new descriptor that only this `File` has, and a NUL-terminated path.
+        let mut events = unsafe {
+            let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
+            assert!(fd >= 0, "{}", io::Error::last_os_error());
+            let what = libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVE;
+            assert!(libc::inotify_add_watch(fd, folder.as_ptr(), what) >= 0);
+            File::from_raw_fd(fd)
+        };
+        act();
+        let mut out = Vec::new();
+        let mut bytes = [0; 4096];
+        while let Ok(n) = events.read(&mut bytes) {
+            let mut rest = &bytes[..n];
+            // `struct inotify_event`: wd, mask, cookie and len, 4 bytes each, then the name.
+            while !rest.is_empty() {
+                let number = |at: usize| u32::from_ne_bytes(rest[at..at + 4].try_into().unwrap());
+                let (mask, end) = (number(4), 16 + number(12) as usize);
+                let name = String::from_utf8_lossy(&rest[16..end]);
+                out.push((name.trim_end_matches('\0').to_owned(), mask));
+                rest = &rest[end..];
+            }
+        }
+        out
+    }
+
+    /// Programs that watch the folder go by the last thing they hear of a name. After a swap that
+    /// must be that a file came there, not that one went away.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_watcher_hears_last_that_the_replaced_file_came() {
+        let dir = TestDir::new("replace-watched");
+        let file = dir.path().join("plan.md");
+        for theirs in [false, true] {
+            fs::write(&file, b"one").unwrap();
+            let mut looks = 0;
+            let told = told_of(dir.path(), || {
+                replace_file_if(&file, b"two", |old| {
+                    looks += 1;
+                    let known = fs::read(old)? == b"one";
+                    if theirs && looks == 1 {
+                        save(&file, "theirs");
+                    }
+                    Ok(known)
+                })
+                .unwrap();
+            });
+            let last = told.iter().rfind(|(name, _)| name == "plan.md");
+            assert_eq!(last.unwrap().1, libc::IN_MOVED_TO, "{theirs}: {told:?}");
+        }
+    }
+
+    /// The same for a file that is to go: what somebody saves after the last look stays, and what
+    /// they save while that one goes back.
+    #[test]
+    fn a_save_after_the_last_look_is_not_removed() {
+        let dir = TestDir::new("remove-late");
+        let file = dir.path().join("plan.md");
+        for (first, then, left) in [
+            ("", "", vec![]),
+            ("theirs", "", vec!["plan.md: theirs"]),
+            ("theirs", "again", vec!["plan.md: again"]),
+        ] {
+            fs::write(&file, b"one").unwrap();
+            let mut looks = 0;
+            let removed = remove_file_if(&file, |old| {
+                looks += 1;
+                let known = fs::read(old)? == b"one";
+                match looks {
+                    1 if !first.is_empty() => save(&file, first),
+                    2 if !then.is_empty() => save(&file, then),
+                    _ => {}
+                }
+                Ok(known)
+            });
+            assert_eq!(removed.unwrap(), left.is_empty(), "{first} {then}");
+            assert_eq!(all(&dir), left, "{first} {then}");
+        }
+        // Another text from the start, and no file at all.
+        fs::write(&file, b"two").unwrap();
+        assert!(!remove_file_if(&file, |old| Ok(fs::read(old)? == b"one")).unwrap());
+        assert_eq!(all(&dir), ["plan.md: two"]);
+        fs::remove_file(&file).unwrap();
+        assert!(remove_file_if(&file, |_| Ok(true)).is_err());
+        assert!(all(&dir).is_empty());
+    }
+
+    /// A file whose name is so long that none fits beside it goes after the first look.
+    #[test]
+    fn a_file_with_the_longest_name_is_removed() {
+        let dir = TestDir::new("remove-long-name");
+        let file = long_path(&dir.path().join("n".repeat(NAME_BYTES)));
+        fs::write(&file, b"one").unwrap();
+        assert!(!remove_file_if(&file, |old| Ok(fs::read(old)? == b"two")).unwrap());
+        assert!(remove_file_if(&file, |old| Ok(fs::read(old)? == b"one")).unwrap());
+        assert!(all(&dir).is_empty());
+    }
+
+    /// A read-only file goes too, as it is replaced.
+    #[test]
+    fn a_read_only_file_is_removed() {
+        let dir = TestDir::new("remove-read-only");
+        let file = dir.path().join("plan.md");
+        fs::write(&file, b"one").unwrap();
+        let mut p = fs::metadata(&file).unwrap().permissions();
+        p.set_readonly(true);
+        fs::set_permissions(&file, p).unwrap();
+        assert!(remove_file_if(&file, |old| Ok(fs::read(old)? == b"one")).unwrap());
+        assert!(all(&dir).is_empty());
+    }
+
+    /// A folder is no file to write over, and isn't moved from its place for a moment either.
+    #[test]
+    fn a_folder_stays_where_a_file_was_to_go() {
+        let dir = TestDir::new("replace-folder");
+        let folder = dir.path().join("plan.md");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("inside"), b"x").unwrap();
+        assert!(replace_file_if(&folder, b"ours", |_| Ok(true)).is_err());
+        assert_eq!(fs::read(folder.join("inside")).unwrap(), b"x");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// An edit of the same size whose date is put back: only the time of the last change moved.
+    #[test]
+    fn the_time_of_the_last_change_moves_when_a_date_is_put_back() {
+        let dir = TestDir::new("changed-at");
+        let file = dir.path().join("plan.md");
+        fs::write(&file, b"one").unwrap();
+        let was = fs::metadata(&file).unwrap();
+        assert_eq!(changed_at_ns(&was).is_some(), !cfg!(windows));
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(&file, b"two").unwrap();
+        let opened = OpenOptions::new().write(true).open(&file).unwrap();
+        opened.set_modified(was.modified().unwrap()).unwrap();
+        drop(opened);
+        let is = fs::metadata(&file).unwrap();
+        assert_eq!(is.len(), was.len());
+        assert_eq!(is.modified().unwrap(), was.modified().unwrap());
+        assert_eq!(file_number(&is), file_number(&was));
+        assert_eq!(changed_at_ns(&is) > changed_at_ns(&was), !cfg!(windows));
     }
 
     #[test]

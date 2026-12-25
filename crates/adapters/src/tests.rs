@@ -70,6 +70,12 @@ fn every_sample_parses_as_it_expects() {
             want.get("shell") == Some(&json!(true)),
             "{name}: shell"
         );
+        let sent = want.get("sent_to_everyone").cloned();
+        assert_eq!(
+            json!(ev.sent_to_everyone),
+            sent.unwrap_or(json!([])),
+            "{name}: sent_to_everyone"
+        );
         use rules::session::Thread;
         let thread = match ev.thread {
             Thread::Main => "main",
@@ -96,6 +102,57 @@ fn changed(name: &str, change: impl FnOnce(&mut Value)) -> Box<Event> {
     match parse_sample(&s) {
         Parsed::Event(ev) => ev,
         other => panic!("{name}: {other:?}"),
+    }
+}
+
+/// Only the connector's own answer, with the text the call sent, makes a notice the session's own.
+/// Anything else would hide a message of others from the agent.
+#[test]
+fn only_a_notice_the_connector_took_from_this_session_is_its_own() {
+    const BATCH: &str = "claude-code/post-tool-batch-sync-message";
+    let sent = |change: &dyn Fn(&mut Value)| {
+        changed(BATCH, |v| change(&mut v["tool_calls"][0])).sent_to_everyone
+    };
+    let answer = |call: &mut Value, change: &dyn Fn(&mut Value)| {
+        let text = call["tool_response"].as_str().unwrap();
+        let mut view: Value = serde_json::from_str(text).unwrap();
+        change(&mut view);
+        call["tool_response"] = json!(view.to_string());
+    };
+    assert_eq!(sent(&|_| {}).len(), 1);
+    // The answer as MCP's parts, alone or in its result.
+    let part = |call: &Value| json!([{"type": "text", "text": call["tool_response"]}]);
+    assert_eq!(sent(&|call| call["tool_response"] = part(call)).len(), 1);
+    assert_eq!(
+        sent(&|call| call["tool_response"] = json!({"content": part(call)})).len(),
+        1
+    );
+    let none: [&dyn Fn(&mut Value); 9] = [
+        // Another tool, whose answer shows a message of others.
+        &|call| call["tool_name"] = json!("mcp__rondun__sync_answer"),
+        &|call| call["tool_name"] = json!("sync_message"),
+        &|call| call["tool_input"]["body"] = json!("Something else."),
+        &|call| call["tool_response"] = json!("The message was refused."),
+        &|call| call["tool_response"] = Value::Null,
+        &|call| answer(call, &|m| m["kind"] = json!("question")),
+        &|call| {
+            answer(call, &|m| {
+                m["to_session"] = json!("5f0c0000-0000-4000-8000-000000000001")
+            })
+        },
+        &|call| {
+            answer(call, &|m| {
+                m["to_item"] = json!("5f0c0000-0000-4000-8000-000000000002")
+            })
+        },
+        &|call| {
+            answer(call, &|m| {
+                m["from_session"] = json!("5f0c0000-0000-4000-8000-000000000003")
+            })
+        },
+    ];
+    for (i, change) in none.iter().enumerate() {
+        assert!(sent(change).is_empty(), "{i}");
     }
 }
 

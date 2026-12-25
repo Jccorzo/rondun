@@ -36,7 +36,7 @@ impl Limits {
                 latest: Some(Duration::from_millis(4500)),
             },
             // The tools stop this one after 5 seconds (`settings_writer`) and discard what it
-            // printed: a message in it would be lost, and counted as given.
+            // printed: a message in it would come only later.
             HookEvent::AfterTools => Limits {
                 answer: Duration::from_millis(2000),
                 latest: Some(Duration::from_millis(4500)),
@@ -256,11 +256,15 @@ mod tests {
         if cloud_pair::sends(event) {
             at += cloud_pair::REQUEST_WAIT + PAIR_MARGIN;
         }
+        // The messages it printed are noted last.
+        if rules::message::given_at(event, Thread::Main) {
+            at += NOTE_WAIT;
+        }
         limits.latest.map_or(at, |latest| at.min(latest))
     }
 
     /// The hook files `connect --cloud` writes into a repository give each hook more time than it
-    /// takes: a tool that stops a hook drops what it printed, and a message in it would be lost.
+    /// takes: a tool that stops a hook drops what it printed, and a message in it comes only later.
     #[test]
     fn a_clouds_hook_files_wait_longer_than_the_limits() {
         let mut seen = 0;

@@ -246,11 +246,8 @@ pub(crate) fn touched(tx: &Transaction<'_>, session: &str) -> Result<Vec<(String
 
 pub(crate) fn find(tx: &Transaction<'_>, id_or_handle: &str) -> Result<SessionRow> {
     let exact: Option<String> = tx
-        .query_row(
-            "SELECT id FROM sessions WHERE id = ?1",
-            [id_or_handle],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT id FROM sessions WHERE id = ?1")?
+        .query_row([id_or_handle], |r| r.get(0))
         .optional()?;
     let id = match exact {
         Some(id) => id,
@@ -872,9 +869,10 @@ impl Store {
     pub fn open_sessions(&mut self, repository: &str, now: Millis) -> Result<Vec<SessionRow>> {
         self.read(now, |tx| {
             let machine: Option<String> = tx
-                .query_row("SELECT id FROM machine WHERE one = 1", [], |r| r.get(0))
+                .prepare_cached("SELECT id FROM machine WHERE one = 1")?
+                .query_row([], |r| r.get(0))
                 .optional()?;
-            let mut stmt = tx.prepare(&format!(
+            let mut stmt = tx.prepare_cached(&format!(
                 "SELECT {COLUMNS} FROM temp.session_now WHERE repository_id = ?1
                  AND machine_id = ?2 AND state IN ({}) ORDER BY last_event_at DESC, id",
                 open_states()

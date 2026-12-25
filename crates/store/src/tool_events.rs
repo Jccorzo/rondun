@@ -8,18 +8,15 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 /// The time of the newest event of `agent`'s sessions or hook heartbeats on this machine.
 fn last_event(tx: &Transaction<'_>, agent: Agent) -> Result<Option<Millis>> {
-    let from_sessions: Option<i64> = tx.query_row(
-        "SELECT max(last_event_at) FROM sessions WHERE agent = ?1
+    let from_sessions: Option<i64> = tx
+        .prepare_cached(
+            "SELECT max(last_event_at) FROM sessions WHERE agent = ?1
          AND machine_id = (SELECT id FROM machine WHERE one = 1)",
-        params![agent.as_str()],
-        |r| r.get(0),
-    )?;
+        )?
+        .query_row(params![agent.as_str()], |r| r.get(0))?;
     let from_heartbeat: Option<i64> = tx
-        .query_row(
-            "SELECT last_event_at FROM tool_heartbeats WHERE agent = ?1",
-            params![agent.as_str()],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT last_event_at FROM tool_heartbeats WHERE agent = ?1")?
+        .query_row(params![agent.as_str()], |r| r.get(0))
         .optional()?;
     Ok(from_sessions.max(from_heartbeat).map(Millis))
 }

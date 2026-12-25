@@ -380,9 +380,9 @@ impl Store {
             let map = mappings(tx, repository)?;
             let mut stmt = tx.prepare_cached(&format!(
                 "SELECT {COLUMNS} FROM outbox WHERE repository_id = ?1 AND upload = 'pending'
-                 ORDER BY seq LIMIT ?2"
+                 ORDER BY seq LIMIT {limit}"
             ))?;
-            let mut rows = stmt.query(params![repository, limit as i64])?;
+            let mut rows = stmt.query([repository])?;
             let mut out = Vec::new();
             while let Some(r) = rows.next()? {
                 let mut row = read_row(r)?;

@@ -13,6 +13,8 @@ use local_core::net::{NetConfig, Reply, Server, http_client};
 use local_core::stored::StoreLocal;
 use rules::project_file::{CopyAnswer, FileState, FileSync};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 use store::Store;
 use testkit::server::{FakeServer, TestPerson, new_id};
@@ -267,6 +269,41 @@ async fn keep_mine_puts_the_copy_in_the_file_and_removes_the_copy() {
     // The next pass has nothing to do.
     let r = m.pass().await;
     assert_eq!((r.sent, r.fetched, r.conflicts), (0, 0, 0), "{r:?}");
+}
+
+/// She saves the file right when her answer puts the copy's words in it: that stays. In five tries
+/// at least one save comes between the look at the file and the moment it is written over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[cfg_attr(
+    windows,
+    ignore = "a disk there doesn't swap two files: PF57 in open-questions.md"
+)]
+async fn a_save_while_the_answer_is_put_in_place_is_kept() {
+    for _ in 0..5 {
+        let (_fake, _bob, _project, mut m) = two_versions().await;
+        let copy = m.copy_row();
+        let folder = m.folder();
+        let answered = Arc::new(AtomicBool::new(false));
+        let over = answered.clone();
+        let saver = std::thread::spawn(move || {
+            // Its new file lies beside it right before it takes the place.
+            let beside = |name: String| name.starts_with(".a.md.") && name.ends_with(".tmp");
+            while !over.load(Ordering::Relaxed) {
+                let mut names = std::fs::read_dir(&folder).unwrap().flatten();
+                if names.any(|e| beside(e.file_name().to_string_lossy().into_owned())) {
+                    std::fs::write(folder.join("a.new"), "ana's last").unwrap();
+                    std::fs::rename(folder.join("a.new"), folder.join("a.md")).unwrap();
+                    return true;
+                }
+            }
+            false
+        });
+        file(m.answer(&copy.id, CopyAnswer::UseCopy, true).await);
+        answered.store(true, Ordering::Relaxed);
+        if saver.join().unwrap() {
+            assert_eq!(m.read("a.md").as_deref(), Some(&b"ana's last"[..]));
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

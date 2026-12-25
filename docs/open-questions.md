@@ -354,6 +354,32 @@ C11. **Uploads to the team (2026-12-13).** Each checkpoint of a team repository 
     2026-12-18:* the server gives them only to a reader who gets the conversation, and erases
     them when it drops the conversation (`api::facts::without_conversation`). They are still
     stored as plain facts until then; moving them into the conversation file would end that.
+    *Added 2026-12-24:* a pass looks at a session's checkpoints from the newest down and stops
+    at the first one that is settled, so a session with nothing to send costs one read of
+    `upload.json`. The older waiting ones are skipped together, under one lock, before a newer
+    one is sent; while a hook holds the lock, the newest waits with them. **Open:** a waiting
+    checkpoint that passes its 14 days is never settled, and nothing deletes it. A session with
+    only such ones has all of them opened in every pass, as before.
+    *Added 2026-12-25:* a pass lists the checkpoints of all sessions first, and asks each
+    repository's outbox after that. So one that is saved while another is uploaded waits for the
+    events saved before it. **Open:** a checkpoint waits while its repository has any row to send.
+    With ten agents at work a new one took a median of 16 to 30 s and at most 103 s to reach the
+    server (0.2.20: 13 to 36 s, at most 108 s), and 5 to 6 s with one checkpoint at a time. To wait
+    only for the rows of its own session would be wrong: another session's row can make the
+    work item that the checkpoint names. It has to wait for the rows that were there when it was
+    saved. To do: note the newest row of the repository when a pass first lists the checkpoint,
+    and send it once no row up to that one is left.
+    **Open:** the last checkpoint of a session that ends right after its turn often never reaches
+    the team. The session's end goes out with the other events, before the checkpoint, and then
+    the server refuses the checkpoint for good (`session_over`, `rules::checkpoint::begin`). It
+    stays on this machine; a teammate gets the one before it, or none. Tried with 12 agents whose
+    sessions end 300 ms after their last turn: the newest checkpoint was refused in 177 of 226
+    sessions, and in 171 of 219 with 0.2.20. One case is new since the change above: a session
+    that has a checkpoint on the server saves another one while one of another session is
+    uploaded, and ends before that upload is done. 0.2.20 sent it in the same pass, ahead of its
+    events. To do, one of the two: hold a session's end back until its waiting checkpoint is
+    settled; or let the server take one checkpoint of a closed session for a short time after its
+    last event, when it has no newer one. The second changes `crates/rules` and the server.
 C12. **Deleting saved work deletes it on the team server too.** `rondun checkpoint delete`
     deletes here at once and leaves `<seq>.withdraw.json` (`withdrawing`) for each checkpoint
     that was sent or may be in flight; the core's next pass sends the server's delete first,
@@ -1183,6 +1209,62 @@ PF56. **What `sync_files_search` reads (files-findable).** The content the store
     for a file (its blob), not the folder now: what the scan saw is what was checked for
     secrets. A file edited in the folder in the last few seconds is found by its old text
     until the next scan. It searches text only, not file names.
+
+PF57. **When a copy beside a checkout is read again (2026-12-24).** The core compares a project's
+    folder with its copies in the checkouts every few seconds (`mirror::sync_two_way`). It keeps in
+    memory what each file held (`files::seen`), and reads a file again when its size, date, number
+    or the time of its last change moved, and once an hour in any case. A hook has nothing in
+    memory and reads each file once, as before. What is in memory only says that there is nothing to
+    do: before a file is written over or removed, both sides are read again, and the one to write
+    over once more right before that (`platform::replace_file_if`). On macOS and Linux the new file
+    and the old one then swap their names, and the old one is looked at again: what somebody saved
+    in between goes back to its place. A file to remove moves aside and is looked at again there
+    (`platform::remove_file_if`). With another text there, nothing changes and the next pass
+    decides. A new file never takes the place of one that came since.
+    The project's own folder has the same care where a pass changes a file of up to 1 MiB: the
+    team's version of it comes or is deleted, or takes the place of a save that was sent too late.
+    So has the answer to the two versions of a file (`files::sync::write_over`, `remove_if`), and
+    every text that the app, an agent's tool or `rondun files put` writes
+    (`files::local::write_locked`): a save by somebody else meanwhile answers 409.
+    **Known limits.** An edit that nothing tells of reaches the other side up to an hour later. It
+    is never written over:
+    - Windows, and disks that don't keep the time of the last change apart from the date (exFAT,
+      some network disks), don't tell an edit that keeps the size and the date.
+    - macOS doesn't tell an edit through mapped memory while the program keeps the file open. It
+      arrives with the next pass after the program closed the file. Tried on APFS on 2026-12-25: no
+      sign of it in 40 s, there in the pass after the close. Not tried on Linux.
+    - A file saved in the project's folder right after the team's version took its place there, and
+      before the pass noted the size and date of that version: the pass notes those of the saved
+      file. To do: note them, then read the file once more.
+
+    A file that changes all the time is left out while it does so, once a pass has tried to read it
+    three times.
+    **Open:** what is saved in these moments is still gone:
+    - on Windows, and on disks that can't swap two files (HFS+, exFAT, FAT): in any way, between the
+      last look and the rename;
+    - elsewhere: in place, by a program that opened the file before it was swapped or moved aside,
+      and writes after it was looked at there;
+    - in the project's folder, in any way, between the look at a file and its change, where that
+      isn't one of the cases above: the app deletes or moves it (`files::local::delete_one`,
+      `files::views::move_file`), the old or the new one is larger than 1 MiB (`write_locked`,
+      `files::put::finish`, `files::presence`, `place_big_conflict`), or the project leaves its team
+      (`clear_leaving`). To do: the same there.
+
+    Tried on APFS, with one program saving and another one changing the file without a pause: with a
+    look and a rename, 23 of 8,342 saves were lost (17 of 135 saves by rename); with the swap, none
+    of 18,717. With a look and a removal, 21 of 849; with the second look, 9 of 2,649, all of them
+    saved in place. The core makes about 8 rounds a minute, so this is rare. In the project's folder,
+    with a save by rename in the moment before each change: 19 of 44 lost before, and none in 12
+    rounds of the same tests after.
+
+PF58. **A hook after a tool still reads every project file (2026-12-25).** A hook is a new process
+    and has nothing in memory, so `cmd/hook/files.rs` (`sync_checkout`) reads the project's files on
+    both sides after each tool, turn and session, as before. After a tool in a project of 248 files
+    and 55 MB, all of it took 135 ms and 599 M instructions (0.2.20: 288 ms and 1,403 M; that was
+    mostly the saved checkpoints). With ten agents at work the hooks together use 27.8 G
+    instructions a minute, and the core 37.5 G with the app open. **Open:** while a core runs, let the hook ask it for
+    a pass over this project. The core has the files in memory. Only a pass without a core, or
+    after a tool that wrote below `.rondun/files/`, would still read them in the hook.
 
 ## Fence (2026-12)
 
@@ -2091,6 +2173,8 @@ its edit gave the warning at the next step.
    has those (someone ran `connect` in it), the tool can stop the hook after it printed a message:
    the message is lost and counts as given. Nothing in rondun tells people to do that. To do: the
    cloud's script says that it calls the hook, and without that the hook keeps to the short times.
+   *Changed 2026-12-24:* the message is no longer lost: it waits, and a later event gives it
+   ("Messages in a cloud session", 3). The hook is still stopped, so the rest stays to do.
 8. **A join leaves the copy in the checkout behind.** The copy's folder is named after the
    project's (`mirror::workspace_project_dir`). When a project joins one with another folder, the
    hooks and the core go on with the new name, and a session that was told the old path goes on
@@ -2288,6 +2372,17 @@ Left open, each with what the code does:
     it. The team can have deleted several files at one path, so the machine first asks whether the
     team has a file of the id that it knows. What was edited there and not sent yet becomes a copy
     of the team's file, or a file of the team again when there is none.
+    When the team had deleted the file and somebody saved it there before the update, the team made
+    a new file of that save, with the machine's id, whose versions count from 1 again. The machine
+    then knows more versions than the team has. It asks for the file's versions, and has the
+    team's text when they say that the file was made anew. When the new file was over 1 MiB from its
+    first version on, the text here is a copy beside it.
+    **Open:** when they don't say so, the file here stays as it is until the team has more versions
+    of it. The team's server may have been put back to an earlier copy, and the text here be the
+    only one. And an edit made there after the update, before the first pass, is a copy as above,
+    but for one case: when the new file has just as many versions as the machine knows of the old
+    one, the edit is the new file's next version, as a delete there is. The text before it is in
+    the file's history.
 25. **The team deleted a file and made another at its path.** A machine that hears of both at once
     removes the first and has the second a pass later. Before 0.2.21, it never got the second.
     **Open:** when the first was edited there and that edit is held back (it waits for a yes, say),
@@ -2296,6 +2391,14 @@ Left open, each with what the code does:
     a program on Windows has the file open). The conflict ends with the newest that the team has at
     the path by then, or with nothing there when the team deleted it. Before 0.2.21, it ended with
     the text of the first answer and read as up to date.
+27. **A person is out of the team for longer than it keeps their personal files**, and is invited
+    again. The team then lists those files as gone, though nobody deleted them. What is on a machine
+    of that person can be the only copy, so it stays there. What is saved in such a file next goes to
+    the team as a new file. **Open:** until then the file reads as up to date, although the team has
+    no text of it. And when the person has two machines and saves the file on one, the other one
+    keeps its text, and gets the new one only when that has more versions than the old one had there.
+    This was so before 0.2.21. The store doesn't keep that a file was cleared. To do: keep it, say
+    it, and let the new file take the place.
 
 ## A message to a session that is over (2026-12-24)
 
@@ -2402,6 +2505,9 @@ Left open, each with what the code does:
    that sees a takeover but not whether anybody passed the message on says "Sent" or "Waiting for an
    answer": of a question it may go on saying that, also after it was passed on, because the server
    doesn't list there the notice that did it.
+   And a notice by name to a session that is over, from the web app or the connector, is heard by
+   nobody when 50 newer notices come before its conversation is opened again: the board lists the 50
+   newest. To do: the machine keeps it for the old session as soon as it is on the board.
 4. **A sender that no machine follows isn't told.** In the web app and the connector nobody reads
    that a message didn't arrive. To do: the server's word, by `fate`.
 5. **Takeovers from before this version, or older than the team's feed.** Which session took over
@@ -2426,6 +2532,30 @@ Left open, each with what the code does:
     machine is told that it didn't arrive, and one from the web app is heard by nobody. A question
     that was passed on and heard here isn't given to the linked session too. A message to the
     session that has the link, also one that another machine passes on to it, follows the link.
+11. **Settled: a hook that is stopped, and work that goes on within ten seconds.** While a hook has
+    a message to print, nobody knows whether its agent gets it (`rules::message::Hearing`). Until
+    the hook notes that it printed it, or its time is over (`rules::message::GIVING_FOR`), a notice
+    or an answer goes to nobody else, an open question to no other session of that conversation, and
+    nobody is told that it was heard. After that each round sees to it, also when nothing else
+    happens in the team (`store::deliveries::times_ran_out`). So whoever goes on with the work hears
+    the message some seconds later, once. What a hook printed counts for its own conversation, also
+    when it notes that after the session's end. **Open:** a hook that printed a message and can't
+    note it, because the store is busy until its deadline, counts as stopped, and the message is
+    heard twice. That is better than lost.
+12. **Settled: an open question that comes back with the work is heard once.** A conversation hears a
+    question, another one takes the work over, and the first takes it back and is closed and opened
+    again before its next prompt. The notice that passes the question on is now compared with what
+    the conversation was given before, and with what a hook is giving it now
+    (`store::sent::heard_by_conversation`). It then counts as shown.
+13. **Settled: an answer from somebody else to a question that the next session was asked itself.** A
+    session asks another one and is over, and that other one goes on with its work. When a third one
+    answers the question, the one that goes on hears the answer, once, or the one who asked does when
+    it is opened again first. The answer has the id of the question, so a delivery counts as the
+    answer's only when it is for the session that asked (`store::deliveries::answer_there`). The
+    question gives its place to the answer, but not while a hook is giving it or before the team
+    server knows that it was shown. **Open:** a session that sends a question to itself. When it is
+    over, whoever goes on with its work doesn't hear somebody else's answer: both are for the
+    session that asked.
 
 ## Links between sessions (2026-12-24)
 
@@ -2649,10 +2779,10 @@ made on several branches. What was decided where they meet:
 17. **Open: titles in a list a little over 700 wide.** The wide row begins there, as agreed, and
     beside a long tag and "Only you" few letters of a title are left ("Checkout f…"). The narrow row
     shows it whole. The limit could be 800, or "Only you" only its lock up to there.
-18. **Open: a save in the very moment of a write, on Linux and Windows.** rondun reads the file again
-    right before it replaces it. On macOS the two files change places in one step, so a save after
-    that look is found and put back. Elsewhere it is lost, in the very short time between the two.
-    Linux could do the same with `renameat2`.
+18. **Open: a save in the very moment of a write, on Windows.** rondun reads the file again right
+    before it replaces it. On macOS and Linux the two files change places in one step, so a save
+    after that look is found and put back. On Windows, and on disks that can't do that, it is lost,
+    in the very short time between the two. It is the same for every project file, see PF57.
 
 ## What an agent is told of a plan's order
 
@@ -2690,3 +2820,75 @@ made on several branches. What was decided where they meet:
 5. **Open: two agents that begin the same plan.** They are told to save the first step as `(doing)`
    before they begin, also in the description of `sync_files_list`, and the second write is refused
    as stale. Nothing makes them do it.
+
+## Messages in a cloud session (2026-12-24)
+
+A Claude Code cloud session has no core: its hook asks the team server for the session's messages
+itself (`local_core::cloud_pair`). Five things made them come late or twice.
+
+1. **Settled: a conversation that opens again gets only what it wasn't given.** When a sandbox
+   sleeps, Claude Code ends the session, and the next message opens the conversation again. That is a
+   new session with a new id. What was given was remembered for each session, and the server lists
+   for a new session everything of the last day, so it all came again. Now the store looks at the
+   conversation's earlier sessions (`store::deliveries::given_before`), and the server is told that
+   the new session has those messages. It is the same on a person's machine. Only what a hook
+   printed counts. **Open:** a sandbox that is made anew has an empty store, so there everything of
+   the last day comes once more. Only the server can close that ("A message to a session that is
+   over", 8). **Also open:** a message sent to the session by its name that waited when the sandbox
+   went to sleep isn't given to the new session, and one sent to it while it sleeps isn't either (the
+   same section, 3). A message to everyone is. One to an item reaches no cloud session at all: on the
+   server a cloud session holds no item.
+2. **Settled: the newest message is given first.** An answer holds about 10,000 characters. Messages
+   were given from the oldest on, so a new one waited behind every old one. Now the newest that fit
+   go in, in the order they were sent, each with how long ago that was, and a last line says how
+   many older ones wait (`api::delivery::told_in`). An answer counts from when it was given.
+   **Open, server:** it lists the 50 oldest that a session hasn't been shown
+   (`api::delivery::LISTED_MAX`). With more than 50, the newest are listed only once enough old ones
+   were given. To do: the server lists the 50 newest, still from the oldest to the newest. A client
+   of any version can read that.
+3. **Settled: a message is noted as given when the hook has ended.** Claude Code drops what a hook
+   printed when it stops the hook: at its time limit, or when the person stops the turn. In a sandbox
+   the hook goes on for some seconds after its answer, and the message counted as given by then. Now
+   the note is the hook's last step, and the server is told with the next event. A hook that is
+   stopped leaves the message waiting for `rules::message::GIVING_FOR`; then a later event gives it.
+   A stop at the very last moment, while the note is written to the disk, can still lose it.
+   On a person's machine the note is made at once as before, because another machine may take the
+   work over. The hook then still copies project files and wakes the core, 0.8 seconds at most, and
+   a stop in that time loses the message. To do: those before the answer, or in a process of their
+   own. **Open, on every machine:** when another `UserPromptSubmit` hook refuses the prompt, or the
+   person stops the turn while that hook still runs, Claude Code drops the text of every prompt
+   hook, also of those that had ended (tried with 2.1.358). A message in it counts as given and is
+   lost. To do: look in the conversation's file at the next event whether the message is there,
+   before it is reported.
+4. **Settled: a session doesn't get its own notice to everyone back.** The connector doesn't know
+   which session calls it, so the server has the notice as the person's alone and lists it for that
+   session too. The hook after the tool sees the call and its answer, and the store keeps the id as
+   the session's own (`store::Store::sent_through_connector`). It isn't reported as shown, unless the
+   server's list is full (2): own notices would keep their places there, and nothing newer would come.
+   A message through the connector to the session itself, or on a person's machine to the item it
+   holds, still comes back once. **Open, server:** for
+   everybody else such a notice still names no session, and the answer to a question asked through
+   the connector reaches only the board. To do: the hook names the session of a message to the
+   server, which keeps it as the sender. **Also open:** a tool that Claude Code moves to the
+   background, or an answer that comes after the hook, isn't seen, and the notice comes back once.
+5. **Settled in 0.2.20: messages come inside a turn.** Until 0.2.19 only a start and a prompt gave
+   them. Since 0.2.20 every step with tools does, on the session's main thread. The request that
+   follows one step brings a message, and the next step gives it. In 0.2.19 the start that Claude
+   Code sends when a subagent compacts gave it to the subagent, and it counted as the session's.
+
+**Open: nothing wakes an idle cloud session.** A message that comes then waits for the next prompt.
+Claude Code has one way that needs no sign-in: a hook that runs in the background (`async` with
+`asyncRewake`) wakes the session when it ends with code 2. A hook at a turn's end could wait there
+for a message. Its reference doesn't say whether that works in a cloud session, and a sandbox that
+sleeps runs no hook. It would also begin turns that nobody asked for. So it is for the owner to
+decide, after a try in a real cloud session.
+
+**A sandbox keeps the version it was made with.** The hook's script installs rondun only when none is
+there (`.rondun/cloud/hook.sh`), and the version is the one that `rondun connect --cloud` wrote into
+the repository. It is the newest one when that command found no release to write down, or when the
+server no longer accepts the one that is written down. After a release, a repository with a version
+written down gets the new one when somebody runs that command again with it and commits the files,
+and only in sandboxes that are made after that. In a sandbox that is open,
+`sh .rondun/cloud/install.sh` puts the new version over the old one (tried from 0.2.19 to 0.2.20).
+**Open:** nobody is told. A sandbox can stay open for days on an old version. To do: the hook says at
+a start that a newer release is out, and which command to run.

@@ -18,14 +18,14 @@ use local_core::net::{NetConfig, Reply, Server, http_client};
 use local_core::stored::StoreLocal;
 use local_core::sync::Sync;
 use rules::Millis;
-use rules::message::{MessageKind, OWN_MACHINE_FIRST};
+use rules::message::{GIVING_FOR, MessageKind, OWN_MACHINE_FIRST};
 use rules::session::{Agent, HookEvent, PauseReason};
 use rules::session_link::LinkState;
 use rules::takeover::TakeoverReason;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use store::{Event, RepositorySpec, SessionRow, Store};
+use store::{Event, RepositorySpec, SessionRow, Store, TakenMessages};
 use testkit::server::{FakeServer, TestPerson, new_id};
 
 /// The machines' clock. Each test runs in a process of its own.
@@ -141,21 +141,38 @@ impl Machine {
 
     /// All that a conversation's agent is told at its next prompt.
     fn hears(&self, conversation: &str) -> String {
-        let answer = self.event(conversation, HookEvent::Prompt);
-        let session = answer.session.unwrap().id;
-        let mut text = answer.context.unwrap_or_default();
-        let taken = self
-            .local
-            .with(|s, now| s.take_messages(&session, 10_000, now))
-            .unwrap();
+        let (session, mut text, taken) = self.takes(conversation);
         if let Some(taken) = taken {
-            self.local
-                .with(|s, now| s.messages_printed(&session, &taken.messages, now))
-                .unwrap();
+            self.notes(&session, &taken);
             text.push('\n');
             text.push_str(&taken.text);
         }
         text
+    }
+
+    /// The first half of [`Machine::hears`]: the hook has taken what waits, and hasn't printed it.
+    fn takes(&self, conversation: &str) -> (String, String, Option<TakenMessages>) {
+        let answer = self.event(conversation, HookEvent::Prompt);
+        let session = answer.session.unwrap().id;
+        let taken = self
+            .local
+            .with(|s, now| s.take_messages(&session, 10_000, now))
+            .unwrap();
+        (session, answer.context.unwrap_or_default(), taken)
+    }
+
+    /// The second half: the hook printed it, and notes that.
+    fn notes(&self, session: &str, taken: &TakenMessages) {
+        self.local
+            .with(|s, now| s.messages_printed(session, &taken.messages, now))
+            .unwrap();
+    }
+
+    /// A hook takes what waits, `body` too, and is stopped before it prints.
+    fn hook_is_stopped(&self, conversation: &str, body: &str) {
+        let (_, _, taken) = self.takes(conversation);
+        let text = taken.expect("something waits").text;
+        assert_eq!(times(&text, body), 1, "{text}");
     }
 
     fn call(&self, tool: &str, input: Value) -> (u16, Value) {
@@ -986,6 +1003,195 @@ async fn a_notice_heard_on_the_persons_other_machine_is_not_given_when_the_work_
     assert_eq!(times(&all, "The tests moved."), 0, "{all}");
 }
 
+// ---- While a hook is giving it ----
+
+/// How the work goes on while a hook of the old session has the message to print.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum GoesOn {
+    OpenedAgain,
+    ContinuedHere,
+    ByATeammate,
+}
+
+impl GoesOn {
+    const ALL: [GoesOn; 3] = [
+        GoesOn::OpenedAgain,
+        GoesOn::ContinuedHere,
+        GoesOn::ByATeammate,
+    ];
+
+    /// The machine and the conversation that go on with the work of `old`.
+    async fn now<'a>(self, w: &'a World, bob: &'a Machine) -> (&'a Machine, &'static str) {
+        match self {
+            GoesOn::OpenedAgain => {
+                w.ana.event("old", HookEvent::End);
+                w.ana.start("old");
+                (&w.ana, "old")
+            }
+            GoesOn::ContinuedHere => {
+                w.ana.takes_over(&w.fake, &w.old, "new").await;
+                (&w.ana, "new")
+            }
+            GoesOn::ByATeammate => {
+                w.ana.stops("old").await;
+                bob.takes_over(&w.fake, &w.old, "new").await;
+                (bob, "new")
+            }
+        }
+    }
+}
+
+/// A hook takes the notice and is stopped before it prints, and the work goes on at once. When the
+/// hook's time is over, whoever goes on with the work hears the notice, also when nothing else
+/// happens in the repository by then. Until then nobody reads that it was shown.
+#[tokio::test]
+async fn a_notice_that_a_stopped_hook_took_goes_on_with_the_work() {
+    for how in GoesOn::ALL {
+        for from_the_web in [false, true] {
+            let case = format!("{how:?}, from the web: {from_the_web}");
+            let w = world().await;
+            let (bob, web) = (w.bob().await, w.teammate("Dan").await);
+            if from_the_web {
+                web.old_sender(&w.fake, MessageKind::Notice, &w.old, "The tests moved.")
+                    .await;
+            } else {
+                w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+            }
+            w.ana.round().await;
+            w.ana.round().await;
+            w.ana.hook_is_stopped("old", "The tests moved.");
+            let (m, conversation) = how.now(&w, &bob).await;
+            for _ in 0..2 {
+                w.ana.round().await;
+                bob.round().await;
+            }
+            assert_ne!(w.ana.word("The tests moved."), "shown", "{case}");
+            w.later(GIVING_FOR);
+            for _ in 0..3 {
+                w.ana.round().await;
+                bob.round().await;
+            }
+            let text = m.hears(conversation);
+            assert_eq!(times(&text, "The tests moved."), 1, "{case}: {text}");
+            for _ in 0..3 {
+                w.ana.round().await;
+                let again = m.listens(conversation).await;
+                assert_eq!(times(&again, "The tests moved."), 0, "{case}: {again}");
+            }
+            assert_eq!(w.ana.word("The tests moved."), "shown", "{case}");
+            assert!(!w.ana.hears("other").contains("didn't arrive"), "{case}");
+        }
+    }
+}
+
+/// The same, when the conversation is closed and opened again long after the hook was stopped, and
+/// no other hook ran in between.
+#[tokio::test]
+async fn a_notice_that_a_stopped_hook_took_is_heard_when_the_conversation_comes_back_later() {
+    let w = world().await;
+    w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    w.ana.round().await;
+    w.ana.round().await;
+    w.ana.hook_is_stopped("old", "The tests moved.");
+    w.ana.round().await;
+    w.later(Millis::HOUR);
+    w.ana.event("old", HookEvent::End);
+    let text = w.ana.opens_again("old").await;
+    assert_eq!(times(&text, "The tests moved."), 1, "{text}");
+}
+
+/// The same for the answer to the session's own question, which is on no board.
+#[tokio::test]
+async fn an_answer_that_a_stopped_hook_took_goes_on_with_the_work() {
+    for how in GoesOn::ALL {
+        let w = world().await;
+        let bob = w.bob().await;
+        let id = asked(&w).await;
+        answers(&w, &id).await;
+        w.ana.round().await;
+        w.ana.hook_is_stopped("old", "Port 8080.");
+        let (m, conversation) = how.now(&w, &bob).await;
+        for wait in [Millis(0), GIVING_FOR] {
+            w.later(wait);
+            for _ in 0..3 {
+                w.ana.round().await;
+                bob.round().await;
+            }
+        }
+        let text = m.hears(conversation);
+        assert_eq!(times(&text, "Port 8080."), 1, "{how:?}: {text}");
+        w.ana.round().await;
+        let again = m.listens(conversation).await;
+        assert_eq!(times(&again, "Port 8080."), 0, "{how:?}: {again}");
+    }
+}
+
+/// The hook prints the message, and the work goes on before it notes that. The conversation has the
+/// message by then: it never hears it again, and a notice is heard by nobody else.
+#[tokio::test]
+async fn what_a_hook_prints_while_the_work_goes_on_is_heard_once() {
+    for how in GoesOn::ALL {
+        let w = world().await;
+        let bob = w.bob().await;
+        w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+        w.ana.question(&w.other, &w.old.handle, "Which port?");
+        w.ana.round().await;
+        w.ana.round().await;
+        let (session, _, taken) = w.ana.takes("old");
+        let taken = taken.expect("something waits");
+        assert_eq!(times(&taken.text, "Which port?"), 1, "{}", taken.text);
+        let (m, conversation) = how.now(&w, &bob).await;
+        w.ana.round().await;
+        bob.round().await;
+        let mut all = m.hears(conversation);
+        w.later(Millis(500));
+        w.ana.notes(&session, &taken);
+        for _ in 0..3 {
+            w.ana.round().await;
+            all += &m.listens(conversation).await;
+            w.later(GIVING_FOR);
+        }
+        assert_eq!(times(&all, "> The tests moved."), 0, "{how:?}: {all}");
+        let asked = usize::from(how != GoesOn::OpenedAgain);
+        assert_eq!(times(&all, "> Which port?"), asked, "{how:?}: {all}");
+        assert_eq!(w.ana.word("The tests moved."), "shown", "{how:?}");
+    }
+}
+
+/// A conversation heard an open question, and the work comes back to it after a teammate had it:
+/// the teammate's machine passes the question on, because it doesn't know that. The conversation is
+/// closed and opened again before its next prompt. It has the question all the same.
+#[tokio::test]
+async fn an_open_question_that_comes_back_with_the_work_is_not_heard_again() {
+    let w = world().await;
+    let bob = w.bob().await;
+    w.ana.question(&w.other, &w.old.handle, "Which port?");
+    let text = w.ana.listens("old").await;
+    assert_eq!(times(&text, "> Which port?"), 1);
+    let id = text.split_whitespace().skip_while(|t| *t != "question");
+    let id = id.skip(1).find(|t| api::is_uuid(t)).expect("its id");
+    w.ana.stops("old").await;
+    let second = bob.takes_over(&w.fake, &w.old, "second").await;
+    w.ana.round().await;
+    assert_eq!(times(&bob.listens("second").await, "> Which port?"), 1);
+    bob.stops("second").await;
+    let back = w.ana.takes_over(&w.fake, &second, "old").await;
+    w.ana.event("old", HookEvent::End);
+    bob.round().await;
+    bob.round().await;
+    let passes_on = rules::message::passed_on_id(id, &w.old.id, &back.id).unwrap();
+    let mut all = w.ana.opens_again("old").await;
+    for _ in 0..2 {
+        w.later(GIVING_FOR);
+        bob.round().await;
+        all += &w.ana.listens("old").await;
+    }
+    assert_eq!(times(&all, "> Which port?"), 0, "{all}");
+    // The notice that passed it on is on the board. It says no longer that nobody was shown it.
+    let shown = w.fake.shown_to(&MessageId::new(passes_on));
+    assert_eq!(shown, [SessionId::new(back.id)]);
+}
+
 // ---- A sender that no machine follows ----
 
 /// Written in the web app or through the connector to a session a teammate took over: the machine
@@ -1543,6 +1749,69 @@ async fn an_answer_comes_back_when_the_link_is_taken_back() {
     assert_eq!(times(&all, "Port 8080."), 0, "{all}");
     let all = w.ana.opens_again("old").await + &w.ana.listens("new").await;
     assert_eq!(times(&all, "Port 8080."), 1, "{all}");
+}
+
+/// A session asks another one, which goes on with its work then: it took the work over, or a person
+/// linked it. When a third one answers, that is news for the one that was asked too, although it was
+/// given the question under the same id. Also when it wasn't given the question before.
+#[tokio::test]
+async fn an_answer_from_somebody_else_goes_to_the_session_that_was_asked() {
+    for (link, was_given) in [(false, true), (true, true), (true, false)] {
+        let why = format!("linked: {link}, given the question: {was_given}");
+        let w = world().await;
+        let asked = w.ana.start("asked");
+        w.ana.round().await;
+        w.ana.question(&w.old, &asked.handle, "Which port?");
+        w.ana.round().await;
+        let board =
+            |s: &mut Store, now| s.board(&w.ana.repo, rules::actions::Surface::Command, now);
+        let id = w.ana.local.with(board).unwrap().questions[0].id.clone();
+        if was_given {
+            let text = w.ana.listens("asked").await;
+            assert_eq!(times(&text, "> Which port?"), 1, "{why}: {text}");
+        }
+        if link {
+            w.ana.event("old", HookEvent::End);
+            w.later(Millis::SECOND);
+            w.ana.event("asked", HookEvent::TurnDone);
+            w.ana.says(&w.old, &asked, LinkState::Linked);
+            w.ana.round().await;
+        } else {
+            w.ana.takes_over(&w.fake, &w.old, "asked").await;
+        }
+        answers(&w, id.as_str()).await;
+        let text = heard_once(&w.ana, "asked", &w.old, "> Port 8080.").await;
+        assert_eq!(times(&text, "Which port?"), 1, "{why}: {text}");
+        // The team server knows that it was shown to the one who asked.
+        assert!(w.fake.shown_to(&id).contains(&SessionId::new(&w.old.id)));
+        w.later(Millis::MINUTE);
+        let again = w.ana.opens_again("old").await;
+        assert_eq!(times(&again, "> Port 8080."), 0, "{why}: {again}");
+    }
+}
+
+/// The same, and the one who asked is opened again before the other one runs a hook: it hears the
+/// answer itself.
+#[tokio::test]
+async fn an_answer_from_somebody_else_goes_to_the_asker_that_comes_back_first() {
+    let w = world().await;
+    let id = asked(&w).await;
+    let third = w.ana.start("third");
+    w.ana.event("old", HookEvent::End);
+    w.later(Millis::SECOND);
+    w.ana.event("other", HookEvent::TurnDone);
+    w.ana.says(&w.old, &w.other, LinkState::Linked);
+    w.ana.round().await;
+    let answer = json!({"session": third.handle, "message": id, "answer": "Port 8080."});
+    let (status, answer) = w.ana.call("sync_answer", answer);
+    assert_eq!(status, 202, "{answer}");
+    w.ana.round().await;
+    w.ana.round().await;
+    w.later(Millis::MINUTE);
+    let text = w.ana.opens_again("old").await;
+    assert_eq!(times(&text, "> Port 8080."), 1, "{text}");
+    let all = w.ana.listens("other").await;
+    assert_eq!(times(&all, "Port 8080."), 0, "{all}");
 }
 
 /// The conversation is opened again and works: the link is over with that, and the hook that runs

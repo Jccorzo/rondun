@@ -7,7 +7,7 @@ use super::blobs::{Blobs, sha256_hex};
 use super::{FilesError, folder_of, locked, ready_folder};
 use rules::project_file::{self as pf, HeldBack, VersionSource};
 use rules::{Code, Millis, Refusal};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use store::{DiskChange, DiskStat, FileRow, ProjectRow, Store};
 
 /// Who made a write: a tool (`tool`), a saved plan (`plan`) or the folder (`folder`).
@@ -308,7 +308,7 @@ pub(super) fn write_locked(
     let is_big = old.is_none() && meta_is_there;
     if is_big {
         platform::replace_file(&long, bytes)?;
-    } else if !platform::replace_file_if(&long, bytes, old)? {
+    } else if !platform::replace_file_if(&long, bytes, |there| holds(there, old))? {
         // An editor or a tool that takes no lock of rondun saved it since it was read above.
         return Err(FilesError::Refused(Refusal::with_message(
             Code::Stale,
@@ -358,14 +358,24 @@ pub(super) fn write_locked(
     Ok(row)
 }
 
+/// Whether the file at `at` holds these bytes; `None`: whether no file is there.
+fn holds(at: &Path, bytes: Option<&[u8]>) -> std::io::Result<bool> {
+    match std::fs::read(at) {
+        Ok(there) => Ok(bytes == Some(there.as_slice())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(bytes.is_none()),
+        Err(e) => Err(e),
+    }
+}
+
 /// Gives a file its `old` bytes again, or takes it away when there were none, while it still holds
 /// the `new` ones.
-fn put_back(at: &std::path::Path, old: Option<&[u8]>, new: &[u8]) -> std::io::Result<()> {
+fn put_back(at: &Path, old: Option<&[u8]>, new: &[u8]) -> std::io::Result<()> {
+    let still = |there: &Path| holds(there, Some(new));
     match old {
-        Some(old) => platform::replace_file_if(at, old, Some(new)).map(|_| ()),
-        None if std::fs::read(at)? == new => std::fs::remove_file(at),
-        None => Ok(()),
-    }
+        Some(old) => platform::replace_file_if(at, old, still)?,
+        None => platform::remove_file_if(at, still)?,
+    };
+    Ok(())
 }
 
 /// Holds a pending file back when its name or its bytes hold a secret (plan 07, 9.2), so the
@@ -537,7 +547,7 @@ fn is_same_plan(a: &str, b: &str) -> bool {
     said(a) == said(b)
 }
 
-fn saved(folder: &std::path::Path, project: &str, row: FileRow) -> SavedPlan {
+fn saved(folder: &Path, project: &str, row: FileRow) -> SavedPlan {
     SavedPlan {
         project: project.to_owned(),
         full_path: folder.join(&row.path),
@@ -551,7 +561,7 @@ fn next_free(
     store: &mut Store,
     project: &str,
     path: &str,
-    folder: &std::path::Path,
+    folder: &Path,
 ) -> Result<String, FilesError> {
     let stem = path.trim_end_matches(".md");
     // A path already ending in `-<n>` goes on from n.
@@ -623,7 +633,7 @@ pub type DeleteOutcome = (String, Result<FileRow, FilesError>);
 /// One file of [`delete_files`]; the caller holds the project's lock.
 fn delete_one(
     store: &mut Store,
-    folder: &std::path::Path,
+    folder: &Path,
     project: &str,
     id: &str,
     seen: Option<&str>,

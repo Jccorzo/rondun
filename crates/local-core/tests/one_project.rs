@@ -513,6 +513,37 @@ async fn a_new_repository_makes_no_second_folder() {
     assert_eq!(beside, texts(&[("plans/first.md", "first")]));
 }
 
+/// The core's rounds go on all day, each a few seconds after the one before. One in which nothing
+/// happened changes nothing in the store, or the disk would be written to all day too.
+#[tokio::test]
+async fn a_round_with_nothing_new_writes_nothing() {
+    let fake = FakeServer::start().await;
+    let (ana, workspace) = person(&fake).await;
+    on_another_machine(&fake, &ana, &workspace).await;
+    let mut mini = Laptop::new(&fake, &ana);
+    let checkout = mini.repository("app", Some(APP));
+    mini.hook(&checkout);
+    mini.rounds().await;
+    mini.look().await;
+    // This number moves for a connection when another one changed the store.
+    let path = mini.folders.data().join(store::FILE_NAME);
+    let looks = rusqlite::Connection::open(path).unwrap();
+    let changes = || -> i64 {
+        let sql = "PRAGMA data_version";
+        looks.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let before = changes();
+    for _ in 0..3 {
+        mini.look().await;
+        assert_eq!(changes(), before);
+    }
+    // It does move: a file is saved.
+    let file = mini.folders.projects().join("app/plans/second.md");
+    save(&file, "second");
+    mini.rounds().await;
+    assert_ne!(changes(), before);
+}
+
 /// The same on a machine that has never heard the team's list: the repository, the project and the
 /// answer come in the same round.
 #[tokio::test]

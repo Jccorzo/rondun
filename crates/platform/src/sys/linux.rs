@@ -122,9 +122,36 @@ pub(crate) fn process_info(pid: u32) -> Option<crate::process::ProcessInfo> {
     })
 }
 
-/// Only macOS swaps two names in one call.
-pub(crate) fn exchange(_a: &std::path::Path, _b: &std::path::Path) -> io::Result<bool> {
-    Ok(false)
+/// Swaps the names of two files or folders in one call (`renameat2` with `RENAME_EXCHANGE`).
+/// `Ok(false)` when the disk or the system can't.
+#[allow(unsafe_code)]
+pub(crate) fn exchange(a: &std::path::Path, b: &std::path::Path) -> io::Result<bool> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let ca = std::ffi::CString::new(a.as_os_str().as_bytes())?;
+    let cb = std::ffi::CString::new(b.as_os_str().as_bytes())?;
+    // By its number: not every musl has a function for it.
+    // SAFETY: two NUL-terminated paths that live across the call.
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            ca.as_ptr(),
+            libc::AT_FDCWD,
+            cb.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if r == 0 {
+        return Ok(true);
+    }
+    let e = io::Error::last_os_error();
+    match e.raw_os_error() {
+        // A sandbox may answer EPERM to a call it doesn't know.
+        Some(libc::ENOSYS | libc::EINVAL | libc::EXDEV | libc::EPERM | libc::EOPNOTSUPP) => {
+            Ok(false)
+        }
+        _ => Err(e),
+    }
 }
 
 /// The app is opened again only on macOS.

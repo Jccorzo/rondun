@@ -779,8 +779,9 @@ async fn a_plan_with_an_odd_name_is_changed_and_undone_as_any_other() {
 /// whoever was first.
 #[test]
 fn a_save_at_the_same_moment_is_never_lost() {
-    // Only there two files change places in one step. Elsewhere a moment is left, too short for
-    // a test to meet it each time and too long to say never.
+    // There two files change places in one step. On Linux not every disk that a test may run on can
+    // do that, and Windows can't. Then a moment is left, too short for a test to meet it each time
+    // and too long to say never.
     if platform::Os::current() != platform::Os::MacOs {
         return;
     }

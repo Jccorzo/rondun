@@ -15,7 +15,8 @@
 //! A checkpoint is written whole into `<seq>.partial` and then renamed, under the session's
 //! lock; that rename is the move to `stored`. Its `upload.json` ([`UploadRecord`]) says whether
 //! it reached the team server (`rules::checkpoint::CheckpointUpload`): written `waiting` with
-//! the checkpoint, moved only by [`Shelf::settle_upload`], under the same lock, written whole.
+//! the checkpoint, moved only by [`Shelf::settle_upload`] and [`Shelf::skip_superseded`], under
+//! the same lock, written whole.
 //! The core's upload pass (`local_core::transfer`) reads it. A crash leaves a `.partial` folder, which the next
 //! checkpoint of the session or [`Shelf::sweep`] removes. Deleting renames to `.deleting` first,
 //! so a half-deleted folder is never read as stored.
@@ -24,14 +25,16 @@ use crate::capture::{self, BUNDLE_FILE, CaptureError, Captured, CodeFacts};
 use crate::facts::{self, Facts, ItemRef};
 use crate::redact::Redactor;
 use rules::checkpoint::{
-    CheckpointMode, CheckpointState, CheckpointUpload, LOCAL_KEEP, UploadMove,
-    checkpoint_upload_step, newest_readable,
+    CheckpointMode, CheckpointState, CheckpointUpload, LOCAL_KEEP, UploadMove, UploadSkip,
+    checkpoint_upload_step, readable,
 };
 use rules::session::Agent;
 use rules::{ClosedList, Millis};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// How often a running turn is checkpointed after a tool call (plan 01, section 5).
 pub const EVERY: Millis = Millis::minutes(3);
@@ -154,6 +157,8 @@ impl From<CaptureError> for TakeError {
 #[derive(Clone, Debug)]
 pub struct Shelf {
     root: PathBuf,
+    /// See [`Shelf::opened`].
+    opened: Arc<AtomicU64>,
 }
 
 /// Session ids become folder names: only letters, digits, `-` and `_`.
@@ -172,11 +177,27 @@ fn safe(session: &str) -> String {
 
 impl Shelf {
     pub fn new(root: impl Into<PathBuf>) -> Shelf {
-        Shelf { root: root.into() }
+        Shelf {
+            root: root.into(),
+            opened: Arc::default(),
+        }
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// How many `facts.json`, `manifest.json` and `upload.json` this shelf and its clones have
+    /// opened to read. A machine keeps thousands of checkpoints and is asked about them every few
+    /// seconds, so tests say how many files a question may open.
+    pub fn opened(&self) -> u64 {
+        self.opened.load(Ordering::Relaxed)
+    }
+
+    /// Every read of those three files, counted in [`Shelf::opened`].
+    fn read(&self, file: &Path) -> std::io::Result<Vec<u8>> {
+        self.opened.fetch_add(1, Ordering::Relaxed);
+        std::fs::read(file)
     }
 
     fn session_dir(&self, session: &str) -> PathBuf {
@@ -202,9 +223,9 @@ impl Shelf {
     pub fn load(&self, session: &str, seq: i64) -> Option<Saved> {
         let dir = self.session_dir(session).join(seq.to_string());
         let facts: Facts =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("facts.json")).ok()?).ok()?;
+            serde_json::from_slice(&self.read(&dir.join("facts.json")).ok()?).ok()?;
         let manifest: Manifest =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).ok()?).ok()?;
+            serde_json::from_slice(&self.read(&dir.join("manifest.json")).ok()?).ok()?;
         Some(Saved {
             dir,
             facts,
@@ -212,21 +233,21 @@ impl Shelf {
         })
     }
 
-    /// The newest readable checkpoint of a session.
+    /// [`Shelf::load`], unless the checkpoint is past its date (`rules::checkpoint::readable`).
+    fn load_readable(&self, session: &str, seq: i64, now: Millis) -> Option<Saved> {
+        self.load(session, seq)
+            .filter(|s| readable(CheckpointState::Stored, s.delete_after(), now))
+    }
+
+    /// The newest readable checkpoint of a session: the first one, from the newest down, that can
+    /// be read and isn't past its date. The hooks ask after each tool, so the ones under it are
+    /// not opened.
     pub fn newest(&self, session: &str, now: Millis) -> Option<Saved> {
-        let list: Vec<(i64, CheckpointState, Millis)> = self
-            .entries(session)
+        self.entries(session)
             .into_iter()
-            .filter_map(|(seq, st, _)| {
-                let saved = if st == CheckpointState::Stored {
-                    self.load(session, seq)?.delete_after()
-                } else {
-                    Millis(0)
-                };
-                Some((seq, st, saved))
-            })
-            .collect();
-        newest_readable(&list, now).and_then(|seq| self.load(session, seq))
+            .rev()
+            .filter(|(_, st, _)| *st == CheckpointState::Stored)
+            .find_map(|(seq, ..)| self.load_readable(session, seq, now))
     }
 
     /// Every session with checkpoints here.
@@ -423,7 +444,6 @@ impl Shelf {
         print: impl FnOnce(&Path) -> Result<(), String>,
         read: impl FnOnce(&Path) -> T,
     ) -> Result<T, String> {
-        use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = self.session_dir(session);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -498,7 +518,12 @@ impl Shelf {
         if !dir.join("facts.json").exists() {
             return None;
         }
-        match std::fs::read(dir.join(UPLOAD_FILE)) {
+        self.record_in(&dir)
+    }
+
+    /// The upload record in a checkpoint's folder, whether or not the rest of it can be read.
+    fn record_in(&self, dir: &Path) -> Option<UploadRecord> {
+        match self.read(&dir.join(UPLOAD_FILE)) {
             Ok(bytes) => serde_json::from_slice(&bytes).ok(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 Some(UploadRecord::waiting(Millis(0)))
@@ -507,20 +532,36 @@ impl Shelf {
         }
     }
 
-    /// `(seq, upload)` of a session's readable checkpoints, oldest first, for
-    /// `rules::checkpoint::upload_plan`. A record that can't be read is left out.
+    /// `(seq, upload)` of a session's checkpoints, oldest first, as far back as
+    /// `rules::checkpoint::upload_plan` needs them: the newest settled one and the waiting ones
+    /// after it. It looks from the newest down and stops at the first settled one, because
+    /// everything under that is settled too ([`Shelf::skip_superseded`] goes first, whole, before
+    /// a newer one is sent) and no move leads back to waiting. So a session with nothing to send
+    /// costs one small file, however many checkpoints it has.
+    ///
+    /// A record that can't be read is left out. The newest waiting one is the one to send: it is
+    /// left out when it can't be read or is past its date, and the next one under it is looked at.
+    /// The waiting ones under it will only be skipped, so they aren't loaded.
     pub fn uploads(&self, session: &str, now: Millis) -> Vec<(i64, CheckpointUpload)> {
-        self.entries(session)
-            .into_iter()
-            .filter(|(_, st, _)| *st == CheckpointState::Stored)
-            .filter_map(|(seq, ..)| {
-                let saved = self.load(session, seq)?;
-                if !saved.delete_after().is_after(now) {
-                    return None;
-                }
-                Some((seq, self.upload_record(session, seq)?.upload()?))
-            })
-            .collect()
+        let mut out: Vec<(i64, CheckpointUpload)> = Vec::new();
+        for (seq, st, dir) in self.entries(session).into_iter().rev() {
+            if st != CheckpointState::Stored {
+                continue;
+            }
+            let Some(upload) = self.record_in(&dir).and_then(|r| r.upload()) else {
+                continue;
+            };
+            let waiting = upload == CheckpointUpload::Waiting;
+            if waiting && out.is_empty() && self.load_readable(session, seq, now).is_none() {
+                continue;
+            }
+            out.push((seq, upload));
+            if !waiting {
+                break;
+            }
+        }
+        out.reverse();
+        out
     }
 
     /// Moves a checkpoint's upload (`rules::checkpoint::checkpoint_upload_step`) under the
@@ -534,7 +575,46 @@ impl Shelf {
         answer: Option<String>,
         now: Millis,
     ) -> Result<CheckpointUpload, SettleError> {
-        let lock = self.lock_session(session)?;
+        let _lock = self.lock_session(session)?;
+        self.settle_locked(session, seq, mv, answer, now)
+    }
+
+    /// Skips the waiting checkpoints a newer one replaces (`rules::checkpoint::UploadPlan`'s
+    /// `superseded`), and says which it skipped. All under one lock, oldest first: `Busy` skips
+    /// none of them, and a crash half way leaves the newer ones waiting, so a waiting checkpoint
+    /// never lies under a settled one, where [`Shelf::uploads`] doesn't look. One that is gone,
+    /// or lost its facts, can never be sent and holds nothing back.
+    pub fn skip_superseded(
+        &self,
+        session: &str,
+        oldest_first: &[i64],
+        now: Millis,
+    ) -> Result<Vec<i64>, SettleError> {
+        let mut skipped = Vec::new();
+        if oldest_first.is_empty() {
+            return Ok(skipped);
+        }
+        let _lock = self.lock_session(session)?;
+        for &seq in oldest_first {
+            let skip = UploadMove::Skip(UploadSkip::Superseded);
+            match self.settle_locked(session, seq, skip, None, now) {
+                Ok(_) => skipped.push(seq),
+                Err(SettleError::Gone) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(skipped)
+    }
+
+    /// The move of [`Shelf::settle_upload`]. The caller holds the session's lock.
+    fn settle_locked(
+        &self,
+        session: &str,
+        seq: i64,
+        mv: UploadMove,
+        answer: Option<String>,
+        now: Millis,
+    ) -> Result<CheckpointUpload, SettleError> {
         let record = self.upload_record(session, seq).ok_or(SettleError::Gone)?;
         let from = record.upload().ok_or(SettleError::Gone)?;
         let to = checkpoint_upload_step(from, mv).map_err(SettleError::Refused)?;
@@ -558,7 +638,6 @@ impl Shelf {
                 &serde_json::to_vec(&next).expect("record serializes"),
             )?;
         }
-        drop(lock);
         Ok(to)
     }
 
@@ -1236,7 +1315,7 @@ mod tests {
 
     #[test]
     fn an_upload_waits_then_settles_once_under_the_lock() {
-        use rules::checkpoint::{UploadSkip, upload_plan};
+        use rules::checkpoint::upload_plan;
         let t = TempDir::new("upload");
         let work = clone_with_work(t.path());
         let shelf = Shelf::new(t.path().join("checkpoints"));
@@ -1303,6 +1382,225 @@ mod tests {
         ));
     }
 
+    /// Puts checkpoint `seq` of `session` on the shelf as [`Shelf::take`] leaves one, made of
+    /// `like`, saved at `at` and with this upload state.
+    fn put(
+        shelf: &Shelf,
+        like: &Saved,
+        session: &str,
+        seq: i64,
+        upload: CheckpointUpload,
+        at: Millis,
+    ) -> PathBuf {
+        let dir = shelf.session_dir(session).join(seq.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let facts = Facts {
+            session: session.to_owned(),
+            seq,
+            saved_at: at.into(),
+            ..like.facts.clone()
+        };
+        std::fs::write(dir.join("facts.json"), facts.to_json()).unwrap();
+        let manifest = serde_json::to_vec(&like.manifest).unwrap();
+        std::fs::write(dir.join("manifest.json"), manifest).unwrap();
+        let record = UploadRecord {
+            state: upload.as_str().to_owned(),
+            ..UploadRecord::waiting(at)
+        };
+        std::fs::write(dir.join(UPLOAD_FILE), serde_json::to_vec(&record).unwrap()).unwrap();
+        dir
+    }
+
+    /// An empty shelf, and a checkpoint of another one to [`put`] on it.
+    fn shelf_to_fill(t: &TempDir) -> (Shelf, Saved) {
+        let work = clone_with_work(t.path());
+        let r = Redactor::new();
+        let like = Shelf::new(t.path().join("like"))
+            .take(take(&work, Millis(1_000), &r))
+            .unwrap();
+        (Shelf::new(t.path().join("checkpoints")), like)
+    }
+
+    /// How many files `ask` opens, and its answer.
+    fn opens<T>(shelf: &Shelf, ask: impl FnOnce() -> T) -> (u64, T) {
+        let before = shelf.opened();
+        let answer = ask();
+        (shelf.opened() - before, answer)
+    }
+
+    #[test]
+    fn a_round_with_nothing_new_opens_one_record_a_session() {
+        use CheckpointUpload as U;
+        let t = TempDir::new("upload-settled");
+        let (shelf, like) = shelf_to_fill(&t);
+        let newest = [
+            ("sess-1", U::Sent),
+            ("sess-2", U::Refused),
+            ("sess-3", U::Skipped),
+        ];
+        for (session, upload) in newest {
+            for seq in 1..50 {
+                put(&shelf, &like, session, seq, U::Skipped, Millis(seq));
+            }
+            put(&shelf, &like, session, 50, upload, Millis(50));
+        }
+        // The first round too: nothing is remembered from an earlier one.
+        for round in 1..=2 {
+            let (opened, lists) = opens(&shelf, || {
+                newest.map(|(session, _)| shelf.uploads(session, Millis(60)))
+            });
+            assert_eq!(opened, 3, "round {round}");
+            assert_eq!(lists, newest.map(|(_, upload)| vec![(50, upload)]));
+        }
+    }
+
+    #[test]
+    fn an_older_copy_is_not_sent_after_a_newer_one_that_cannot_be_read() {
+        use rules::checkpoint::{UploadPlan, upload_plan};
+        let t = TempDir::new("upload-unreadable");
+        let (shelf, like) = shelf_to_fill(&t);
+        put(
+            &shelf,
+            &like,
+            "sess-1",
+            1,
+            CheckpointUpload::Waiting,
+            Millis(1),
+        );
+        let sent = put(
+            &shelf,
+            &like,
+            "sess-1",
+            2,
+            CheckpointUpload::Sent,
+            Millis(2),
+        );
+        std::fs::write(sent.join("facts.json"), "").unwrap();
+        let (opened, list) = opens(&shelf, || shelf.uploads("sess-1", Millis(3)));
+        assert_eq!(upload_plan(&list), UploadPlan::default());
+        assert_eq!(opened, 1);
+        std::fs::remove_file(sent.join("facts.json")).unwrap();
+        let list = shelf.uploads("sess-1", Millis(3));
+        assert_eq!(upload_plan(&list), UploadPlan::default());
+    }
+
+    #[test]
+    fn only_the_newest_waiting_copy_is_loaded() {
+        use rules::checkpoint::upload_plan;
+        let t = TempDir::new("upload-waiting");
+        let (shelf, like) = shelf_to_fill(&t);
+        put(
+            &shelf,
+            &like,
+            "sess-1",
+            1,
+            CheckpointUpload::Sent,
+            Millis(1),
+        );
+        for seq in 2..=51 {
+            put(
+                &shelf,
+                &like,
+                "sess-1",
+                seq,
+                CheckpointUpload::Waiting,
+                Millis(seq),
+            );
+        }
+        let (opened, list) = opens(&shelf, || shelf.uploads("sess-1", Millis(60)));
+        let plan = upload_plan(&list);
+        assert_eq!(plan.send, Some(51));
+        assert_eq!(plan.superseded, (2..=50).collect::<Vec<i64>>());
+        // The 51 records, and the facts and manifest of 51.
+        assert_eq!(opened, 51 + 2);
+    }
+
+    #[test]
+    fn a_waiting_copy_past_its_date_or_unreadable_is_left_out() {
+        use CheckpointUpload::Waiting;
+        let t = TempDir::new("upload-late");
+        let (shelf, like) = shelf_to_fill(&t);
+        let now = Millis(10) + LOCAL_KEEP;
+        put(&shelf, &like, "sess-1", 1, Waiting, Millis(9));
+        put(&shelf, &like, "sess-1", 2, Waiting, Millis(10));
+        assert_eq!(shelf.uploads("sess-1", now), []);
+        assert_eq!(
+            shelf.uploads("sess-1", now - Millis(1)).last(),
+            Some(&(2, Waiting))
+        );
+        // Saved while the clock was wrong, or damaged: the one under it goes.
+        put(&shelf, &like, "sess-2", 1, Waiting, now);
+        put(&shelf, &like, "sess-2", 2, Waiting, Millis(10));
+        let damaged = put(&shelf, &like, "sess-2", 3, Waiting, now);
+        std::fs::write(damaged.join("manifest.json"), "{").unwrap();
+        assert_eq!(shelf.uploads("sess-2", now), [(1, Waiting)]);
+    }
+
+    #[test]
+    fn the_older_waiting_copies_are_skipped_together_or_not_at_all() {
+        use CheckpointUpload::{Sent, Waiting};
+        let t = TempDir::new("skip");
+        let (shelf, like) = shelf_to_fill(&t);
+        let now = Millis(60);
+        put(&shelf, &like, "sess-1", 1, Sent, Millis(1));
+        for seq in 2..=5 {
+            put(&shelf, &like, "sess-1", seq, Waiting, Millis(seq));
+        }
+        let before = shelf.uploads("sess-1", now);
+        let held = shelf.lock_session("sess-1").unwrap();
+        assert!(matches!(
+            shelf.skip_superseded("sess-1", &[2, 3, 4], now),
+            Err(SettleError::Busy)
+        ));
+        // Nothing to skip needs no lock.
+        assert!(
+            shelf
+                .skip_superseded("sess-1", &[], now)
+                .unwrap()
+                .is_empty()
+        );
+        drop(held);
+        assert_eq!(shelf.uploads("sess-1", now), before);
+        // One lost its facts, one was deleted meanwhile.
+        let dir = shelf.session_dir("sess-1");
+        std::fs::remove_file(dir.join("3/facts.json")).unwrap();
+        assert_eq!(
+            shelf.skip_superseded("sess-1", &[2, 3, 4, 9], now).unwrap(),
+            [2, 4]
+        );
+        let record = shelf.upload_record("sess-1", 4).unwrap();
+        assert_eq!(record.skip.as_deref(), Some("superseded"));
+        assert_eq!(
+            shelf.uploads("sess-1", now),
+            [(4, CheckpointUpload::Skipped), (5, Waiting)]
+        );
+    }
+
+    #[test]
+    fn the_newest_copy_is_found_by_opening_one() {
+        use CheckpointUpload::Skipped;
+        let t = TempDir::new("newest");
+        let (shelf, like) = shelf_to_fill(&t);
+        for seq in 1..=50 {
+            put(&shelf, &like, "sess-1", seq, Skipped, Millis(seq));
+        }
+        let find = || shelf.newest("sess-1", Millis(60)).map(|s| s.seq());
+        // Its facts and its manifest.
+        assert_eq!(opens(&shelf, find), (2, Some(50)));
+        // The newest can't be read: the one under it, and no other.
+        let newest = shelf.session_dir("sess-1").join("50");
+        std::fs::write(newest.join("facts.json"), "{").unwrap();
+        assert_eq!(opens(&shelf, find), (3, Some(49)));
+        // A folder being written or deleted is not looked at.
+        std::fs::rename(&newest, newest.with_file_name("50.deleting")).unwrap();
+        assert_eq!(opens(&shelf, find), (2, Some(49)));
+        // Saved while the clock was wrong: past its date, though newer than one that isn't.
+        let now = Millis(48) + LOCAL_KEEP;
+        put(&shelf, &like, "sess-1", 47, Skipped, now);
+        assert_eq!(shelf.newest("sess-1", now).unwrap().seq(), 49);
+        assert_eq!(shelf.newest("sess-1", now + Millis(1)).unwrap().seq(), 47);
+    }
+
     #[test]
     fn a_checkpoint_saved_before_uploads_existed_waits() {
         let t = TempDir::new("upload-old");
@@ -1337,7 +1635,7 @@ mod tests {
         let now = Millis(3_000);
         shelf.take(take(&work, Millis(1_000), &r)).unwrap();
         shelf.take(take(&work, Millis(2_000), &r)).unwrap();
-        let skip = UploadMove::Skip(rules::checkpoint::UploadSkip::Superseded);
+        let skip = UploadMove::Skip(UploadSkip::Superseded);
         shelf.settle_upload("sess-1", 1, skip, None, now).unwrap();
         shelf
             .settle_upload("sess-1", 2, UploadMove::Stored, None, now)
