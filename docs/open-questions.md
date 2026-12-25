@@ -1231,6 +1231,15 @@ PF57. **When a copy beside a checkout is read again (2026-12-24).** The core com
     of 18,717. With a look and a removal, 21 of 849; with the second look, 9 of 2,649, all of them
     saved in place. The core makes about 8 rounds a minute, so this is rare.
 
+PF58. **A hook after a tool still reads every project file (2026-12-25).** A hook is a new process
+    and has nothing in memory, so `cmd/hook/files.rs` (`sync_checkout`) reads the project's files on
+    both sides after each tool, turn and session, as before. After a tool in a project of 248 files
+    and 55 MB, all of it took 135 ms and 599 M instructions (0.2.20: 288 ms and 1,403 M; that was
+    mostly the saved checkpoints). With ten agents at work the hooks together use 27.8 G
+    instructions a minute, and the core 37.5 G with the app open. **Open:** while a core runs, let the hook ask it for
+    a pass over this project. The core has the files in memory. Only a pass without a core, or
+    after a tool that wrote below `.rondun/files/`, would still read them in the hook.
+
 ## Fence (2026-12)
 
 F1. What ran inside Seatbelt on macOS 27.2.1 on 2026-12-15? Each run used a new home,

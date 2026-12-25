@@ -9,9 +9,11 @@
 //! What was read is kept only when the file had been still for a while ([`pf::SETTLE`]). Some disks
 //! have dates of whole seconds, and a second edit in the same second keeps the stamp.
 //!
-//! What is kept can be wrong for up to an hour: Windows and some network disks don't say when a file
-//! last changed, and there an edit can keep its size and its date. So it is only good for finding
-//! nothing to do. Before the mirror writes over a file or removes one, it reads the file again.
+//! What is kept can be wrong for up to an hour. Windows and some network disks don't say when a file
+//! last changed, and there an edit can keep its size and its date. On macOS nothing of the stamp
+//! moves while a program writes to the file through mapped memory and keeps it open: such an edit is
+//! found once the program closes the file. So what is kept is only good for finding nothing to do.
+//! Before the mirror writes over a file or removes one, it reads the file again.
 
 use super::blobs::sha256_hex;
 use super::scan::{self, Stamp};
