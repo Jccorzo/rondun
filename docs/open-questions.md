@@ -2595,7 +2595,8 @@ itself (`local_core::cloud_pair`). Five things made them come late or twice.
    the last day comes once more. Only the server can close that ("A message to a session that is
    over", 8). **Also open:** a message sent to the session by its name that waited when the sandbox
    went to sleep isn't given to the new session, and one sent to it while it sleeps isn't either (the
-   same section, 3). A message to everyone, or to the item, is.
+   same section, 3). A message to everyone is. One to an item reaches no cloud session at all: on the
+   server a cloud session holds no item.
 2. **Settled: the newest message is given first.** An answer holds about 10,000 characters. Messages
    were given from the oldest on, so a new one waited behind every old one. Now the newest that fit
    go in, in the order they were sent, each with how long ago that was, and a last line says how
@@ -2610,12 +2611,14 @@ itself (`local_core::cloud_pair`). Five things made them come late or twice.
    the note is the hook's last step, and the server is told with the next event. A hook that is
    stopped leaves the message waiting for `rules::message::GIVING_FOR`; then a later event gives it.
    A stop at the very last moment, while the note is written to the disk, can still lose it.
-   On a person's machine nothing slow comes after the answer, and the note is made at once as before,
-   because another machine may take the work over. **Open, on every machine:** when another
-   `UserPromptSubmit` hook refuses the prompt, or the person stops the turn while that hook still
-   runs, Claude Code drops the text of every prompt hook, also of those that had ended (tried with
-   2.1.358). A message in it counts as given and is lost. To do: look in the conversation's file at
-   the next event whether the message is there, before it is reported.
+   On a person's machine the note is made at once as before, because another machine may take the
+   work over. The hook then still copies project files and wakes the core, 0.8 seconds at most, and
+   a stop in that time loses the message. To do: those before the answer, or in a process of their
+   own. **Open, on every machine:** when another `UserPromptSubmit` hook refuses the prompt, or the
+   person stops the turn while that hook still runs, Claude Code drops the text of every prompt
+   hook, also of those that had ended (tried with 2.1.358). A message in it counts as given and is
+   lost. To do: look in the conversation's file at the next event whether the message is there,
+   before it is reported.
 4. **Settled: a session doesn't get its own notice to everyone back.** The connector doesn't know
    which session calls it, so the server has the notice as the person's alone and lists it for that
    session too. The hook after the tool sees the call and its answer, and the store keeps the id as
@@ -2641,9 +2644,10 @@ decide, after a try in a real cloud session.
 
 **A sandbox keeps the version it was made with.** The hook's script installs rondun only when none is
 there (`.rondun/cloud/hook.sh`), and the version is the one that `rondun connect --cloud` wrote into
-the repository, or the newest one when that command found no release to write down. After a release,
-a repository with a version written down gets the new one when somebody runs that command again with
-it and commits the files, and only in sandboxes that are made after that. In a sandbox that is open,
+the repository. It is the newest one when that command found no release to write down, or when the
+server no longer accepts the one that is written down. After a release, a repository with a version
+written down gets the new one when somebody runs that command again with it and commits the files,
+and only in sandboxes that are made after that. In a sandbox that is open,
 `sh .rondun/cloud/install.sh` puts the new version over the old one (tried from 0.2.19 to 0.2.20).
 **Open:** nobody is told. A sandbox can stay open for days on an old version. To do: the hook says at
 a start that a newer release is out, and which command to run.
