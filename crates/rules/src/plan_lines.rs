@@ -101,6 +101,23 @@ pub fn out_of_place(text: &str) -> Vec<String> {
     others.map(|l| l.trim().to_owned()).collect()
 }
 
+/// Whether nothing in a text is or looks like a line of the order, so that nobody has to be told
+/// how it was read.
+pub fn says_nothing(text: &str) -> bool {
+    lines(text).is_empty() && out_of_place(text).is_empty() && in_other_words(text).is_empty()
+}
+
+/// The lines of a text, wherever they stand, that say in other words what a line of the order says
+/// and that nobody reads: `Depends on: plans/a.md`. Of each the words, those that are read, and
+/// the path. Without a path of a Markdown file it is a line of many texts.
+pub(crate) fn in_other_words(text: &str) -> Vec<(&'static str, &'static str, String)> {
+    let lines = text.lines().filter_map(|line| {
+        let ((other, key), value) = keyed_line(line, |k: &(&'static str, Key)| k.0, &OTHER_WORDS)?;
+        Some((other, key.word(), whole_of(value)?))
+    });
+    lines.collect()
+}
+
 /// What such lines say.
 pub fn read(lines: &[String]) -> PlanLines {
     say(lines.iter().filter_map(|l| order_line(l)))
@@ -180,6 +197,17 @@ impl Key {
         format!("{}: {value}", self.word())
     }
 }
+
+/// What agents and people write where a line of the order belongs, and which one it is.
+const OTHER_WORDS: [(&str, Key); 7] = [
+    ("Depends on", Key::WaitsFor),
+    ("Blocked by", Key::WaitsFor),
+    ("Requires", Key::WaitsFor),
+    ("Waiting for", Key::WaitsFor),
+    ("Wait for", Key::WaitsFor),
+    ("Waits on", Key::WaitsFor),
+    ("Parent", Key::PartOf),
+];
 
 /// One line of the order.
 struct Line<'a> {
@@ -437,8 +465,23 @@ fn fence(line: &str) -> Option<(char, usize, &str)> {
 const MARKS: [&str; 5] = ["**", "__", "*", "_", "`"];
 
 /// Which line of the order this is, and what stands behind its colon. It can be an item of a
-/// list or a quote. The key or the whole line can stand in stars, underscores or backticks.
+/// list or a quote. The key or the whole line can stand in stars, underscores or backticks, and
+/// the colon behind the key or inside its marks.
 fn order_line(line: &str) -> Option<(Key, &str)> {
+    keyed_line(line, |key: &Key| key.word(), &Key::ALL)
+}
+
+/// The same for any keys, by their words.
+fn keyed_line<'a, K: Copy>(
+    line: &'a str,
+    word: impl Fn(&K) -> &'static str,
+    keys: &[K],
+) -> Option<(K, &'a str)> {
+    let keyed = |line: &'a str, mark: &str| {
+        let mut found = keys.iter();
+        let (key, rest) = found.find_map(|k| Some((*k, behind(line, word(k))?)))?;
+        Some((key, trimmed(behind_colon(rest, mark)?)))
+    };
     let item = unmarked(unindented(line.trim_end())?.trim_start_matches(unseen));
     let item = item.trim_start_matches(unseen);
     let Some(mark) = MARKS.into_iter().find(|m| item.starts_with(m)) else {
@@ -461,15 +504,6 @@ fn unmarked(line: &str) -> &str {
         Some(rest) if rest.starts_with(' ') => rest.trim_start_matches(' '),
         _ => line,
     }
-}
-
-/// The key, its colon with `mark` before or behind it, and the value.
-fn keyed<'a>(line: &'a str, mark: &str) -> Option<(Key, &'a str)> {
-    let (key, rest) = Key::ALL
-        .into_iter()
-        .find_map(|k| Some((k, behind(line, k.word())?)))?;
-    let value = behind_colon(rest, mark)?;
-    Some((key, trimmed(value)))
 }
 
 /// The text without spaces and signs that nobody sees at its ends.
@@ -598,6 +632,16 @@ fn did(note: &str) -> Option<String> {
     Some(what.trim().to_owned()).filter(|w| !w.is_empty())
 }
 
+/// What an agent writes with an `@` for its own person, whose name it doesn't know.
+const OWNER_NAMES: [&str; 5] = ["@owner", "@the-owner", "@user", "@you", "@me"];
+
+/// Whether `@name` is no name, but whose plan it is.
+pub(crate) fn is_the_owner(who: &str) -> bool {
+    OWNER_NAMES
+        .iter()
+        .any(|name| who.eq_ignore_ascii_case(name))
+}
+
 /// `the owner: …` or `@ana: …`, the name also in stars or backticks. The rest of the line is what
 /// they do, whatever stands in it.
 fn person(text: &str) -> Option<Waited> {
@@ -624,6 +668,7 @@ fn person(text: &str) -> Option<Waited> {
     match who {
         _ if what.is_empty() => None,
         Some("@") => None,
+        Some(who) if is_the_owner(who) => Some(Waited::Owner(what)),
         Some(who) => Some(Waited::Named {
             who: who.to_owned(),
             what,

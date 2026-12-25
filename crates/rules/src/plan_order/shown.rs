@@ -245,7 +245,7 @@ pub(super) enum Far {
 
 /// The wait that the sentence of a plan names first: something the reader does, then another
 /// person, a private plan, a name that fits several, words, a circle, and only then the plans.
-fn first_said(at: &Placed) -> Option<&OpenWait> {
+pub(super) fn first_said(at: &Placed) -> Option<&OpenWait> {
     at.waits.iter().min_by_key(|w| match (&w.on, w.ring) {
         (On::You(_), _) => 0,
         (On::Person { .. }, _) => 1,

@@ -3,9 +3,10 @@
 use std::collections::BTreeSet;
 
 use super::files::{Files, Found};
-use super::shown::{Far, names, waits_for_no_plan, waits_for_plans};
+use super::shown::{Far, first_said, names, waits_for_no_plan, waits_for_plans};
 use super::*;
-use crate::plan_lines::{Ignored, Waited, key_of, lines, out_of_place, read};
+use crate::plan_lines::{Ignored, Waited, in_other_words, key_of, lines, out_of_place, read};
+use crate::project_file::is_plan_path;
 
 /// One sentence for each thing that the text `is` says new, says no longer, or says in a way that
 /// counts for nothing. None when its lines say what those of `was` said, but for the name of a
@@ -42,10 +43,49 @@ pub fn told(plans: &[PlanFacts<'_>], plan: usize, was: &str, is: &str) -> Vec<St
     for line in out_of_place(is).iter().filter(|l| !known.contains(l)) {
         out.say(TOLD_OUT_OF_PLACE, &[("line", name(line))]);
     }
+    other_words(plans, plan, was, is, &mut out);
     if at.notes.contains(&Note::NamesPrivate) {
         out.say(TOLD_NAMES_PRIVATE, &[]);
     }
     out.sentences()
+}
+
+/// The same for the text of a file that is no plan: a line about a plan counts for nothing in it.
+pub fn told_elsewhere(was: &str, is: &str) -> Vec<String> {
+    let mut out = Told::default();
+    let known = lines(was);
+    for line in lines(is).into_iter().filter(|l| !known.contains(l)) {
+        let says = read(std::slice::from_ref(&line));
+        let names_a_plan = says.waits.iter().any(|w| matches!(w.what, Waited::Path(_)));
+        if names_a_plan || says.part_of.is_some() {
+            out.say(TOLD_NO_PLAN, &[("line", name(line.trim()))]);
+        }
+    }
+    out.sentences()
+}
+
+/// The new lines that say in other words what a line of the order says, with a plan's path.
+fn other_words(plans: &[PlanFacts<'_>], plan: usize, was: &str, is: &str, out: &mut Told) {
+    let files = Files::of(plans);
+    let known = in_other_words(was);
+    for one in in_other_words(is).iter().filter(|l| !known.contains(l)) {
+        let (words, line, path) = one;
+        let plain = |text: &str| Sentence::from(Piece::Plain(text.to_owned()));
+        match files.find(plan, path) {
+            Found::Private => out.say(TOLD_OTHER_PRIVATE, &[("words", plain(words))]),
+            Found::NotThere if !is_plan_path(path) => {}
+            Found::Other => {}
+            Found::Plan(_) | Found::Several(_) | Found::NotThere => {
+                let path = name(&files.for_a_screen(plan, path));
+                let values = [
+                    ("words", plain(words)),
+                    ("line", plain(line)),
+                    ("path", path),
+                ];
+                out.say(TOLD_OTHER_WORDS, &values);
+            }
+        }
+    }
 }
 
 /// The sentences by their kinds, in the order in which each kind came first.
@@ -124,7 +164,11 @@ impl Change<'_> {
                 On::Words(words) if words.is_empty() => out.say(TOLD_EMPTY, &[]),
                 On::Words(_) if of_an_owner => out.say(TOLD_NAME_THEM, &[]),
                 _ if !lacks(was, wait) => {}
-                On::Words(words) => out.say(TOLD_WORDS, &[("what", name(words))]),
+                On::Words(words) => {
+                    let private = self.after.plans[self.plan].private;
+                    let told = if private { TOLD_WORDS_OWN } else { TOLD_WORDS };
+                    out.say(told, &[("what", name(words))]);
+                }
                 On::You(what) => out.say(TOLD_OWNER, &[("what", name(what))]),
                 // TOLD_NAMES_PRIVATE speaks of it.
                 On::Private { mine: true, .. } => {}
@@ -185,11 +229,36 @@ impl Change<'_> {
                 out.say(TOLD_WHOLE_IS_PART, &[("written", written)]);
             }
             Found::Plan(_) if self.old.part_of.as_ref().is_some_and(same) => {}
-            Found::Plan(whole) => out.say(TOLD_PART, &[("name", name(&self.after.name(whole)))]),
+            Found::Plan(whole) => self.part_of(whole, out),
             Found::Several(n) => out.say(TOLD_SEVERAL, &[("n", number(n)), ("file", written)]),
             // TOLD_NAMES_PRIVATE speaks of it.
             Found::Private => {}
             Found::NotThere | Found::Other => out.say(TOLD_NO_WHOLE, &[("written", written)]),
+        }
+    }
+
+    /// A new whole: the plan that the line names, or the top one with what it waits for if this
+    /// plan waits with it.
+    fn part_of(&self, whole: usize, out: &mut Told) {
+        let order = self.after;
+        let called = |plan: usize| ("name", name(&order.name(plan)));
+        let stands = order.stands(|_| None);
+        let at = &order.placed[self.plan];
+        let held = stands[self.plan].held && !at.started && !at.done;
+        let waits = at.whole.filter(|_| held).and_then(|top| {
+            let on = &first_said(&order.placed[top])?.on;
+            let waits = match on {
+                On::You(what) => Sentence::of(TOLD_ITS_OWNER, &[("what", name(what))]),
+                _ => waits_for_no_plan(on).unwrap_or_else(|| {
+                    let plans = &order.plans[top].on;
+                    waits_for_plans(order, &stands, plans, Far::LeftOut, None)
+                }),
+            };
+            Some((top, waits.small_first()))
+        });
+        match waits {
+            Some((top, waits)) => out.say(TOLD_PART_WAITS, &[called(top), ("waits", waits)]),
+            None => out.say(TOLD_PART, &[called(whole)]),
         }
     }
 
@@ -272,7 +341,7 @@ mod tests {
     type Steps = (u32, u32, u32);
 
     /// The other plans of the shop: path, title, steps, lines.
-    const SHOP: [(&str, &str, Steps, &str); 11] = [
+    const SHOP: [(&str, &str, Steps, &str); 12] = [
         ("plans/order-online.md", "Order online", (2, 1, 3), ""),
         ("plans/stock.md", "shop: count the stock", (0, 0, 2), ""),
         ("personal/plans/prices.md", "New prices", (0, 1, 2), ""),
@@ -303,6 +372,12 @@ mod tests {
             "Post",
             (0, 0, 1),
             "Waits for: plans/labels.md",
+        ),
+        (
+            "personal/plans/sign.md",
+            "A sign",
+            (0, 0, 1),
+            "Waits for: the owner: choose the colour",
         ),
     ];
 
@@ -359,7 +434,8 @@ mod tests {
                 &[
                     "It waits for “Count the stock”, “Order online” and 2 more.",
                     "It waits for the words “2026/menu.md”, not for a plan or a person. A plan is \
-                     written as its path (`plans/….md`), a person as `@name: what they do`.",
+                     written as its path (`plans/….md`), your person as `the owner: what they do`, \
+                     anybody else as `@name: what they do`.",
                 ],
             ),
             (
@@ -571,6 +647,123 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_may_call_its_person_by_other_words() {
+        let owner = |what: &str| {
+            format!("It waits for the owner of the plan: “{what}”. Don't do it yourself.")
+        };
+        for who in [
+            "@owner",
+            "@the-owner",
+            "@user",
+            "@me",
+            "@you",
+            "@Owner",
+            "@ME",
+        ] {
+            let line = format!("Waits for: {who}: buy a lamp");
+            assert_eq!(told_at(READER, (0, 0, 0), "", &line), [owner("buy a lamp")]);
+            // In a shared plan nobody knows who that is.
+            let shared = told_at(TILL, (0, 0, 0), "", &line);
+            assert_eq!(
+                shared,
+                [
+                    "Nobody knows who the owner of a shared plan is. Name the person: `Waits for: \
+                     @name: …`."
+                ]
+            );
+        }
+        // In a private plan the answer names the words for its person.
+        assert_eq!(
+            told_at(READER, (0, 0, 0), "", "Waits for: the price table"),
+            [
+                "It waits for the words “the price table”, not for a plan or a person. A plan is \
+                 written as its path (`plans/….md`), your person as `the owner: what they do`, \
+                 anybody else as `@name: what they do`."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_part_of_a_plan_that_waits_is_told_that_it_waits_too() {
+        let part = |of: &str, steps| told_at(READER, steps, "", &format!("Part of: {of}"));
+        let waits = "It is part of “Post”, which waits for “Print labels”, so it waits too.";
+        assert_eq!(part("plans/post.md", (0, 0, 1)), [waits]);
+        // “Print labels” waits for this one, and that is told by itself.
+        let ring = told_at(TILL, (0, 0, 1), "", "Part of: plans/post.md");
+        assert!(ring[0].starts_with("These wait for each other"));
+        assert_eq!(ring[1..], [waits]);
+        // One that has begun goes on.
+        assert_eq!(part("plans/post.md", (1, 0, 1)), ["It is part of “Post”."]);
+        // "You" would be the agent.
+        assert_eq!(
+            told_at(READER, (0, 0, 1), "", "Part of: personal/plans/sign.md"),
+            [
+                "It is part of “A sign”, which waits for its owner: “choose the colour”, so it \
+                 waits too."
+            ]
+        );
+    }
+
+    #[test]
+    fn words_that_rondun_does_not_read_are_told_with_the_right_ones() {
+        let not_read = |words: &str, line: &str, path: &str| {
+            format!(
+                "`{words}:` is not read. Write `{line}:` “{path}” in its place, under the title."
+            )
+        };
+        for (line, words, right) in [
+            ("Depends on: plans/stock.md", "Depends on", "Waits for"),
+            (
+                "**Blocked by:** `plans/stock.md`",
+                "Blocked by",
+                "Waits for",
+            ),
+            ("- requires: plans/stock.md", "Requires", "Waits for"),
+            (
+                "Waiting for: plans/stock.md (the count)",
+                "Waiting for",
+                "Waits for",
+            ),
+            (
+                "Wait for: [the stock](plans/stock.md)",
+                "Wait for",
+                "Waits for",
+            ),
+            ("Waits on: plans/stock.md", "Waits on", "Waits for"),
+            ("Parent: plans/stock.md", "Parent", "Part of"),
+        ] {
+            let wanted = [not_read(words, right, "plans/stock.md")];
+            assert_eq!(told_at(TILL, (0, 0, 1), "", line), wanted, "{line}");
+            let below = format!("## Order\n\n{line}");
+            assert_eq!(told_at(TILL, (0, 0, 1), "", &below), wanted, "{line}");
+            // Once is enough.
+            assert_eq!(told_at(TILL, (0, 0, 1), line, line), [""; 0], "{line}");
+        }
+        // A plan's name alone is enough when there is such a plan.
+        assert_eq!(
+            told_at(TILL, (0, 0, 1), "", "Depends on: stock.md"),
+            [not_read("Depends on", "Waits for", "stock.md")]
+        );
+        // Nobody writes the name of a private plan into a shared one for this answer.
+        assert_eq!(
+            told_at(TILL, (0, 0, 1), "", "Depends on: personal/plans/prices.md"),
+            [
+                "`Depends on:` is not read. A wait for a private plan is written `Waits for: \
+                 @name: a private plan`, with the first name of the person whose plan it is."
+            ]
+        );
+        // These are lines of many texts.
+        for line in [
+            "Requires: a new lamp",
+            "Depends on: docs/till.md",
+            "Parent: Ana",
+            "It depends on: plans/stock.md",
+        ] {
+            assert_eq!(told_at(TILL, (0, 0, 1), "", line), [""; 0], "{line}");
+        }
+    }
+
+    #[test]
     fn a_line_in_the_wrong_place_is_told_of_once() {
         let text = "# The till\n\nWe sell.\n\n## Order\n\nWaits for: plans/stock.md\n";
         let wanted = [
@@ -585,6 +778,22 @@ mod tests {
         // `Done:` with words is a line of many texts, and steps are no lines of the order.
         let log = "# The till\n\n## Log\n\nDone: the drawer\n- [ ] Waits for: Ana\n";
         assert_eq!(told_of(TILL, (0, 0, 1), "", log), [""; 0]);
+    }
+
+    #[test]
+    fn in_a_file_that_is_no_plan_a_line_about_a_plan_counts_for_nothing() {
+        let wait = "Waits for: `plans/stock.md`";
+        let part = "Part of: spring.md";
+        let text = format!("# Ideas\n\n{wait}\n{part}\nDone: 2026-12-24\nWaits for: rain\n");
+        let told = |line: &str| {
+            format!(
+                "“{line}” counts for nothing in this file. Such a line is read only in a file \
+                 under `plans/` or `personal/plans/`."
+            )
+        };
+        assert_eq!(told_elsewhere("", &text), [told(wait), told(part)]);
+        assert_eq!(told_elsewhere(&text, &text), [""; 0]);
+        assert_eq!(told_elsewhere("", "# Ideas\n\nBuy a lamp.\n"), [""; 0]);
     }
 
     #[test]

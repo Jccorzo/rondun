@@ -24,7 +24,7 @@ mod told;
 pub(crate) mod words;
 pub use files::{may, names_private, new_private_name, plan_order};
 pub use shown::{groups, header, menu, opened, row, state, then};
-pub use told::told;
+pub use told::{told, told_elsewhere};
 pub use words::*;
 
 closed_list! {

@@ -211,6 +211,10 @@ constants! {
     TOLD_WAITS "It {waits}.", "A new wait; {waits} is its sentence, in small letters";
     TOLD_OWNER "It waits for the owner of the plan: {what}. Don't do it yourself.", "A new wait for the person whose plan it is";
     TOLD_WORDS "It waits for the words {what}, not for a plan or a person. A plan is written as its path (`plans/….md`), a person as `@name: what they do`.", "A new wait for words";
+    TOLD_WORDS_OWN "It waits for the words {what}, not for a plan or a person. A plan is written as its path (`plans/….md`), your person as `the owner: what they do`, anybody else as `@name: what they do`.", "The same in a private plan, where the owner is known";
+    TOLD_OTHER_WORDS "`{words}:` is not read. Write `{line}:` {path} in its place, under the title.", "A line that says it in other words, as `Depends on:`";
+    TOLD_OTHER_PRIVATE "`{words}:` is not read. A wait for a private plan is written `Waits for: @name: a private plan`, with the first name of the person whose plan it is.", "The same in a shared plan, with the path of a private one";
+    TOLD_NO_PLAN "{line} counts for nothing in this file. Such a line is read only in a file under `plans/` or `personal/plans/`.", "A line of the order in a file that is no plan";
     TOLD_BEGUN "This plan has begun already, so what it waits for does not hold it back.", "A new wait in a plan with a step done or in progress";
     TOLD_OVER "{name} is done already, so the plan does not wait for it.", "A new wait for a plan that is done";
     TOLD_EMPTY "A line `Waits for:` is empty, so the plan waits for something that nobody knows. Write what it waits for behind the colon, one line for each thing.", "A line with nothing behind its colon, as with a list below it";
@@ -220,6 +224,8 @@ constants! {
     TOLD_CIRCLE "These wait for each other: {names}. One must go first: take its wait away.", "A circle";
     TOLD_NOTHING_BESIDE "`Waits for: nothing` does not count beside another wait.", "Both stand in the text";
     TOLD_PART "It is part of {name}.", "A new whole";
+    TOLD_PART_WAITS "It is part of {name}, which {waits}, so it waits too.", "A new whole that waits and has not begun; {waits} is its sentence, in small letters";
+    TOLD_ITS_OWNER "waits for its owner: {what}", "Inside TOLD_PART_WAITS: the person whose plan that is does something";
     TOLD_NO_WHOLE "`Part of:` {written} is not the path of a plan here, so the line counts for nothing.", "A line Part of: that names no plan";
     TOLD_WHOLE_IS_PART "`Part of:` {written} counts for nothing: that plan is a part of this one.", "Two plans that say they are parts of each other";
     TOLD_DONE_DAY "A line `Done:` counts for nothing without a day. It says that the whole plan is finished, as in `Done: 2026-12-24`.", "A line Done: without a day";
