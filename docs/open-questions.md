@@ -1245,6 +1245,11 @@ PL3. **A plan's stage** is worked out in the desktop model (`desktop/model/src/p
 `stage`) from the plan's steps and its session's group. It is a way to sort a list, not a
 state with moves, so it is not in `rules`. If the web app or a tool should show the same
 stages, move it to `rules::project_file`.
+*Settled 2026-12-24:* it moved to `rules::plan_order`, since a plan can now wait for another one.
+`Place` lists where a plan can stand, and `Order::stands` works it out from the plans' files and
+their sessions. The app has no stage of its own, and nothing of it is stored. The core sends each
+file's lines about order (`LocalPlanView.order`) and no place: a place is old as soon as a session
+stops. The web app still has the old groups, see "The order of plans" below.
 
 PL4. **Plans in the menu bar.** The menu has rows for Sessions, History, Projects, Providers
 and Settings, and none for Plans.
@@ -2581,6 +2586,50 @@ made on several branches. What was decided where they meet:
    from its own sessions, nor in one that another repository's session has to one of its. The
    person's word stays here, and is told once both are in a team again. That a link the team has was
    taken back is told all the same.
+
+## The order of plans (2026-12-24)
+
+1. **Decided: the order stands in the plan's own file,** in the lines `Waits for:`, `Part of:` and
+   `Done:` under its title. No table of the store and no field of the team server holds it.
+   `rules::plan_lines` reads and changes the lines, `rules::plan_order` says what they mean beside
+   the other plans, and the app, the core and the tools take every word from there. What such a file
+   can't hold is who wrote a line, and when.
+2. **Decided: rondun changes a line only when a person asks for it,** through the route
+   `local_project_file_order`. An agent writes the lines in the file. The route holds the project's
+   lock from its first read to the write and asks `plan_order::may`, so two requests can't close a
+   circle together. Two computers can, and so can an editor: a circle is shown, with a button that
+   ends it.
+3. **Open: the name of a private plan that a shared file already has.** rondun lets nobody add one
+   with its tool or its app, but what stands in the file can be read by the team, also in its
+   history. The row warns the owner. To hide the name takes two steps today: remove the wait, then
+   add "Something a person does…". One button could do both. And a file's name alone (`stock.md`)
+   tells another person's rondun nothing: it says that the file is not there.
+4. **Open: is a plan with steps of its own done while one of its parts is open?** Today it is: with
+   steps, only the steps say done. The open part then has a row of its own.
+5. **Open: a plan that a session saves by itself can't be given an order here.** Once somebody else
+   changed that file, the session's next save goes on in a new one, without the lines. The app says
+   why it can't be done. Lines that stand in such a file are read, and other plans can wait for it.
+6. **Open: the core doesn't know the person's name.** In a plan that only Ana sees, `the owner: buy
+   bags` and `@ana: buy bags` are one thing for her app and two for the core, so "I did it" ends one
+   of them and she presses once more for the other. The app could send its name along.
+7. **Open: the team server, the connector and the web app** don't read the lines. They show them as
+   text and keep the old groups. When they do, the order must be worked out for each reader, so that
+   the title of a private plan never leaves the server.
+8. **Open: an agent learns of the lines only from the instructions of rondun's MCP server** and from
+   the description of `sync_file_write`. One whose tool shows neither knows nothing of them. A
+   section of its own in `AGENTS.md` and `CLAUDE.md` would tell it, from the next `rondun connect`.
+9. **Open: Start doesn't ask** when a session in the project works on a plan that rondun doesn't
+   know. It may be this one, and then two agents work on it.
+10. **Open: a plan that nobody has begun shows "Now:" and its first step,** as before. Nothing goes
+    on there, so its tool alone may be better.
+11. **Open: time with very many plans.** With 220 plans in one project "Add a wait…" takes about
+    90 ms to open, because `plan_order::may` works out the whole order twice for each plan. A
+    function that answers for all plans at once would end that.
+12. **Not tried: a screen reader.** Names, roles and the order of reading are checked in tests.
+    Whether VoiceOver or NVDA speaks the line at the bottom by itself is not known.
+13. **Open: the time in "The plan was changed at …"** is the last change that rondun recorded. When
+    an editor saved the file a moment ago and rondun has not looked at the folder since, that is the
+    change before it. With Undo it is wrong by no more than the time the line was open.
 
 ## What an agent is told of a plan's order
 
