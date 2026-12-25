@@ -646,17 +646,16 @@ fn hand_on_one(
             by_any = by_any.max(heard_for(tx, session, &key, now)?);
         }
     }
+    // Of a notice too: it may pass on a question that this conversation was given before.
+    let by_conversation = match way.reach.goes_on() {
+        Some(next) if m.answer.is_none() => sent::heard_by_conversation(tx, next, &key, now)?,
+        _ => Hearing::No,
+    };
     // An answer is heard once, like a notice.
     let kind = if notice || m.answer.is_some() {
         MessageKind::Notice
     } else {
         MessageKind::Question
-    };
-    let by_conversation = match way.reach.goes_on() {
-        Some(next) if kind == MessageKind::Question => {
-            sent::heard_by_conversation(tx, next, &key, now)?
-        }
-        _ => Hearing::No,
     };
     match heard_before(kind, by_any, by_conversation) {
         Hearing::No => {}

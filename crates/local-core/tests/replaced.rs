@@ -1158,6 +1158,40 @@ async fn what_a_hook_prints_while_the_work_goes_on_is_heard_once() {
     }
 }
 
+/// A conversation heard an open question, and the work comes back to it after a teammate had it:
+/// the teammate's machine passes the question on, because it doesn't know that. The conversation is
+/// closed and opened again before its next prompt. It has the question all the same.
+#[tokio::test]
+async fn an_open_question_that_comes_back_with_the_work_is_not_heard_again() {
+    let w = world().await;
+    let bob = w.bob().await;
+    w.ana.question(&w.other, &w.old.handle, "Which port?");
+    let text = w.ana.listens("old").await;
+    assert_eq!(times(&text, "> Which port?"), 1);
+    let id = text.split_whitespace().skip_while(|t| *t != "question");
+    let id = id.skip(1).find(|t| api::is_uuid(t)).expect("its id");
+    w.ana.stops("old").await;
+    let second = bob.takes_over(&w.fake, &w.old, "second").await;
+    w.ana.round().await;
+    assert_eq!(times(&bob.listens("second").await, "> Which port?"), 1);
+    bob.stops("second").await;
+    let back = w.ana.takes_over(&w.fake, &second, "old").await;
+    w.ana.event("old", HookEvent::End);
+    bob.round().await;
+    bob.round().await;
+    let passes_on = rules::message::passed_on_id(id, &w.old.id, &back.id).unwrap();
+    let mut all = w.ana.opens_again("old").await;
+    for _ in 0..2 {
+        w.later(GIVING_FOR);
+        bob.round().await;
+        all += &w.ana.listens("old").await;
+    }
+    assert_eq!(times(&all, "> Which port?"), 0, "{all}");
+    // The notice that passed it on is on the board. It says no longer that nobody was shown it.
+    let shown = w.fake.shown_to(&MessageId::new(passes_on));
+    assert_eq!(shown, [SessionId::new(back.id)]);
+}
+
 // ---- A sender that no machine follows ----
 
 /// Written in the web app or through the connector to a session a teammate took over: the machine
