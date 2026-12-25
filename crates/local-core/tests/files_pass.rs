@@ -11,6 +11,8 @@ use rules::project::FolderState;
 use rules::project_file::{FileSync, HeldBack};
 use rules::repository::Home;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 use store::Store;
 use testkit::server::{FakeServer, TestPerson, new_id};
@@ -565,6 +567,179 @@ async fn a_fetch_never_replaces_a_file_edited_since_the_scan() {
         .find(|f| f.conflict_of.is_some())
         .expect("a conflict copy");
     assert_eq!(m.read(&copy.path).as_deref(), Some(&b"ana's"[..]));
+}
+
+/// Somebody who saves files of a folder while a pass changes them, on a thread of its own.
+struct Saver {
+    stop: Arc<AtomicBool>,
+    thread: std::thread::JoinHandle<Vec<String>>,
+}
+
+impl Saver {
+    /// Saves each of `names` in `folder` once, as an editor does: a new file takes the place of the
+    /// old one. `now` says, of the names in the folder, when it is time for the file at an index.
+    fn start(
+        folder: PathBuf,
+        names: Vec<String>,
+        now: impl Fn(&[String], usize) -> bool + Send + 'static,
+    ) -> Saver {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let mut saved = vec![false; names.len()];
+            while !stopped.load(Ordering::Relaxed) {
+                let there: Vec<String> = std::fs::read_dir(&folder)
+                    .unwrap()
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect();
+                for (i, name) in names.iter().enumerate() {
+                    if !saved[i] && now(&there, i) {
+                        let new = folder.join(format!("{name}.new"));
+                        std::fs::write(&new, format!("ana's {name}")).unwrap();
+                        saved[i] = std::fs::rename(&new, folder.join(name)).is_ok();
+                    }
+                }
+            }
+            let saved = saved.into_iter().zip(names);
+            saved
+                .filter_map(|(yes, name)| yes.then_some(name))
+                .collect()
+        });
+        Saver { stop, thread }
+    }
+
+    /// The files it saved.
+    fn end(self) -> Vec<String> {
+        self.stop.store(true, Ordering::Relaxed);
+        self.thread.join().unwrap()
+    }
+}
+
+/// Whether rondun's new file for `name` lies beside it: the moment before it takes its place.
+fn new_one_beside(there: &[String], name: &str) -> bool {
+    let start = format!(".{name}.");
+    there
+        .iter()
+        .any(|n| n.starts_with(&start) && n.ends_with(".tmp"))
+}
+
+/// What Ana saved is in the folder, and once it is still it reaches the team, beside bob's.
+async fn all_is_kept(fake: &FakeServer, project: &ProjectId, m: &mut Machine, saved: &[String]) {
+    let lost: Vec<&String> = saved
+        .iter()
+        .filter(|name| m.read(name) != Some(format!("ana's {name}").into_bytes()))
+        .collect();
+    assert!(lost.is_empty(), "lost of {}: {lost:?}", saved.len());
+    for name in saved {
+        settle(&m.folder().join(name));
+    }
+    m.pass().await;
+    let there = fake.project_files(project);
+    for name in saved {
+        let text = format!("ana's {name}").into_bytes();
+        assert!(
+            there.iter().any(|f| f.content.as_ref() == Some(&text)),
+            "{name}"
+        );
+    }
+}
+
+/// A person saves a file of the project's folder right when the pass puts the team's version in its
+/// place. Theirs stays, and the next pass sends it.
+#[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "a disk there doesn't swap two files: PF57 in open-questions.md"
+)]
+async fn a_save_while_the_teams_version_arrives_is_kept() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    let names: Vec<String> = (10..30).map(|n| format!("a{n}.md")).collect();
+    for name in &names {
+        m.put(name, b"one");
+    }
+    m.pass().await;
+    let bob = fake.add_person("bob");
+    fake.add_member(&team, &bob, rules::people::Role::Member);
+    for name in &names {
+        fake.save_project_file(&bob, &project, name, b"bob's", 1);
+    }
+    let of = names.clone();
+    let saver = Saver::start(m.folder(), names, move |there, i| {
+        new_one_beside(there, &of[i])
+    });
+    m.pass().await;
+    let saved = saver.end();
+    all_is_kept(&fake, &project, &mut m, &saved).await;
+}
+
+/// The same while the pass puts the team's version over a file whose own send came too late.
+#[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "a disk there doesn't swap two files: PF57 in open-questions.md"
+)]
+async fn a_save_while_a_conflict_is_put_in_place_is_kept() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    let names: Vec<String> = (10..30).map(|n| format!("a{n}.md")).collect();
+    for name in &names {
+        m.put(name, b"one");
+    }
+    m.pass().await;
+    let bob = fake.add_person("bob");
+    fake.add_member(&team, &bob, rules::people::Role::Member);
+    for name in &names {
+        fake.save_project_file(&bob, &project, name, b"bob's", 1);
+        m.put(name, b"ana's first");
+    }
+    let of = names.clone();
+    let saver = Saver::start(m.folder(), names, move |there, i| {
+        new_one_beside(there, &of[i])
+    });
+    m.pass().await;
+    let saved = saver.end();
+    all_is_kept(&fake, &project, &mut m, &saved).await;
+}
+
+/// The same while the pass removes what the team deleted. The files are large, so that there is time
+/// between the look at one and its removal. Ana saves every second one, some time after the one
+/// before it went.
+#[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "a disk there doesn't swap two files: PF57 in open-questions.md"
+)]
+async fn a_save_while_a_file_the_team_deleted_goes_is_kept() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    let names: Vec<String> = (10..50).map(|n| format!("a{n}.md")).collect();
+    for name in &names {
+        let line = format!("{name}\n");
+        let text = line.repeat(rules::project_file::MAX_FILE_BYTES / line.len());
+        m.put(name, text.as_bytes());
+    }
+    while m.pass().await.sent > 0 {}
+    let bob = fake.add_person("bob");
+    fake.add_member(&team, &bob, rules::people::Role::Member);
+    for f in fake.project_files(&project) {
+        fake.delete_project_file(&bob, &f.id);
+    }
+    let of = names.clone();
+    let saver = Saver::start(m.folder(), names, move |there, i| {
+        let time = i % 2 == 1 && !there.contains(&of[i - 1]);
+        if time {
+            std::thread::sleep(Duration::from_micros(100 * i as u64));
+        }
+        time
+    });
+    m.pass().await;
+    let saved = saver.end();
+    all_is_kept(&fake, &project, &mut m, &saved).await;
 }
 
 #[tokio::test]

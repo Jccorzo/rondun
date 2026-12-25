@@ -1628,12 +1628,15 @@ impl Pass<'_> {
             && on_disk == head.sha256
             && f.disk_sha256.as_deref() == Some(sent.as_str());
         if untouched {
-            match &head_bytes {
-                Some(bytes) => write_whole(&at, bytes, head.executable)?,
-                None => {
-                    std::fs::remove_file(&at)?;
-                    remove_empty_parents(folder, &at);
-                }
+            let as_sent = |old: &Path| Ok(disk_sha(old)?.as_deref() == Some(sent.as_str()));
+            let placed = match &head_bytes {
+                Some(bytes) => write_over(&at, bytes, head.executable, as_sent)?,
+                None => remove_if(folder, &at, as_sent)?,
+            };
+            if !placed {
+                // The person saved it since the look: the next pass looks at both files again.
+                self.report.left += 1;
+                return Ok(());
             }
         }
         self.store
@@ -1665,9 +1668,14 @@ impl Pass<'_> {
             && at.symlink_metadata().is_err()
             && f.on_disk
             && f.disk_sha256.as_deref() == Some(sent);
-        if untouched {
-            std::fs::remove_file(&at)?;
-            remove_empty_parents(folder, &at);
+        if untouched
+            && !remove_if(folder, &at, |old| {
+                Ok(disk_sha(old)?.as_deref() == Some(sent))
+            })?
+        {
+            // The person saved it since the look: the next pass looks at it again.
+            self.report.left += 1;
+            return Ok(());
         }
         let to = disk_path(folder, &copy.path);
         let copy_ns = match disk_sha(&to)? {
@@ -2122,13 +2130,23 @@ impl Pass<'_> {
             // The person changed it since the scan: the next scan records it, and it is sent.
             return Ok(());
         }
-        move_unsent_big_aside(self.store, folder, &f)?;
+        let aside = move_unsent_big_aside(self.store, folder, &f)?;
         let sha = self.blobs.put(bytes)?;
-        // A file open in another program on Windows can't be replaced: tried again next pass.
-        if let Err(e) = write_whole(&at, bytes, executable) {
-            self.report.left += 1;
-            let _ = e;
-            return Ok(());
+        let still = |old: &Path| {
+            if aside {
+                return Ok(old.symlink_metadata().is_err());
+            }
+            as_scanned(&f, old)
+        };
+        match write_over(&at, bytes, executable, still) {
+            Ok(true) => {}
+            // The person changed it meanwhile: as above.
+            Ok(false) => return Ok(()),
+            // A file open in another program on Windows can't be replaced: tried again next pass.
+            Err(_) => {
+                self.report.left += 1;
+                return Ok(());
+            }
         }
         let stat = stat_of(&at, Some(sha.clone()), executable)?;
         self.store.pulled(
@@ -2155,11 +2173,12 @@ impl Pass<'_> {
         if !self.disk_is_as_scanned(&f, &at)? {
             return Ok(());
         }
-        move_unsent_big_aside(self.store, folder, &f)?;
-        if f.on_disk {
-            match std::fs::remove_file(&at) {
-                Ok(()) => remove_empty_parents(folder, &at),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        let aside = move_unsent_big_aside(self.store, folder, &f)?;
+        if f.on_disk && !aside {
+            match remove_if(folder, &at, |old| as_scanned(&f, old)) {
+                Ok(true) => {}
+                // The person changed it meanwhile: the next scan records it.
+                Ok(false) => return Ok(()),
                 Err(_) => {
                     self.report.left += 1;
                     return Ok(());
@@ -2176,28 +2195,11 @@ impl Pass<'_> {
     /// A file held back here is about to be replaced: its bytes go to the blob folder first, so
     /// the agent's change stays in this machine's history.
     fn disk_is_as_scanned(&mut self, f: &FileRow, at: &Path) -> Result<bool, FilesError> {
-        if f.on_disk && f.disk_size.is_some_and(|z| z > pf::MAX_FILE_BYTES as i64) {
-            // A big file is never read whole: its size and time say it is what was scanned.
-            return Ok(super::bucket::still(
-                at,
-                f.disk_size.unwrap_or_default(),
-                f.disk_mtime_ns.unwrap_or_default(),
-            ));
-        }
-        let bytes = match std::fs::symlink_metadata(at) {
-            Ok(m) if m.is_file() => Some(std::fs::read(at)?),
-            Ok(_) => None,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.into()),
-        };
-        let on_disk = bytes.as_deref().map(sha256_hex);
-        if on_disk != f.disk_sha256 && !(on_disk.is_none() && !f.on_disk) {
+        if !as_scanned(f, at)? {
             return Ok(false);
         }
-        if f.sync == FileSync::HeldBack
-            && let Some(b) = &bytes
-        {
-            self.blobs.put(b)?;
+        if f.sync == FileSync::HeldBack && f.on_disk && !is_big(f) {
+            self.blobs.put(&std::fs::read(at)?)?;
         }
         Ok(true)
     }
@@ -2294,17 +2296,39 @@ impl Pass<'_> {
     }
 }
 
+/// Whether the file on disk is over what is kept in the blob folder and read whole.
+fn is_big(f: &FileRow) -> bool {
+    f.on_disk && f.disk_size.is_some_and(|z| z > pf::MAX_FILE_BYTES as i64)
+}
+
+/// Whether the file at `at` is what the row says of the disk, with nothing there when the row says
+/// that it is gone. A big file is never read whole: its size and time say it is what was scanned.
+pub(super) fn as_scanned(f: &FileRow, at: &Path) -> std::io::Result<bool> {
+    if is_big(f) {
+        return Ok(super::bucket::still(
+            at,
+            f.disk_size.unwrap_or_default(),
+            f.disk_mtime_ns.unwrap_or_default(),
+        ));
+    }
+    let on_disk = disk_sha(at)?;
+    Ok(on_disk == f.disk_sha256 || (on_disk.is_none() && !f.on_disk))
+}
+
 /// A big file here whose bytes the team doesn't have (held back, or changes not sent) is never
 /// overwritten or removed: its bytes are too big for the blob folder, so it moves aside first,
 /// by a rename that never replaces another file. The next scan records the copy as this
-/// machine's.
-fn move_unsent_big_aside(store: &mut Store, folder: &Path, f: &FileRow) -> Result<(), FilesError> {
-    let big = f.on_disk && f.disk_size.is_some_and(|z| z > pf::MAX_FILE_BYTES as i64);
-    if !big || !(f.unsent() || f.sync == FileSync::HeldBack) {
-        return Ok(());
+/// machine's. Returns whether it moved.
+fn move_unsent_big_aside(
+    store: &mut Store,
+    folder: &Path,
+    f: &FileRow,
+) -> Result<bool, FilesError> {
+    if !is_big(f) || !(f.unsent() || f.sync == FileSync::HeldBack) {
+        return Ok(false);
     }
     move_aside(store, &f.project_id, folder, &f.path)?;
-    Ok(())
+    Ok(true)
 }
 
 fn folder_refusal() -> Refusal {
@@ -2321,6 +2345,39 @@ pub(crate) fn write_whole(at: &Path, bytes: &[u8], executable: bool) -> std::io:
     }
     platform::replace_file(at, bytes)?;
     platform::set_executable(at, executable)
+}
+
+/// [`write_whole`] over a file that a person may save at any time, without a lock: only while
+/// `still` says of the one there that it may be written over ([`platform::replace_file_if`]).
+/// `false`: they saved it since, and it stays.
+pub(super) fn write_over(
+    at: &Path,
+    bytes: &[u8],
+    executable: bool,
+    still: impl FnMut(&Path) -> std::io::Result<bool>,
+) -> std::io::Result<bool> {
+    if let Some(parent) = at.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let written = platform::replace_file_if(at, bytes, still)?;
+    if written {
+        platform::set_executable(at, executable)?;
+    }
+    Ok(written)
+}
+
+/// Removes such a file, and the folders above it that are empty then
+/// ([`platform::remove_file_if`]). `false`: they saved it since, and it stays.
+pub(super) fn remove_if(
+    folder: &Path,
+    at: &Path,
+    still: impl FnMut(&Path) -> std::io::Result<bool>,
+) -> std::io::Result<bool> {
+    let removed = platform::remove_file_if(at, still)?;
+    if removed {
+        remove_empty_parents(folder, at);
+    }
+    Ok(removed)
 }
 
 /// Removes the folders above `file` that are empty now, up to the project folder.

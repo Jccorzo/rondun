@@ -1210,6 +1210,9 @@ PF57. **When a copy beside a checkout is read again (2026-12-24).** The core com
     in between goes back to its place. A file to remove moves aside and is looked at again there
     (`platform::remove_file_if`). With another text there, nothing changes and the next pass
     decides. A new file never takes the place of one that came since.
+    The project's own folder has the same care where a pass changes a file of up to 1 MiB: the
+    team's version of it comes or is deleted, or takes the place of a save that was sent too late.
+    So has the answer to the two versions of a file (`files::sync::write_over`, `remove_if`).
     **Known limits.** An edit that nothing tells of reaches the other side up to an hour later. It
     is never written over:
     - Windows, and disks that don't keep the time of the last change apart from the date (exFAT,
@@ -1217,6 +1220,9 @@ PF57. **When a copy beside a checkout is read again (2026-12-24).** The core com
     - macOS doesn't tell an edit through mapped memory while the program keeps the file open. It
       arrives with the next pass after the program closed the file. Tried on APFS on 2026-12-25: no
       sign of it in 40 s, there in the pass after the close. Not tried on Linux.
+    - A file saved in the project's folder right after the team's version took its place there, and
+      before the pass noted the size and date of that version: the pass notes those of the saved
+      file. To do: note them, then read the file once more.
 
     A file that changes all the time is left out while it does so, once a pass has tried to read it
     three times.
@@ -1224,12 +1230,19 @@ PF57. **When a copy beside a checkout is read again (2026-12-24).** The core com
     - on Windows, and on disks that can't swap two files (HFS+, exFAT, FAT): in any way, between the
       last look and the rename;
     - elsewhere: in place, by a program that opened the file before it was swapped or moved aside,
-      and writes after it was looked at there.
+      and writes after it was looked at there;
+    - in the project's folder, in any way, between the look at a file and its change, where that
+      isn't one of the cases above: the app or an agent's tool saves, deletes or moves it
+      (`files::local`, `files::put`, `files::views`), it is larger than 1 MiB
+      (`files::presence`, `place_big_conflict`), or the project leaves its team
+      (`clear_leaving`). To do: the same there. A save by the app or a tool would answer 409.
 
     Tried on APFS, with one program saving and another one changing the file without a pause: with a
     look and a rename, 23 of 8,342 saves were lost (17 of 135 saves by rename); with the swap, none
     of 18,717. With a look and a removal, 21 of 849; with the second look, 9 of 2,649, all of them
-    saved in place. The core makes about 8 rounds a minute, so this is rare.
+    saved in place. The core makes about 8 rounds a minute, so this is rare. In the project's folder,
+    with a save by rename in the moment before each change: 19 of 44 lost before, and none in 12
+    rounds of the same tests after.
 
 PF58. **A hook after a tool still reads every project file (2026-12-25).** A hook is a new process
     and has nothing in memory, so `cmd/hook/files.rs` (`sync_checkout`) reads the project's files on

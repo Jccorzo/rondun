@@ -9,7 +9,7 @@
 //! and the refusal goes back to the app as the server sent it.
 
 use super::blobs::Blobs;
-use super::sync::{disk_path, disk_sha, remove_empty_parents, stat_of, write_whole};
+use super::sync::{as_scanned, disk_path, remove_if, stat_of, write_over};
 use super::{FilesError, folder_of, lock_project, views};
 use crate::config::SignIn;
 use crate::net::{Reply, Surface};
@@ -274,7 +274,7 @@ fn settle(
     Ok(views::file_view(s, &blobs, &row))
 }
 
-/// The file's new content, written over the one on disk if that is still what the store says.
+/// The file's new content, written over the one on disk while that is still what the store says.
 fn put_in_place(
     s: &mut Store,
     folder: &Path,
@@ -285,16 +285,15 @@ fn put_in_place(
     now: Millis,
 ) -> Result<(), FilesError> {
     let at = disk_path(folder, &f.path);
-    if disk_sha(&at)? != f.disk_sha256 {
+    if !write_over(&at, bytes, view.executable, |old| as_scanned(f, old))? {
         return Ok(());
     }
-    write_whole(&at, bytes, view.executable)?;
     let stat = stat_of(&at, Some(sha.to_owned()), view.executable)?;
     s.pulled(&f.id, view.version, Some(sha), Some(&stat), None, now)?;
     Ok(())
 }
 
-/// The file removed from disk, if it is still what the store says, and recorded as the team's
+/// The file removed from disk, while it is still what the store says, and recorded as the team's
 /// delete at `version`.
 fn remove(
     s: &mut Store,
@@ -304,13 +303,11 @@ fn remove(
     now: Millis,
 ) -> Result<(), FilesError> {
     let at = disk_path(folder, &f.path);
-    let on_disk = disk_sha(&at)?;
-    if on_disk != f.disk_sha256 && !(on_disk.is_none() && !f.on_disk) {
+    if !as_scanned(f, &at)? {
         return Ok(());
     }
-    if on_disk.is_some() {
-        std::fs::remove_file(&at)?;
-        remove_empty_parents(folder, &at);
+    if f.on_disk && !remove_if(folder, &at, |old| as_scanned(f, old))? {
+        return Ok(());
     }
     s.pulled(&f.id, version, None, None, None, now)?;
     Ok(())
