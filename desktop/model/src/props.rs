@@ -227,6 +227,16 @@ pub enum Action {
     SetDemoPhase(DemoPhase),
     ToggleOnboardingCli,
     SetFileOrder(crate::files::FileOrder),
+    /// "Order" in the tab of a project's plans.
+    ShowPlanOrder,
+    /// "← Plans" over a plan opened from there: back to its row.
+    BackToPlans,
+    /// A plan's file: its row has the focus now, or gets it.
+    PlanAt(String),
+    /// An arrow key in a list of plans: the row below, or above.
+    StepPlan {
+        down: bool,
+    },
     TogglePlanFiles,
     ToggleCompletedSteps,
     SetProjectTab(crate::files::ProjectTab),
@@ -624,6 +634,10 @@ impl Action {
             Action::FinishOnboarding => Msg::FinishOnboarding { now },
             Action::SetDemoPhase(phase) => Msg::SetDemoPhase(phase),
             Action::ToggleOnboardingCli => Msg::ToggleOnboardingCli,
+            Action::ShowPlanOrder => Msg::ShowPlanOrder,
+            Action::BackToPlans => Msg::BackToPlans { now },
+            Action::PlanAt(file) => Msg::PlanAt(api::ProjectFileId::new(file)),
+            Action::StepPlan { down } => Msg::StepPlan { down, now },
             Action::SetFileOrder(order) => Msg::SetFileOrder(order),
             Action::TogglePlanFiles => Msg::TogglePlanFiles,
             Action::ToggleCompletedSteps => Msg::ToggleCompletedSteps,
@@ -1193,6 +1207,25 @@ fn format_workspace_line(
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
+impl AppModel {
+    /// "@Ana" or "Cloud" for a session that isn't the person's own on this machine.
+    pub(crate) fn provenance(&self, r: &Row) -> Option<String> {
+        let my_name = self.account.signed_in().map(|me| me.person.name.as_str());
+        let is_local_repo = self.repositories.data().is_some_and(|list| {
+            list.repositories
+                .iter()
+                .any(|lr| lr.repository.id == r.repository)
+        });
+        match &r.session_view.person {
+            Some(p) if my_name.is_some_and(|me| !p.name.is_empty() && p.name != me) => {
+                Some(format!("@{}", p.name))
+            }
+            _ if !is_local_repo => Some("Cloud".to_owned()),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
     let age = (now - r.last_event_at).0.max(0) as f32;
     let head = (1.0 - age / LANE_SPAN.0 as f32).clamp(0.0, 1.0);
@@ -1222,19 +1255,6 @@ pub(crate) fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
     let needs_attention = r.group == Group::NeedsYou;
     let can_continue =
         needs_attention && r.can_continue() && m.connection.may_write() && m.offers_continue();
-    let is_local_repo = m.repositories.data().is_some_and(|list| {
-        list.repositories
-            .iter()
-            .any(|lr| lr.repository.id == r.repository)
-    });
-    let my_name = m.account.signed_in().map(|me| me.person.name.as_str());
-    let provenance = match &r.session_view.person {
-        Some(p) if my_name.is_some_and(|me| !p.name.is_empty() && p.name != me) => {
-            Some(format!("@{}", p.name))
-        }
-        _ if !is_local_repo => Some("Cloud".to_owned()),
-        _ => None,
-    };
     let busy = m.loop_busy.contains_key(&r.session);
     let loop_error = m
         .loop_error
@@ -1251,7 +1271,7 @@ pub(crate) fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
         agent_word: r.session_view.agent.as_str().to_owned(),
         project: r.project.clone(),
         repo_name: r.repo_name.clone(),
-        provenance,
+        provenance: m.provenance(r),
         since: format!("for {}", r.since(now)),
         short_time: short_time_label(r, now, m.offset),
         when: format!("last event {}", hh_mm(r.last_event_at, m.offset)),
@@ -2487,24 +2507,6 @@ impl AppModel {
             .open
             .as_ref()
             .is_some_and(|pid| self.confirm_delete_project.as_ref() == Some(pid));
-        let mut plans = Vec::new();
-        if let (Some(id), Some(list)) = (&self.files.open, self.plans.data()) {
-            let rows = self.rows();
-            let mut entries: Vec<_> = list.plans.iter().filter(|p| &p.project.id == id).collect();
-            use crate::files::FileOrder;
-            match self.files.browser.plans {
-                FileOrder::Recent => entries.sort_by_key(|p| std::cmp::Reverse(p.changed_at)),
-                FileOrder::Oldest => entries.sort_by_key(|p| p.changed_at),
-                FileOrder::Name => entries.sort_by_cached_key(|p| p.title.to_lowercase()),
-                FileOrder::NameDesc => {
-                    entries.sort_by_cached_key(|p| std::cmp::Reverse(p.title.to_lowercase()))
-                }
-            }
-            plans = entries
-                .into_iter()
-                .map(|p| self.plan_row(p, &rows, now))
-                .collect();
-        }
         let mut p = self.files.props_with_context(
             now,
             self.offset,
@@ -2523,7 +2525,7 @@ impl AppModel {
             confirm_delete,
             self.delete_project_busy,
             self.delete_project_error.clone(),
-            plans,
+            self.project_plans_props(now),
         );
         p.search.clone_from(&self.projects_search);
         if p.open.is_none() && !p.search.trim().is_empty() {
@@ -2539,15 +2541,12 @@ impl AppModel {
         if let Some(open) = p.open.as_mut() {
             let p = api::ProjectId::new(open.project.id.clone());
             open.web_enabled = self.web_scope(&p).map(|_| self.web_plans.contains_key(&p));
-            if open.plans.is_empty() {
-                open.plans_message = Some(if let Some(err) = self.plans.failure() {
-                    err.message.clone()
-                } else if self.plans.data().is_none() {
-                    "Loading plans…".into()
-                } else {
-                    "No plans in this project yet.".into()
-                });
+            if let Some(h) = open.history.as_mut() {
+                let path = crate::files::full_path(&open.project.folder, &h.path);
+                let waits = self.plan_waits(&p, &h.path);
+                h.start_prompt = crate::work::plan_start_prompt_for(&path, true, waits);
             }
+            open.back = self.project_back();
             open.start_options = open
                 .start_providers
                 .iter()

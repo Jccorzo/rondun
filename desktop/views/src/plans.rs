@@ -1,7 +1,7 @@
 //! Plans: every plan from every provider in one list, with its steps' progress, the session
 //! that works on it, Continue when that session stopped, and Start when no session works on it.
 
-use desktop_model::plans::{PlanRowProps, PlansOrder, PlansProps};
+use desktop_model::plans::{PieceProps, PlanButtonProps, PlanRowProps, PlansOrder, PlansProps};
 use desktop_model::props::Action;
 use desktop_model::style::Tone;
 use gpui_kit::component::{h_flex, v_flex};
@@ -31,18 +31,70 @@ fn tag(text: String, tone: Tone, pal: &Palette) -> AnyElement {
         .into_any_element()
 }
 
+/// The words of a sentence.
+fn words(pieces: &[PieceProps]) -> String {
+    pieces.iter().map(|p| p.text.as_str()).collect()
+}
+
+/// The one button of a plan: filled for a session that stopped, quiet for all others.
+pub(crate) fn button(
+    file: &str,
+    b: &PlanButtonProps,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let cb = on_action.clone();
+    let action = b.action.clone();
+    let icon = b.agent.clone().map(|agent| {
+        if b.primary {
+            ProviderIcon::on_ink(agent, 13.)
+        } else {
+            ProviderIcon::new(agent, 13.)
+        }
+    });
+    h_flex()
+        .id(SharedString::from(format!("plan-button-{file}")))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(SharedString::from(b.spoken.clone()))
+        .flex_none()
+        .h(px(28.))
+        .px(px(11.))
+        .gap(px(6.))
+        .items_center()
+        .rounded(brand::RADIUS_CONTROL)
+        .text_size(px(12.))
+        .cursor_pointer()
+        .map(|el| {
+            if b.primary {
+                el.bg(c(pal.ink))
+                    .text_color(c(pal.on_ink))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .hover(|st| st.opacity(0.88))
+            } else {
+                el.bg(c(pal.ground))
+                    .border_1()
+                    .border_color(c(pal.line))
+                    .text_color(c(pal.ink))
+                    .font_weight(FontWeight::MEDIUM)
+                    .hover(|st| st.bg(c(pal.surface_2)))
+            }
+        })
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            cb.emit(action.clone(), window, cx);
+        })
+        .children(icon)
+        .child(b.label.clone())
+        .into_any_element()
+}
+
 /// One plan: who wrote it, its title and where it lives, its steps, and the one next step.
 fn row(r: &PlanRowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     let open_cb = on_action.clone();
-    let open = match &r.session {
-        Some(s) => Action::OpenWork(s.clone()),
-        None => Action::OpenPlanFile(r.project_id.clone(), r.file.clone()),
-    };
-    let continue_cb = on_action.clone();
-    let start_cb = on_action.clone();
-    let session = r.session.clone();
+    let open = r.open.clone();
     // The tool that wrote it, then each tool it was handed to.
-    let mark: AnyElement = match r.agents.first() {
+    let mark: AnyElement = match &r.agent {
         Some(first) => ProviderAvatar::new(
             first.clone(),
             34.,
@@ -61,11 +113,6 @@ fn row(r: &PlanRowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyEl
             .child(UiIcon::muted("docs", 16.))
             .into_any_element(),
     };
-    let next = r
-        .progress
-        .as_ref()
-        .and_then(|p| p.current_step.clone())
-        .map(|s| format!("Now: {s}"));
     h_flex()
         .id(SharedString::from(format!("plan-{}", r.file)))
         .test_support()
@@ -130,7 +177,7 @@ fn row(r: &PlanRowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyEl
                         .child(UiIcon::muted("project", 12.))
                         .child(parts::quiet(r.project.clone(), pal).flex_none())
                         // Each tool after the first: the plan was handed over to it.
-                        .children(r.agents.iter().skip(1).map(|a| {
+                        .children(r.handed_to.iter().map(|a| {
                             h_flex()
                                 .flex_none()
                                 .gap(px(4.))
@@ -139,15 +186,9 @@ fn row(r: &PlanRowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyEl
                                 .child(ProviderIcon::muted(a.clone(), 12., true))
                         }))
                         .child(
-                            parts::quiet(
-                                match &next {
-                                    Some(n) => format!("{} · {n}", r.by),
-                                    None => r.by.clone(),
-                                },
-                                pal,
-                            )
-                            .min_w_0()
-                            .truncate(),
+                            parts::quiet(words(&r.sentence), pal)
+                                .min_w_0()
+                                .truncate(),
                         ),
                 ),
         )
@@ -169,86 +210,16 @@ fn row(r: &PlanRowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyEl
                         .text_color(c(pal.ink_3))
                         .child(r.when.clone()),
                 )
-                .child(h_flex().w(px(98.)).flex_none().justify_end().child(
-                    match (r.can_continue, session) {
-                        (true, Some(id)) => {
-                            let target = r.suggested_target.clone();
-                            let direct = r.direct_continue;
-                            h_flex()
-                                .id(SharedString::from(format!("plan-continue-{}", r.file)))
-                                .h(px(28.))
-                                .px(px(11.))
-                                .gap(px(6.))
-                                .items_center()
-                                .rounded(brand::RADIUS_CONTROL)
-                                .bg(c(pal.ink))
-                                .text_color(c(pal.on_ink))
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .cursor_pointer()
-                                .hover(|st| st.opacity(0.88))
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    let action = if direct && target.is_some() {
-                                        Action::QuickContinue {
-                                            session: id.clone(),
-                                            tool: target.clone(),
-                                        }
-                                    } else {
-                                        Action::OpenWorkHandover(id.clone())
-                                    };
-                                    continue_cb.emit(action, window, cx);
-                                })
-                                .when_some(r.suggested_target.as_ref(), |el, t| {
-                                    el.child(ProviderIcon::on_ink(t.clone(), 13.))
-                                })
-                                .child("Continue")
-                                .into_any_element()
-                        }
-                        _ => match (r.start_with.clone(), r.start_spoken.clone()) {
-                            // Quieter than Continue: a list can hold many plans not started.
-                            (Some(tool), Some(spoken)) => {
-                                let project = r.project_id.clone();
-                                let path = r.path.clone();
-                                let icon = tool.clone();
-                                h_flex()
-                                    .id(SharedString::from(format!("plan-start-{}", r.file)))
-                                    .test_support()
-                                    .role(Role::Button)
-                                    .aria_label(SharedString::from(spoken))
-                                    .h(px(28.))
-                                    .px(px(11.))
-                                    .gap(px(6.))
-                                    .items_center()
-                                    .rounded(brand::RADIUS_CONTROL)
-                                    .bg(c(pal.ground))
-                                    .border_1()
-                                    .border_color(c(pal.line))
-                                    .text_color(c(pal.ink))
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .cursor_pointer()
-                                    .hover(|st| st.bg(c(pal.surface_2)))
-                                    .on_click(move |_, window, cx| {
-                                        cx.stop_propagation();
-                                        start_cb.emit(
-                                            Action::StartPlanWithProvider {
-                                                project: project.clone(),
-                                                file_path: path.clone(),
-                                                provider: tool.clone(),
-                                            },
-                                            window,
-                                            cx,
-                                        );
-                                    })
-                                    .child(ProviderIcon::new(icon, 13.))
-                                    .child("Start")
-                                    .into_any_element()
-                            }
-                            _ => UiIcon::muted("chevron-right", 13.).into_any_element(),
-                        },
-                    },
-                )),
+                .child(
+                    h_flex()
+                        .w(px(98.))
+                        .flex_none()
+                        .justify_end()
+                        .child(match &r.button {
+                            Some(b) => button(&r.file, b, pal, on_action),
+                            None => UiIcon::muted("chevron-right", 13.).into_any_element(),
+                        }),
+                ),
         )
         .into_any_element()
 }
@@ -366,12 +337,12 @@ pub fn render_plans(
                             .items_center()
                             .when_some(g.agent.clone(), |el, a| el.child(ProviderIcon::new(a, 14.)))
                             .child(parts::heading(g.title.clone(), pal))
-                            .child(
+                            .children(g.count.map(|n| {
                                 div()
                                     .text_size(brand::TEXT_12)
                                     .text_color(c(pal.ink_3))
-                                    .child(g.rows.len().to_string()),
-                            ),
+                                    .child(n.to_string())
+                            })),
                     )
                     .children(g.rows.iter().map(|r| row(r, pal, &on_action)))
             }))
@@ -392,7 +363,7 @@ pub fn render_plans(
                 .child(parts::title("Plans", pal))
                 .when(!props.groups.is_empty() || !props.search.is_empty(), |el| {
                     el.child(
-                        parts::quiet(props.sentence.clone(), pal)
+                        parts::quiet(props.header.sentences[0].clone(), pal)
                             .min_w_0()
                             .flex_1()
                             .truncate(),

@@ -288,6 +288,7 @@ fn a_plans_start_command_carries_the_pick_before_the_prompt() {
         "/w",
         "/w/p.md",
         true,
+        false,
         &m.launch_args(Agent::ClaudeCode),
     )
     .unwrap();
@@ -300,6 +301,7 @@ fn a_plans_start_command_carries_the_pick_before_the_prompt() {
         "/w",
         "/w/p.md",
         true,
+        false,
         &m.launch_args(Agent::Codex),
     )
     .unwrap();
@@ -315,6 +317,7 @@ fn a_plans_start_command_carries_the_pick_before_the_prompt() {
         "/w",
         "/w/p.md",
         true,
+        false,
         &[
             "--model".into(),
             "grok-4.6".into(),
@@ -330,7 +333,7 @@ fn a_plans_start_command_carries_the_pick_before_the_prompt() {
     // Antigravity's app can't be told a model: a pick starts its command in the terminal,
     // with the pick before the flag that carries the prompt.
     assert_eq!(
-        plan_start_command_for(Agent::Antigravity, "/w", "/w/p.md", true, &[]),
+        plan_start_command_for(Agent::Antigravity, "/w", "/w/p.md", true, false, &[]),
         None
     );
     let agy = plan_start_command_for(
@@ -338,6 +341,7 @@ fn a_plans_start_command_carries_the_pick_before_the_prompt() {
         "/w",
         "/w/p.md",
         true,
+        false,
         &[
             "--model".into(),
             "Orchestrator (Neon)".into(),
@@ -353,7 +357,8 @@ fn a_plans_start_command_carries_the_pick_before_the_prompt() {
         "{agy}"
     );
     // Nothing picked: the command is as it was.
-    let plain = plan_start_command_for(Agent::ClaudeCode, "/w", "/w/p.md", true, &[]).unwrap();
+    let plain =
+        plan_start_command_for(Agent::ClaudeCode, "/w", "/w/p.md", true, false, &[]).unwrap();
     assert!(plain.starts_with("claude 'Read and implement"), "{plain}");
 }
 
@@ -383,25 +388,19 @@ fn start_on_a_plans_row_says_what_is_picked_for_its_provider() {
     );
     let tool = m.default_plan_provider();
     assert_eq!(tool, Agent::ClaudeCode);
-    let spoken = |m: &AppModel| m.plans_props(T0).groups[0].rows[0].start_spoken.clone();
-    assert_eq!(
-        spoken(&m).as_deref(),
-        Some("Start Q3 rollout with Claude Code")
-    );
+    let start = |m: &AppModel| {
+        let row = m.plans_props(T0).groups[0].rows[0].clone();
+        row.button.expect("Start")
+    };
+    assert_eq!(start(&m).spoken, "Start Q3 rollout with Claude Code");
     pick(&mut m, tool, Some("opus"), Some(Effort::High));
     assert_eq!(
-        spoken(&m).as_deref(),
-        Some("Start Q3 rollout with Claude Code (Opus, High)")
+        start(&m).spoken,
+        "Start Q3 rollout with Claude Code (Opus, High)"
     );
     // The row's Start runs that pick.
-    let row = m.plans_props(T0).groups[0].rows[0].clone();
-    let start = crate::props::Action::StartPlanWithProvider {
-        project: row.project_id,
-        file_path: row.path,
-        provider: row.start_with.expect("Start"),
-    };
     assert!(matches!(
-        start.msg(T0, || "id".into()),
+        start(&m).action.msg(T0, || "id".into()),
         Some(Msg::StartPlanWithProvider {
             provider: Agent::ClaudeCode,
             ..

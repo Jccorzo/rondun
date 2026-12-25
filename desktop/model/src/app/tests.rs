@@ -8,6 +8,7 @@ mod links;
 mod media;
 mod moves;
 mod people;
+mod plans;
 mod resolve;
 mod sessions;
 
@@ -2344,22 +2345,21 @@ fn a_plan_no_session_works_on_offers_start_with_the_default_provider() {
             .find(|r| r.title == title)
             .unwrap_or_else(|| panic!("no plan {title}"))
     };
+    let start = |title: &str| {
+        let button = row(title).button.clone();
+        button.map(|b| (b.primary, b.spoken, b.agent.unwrap_or_default()))
+    };
     let tool = m.default_plan_provider();
-    for title in ["Q3 rollout", "Coupon field", "Search"] {
-        let r = row(title);
-        assert_eq!(r.start_with.as_deref(), Some(tool.as_str()), "{title}");
-        assert_eq!(
-            r.start_spoken,
-            Some(format!("Start {title} with {}", tool.label())),
-        );
-        assert!(!r.can_continue && r.session.is_none(), "{title}");
+    let (tool, word) = (tool.label(), tool.as_str().to_owned());
+    for title in ["Q3 rollout", "Search"] {
+        let spoken = format!("Start {title} with {tool}");
+        assert_eq!(start(title), Some((false, spoken, word.clone())));
     }
+    // It has begun, so it goes on in a new session.
+    let spoken = format!("Continue Coupon field in a new {tool} session");
+    assert_eq!(start("Coupon field"), Some((false, spoken, word)));
     // Every step is done: nothing to start.
-    let done = row("Webhook retries");
-    assert_eq!(
-        (done.start_with.clone(), done.start_spoken.clone()),
-        (None, None)
-    );
+    assert_eq!(start("Webhook retries"), None);
 }
 
 #[test]

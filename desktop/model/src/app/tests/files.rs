@@ -1737,10 +1737,10 @@ fn project_plans_use_file_identity_and_keep_docs_and_plan_order_independent() {
             .collect::<Vec<_>>()
     };
     assert_eq!(view(&m).tab, ProjectTab::Plans);
-    assert_eq!(view(&m).plans.len(), 2);
-    assert_eq!(view(&m).plans[0].title, "Zulu");
+    assert_eq!(view(&m).plans.files.len(), 2);
+    assert_eq!(view(&m).plans.groups[0].rows[0].title, "Zulu");
     m.update(Msg::SetFileOrder(FileOrder::Name));
-    assert_eq!(view(&m).plans[0].title, "Alpha");
+    assert_eq!(view(&m).plans.groups[0].rows[0].title, "Alpha");
     let out = m.update(Msg::OpenFileHistory {
         project: ProjectId::new("p1"),
         file: api::ProjectFileId::new("f-0"),
@@ -1767,7 +1767,7 @@ fn project_plans_use_file_identity_and_keep_docs_and_plan_order_independent() {
     assert_eq!(files(&m), ["a.png", "z.png"]);
     m.update(Msg::TogglePlanFiles);
     assert_eq!(files(&m), ["a.png", "z.png", "b.md", "rollout.md"]);
-    assert_eq!(view(&m).browser.plans, FileOrder::Name);
+    assert_eq!(view(&m).plans.sort, Some(FileOrder::Name));
 }
 
 #[test]
@@ -1805,7 +1805,22 @@ fn web_plans_require_current_consent_and_matching_synced_bytes() {
     let second = ask_for(&m.update(toggle(true, "new")), "/launch-poll");
     let opens = |out: Vec<Out>| out.iter().any(|o| matches!(o, Out::WebTerminal { .. }));
     assert!(!opens(answer(&mut m, &first, job.clone())));
-    assert!(opens(answer(&mut m, &second, job.clone())));
+    // The plan waits for something: an agent started from the web is told so too.
+    let mut plan = testkit::example("local.plans")["plans"][0].clone();
+    plan["project"]["id"] = json!("p");
+    plan["path"] = json!(path);
+    plan["order"]["lines"] = json!(["Waits for: @luis: order two scanners"]);
+    let mut read = vec![];
+    m.read_plans(&mut read, T0);
+    let plans = json!({"server_time": T0.0, "plans": [plan]});
+    answer(&mut m, &ask_for(&read, "/local/plans"), plans);
+    let out = answer(&mut m, &second, job.clone());
+    let command = out.iter().find_map(|o| match o {
+        Out::WebTerminal { command, .. } => Some(command.as_str()),
+        _ => None,
+    });
+    let command = command.expect("a terminal");
+    assert!(command.contains("This plan is not free yet."), "{command}");
     assert!(!opens(answer(&mut m, &second, job.clone())));
     let mut changed = job;
     changed["launch"]["sha256"] = json!("changed");

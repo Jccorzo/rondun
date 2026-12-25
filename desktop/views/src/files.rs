@@ -963,7 +963,7 @@ fn inspector(
     let selected = o
         .selected_file
         .as_ref()
-        .filter(|f| o.browser.reveal_plans || !o.plans.iter().any(|p| p.file == f.id));
+        .filter(|f| o.browser.reveal_plans || !o.plans.files.contains(&f.id));
     let hist = o.history.as_ref();
     let start_providers = &o.start_providers;
     let other_projects = &o.other_projects;
@@ -1194,7 +1194,8 @@ fn inspector(
                                 && !start_providers.is_empty(),
                             |el| {
                                 let plan_progress = hist.and_then(|h| h.plan_progress.clone());
-                                let prompt = desktop_model::work::plan_start_prompt(&full);
+                                let prompt =
+                                    hist.map(|h| h.start_prompt.clone()).unwrap_or_default();
                                 el.child(
                                     v_flex()
                                         .mt_1()
@@ -1562,7 +1563,7 @@ pub fn render_fullscreen_file(
             )
             // Optional compact plan actions strip
             .when(show_plan_strip, |el| {
-                let prompt = desktop_model::work::plan_start_prompt(&full);
+                let prompt = h.start_prompt.clone();
                 el.child(
                     h_flex()
                         .px_5()
@@ -2209,7 +2210,7 @@ fn project_docs(
                                     pal,
                                     on_action,
                                 ))
-                                .when(!o.plans.is_empty(), |el| {
+                                .when(!o.plans.files.is_empty(), |el| {
                                     el.child(parts::ghost(
                                         "show-plan-files",
                                         if o.browser.reveal_plans {
@@ -2579,8 +2580,8 @@ fn opened(
                 .overflow_hidden()
                 .child(div().flex_none().child(parts::ghost(
                     "files-back",
-                    "← Projects",
-                    Action::ShowFiles,
+                    o.back.label.clone(),
+                    o.back.action.clone(),
                     on_action,
                 )))
                 .child(div().flex_none().child(parts::quiet("/", pal)))

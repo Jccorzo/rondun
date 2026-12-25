@@ -1,7 +1,8 @@
 //! A project's recent plans. The selected file uses the same reader as Docs.
 use super::*;
 use desktop_model::files::FileOrder;
-use desktop_model::plans::{PlanRowProps, PlanStage};
+use desktop_model::plans::{PlanOpenedProps, PlanRowProps, PlanStateProps};
+use desktop_model::props::PlanProgressProps;
 
 pub(super) fn order_controls(
     order: FileOrder,
@@ -49,16 +50,12 @@ pub(super) fn order_controls(
         ))
 }
 
-fn title(plan: &PlanRowProps, pal: &Palette, large: bool) -> gpui_kit::Div {
-    let icon = if plan.visibility.is_empty() {
-        "team"
-    } else {
-        "lock"
-    };
+fn title(title: &str, private: bool, pal: &Palette, large: bool) -> gpui_kit::Div {
+    let icon = if private { "lock" } else { "team" };
     let text = if large {
-        parts::heading(plan.title.clone(), pal)
+        parts::heading(title.to_owned(), pal)
     } else {
-        parts::body(plan.title.clone(), pal)
+        parts::body(title.to_owned(), pal)
             .font_weight(FontWeight::MEDIUM)
             .truncate()
     };
@@ -77,30 +74,30 @@ fn title(plan: &PlanRowProps, pal: &Palette, large: bool) -> gpui_kit::Div {
         .child(text.flex_1().min_w_0())
 }
 
-fn progress(plan: &PlanRowProps, pal: &Palette) -> gpui_kit::Div {
-    let (label, tone) = match plan.stage {
-        PlanStage::NotStarted if plan.progress.is_none() => ("Untracked", Tone::Off),
-        PlanStage::NotStarted => (plan.stage.title(), Tone::Off),
-        PlanStage::InProgress => (plan.stage.title(), Tone::Wait),
-        PlanStage::NeedsYou => (plan.stage.title(), Tone::Warn),
-        PlanStage::Done => (plan.stage.title(), Tone::Ok),
-    };
+/// Where a plan stands, if no title of a group says it, and how far it is.
+fn progress(
+    state: Option<&PlanStateProps>,
+    progress: Option<&PlanProgressProps>,
+    pal: &Palette,
+) -> gpui_kit::Div {
     h_flex()
         .items_center()
         .gap_2()
         .flex_wrap()
-        .child(parts::quiet(label, pal).text_color(c(pal.signal(tone).text)))
-        .when_some(plan.progress.as_ref(), |row, p| {
+        .when_some(state, |row, s| {
+            row.child(parts::quiet(s.words.clone(), pal).text_color(c(pal.signal(s.tone).text)))
+        })
+        .when_some(progress, |row, p| {
             row.child(PlanBar::new(p.done, p.total, 64., true))
         })
-        .when(plan.progress.is_none(), |row| {
-            row.child(parts::quiet("No checklist", pal))
+        .when_some(state.and_then(|s| s.note.clone()), |row, note| {
+            row.child(parts::quiet(note, pal))
         })
 }
 
 fn details(
     o: &OpenProjectProps,
-    plan: &PlanRowProps,
+    plan: &PlanOpenedProps,
     h: &HistoryProps,
     pal: &Palette,
     cb: &UiCallback<Action>,
@@ -111,8 +108,8 @@ fn details(
         .p_4()
         .gap_3()
         .bg(c(pal.surface))
-        .child(title(plan, pal, true))
-        .child(progress(plan, pal))
+        .child(title(&plan.title, plan.private, pal, true))
+        .child(progress(Some(&plan.state), plan.progress.as_ref(), pal))
         .child(
             parts::primary(
                 "open-full-plan",
@@ -213,7 +210,7 @@ pub(super) fn render(
     pal: &Palette,
     cb: &UiCallback<Action>,
 ) -> AnyElement {
-    if let Some(message) = &o.plans_message {
+    if let Some(message) = &o.plans.message {
         return v_flex()
             .flex_1()
             .items_center()
@@ -221,62 +218,65 @@ pub(super) fn render(
             .child(parts::quiet(message.clone(), pal))
             .into_any_element();
     }
-    let selected = o
-        .history
-        .as_ref()
-        .and_then(|h| o.plans.iter().find(|p| p.file == h.file).map(|p| (p, h)));
+    let selected = o.plans.opened.as_ref().zip(o.history.as_ref());
     let list = div()
         .id("project-plan-list")
         .size_full()
         .overflow_y_scroll()
-        .children(o.plans.iter().map(|p| {
-            let active = selected.is_some_and(|(plan, _)| plan.file == p.file);
-            let file = p.file.clone();
-            let project = p.project_id.clone();
-            let action = cb.clone();
-            let privacy = if p.visibility.is_empty() {
-                "Team"
-            } else {
-                "Private"
-            };
-            let row = v_flex()
-                .id(SharedString::from(format!("project-plan-{}", p.file)))
-                .test_support()
-                .role(Role::Button)
-                .aria_label(SharedString::from(format!("{privacy}, {}", p.spoken)))
-                .cursor_pointer()
-                .px_4()
-                .py_3()
-                .gap_1()
-                .border_b_1()
-                .border_color(c(pal.line))
-                .hover(|st| st.bg(c(pal.surface)))
-                .when(active, |el| el.bg(c(pal.surface_2)))
-                .on_click(move |ev, w, cx| {
-                    action.emit(
-                        if ev.click_count() >= 2 {
-                            Action::OpenFileFullScreen(project.clone(), file.clone())
-                        } else {
-                            Action::OpenFileHistory(project.clone(), file.clone())
-                        },
-                        w,
-                        cx,
-                    )
-                })
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_2()
-                        .child(title(p, pal, false).flex_1())
-                        .child(parts::quiet(p.when.clone(), pal).flex_none()),
-                )
-                .child(div().pl(px(23.)).child(progress(p, pal)));
-            div()
-                .child(row)
-                .when_some(selected.filter(|_| inline && active), |el, (_, h)| {
-                    el.child(details(o, p, h, pal, cb))
-                })
-        }));
+        .children(
+            o.plans
+                .groups
+                .iter()
+                .flat_map(|g| &g.rows)
+                .map(|p: &PlanRowProps| {
+                    let active = selected.is_some_and(|(plan, _)| plan.file == p.file);
+                    let file = p.file.clone();
+                    let project = p.project_id.clone();
+                    let action = cb.clone();
+                    let open = p.open.clone();
+                    let row = v_flex()
+                        .id(SharedString::from(format!("project-plan-{}", p.file)))
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(SharedString::from(p.spoken.clone()))
+                        .cursor_pointer()
+                        .px_4()
+                        .py_3()
+                        .gap_1()
+                        .border_b_1()
+                        .border_color(c(pal.line))
+                        .hover(|st| st.bg(c(pal.surface)))
+                        .when(active, |el| el.bg(c(pal.surface_2)))
+                        .on_click(move |ev, w, cx| {
+                            action.emit(
+                                if ev.click_count() >= 2 {
+                                    Action::OpenFileFullScreen(project.clone(), file.clone())
+                                } else {
+                                    open.clone()
+                                },
+                                w,
+                                cx,
+                            )
+                        })
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(title(&p.title, p.private, pal, false).flex_1())
+                                .child(parts::quiet(p.when.clone(), pal).flex_none()),
+                        )
+                        .child(div().pl(px(23.)).child(progress(
+                            p.state.as_ref(),
+                            p.progress.as_ref(),
+                            pal,
+                        )));
+                    div()
+                        .child(row)
+                        .when_some(selected.filter(|_| inline && active), |el, (plan, h)| {
+                            el.child(details(o, plan, h, pal, cb))
+                        })
+                }),
+        );
     let body = if inline {
         list.into_any_element()
     } else {
@@ -312,23 +312,7 @@ pub(super) fn render(
             )
             .into_any_element()
     };
-    let needs = o
-        .plans
-        .iter()
-        .filter(|p| p.stage == PlanStage::NeedsYou)
-        .count();
-    let count = o.plans.len();
-    let mut summary = if count == 1 {
-        "1 plan".to_owned()
-    } else {
-        format!("{count} plans")
-    };
-    if needs > 0 {
-        summary.push_str(&format!(
-            " · {needs} need{} you",
-            if needs == 1 { "s" } else { "" }
-        ));
-    }
+    let summary = o.plans.header.sentences[0].clone();
     v_flex()
         .flex_1()
         .min_h_0()
@@ -340,7 +324,7 @@ pub(super) fn render(
                 .px_4()
                 .py_2()
                 .child(parts::quiet(summary, pal))
-                .child(order_controls(o.browser.plans, pal, cb)),
+                .child(order_controls(o.plans.sort.unwrap_or(FileOrder::Recent), pal, cb)),
         )
         .when_some(o.web_enabled, |el, on| {
             let cb = cb.clone();

@@ -759,6 +759,19 @@ pub enum Msg {
     },
     SetWorkTab(WorkTab),
     /// Sort the active project browser.
+    /// "Order" in the tab of a project's plans.
+    ShowPlanOrder,
+    /// "← Plans", or Escape: from a plan opened on the Plans screen back to its row.
+    BackToPlans {
+        now: Millis,
+    },
+    /// The row of this plan has the focus, or gets it.
+    PlanAt(api::ProjectFileId),
+    /// An arrow key in a list of plans.
+    StepPlan {
+        down: bool,
+        now: Millis,
+    },
     SetFileOrder(crate::files::FileOrder),
     TogglePlanFiles,
     ToggleCompletedSteps,
@@ -1109,6 +1122,9 @@ pub struct AppModel {
     pub order: Order,
     pub history_search: String,
     pub plans_search: String,
+    /// The plan that the keys are at, on Plans and in a project's tab. It stays with the plan,
+    /// wherever its row goes.
+    pub plan_at: Option<api::ProjectFileId>,
     pub projects_search: String,
     /// The pill filter of Sessions.
     pub sessions_filter: Filter,
@@ -1254,6 +1270,7 @@ impl AppModel {
             order: Order::default(),
             history_search: String::new(),
             plans_search: String::new(),
+            plan_at: None,
             projects_search: String::new(),
             sessions_filter: Filter::default(),
             person_filter: None,
@@ -1947,14 +1964,6 @@ impl AppModel {
         self.sessions_summary = std::mem::take(&mut self.sessions_summary).request(g, now);
     }
 
-    fn project_has_plan(&self, project: &ProjectId, file: Option<&api::ProjectFileId>) -> bool {
-        self.plans.data().is_some_and(|list| {
-            list.plans
-                .iter()
-                .any(|p| &p.project.id == project && file.is_none_or(|f| f == &p.file))
-        })
-    }
-
     pub(crate) fn read_plans(&mut self, out: &mut Vec<Out>, now: Millis) {
         let g = self.ask(out, Target::Plans, "local_plans", &[], None);
         self.plans = std::mem::take(&mut self.plans).request(g, now);
@@ -2480,7 +2489,16 @@ impl AppModel {
             _ => crate::files::full_path(&v.folder, rel_path),
         };
         let chosen = self.launch_args(provider);
-        match plan_start_command_for(provider, &work_folder, &plan_full, has_steps, &chosen) {
+        let waits = self.plan_waits(project, rel_path);
+        let command = plan_start_command_for(
+            provider,
+            &work_folder,
+            &plan_full,
+            has_steps,
+            waits,
+            &chosen,
+        );
+        match command {
             Some(command) => {
                 out.push(Out::OpenTerminal {
                     folder: work_folder,
@@ -2488,7 +2506,8 @@ impl AppModel {
                 });
             }
             None => {
-                out.push(Out::Copy(plan_start_prompt_for(&plan_full, has_steps)));
+                let prompt = plan_start_prompt_for(&plan_full, has_steps, waits);
+                out.push(Out::Copy(prompt));
                 if !work_folder.is_empty() {
                     out.push(Out::OpenPath(work_folder));
                 }
@@ -2548,6 +2567,7 @@ impl AppModel {
         // Navigation can also come from the system menu while a picker is open.
         if self.screen != Screen::Section(Section::Files) || self.files.open.is_none() {
             self.files.close_repo_picker();
+            self.files.from_plans = None;
         }
         if linking_at.is_some_and(|at| at != self.place()) {
             self.link_picker = None;
@@ -3365,6 +3385,7 @@ impl AppModel {
             Msg::OpenProject { project, now } => {
                 self.screen = Screen::Section(Section::Files);
                 self.files.history = None;
+                self.files.from_plans = None;
                 if self.files.open.as_ref() != Some(&project) {
                     self.files.tab = if self.project_has_plan(&project, None) {
                         crate::files::ProjectTab::Plans
@@ -3412,8 +3433,13 @@ impl AppModel {
                     crate::files::ProjectTab::Docs
                 };
                 self.files.browser.completed = false;
+                let from_plans = self.screen == Screen::Section(Section::Plans);
                 self.screen = Screen::Section(Section::Files);
                 self.files.select_project(Some(project.clone()));
+                if from_plans {
+                    self.files.from_plans = Some(file.clone());
+                }
+                self.plan_at = Some(file.clone());
                 self.read_team_links(&mut out);
                 self.file_move_error = None;
                 self.confirm_delete_project = None;
@@ -3670,11 +3696,19 @@ impl AppModel {
             Msg::ToggleOnboardingCli => self.ob_show_cli = !self.ob_show_cli,
             Msg::SetFileOrder(order) => {
                 if self.files.tab == crate::files::ProjectTab::Plans {
-                    self.files.browser.plans = order;
+                    self.files.browser.plans = Some(order);
                 } else {
                     self.files.browser.documents = order;
                 }
             }
+            Msg::ShowPlanOrder => self.files.browser.plans = None,
+            Msg::BackToPlans { now } => {
+                self.plan_at = self.files.from_plans.take().or(self.plan_at.take());
+                let section = Section::Plans;
+                out.extend(self.update_one(Msg::Show { section, now }));
+            }
+            Msg::PlanAt(file) => self.plan_at = Some(file),
+            Msg::StepPlan { down, now } => self.step_plan(down, now),
             Msg::TogglePlanFiles => {
                 self.files.browser.reveal_plans = !self.files.browser.reveal_plans;
                 if !self.files.browser.reveal_plans && !self.files.space.busy() {
@@ -4063,6 +4097,11 @@ impl AppModel {
                     && h.full_screen
                 {
                     h.full_screen = false;
+                } else if self.files.from_plans.is_some()
+                    && self.files.tab == crate::files::ProjectTab::Plans
+                {
+                    let now = self.now;
+                    out.extend(self.update_one(Msg::BackToPlans { now }));
                 }
             }
             Msg::SelectTeam(team) => {

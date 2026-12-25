@@ -200,6 +200,7 @@ impl AppModel {
             &folder,
             &path,
             true,
+            self.plan_waits(project, &file.path),
             &self.launch_args(provider),
         )?;
         Some(Out::WebTerminal {

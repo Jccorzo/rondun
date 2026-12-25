@@ -244,7 +244,9 @@ pub enum FileOrder {
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct ProjectBrowser {
     pub documents: FileOrder,
-    pub plans: FileOrder,
+    /// `None`: not chosen, or "Order" is. Then by order where one is written, else the newest
+    /// first.
+    pub plans: Option<FileOrder>,
     pub reveal_plans: bool,
     pub completed: bool,
 }
@@ -253,7 +255,7 @@ impl Default for ProjectBrowser {
     fn default() -> Self {
         Self {
             documents: FileOrder::Name,
-            plans: FileOrder::Recent,
+            plans: None,
             reveal_plans: false,
             completed: false,
         }
@@ -348,6 +350,8 @@ pub struct Files {
     pub project_options: bool,
 
     pub history: Option<FileHistory>,
+    /// The plan whose row on the Plans screen led here, while "← Plans" leads back to it.
+    pub from_plans: Option<api::ProjectFileId>,
     pub acts: BTreeMap<(ProjectId, Button), Act<ProjectAsk>>,
     /// The core said a project changed after the projects read now out was sent: its answer
     /// may be from before, so one more read follows it. Cleared by every read sent.
@@ -555,6 +559,7 @@ impl Files {
             self.github = GithubLink::default();
             self.close_repo_picker();
             self.project_options = false;
+            self.from_plans = None;
             self.open = project;
         }
     }
@@ -1078,7 +1083,7 @@ impl Files {
         confirm_delete: bool,
         delete_busy: bool,
         delete_error: Option<String>,
-        plans: Vec<crate::plans::PlanRowProps>,
+        plans: crate::plans::ProjectPlansProps,
     ) -> Option<OpenProjectProps> {
         let id = self.open.as_ref()?;
         let v = self.project(id)?;
@@ -1087,9 +1092,10 @@ impl Files {
         let matches_search =
             |f: &&LocalFileView| q.is_empty() || f.path.to_lowercase().contains(&q);
         let hidden: BTreeSet<_> = plans
+            .files
             .iter()
             .filter(|_| !self.browser.reveal_plans)
-            .map(|p| p.file.as_str())
+            .map(String::as_str)
             .collect();
         let mut protected = BTreeSet::new();
         for f in files.iter().filter(|f| hidden.contains(f.id.as_str())) {
@@ -1171,6 +1177,7 @@ impl Files {
                 full_screen: h.full_screen,
                 content,
                 is_plan,
+                start_prompt: String::new(),
                 plan_progress,
                 steps: parsed_plan
                     .unwrap_or_default()
@@ -1260,7 +1267,7 @@ impl Files {
             project: self.project_row(v, enabled, writing, reading, active_sessions, web_origin),
             tab: self.tab,
             plans,
-            plans_message: None,
+            back: ProjectBackProps::projects(),
             browser: self.browser.clone(),
             sessions,
             other_projects,
@@ -1349,7 +1356,7 @@ impl Files {
             false,
             false,
             None,
-            Vec::new(),
+            crate::plans::ProjectPlansProps::default(),
         )
     }
 
@@ -1375,7 +1382,7 @@ impl Files {
         confirm_delete: bool,
         delete_busy: bool,
         delete_error: Option<String>,
-        plans: Vec<crate::plans::PlanRowProps>,
+        plans: crate::plans::ProjectPlansProps,
     ) -> FilesProps {
         let mut views: Vec<_> = self.views_in(filter).collect();
         let needs = self.needs_in(filter);
@@ -1820,6 +1827,9 @@ pub struct HistoryProps {
     pub content: ContentProps,
     /// True when the file lives in `plans/` / `personal/plans/` or contains checklist steps.
     pub is_plan: bool,
+    /// What starts an agent on it: copied for a tool that starts by hand. Filled by the app's
+    /// model, which knows whether the plan waits.
+    pub start_prompt: String,
     /// Step progress parsed directly from this file's Markdown checklist, if any.
     pub plan_progress: Option<crate::props::PlanProgressProps>,
     pub steps: Vec<crate::props::PlanStepProps>,
@@ -1828,6 +1838,23 @@ pub struct HistoryProps {
     pub failed: Option<String>,
     /// What happened to the last restore, when it didn't happen.
     pub said: Option<String>,
+}
+
+/// The way back from an opened project.
+#[derive(Clone, Debug, PartialEq, HotValue)]
+pub struct ProjectBackProps {
+    /// "← Projects"; "← Plans" over a plan opened from that screen.
+    pub label: String,
+    pub action: crate::props::Action,
+}
+
+impl ProjectBackProps {
+    pub(crate) fn projects() -> Self {
+        Self {
+            label: "← Projects".into(),
+            action: crate::props::Action::ShowFiles,
+        }
+    }
 }
 
 /// An opened project.
@@ -1839,8 +1866,8 @@ pub struct OpenProjectProps {
     pub github_from: Option<String>,
     pub github_error: Option<String>,
     pub project: ProjectRowProps,
-    pub plans: Vec<crate::plans::PlanRowProps>,
-    pub plans_message: Option<String>,
+    pub back: ProjectBackProps,
+    pub plans: crate::plans::ProjectPlansProps,
     pub tab: ProjectTab,
     pub browser: ProjectBrowser,
     pub repo_picker: Option<RepoPicker>,

@@ -801,8 +801,11 @@ fn a_plan_keeps_its_author_first_and_a_link_asks_for_no_approval() {
     m.update(Msg::SetPlansOrder(crate::plans::PlansOrder::ByProvider));
     let p = m.plans_props(T0);
     assert_eq!(p.groups[0].title, "Claude Code");
-    assert_eq!(p.groups[0].rows[0].by, "Claude Code, then Codex");
-    assert_eq!(p.groups[0].rows[0].agents, ["claude-code", "codex"]);
+    let row = &p.groups[0].rows[0];
+    let said = |row: &crate::plans::PlanRowProps| row.sentence[0].text.clone();
+    assert!(said(row).starts_with("Claude Code, then Codex"));
+    assert_eq!(row.agent.as_deref(), Some("claude-code"));
+    assert_eq!(row.handed_to, ["codex"]);
     // Codex goes on with a plan made in Claude Code: there is nothing to approve in Codex.
     assert_eq!(m.needs_you_parts(), (0, 0));
     assert_eq!(in_menu(&m), [("b".into(), false)]);
@@ -835,8 +838,9 @@ fn a_plan_keeps_its_author_first_and_a_link_asks_for_no_approval() {
         ),
     );
     let row = m.plans_props(T0).groups[0].rows[0].clone();
-    assert_eq!(row.by, "Claude Code, then Codex, then Claude Code");
-    assert_eq!(row.agents, ["claude-code", "codex"]);
+    assert!(said(&row).starts_with("Claude Code, then Codex, then Claude Code"));
+    assert_eq!(row.agent.as_deref(), Some("claude-code"));
+    assert_eq!(row.handed_to, ["codex"]);
     assert_eq!(m.needs_you_parts().0, 1, "its own plan waits for an answer");
 }
 
