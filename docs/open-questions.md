@@ -369,6 +369,17 @@ C11. **Uploads to the team (2026-12-13).** Each checkpoint of a team repository 
     work item that the checkpoint names. It has to wait for the rows that were there when it was
     saved. To do: note the newest row of the repository when a pass first lists the checkpoint,
     and send it once no row up to that one is left.
+    **Open:** the last checkpoint of a session that ends right after its turn often never reaches
+    the team. The session's end goes out with the other events, before the checkpoint, and then
+    the server refuses the checkpoint for good (`session_over`, `rules::checkpoint::begin`). It
+    stays on this machine; a teammate gets the one before it, or none. Tried with 12 agents whose
+    sessions end 300 ms after their last turn: the newest checkpoint was refused in 177 of 226
+    sessions, and in 171 of 219 with 0.2.20. One case is new since the change above: a session
+    that has a checkpoint on the server saves another one while one of another session is
+    uploaded, and ends before that upload is done. 0.2.20 sent it in the same pass, ahead of its
+    events. To do, one of the two: hold a session's end back until its waiting checkpoint is
+    settled; or let the server take one checkpoint of a closed session for a short time after its
+    last event, when it has no newer one. The second changes `crates/rules` and the server.
 C12. **Deleting saved work deletes it on the team server too.** `rondun checkpoint delete`
     deletes here at once and leaves `<seq>.withdraw.json` (`withdrawing`) for each checkpoint
     that was sent or may be in flight; the core's next pass sends the server's delete first,
