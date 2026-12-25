@@ -5,12 +5,13 @@ use core::ops::Range;
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    BOX_PRIVATE, Missing, Note, On, OpenWait, Order, Placed, Plan, PlanFacts, Ring, WhyNot, graph,
-    small_first, without_front,
+    BOX_PRIVATE, Missing, Note, ONE_LINE_ONLY, On, OpenWait, Order, Placed, Plan, PlanFacts, Ring,
+    WhyNot, graph, small_first, without_front,
 };
 use crate::accents;
 use crate::plan_lines::{
-    Ignored, PAIRS, PlanLines, Waited, folder_and_path, from_the_top, key_of, wait_as_written,
+    Ignored, PAIRS, PlanLines, Waited, folder_and_path, from_the_top, is_the_owner, key_of,
+    wait_as_written,
 };
 use crate::project_file::{Visibility, is_plan_path, visibility};
 
@@ -138,116 +139,257 @@ pub fn may(
     new: &PlanLines,
     picked: Option<usize>,
 ) -> Result<(), WhyNot> {
+    let mut answers = may_each(plans, me, plan, [(new, picked)]);
+    answers.pop().unwrap_or(Ok(()))
+}
+
+/// The answer of [`may`] for many changes of one plan, each by itself: a picker asks it of every
+/// other plan. What is the same for all of them is worked out once.
+pub fn may_each<'n>(
+    plans: &[PlanFacts<'_>],
+    me: Option<&str>,
+    plan: usize,
+    changes: impl IntoIterator<Item = (&'n PlanLines, Option<usize>)>,
+) -> Vec<Result<(), WhyNot>> {
     let project = plans[plan].project;
-    if let Some(to) = picked {
-        if plans[to].project != project {
-            return Err(WhyNot::OtherProject);
-        }
-        if !is_plan_path(plans[to].path) {
-            return Err(WhyNot::NoPlan);
-        }
-    }
     let here: Vec<usize> = (0..plans.len())
         .filter(|p| plans[*p].project == project)
         .collect();
     let here_at = |p: usize| here.partition_point(|h| *h < p);
-    let mut facts: Vec<PlanFacts<'_>> = here.iter().map(|p| plans[*p]).collect();
-    let (plan, picked) = (here_at(plan), picked.map(here_at));
-    let files = Files::of(&facts);
-    let old = facts[plan].lines;
-    // Picked as the whole, or to wait for. When the lines stay as they are, what they say already.
-    let named_whole = files.whole_of(plan, new);
-    let as_whole = new.part_of != old.part_of
-        || new.waits == old.waits && picked.is_some() && named_whole == picked;
-    let before = plan_order(&facts, me);
-    if let Some(to) = picked {
-        let (at, other) = (&before.placed[plan], &before.placed[to]);
-        let why = if to == plan {
-            Some(WhyNot::ThisPlan)
-        } else if other.whole == Some(plan) {
-            Some(WhyNot::PartOfThis)
-        } else if at.whole == Some(to) {
-            Some(WhyNot::ThisIsPartOfIt)
-        } else if as_whole {
-            if !at.parts.is_empty() {
-                Some(WhyNot::HasParts)
-            } else {
-                other.whole.map(|_| WhyNot::IsPart)
+    let facts: Vec<PlanFacts<'_>> = here.iter().map(|p| plans[*p]).collect();
+    let among = Project::of(&facts, me, here_at(plan));
+    let one = |(new, picked): (&PlanLines, Option<usize>)| {
+        if let Some(to) = picked {
+            if plans[to].project != project {
+                return Err(WhyNot::OtherProject);
             }
-        } else if other.done {
-            Some(WhyNot::Done)
-        } else if let Some(whole) = other.whole.filter(|_| other.note) {
-            Some(WhyNot::GoesWith(before.name(whole)))
-        } else {
-            let there = before.plans[plan].on.contains(&to);
-            there.then_some(WhyNot::WaitsForIt)
-        };
-        // A shared plan may name a private one already, and still can't wait for it.
-        let unseen = before.plans[to].private && !before.plans[plan].private;
-        if let Some(why) = why.or(unseen.then_some(WhyNot::OnlyYou)) {
-            return Err(why);
+            if !is_plan_path(plans[to].path) {
+                return Err(WhyNot::NoPlan);
+            }
         }
-    }
-    if names_private(&facts, plan, new) {
-        return Err(WhyNot::OnlyYou);
-    }
-    let had = |wait: &Waited| old.waits.iter().any(|w| w.what == *wait);
-    let added: Vec<&Waited> = new.waits.iter().map(|w| &w.what).collect();
-    let added: Vec<&Waited> = added.into_iter().filter(|w| !had(w)).collect();
-    let nameless = added.iter().any(|w| matches!(w, Waited::Owner(_)));
-    if nameless && !before.plans[plan].private {
-        return Err(WhyNot::NoName);
-    }
-    if new.done != old.done && before.plans[plan].total > 0 {
-        return Err(WhyNot::StepsSayDone);
+        among.may(new, picked.map(here_at))
+    };
+    changes.into_iter().map(one).collect()
+}
+
+/// Which plans of a project can matter to each other. A line finds a plan only by the name of its
+/// file, so plans that are joined by no such name, not even over others, change nothing for each
+/// other.
+pub(super) struct Near {
+    /// The number of the group that each file name belongs to.
+    group: HashMap<String, usize>,
+    /// The plans of each group.
+    plans: HashMap<usize, Vec<usize>>,
+}
+
+impl Near {
+    pub(super) fn of(plans: &[PlanFacts<'_>]) -> Near {
+        // The names that go together, each with one above it; the top one gives the number.
+        let mut number: HashMap<String, usize> = HashMap::new();
+        let mut above: Vec<usize> = Vec::new();
+        let mut at = |name: String, above: &mut Vec<usize>| {
+            *number.entry(name).or_insert_with(|| {
+                above.push(above.len());
+                above.len() - 1
+            })
+        };
+        fn top(above: &mut [usize], mut name: usize) -> usize {
+            while above[name] != name {
+                above[name] = above[above[name]];
+                name = above[name];
+            }
+            name
+        }
+        let mut names = Vec::with_capacity(plans.len());
+        for p in plans {
+            let own = at(file_key(p.path), &mut above);
+            for other in names_in(p.lines) {
+                let other = at(other, &mut above);
+                let (a, b) = (top(&mut above, own), top(&mut above, other));
+                above[a] = b;
+            }
+            names.push(own);
+        }
+        let mut near = Near {
+            group: HashMap::new(),
+            plans: HashMap::new(),
+        };
+        for (plan, name) in names.into_iter().enumerate() {
+            let group = top(&mut above, name);
+            near.plans.entry(group).or_default().push(plan);
+        }
+        for (name, at) in number {
+            near.group.insert(name, top(&mut above, at));
+        }
+        near
     }
 
-    facts[plan].lines = new;
-    let after = plan_order(&facts, me);
-    let at = &after.placed[plan];
-    if at.done {
-        let its_whole = at.whole.filter(|_| at.note);
-        if old.done.is_some() && new.done.is_none() {
-            return Err(its_whole.map_or(WhyNot::PartsAreDone, |whole| {
-                WhyNot::GoesWith(after.name(whole))
-            }));
-        }
-        if its_whole.is_some() && !before.placed[plan].done {
-            return Err(WhyNot::Done);
-        }
-        let marked = old.done.is_none() && new.done.is_some();
-        if !added.is_empty() || marked && before.placed[plan].done {
-            return Err(WhyNot::ThisIsDone);
-        }
+    /// The plans that can matter when a plan with the file `path` gets these lines, in the order
+    /// of the list.
+    pub(super) fn to(&self, path: &str, new: &PlanLines) -> Vec<usize> {
+        let names = names_in(new).chain([file_key(path)]);
+        let groups: HashSet<usize> = names
+            .filter_map(|name| self.group.get(&name).copied())
+            .collect();
+        let plans = groups.iter().filter_map(|group| self.plans.get(group));
+        let mut plans: Vec<usize> = plans.flatten().copied().collect();
+        plans.sort_unstable();
+        plans
     }
-    let Some(to) = picked else { return Ok(()) };
-    if as_whole && at.whole != picked {
-        // Two plans that say they are parts of each other are nobody's part.
-        let ring = named_whole == picked;
-        return Err(if ring {
-            WhyNot::PartOfThis
-        } else {
-            WhyNot::NoLine
-        });
-    }
-    if !as_whole && !after.plans[plan].on.contains(&to) {
-        return Err(WhyNot::NoLine);
-    }
-    let mut both = after.plans.iter().zip(&before.plans);
-    let ignores = both.any(|(after, before)| {
-        let mut ignored = after.ignored.iter();
-        ignored.any(|named| !before.ignored.contains(named))
+}
+
+/// The name of a file, as two paths to it have it both.
+fn file_key(path: &str) -> String {
+    let key = key_of(path);
+    name_of(&key).to_owned()
+}
+
+/// The names of the files that lines wait for or are a part of.
+fn names_in(lines: &PlanLines) -> impl Iterator<Item = String> + '_ {
+    let waits = lines.waits.iter().filter_map(|w| match &w.what {
+        Waited::Path(path) => Some(path),
+        Waited::Owner(_) | Waited::Named { .. } | Waited::Words(_) => None,
     });
-    if ignores || !after.circles().is_subset(&before.circles()) {
-        // A whole that this plan waits for, and that doesn't wait for it.
-        let only_this = as_whole && !before.leads(to)[plan];
-        return Err(if only_this {
-            WhyNot::WaitsForIt
-        } else {
-            WhyNot::WaitsForThis
-        });
+    waits.chain(&lines.part_of).map(|path| file_key(path))
+}
+
+/// The plans of one project, for questions about new lines of one of them.
+pub(super) struct Project<'a> {
+    files: Files<'a>,
+    near: Near,
+    before: Order,
+    /// [`Order::circles`] of `before`.
+    circles: HashSet<(usize, usize)>,
+    me: Option<&'a str>,
+    plan: usize,
+}
+
+impl<'a> Project<'a> {
+    pub(super) fn of(facts: &'a [PlanFacts<'a>], me: Option<&'a str>, plan: usize) -> Project<'a> {
+        let before = plan_order(facts, me);
+        Project {
+            files: Files::of(facts),
+            near: Near::of(facts),
+            circles: before.circles(),
+            before,
+            me,
+            plan,
+        }
     }
-    Ok(())
+
+    fn may(&self, new: &PlanLines, picked: Option<usize>) -> Result<(), WhyNot> {
+        let near = self.near.to(self.files.plans[self.plan].path, new);
+        self.may_among(&near, new, picked)
+    }
+
+    /// [`may`], with the order after the change worked out for the plans `near` alone.
+    pub(super) fn may_among(
+        &self,
+        near: &[usize],
+        new: &PlanLines,
+        picked: Option<usize>,
+    ) -> Result<(), WhyNot> {
+        let (plan, before) = (self.plan, &self.before);
+        let old = self.files.plans[plan].lines;
+        // Picked as the whole, or to wait for. When the lines stay as they are, what they say
+        // already.
+        let named_whole = self.files.whole_of(plan, new);
+        let as_whole = new.part_of != old.part_of
+            || new.waits == old.waits && picked.is_some() && named_whole == picked;
+        if let Some(to) = picked {
+            let (at, other) = (&before.placed[plan], &before.placed[to]);
+            let why = if to == plan {
+                Some(WhyNot::ThisPlan)
+            } else if other.whole == Some(plan) {
+                Some(WhyNot::PartOfThis)
+            } else if at.whole == Some(to) {
+                Some(WhyNot::ThisIsPartOfIt)
+            } else if as_whole {
+                if !at.parts.is_empty() {
+                    Some(WhyNot::HasParts)
+                } else {
+                    other.whole.map(|_| WhyNot::IsPart)
+                }
+            } else if other.done {
+                Some(WhyNot::Done)
+            } else if let Some(whole) = other.whole.filter(|_| other.note) {
+                Some(WhyNot::GoesWith(before.name(whole)))
+            } else {
+                let there = before.plans[plan].on.contains(&to);
+                there.then_some(WhyNot::WaitsForIt)
+            };
+            // A shared plan may name a private one already, and still can't wait for it.
+            let unseen = before.plans[to].private && !before.plans[plan].private;
+            if let Some(why) = why.or(unseen.then_some(WhyNot::OnlyYou)) {
+                return Err(why);
+            }
+        }
+        if self.files.new_private_name(plan, new).is_some() {
+            return Err(WhyNot::OnlyYou);
+        }
+        let had = |wait: &Waited| old.waits.iter().any(|w| w.what == *wait);
+        let added: Vec<&Waited> = new.waits.iter().map(|w| &w.what).collect();
+        let added: Vec<&Waited> = added.into_iter().filter(|w| !had(w)).collect();
+        let nameless = added.iter().any(|w| matches!(w, Waited::Owner(_)));
+        if nameless && !before.plans[plan].private {
+            return Err(WhyNot::NoName);
+        }
+        if new.done != old.done && before.plans[plan].total > 0 {
+            return Err(WhyNot::StepsSayDone);
+        }
+
+        let mut facts: Vec<PlanFacts<'_>> = near.iter().map(|p| self.files.plans[*p]).collect();
+        let after_at = |p: usize| near.partition_point(|n| *n < p);
+        facts[after_at(plan)].lines = new;
+        let after = plan_order(&facts, self.me);
+        let at = &after.placed[after_at(plan)];
+        let whole = at.whole.map(|whole| near[whole]);
+        if at.done {
+            let its_whole = whole.filter(|_| at.note);
+            if old.done.is_some() && new.done.is_none() {
+                return Err(its_whole.map_or(WhyNot::PartsAreDone, |whole| {
+                    WhyNot::GoesWith(before.name(whole))
+                }));
+            }
+            if its_whole.is_some() && !before.placed[plan].done {
+                return Err(WhyNot::Done);
+            }
+            let marked = old.done.is_none() && new.done.is_some();
+            if !added.is_empty() || marked && before.placed[plan].done {
+                return Err(WhyNot::ThisIsDone);
+            }
+        }
+        let Some(to) = picked else { return Ok(()) };
+        if as_whole && whole != picked {
+            // Two plans that say they are parts of each other are nobody's part.
+            let ring = named_whole == picked;
+            return Err(if ring {
+                WhyNot::PartOfThis
+            } else {
+                WhyNot::NoLine
+            });
+        }
+        let waits_for = |to: &usize| near[*to];
+        let mut on = after.plans[after_at(plan)].on.iter().map(waits_for);
+        if !as_whole && !on.any(|on| on == to) {
+            return Err(WhyNot::NoLine);
+        }
+        let ignores = after.plans.iter().zip(near).any(|(after, p)| {
+            let mut ignored = after.ignored.iter().map(waits_for);
+            ignored.any(|named| !before.plans[*p].ignored.contains(&named))
+        });
+        let mut circles = after.circles().into_iter();
+        if ignores || circles.any(|(p, to)| !self.circles.contains(&(near[p], near[to]))) {
+            // A whole that this plan waits for, and that doesn't wait for it.
+            let only_this = as_whole && !before.leads(to)[plan];
+            return Err(if only_this {
+                WhyNot::WaitsForIt
+            } else {
+                WhyNot::WaitsForThis
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Whether the lines `new` of a shared plan name a private one that its lines don't name yet, by a
@@ -259,15 +401,7 @@ pub fn names_private(plans: &[PlanFacts<'_>], plan: usize, new: &PlanLines) -> b
 
 /// The first name that [`names_private`] speaks of, to say it to who wrote it.
 pub fn new_private_name(plans: &[PlanFacts<'_>], plan: usize, new: &PlanLines) -> Option<String> {
-    if is_private(plans[plan].path) {
-        return None;
-    }
-    let files = Files::of(plans);
-    let had = files.private_names(plan, plans[plan].lines);
-    let had: HashSet<String> = had.map(|n| n.key).collect();
-    let mut names = files.private_names(plan, new);
-    let name = names.find(|n| !had.contains(&n.key))?;
-    Some(files.for_a_screen(plan, &name.path))
+    Files::of(plans).new_private_name(plan, new)
 }
 
 // ---- Which plan a path means ----
@@ -418,6 +552,18 @@ impl<'a> Files<'a> {
             Found::Several(_) => true,
             Found::Private | Found::NotThere | Found::Other => false,
         }
+    }
+
+    /// [`new_private_name`]
+    fn new_private_name(&self, plan: usize, new: &PlanLines) -> Option<String> {
+        if is_private(self.plans[plan].path) {
+            return None;
+        }
+        let had = self.private_names(plan, self.plans[plan].lines);
+        let had: HashSet<String> = had.map(|n| n.key).collect();
+        let mut names = self.private_names(plan, new);
+        let name = names.find(|n| !had.contains(&n.key))?;
+        Some(self.for_a_screen(plan, &name.path))
     }
 
     /// The private plans that the lines of a shared plan name: by a path, by a file's name that
@@ -790,6 +936,46 @@ fn is_me(who: &str, me: Option<&str>) -> bool {
     let me = me.unwrap_or_default();
     let first = me.split_whitespace().next().unwrap_or_default();
     !who.is_empty() && (who == plain(first) || who == plain(me))
+}
+
+/// How a line names a person: `@Ana`, or `@Ana-Garcia` where `@Ana` would be one more of the team
+/// too, without any sign that ends a name in a line. `team`: the names of all people in it, this
+/// one among them; `None` when nobody knows them. `None`: nothing is left of the name.
+pub fn person_as_written(name: &str, team: Option<&[&str]>) -> Option<String> {
+    let words = name.split_whitespace().map(|word| {
+        let mut word = word.to_owned();
+        word.retain(|c| c.is_alphanumeric() || matches!(c, '-' | '\''));
+        word
+    });
+    let words: Vec<String> = words.filter(|w| !w.is_empty()).collect();
+    let first = format!("@{}", words.first()?);
+    let only_one = team.is_some_and(|team| {
+        let so_called = team.iter().filter(|other| is_me(&first, Some(other)));
+        so_called.count() < 2
+    });
+    Some(match only_one && !is_the_owner(&first) {
+        true => first,
+        false => format!("@{}", words.join("-")),
+    })
+}
+
+/// The longest text of what a person does, as [`ONE_LINE_ONLY`] says it.
+const WHAT_MAX: usize = 200;
+
+/// What a person does, as a line says it. Without `who` it is the person whose plan it is. The
+/// error is the sentence that says why it can't be written.
+pub fn person_does(who: Option<&str>, what: &str) -> Result<Waited, &'static str> {
+    let what = what.trim().to_owned();
+    if what.is_empty() || what.chars().count() > WHAT_MAX || what.contains(char::is_control) {
+        return Err(ONE_LINE_ONLY);
+    }
+    Ok(match who {
+        Some(who) => Waited::Named {
+            who: who.trim().to_owned(),
+            what,
+        },
+        None => Waited::Owner(what),
+    })
 }
 
 // ---- Circles ----

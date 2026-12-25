@@ -22,7 +22,9 @@ mod graph;
 mod shown;
 mod told;
 pub(crate) mod words;
-pub use files::{may, names_private, new_private_name, plan_order};
+pub use files::{
+    may, may_each, names_private, new_private_name, person_as_written, person_does, plan_order,
+};
 pub use shown::{groups, header, menu, opened, row, state, then};
 pub use told::{told, told_elsewhere};
 pub use words::*;

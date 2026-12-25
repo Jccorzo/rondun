@@ -751,6 +751,98 @@ fn a_plan_that_can_not_be_chosen_says_why() {
     assert!(new.lines.waits.is_empty());
 }
 
+/// The time of a picker is that of its plans, and not of all plans for each of them.
+#[test]
+fn only_the_plans_that_can_matter_are_looked_at_for_each_choice() {
+    let plans: Vec<Made> = (0..1_000)
+        .map(|n| {
+            let wait = format!("Waits for: plans/{}.md", n + 1);
+            let lines = [wait.as_str()];
+            let lines = if n % 5 < 4 { &lines[..] } else { &[] };
+            Made::new(
+                &format!("plans/{n}.md"),
+                &format!("Plan {n}"),
+                (0, 0, 1),
+                lines,
+            )
+        })
+        .collect();
+    let facts = facts(&plans);
+    let near = files::Near::of(&facts);
+    let mut new = plans[7].clone();
+    new.change(LineChange::Wait(&Waited::Path("plans/501.md".into())));
+    let near = near.to(&plans[7].path, &new.lines);
+    assert_eq!(near, [5, 6, 7, 8, 9, 500, 501, 502, 503, 504]);
+}
+
+/// The name that goes into a line is read by one person of the team and by nobody else.
+#[test]
+fn a_person_is_written_so_that_only_they_know_themselves_by_it() {
+    let team = [
+        "José Ruiz",
+        "Jose Perez",
+        "André Roux",
+        "Andre Silva",
+        "Ana García",
+        "Luis O'Neil",
+        "You Chen",
+        "  Mary-Ann  J. Lee ",
+        "Bo",
+    ];
+    for (name, written) in [
+        ("José Ruiz", "@José-Ruiz"),
+        ("Jose Perez", "@Jose-Perez"),
+        ("André Roux", "@André-Roux"),
+        ("Andre Silva", "@Andre-Silva"),
+        ("Ana García", "@Ana"),
+        ("Luis O'Neil", "@Luis"),
+        // `@you` is whose plan it is.
+        ("You Chen", "@You-Chen"),
+        ("  Mary-Ann  J. Lee ", "@Mary-Ann"),
+        ("Bo", "@Bo"),
+    ] {
+        let who = person_as_written(name, Some(&team));
+        assert_eq!(who.as_deref(), Some(written));
+        let line = format!("Waits for: {written}: buy tape");
+        let plans = [Made::new("personal/plans/a.md", "A", (0, 0, 1), &[&line])];
+        let read_by = |me: &&str| {
+            let order = plan_order(&facts(&plans), Some(me));
+            matches!(order.placed[0].waits[0].on, On::You(_))
+        };
+        let readers: Vec<&str> = team.into_iter().filter(read_by).collect();
+        assert_eq!(readers, [name], "{written}");
+    }
+    // Nobody else is in it, and nobody knows who is.
+    assert_eq!(
+        person_as_written("Ana García", Some(&[])).as_deref(),
+        Some("@Ana")
+    );
+    assert_eq!(
+        person_as_written("Ana García", None).as_deref(),
+        Some("@Ana-García")
+    );
+    assert_eq!(person_as_written(" (:) ", Some(&[])), None);
+}
+
+#[test]
+fn what_a_person_does_is_one_line_of_at_most_200_letters() {
+    let long = "é".repeat(200);
+    let ana = |what: &str| person_does(Some(" @Ana "), what);
+    let named = |what: &str| Waited::Named {
+        who: "@Ana".into(),
+        what: what.into(),
+    };
+    assert_eq!(ana(" buy tape "), Ok(named("buy tape")));
+    assert_eq!(ana(&long), Ok(named(&long)));
+    assert_eq!(
+        person_does(None, "buy tape"),
+        Ok(Waited::Owner("buy tape".into()))
+    );
+    for what in ["", "  ", &format!("{long}!"), "buy\ntape", "buy\u{7}tape"] {
+        assert_eq!(ana(what), Err(ONE_LINE_ONLY), "{what:?}");
+    }
+}
+
 /// A person in a shared plan has a name, or each reader would take "the owner" for somebody else.
 #[test]
 fn a_shared_plan_names_the_person_who_does_something() {
@@ -1705,6 +1797,33 @@ fn works_on_it(order: &Order, stands: &[Stand], plan: usize) -> bool {
     sessions.any(OnIt::live)
 }
 
+/// A picker asks of all plans at once and looks only at those that can matter. Each answer is the
+/// one for that plan alone with all plans of the project looked at.
+fn check_a_picker(dice: &mut Dice, plans: &[Made]) {
+    let facts = facts(plans);
+    let plan = dice.throw(plans.len());
+    let others: Vec<(PlanLines, Option<usize>)> = (0..plans.len())
+        .map(|other| {
+            let mut new = plans[plan].clone();
+            let path = plans[other].path.as_str();
+            let wait = Waited::Path(path.to_owned());
+            new.change(match dice.in_a_hundred(50) {
+                true => LineChange::Wait(&wait),
+                false => LineChange::PartOf(path),
+            });
+            (new.lines, Some(other))
+        })
+        .collect();
+    let answers = may_each(&facts, ME, plan, others.iter().map(|(new, to)| (new, *to)));
+    let project = files::Project::of(&facts, ME, plan);
+    let all: Vec<usize> = (0..plans.len()).collect();
+    for ((new, to), answer) in others.iter().zip(answers) {
+        let why = || format!("{} and {to:?}\n{}", plans[plan].path, all_texts(plans));
+        assert_eq!(answer, project.may_among(&all, new, *to), "{}", why());
+        assert_eq!(answer, may(&facts, ME, plan, new, *to), "{}", why());
+    }
+}
+
 /// What each allowed change of these plans does.
 fn check_the_changes(dice: &mut Dice, plans: &[Made], allowed: &mut [usize; 2]) {
     let before = both(plans).0;
@@ -1807,6 +1926,7 @@ fn many_made_up_groups_come_to_an_end_and_say_nothing_false() {
         check_the_words(&plans);
         check_without_lines(&plans);
         check_the_changes(&mut dice, &plans, &mut allowed);
+        check_a_picker(&mut dice, &plans);
 
         let mut left = worked_off(&plans);
         let order = both(&left).0;
