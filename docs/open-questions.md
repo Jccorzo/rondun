@@ -2383,13 +2383,24 @@ Left open, each with what the code does:
     a new file of that save, with the machine's id, whose versions count from 1 again. The machine
     then knows more versions than the team has. It asks for the file's versions, and has the
     team's text when they say that the file was made anew. When the new file was over 1 MiB from its
-    first version on, the text here is a copy beside it.
+    first version on, the text here is a copy beside it. Where nothing of the file is on the machine,
+    there is nothing to lose, and it has the team's text whatever the versions say.
     **Open:** when they don't say so, the file here stays as it is until the team has more versions
     of it. The team's server may have been put back to an earlier copy, and the text here be the
-    only one. And an edit made there after the update, before the first pass, is a copy as above,
-    but for one case: when the new file has just as many versions as the machine knows of the old
-    one, the edit is the new file's next version, as a delete there is. The text before it is in
-    the file's history.
+    only one. That holds for a conflict copy that a person kept as a file of its own too: its first
+    version also says that it was written on a later one, and its path tells the two apart
+    (`rules::project_file::is_conflict_path`). And an edit made there after the update, before the
+    first pass, is a copy as above, but for one case: when the new file has just as many versions as
+    the machine knows of the old one, the edit is the new file's next version, as a delete there is.
+    The text before it is in the file's history.
+    **Open:** a deleted file can stay in one folder and read as up to date there. That takes a row
+    that the old version mixed up: it has the id of a file that the team deleted, and the versions
+    and the text of a later file at the same path, which the team deleted too before the update.
+    Nothing here says that the text is of the later file, so the machine takes it for one that only
+    it has, and keeps it. Tried with 60 orders of saves and deletes before the update: it is so in
+    12, all of them with the later file deleted before the update (in 45 of 60 on 0.2.20). A repair
+    would have to guess from the text, and could take away the only copy of one. A person who sees
+    such a file removes it.
 25. **The team deleted a file and made another at its path.** A machine that hears of both at once
     removes the first and has the second a pass later. Before 0.2.21, it never got the second.
     **Open:** when the first was edited there and that edit is held back (it waits for a yes, say),

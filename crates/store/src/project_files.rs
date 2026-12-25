@@ -13,8 +13,8 @@ use api::project::{ProjectFileVersions, ProjectFileView};
 use api::project_media::FileFacts;
 use rules::project_file::{
     FileStatus, FileSync, FileWord, HeldBack, MAX_FILE_BYTES, SyncMove, VersionKind, VersionSource,
-    Visibility, among_newest, check_path, file_sync_step, path_key, push_refusal_settles,
-    visibility, within_keep,
+    Visibility, among_newest, check_path, file_sync_step, is_conflict_path, path_key,
+    push_refusal_settles, visibility, within_keep,
 };
 use rules::project_file::{Place, TOP_FILE_BYTES};
 use rules::project_media::{FileKind, PreviewState};
@@ -113,8 +113,13 @@ impl FileRow {
     /// older text does, and a delete of it is never one of the team's newest. The first version has
     /// none before it: 0, and [`Store::count_again`] says what becomes of the text.
     ///
+    /// A row that says only that the file is gone here, or isn't here yet, has no text to lose: when the
+    /// team has none of what it knows, it is based on nothing, and the team's file comes.
+    ///
     /// `None`: nothing says it. The team's server can have been put back to an earlier copy, and the
-    /// text here be the only one.
+    /// text here be the only one. A conflict copy's first version says the one that its writer had
+    /// seen, also once a person kept the copy as a file of its own: its path tells
+    /// ([`is_conflict_path`]).
     pub fn based_on(&self, its: &ProjectFileVersions) -> Option<i64> {
         if self.base_version == 0 {
             return Some(0);
@@ -123,8 +128,12 @@ impl FileRow {
         if let Some(version) = same.map(|v| v.version).max() {
             return Some(version);
         }
+        if is_idle(self) {
+            return Some(0);
+        }
         let first = its.versions.iter().find(|v| v.version == 1);
-        let made_anew = its.file.conflict_of.is_none() && first.is_some_and(|v| v.base_version > 0);
+        let was_a_copy = its.file.conflict_of.is_some() || is_conflict_path(&its.file.path);
+        let made_anew = !was_a_copy && first.is_some_and(|v| v.base_version > 0);
         let gone = its.file.status.known() == Some(FileStatus::Gone);
         let up_to_date = self.on_disk && self.sync == FileSync::Synced;
         let older = if up_to_date { its.file.version - 1 } else { 0 };
@@ -3907,6 +3916,12 @@ pub(crate) mod tests {
             base_version: 3,
         });
         assert_eq!(asked.based_on(&copy), None);
+        // The same once a person kept the copy as a file of its own. Another file with such a first
+        // version is one that the team made anew.
+        copy.file.conflict_of = None;
+        assert_eq!(asked.based_on(&copy), Some(1));
+        copy.file.path = rules::project_file::conflict_path("a.md", "Ana", T0, |_| false);
+        assert_eq!(asked.based_on(&copy), None);
 
         let its = versions_of(head, &[(4, Some("n1")), (1, Some("nn"))]);
         assert_eq!(asked.based_on(&its), Some(1));
@@ -3923,6 +3938,26 @@ pub(crate) mod tests {
         }
     }
 
+    /// The team has an earlier version of a file that is known as deleted here: it comes, whatever the
+    /// numbers say. There is no text here that this could take away.
+    #[test]
+    fn a_file_known_as_deleted_that_the_team_has_is_fetched() {
+        let mut s = store();
+        let p = team_project(&mut s);
+        pulled_at(&mut s, &p, "f", 4, "aa");
+        s.record_head(&p, &view("f", "a.md", 5, None), false)
+            .unwrap();
+        s.pulled("f", 5, None, None, None, T0).unwrap();
+        let asked = s.file("f").unwrap();
+        let head = view("f", "a.md", 1, Some("nn"));
+        let seen = s.record_head(&p, &head, false).unwrap();
+        assert_eq!(seen, HeadSeen::Earlier(asked.clone()));
+        let its = versions_of(head, &[(0, Some("nn"))]);
+        let seen = s.count_again(&asked, &its, false, T0).unwrap();
+        let r = s.file("f").unwrap();
+        assert_eq!((r.base_version, r.head_version), (0, 1));
+        assert_eq!(seen, HeadSeen::Fetch(r));
+    }
     /// The answer to a write can come after another process of this machine heard of a later version:
     /// that one is still to fetch.
     #[test]

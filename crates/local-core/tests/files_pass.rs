@@ -1398,6 +1398,98 @@ async fn a_personal_file_that_the_team_cleared_stays_here() {
     }
 }
 
+/// The team's server is put back to an earlier copy, and the list is read again. The text on a
+/// machine can be the only one by then, so it stays. That is also so for a file that began as a
+/// conflict copy and that a person kept as a file of its own.
+#[tokio::test]
+async fn a_text_stays_when_the_teams_server_is_put_back() {
+    for kept_copy in [false, true] {
+        let fake = FakeServer::start().await;
+        let (ana, team, project) = team(&fake).await;
+        let mut laptop = Machine::of(&fake, &ana, &team, &project).await;
+        let mut desk = Machine::of(&fake, &ana, &team, &project).await;
+        let mut path = "plan.md".to_owned();
+        laptop.put(&path, b"one");
+        laptop.pass().await;
+        desk.pass().await;
+        if kept_copy {
+            laptop.put(&path, b"the laptop's");
+            laptop.pass().await;
+            desk.put(&path, b"the desk's");
+        }
+        for _ in 0..2 {
+            laptop.pass().await;
+            desk.pass().await;
+        }
+        if kept_copy {
+            let files = fake.project_files(&project);
+            let copy = files.iter().find(|f| f.conflict_of.is_some());
+            let copy = copy.expect("the copy");
+            path = copy.path.clone();
+            let keep = api::project::ProjectFileResolve {
+                write: api::common::FileWriteId::new(new_id()),
+                action: rules::project_file::ResolveAction::KeepBoth.into(),
+                seen_original: None,
+            };
+            let reply = laptop
+                .server
+                .route::<_, serde_json::Value>(
+                    "project_file_resolve",
+                    &[team.as_str(), project.as_str(), copy.id.as_str()],
+                    None,
+                    Some(&keep),
+                )
+                .await;
+            assert!(matches!(reply, Reply::Done { .. }), "kept");
+        }
+        for text in [&b"second"[..], b"and third", b"the newest"] {
+            laptop.put(&path, text);
+            laptop.pass().await;
+            desk.pass().await;
+        }
+        let file = on_server(&fake, &project, &path).unwrap();
+        assert!(file.conflict_of.is_none());
+        fake.put_back_project_file(&file.id, 2);
+        for m in [&mut laptop, &mut desk] {
+            m.store.reset_cursor(&m.project).unwrap();
+            for _ in 0..3 {
+                m.pass().await;
+                let text = m.read(&path);
+                assert_eq!(text.as_deref(), Some(&b"the newest"[..]), "{kept_copy}");
+            }
+        }
+    }
+}
+
+/// A machine knows a file as deleted, at a later version than the team has, and the team has it: as
+/// a rondun before 0.2.21 left one that was saved again. Nothing of it is here that could be lost,
+/// so it comes.
+#[tokio::test]
+async fn a_file_of_the_teams_that_is_known_as_deleted_here_comes() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("plan.md", b"one");
+    m.pass().await;
+    m.put("plan.md", b"two!");
+    m.pass().await;
+    m.remove("plan.md");
+    m.pass().await;
+    let row = m.row("plan.md");
+    assert_eq!((row.base_version, row.base_deleted), (3, true));
+    let id = on_server(&fake, &project, "plan.md").unwrap().id;
+    fake.put_back_project_file(&id, 1);
+    m.store.reset_cursor(&m.project).unwrap();
+    let r = m.pass().await;
+    assert_eq!((r.sent, r.fetched, r.left), (0, 1, 0), "{r:?}");
+    assert_eq!(m.read("plan.md").as_deref(), Some(&b"one"[..]));
+    let row = m.row("plan.md");
+    assert_eq!((row.id.as_str(), row.base_version), (id.as_str(), 1));
+    m.put("plan.md", b"goes on");
+    let r = m.pass().await;
+    assert_eq!((r.sent, r.conflicts, r.left), (1, 0, 0), "{r:?}");
+    assert_eq!(on_server(&fake, &project, "plan.md").unwrap().version, 2);
+}
 /// The team deleted the file and made another at its path, whose versions start at 1 again: that is
 /// the one the desk has from then on. What was saved on the desk meanwhile is a conflict copy.
 #[tokio::test]
