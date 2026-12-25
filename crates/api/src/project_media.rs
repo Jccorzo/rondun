@@ -730,6 +730,23 @@ mod tests {
         let old = strip(example("files_list"), &["stored", "plan"]);
         let back: crate::project::FilesList = serde_json::from_value(old).unwrap();
         assert!(back.files.iter().all(|f| f.plan.is_none()));
+        // An entry says nothing of what holds a file when nothing does. rondun 0.2.19 to 0.2.21
+        // reads that, in the shape it had, but not an entry without `read_only`.
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct OldEntry {
+            held: Option<crate::OpenWord<rules::project_file::HeldBack>>,
+            read_only: bool,
+            conflict_of: Option<String>,
+        }
+        for entry in example("files_list")["files"].as_array().unwrap() {
+            assert!(entry.get("held").is_none(), "{entry}");
+            assert!(entry.get("conflict_of").is_none(), "{entry}");
+            let old: OldEntry = serde_json::from_value(entry.clone()).unwrap();
+            assert!(old.held.is_none() && old.conflict_of.is_none());
+            let without = strip(entry.clone(), &["read_only"]);
+            assert!(serde_json::from_value::<OldEntry>(without).is_err());
+        }
         let old = strip(example("file_read"), &["not_text"]);
         let back: crate::project::FileRead = serde_json::from_value(old).unwrap();
         assert!(back.not_text.is_none());

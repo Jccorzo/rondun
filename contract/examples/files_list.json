@@ -2,8 +2,6 @@
   "files": [
     {
       "changed_at": 1797163020000,
-      "conflict_of": null,
-      "held": null,
       "path": "notes/rollout.md",
       "project": "shop",
       "read_only": false,
@@ -18,8 +16,6 @@
     },
     {
       "changed_at": 1797163020000,
-      "conflict_of": null,
-      "held": null,
       "path": "plans/card-reader.md",
       "plan": {
         "state": "Waits for “plans/order-online.md”, 2 of 6 done",

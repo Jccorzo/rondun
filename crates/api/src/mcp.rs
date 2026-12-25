@@ -145,7 +145,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "sync_files_list",
         description: "List the project files: plans, documents and scripts kept outside git for this repository's project. Also lists read-only files from other projects. Save a plan or document with sync_file_write.\n\
-Call it when you are asked what is next, or which plans can go on side by side. Each plan of this repository's project has `plan`: its title, and in `state` where it stands.\n\
+Call it when you are asked what is next, or which plans can go on side by side. Each plan of this repository's project has `plan`: its title, and in `state` where it stands. What can start comes first, what is done last.\n\
 `Can start`: nothing that is written holds it. These can go on side by side, also beside those in progress, if they don't change the same files: read them to know.\n\
 `In progress`: a step of it is done or being done, so somebody began it. Leave it, unless you are told to go on with it.\n\
 `…; a session has it open`: another session wrote it or read it last, and no step of it is begun. Read it. If it can start, take it by saving its first step as `(doing)`, as below.\n\
@@ -199,7 +199,8 @@ Before you begin a plan, save its first step as `- [ ] (doing) <step>` with sync
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToolContent {
-    /// The answer's JSON as text, for clients that don't read `structuredContent`.
+    /// The answer's JSON as text, for clients that don't read `structuredContent`. Each entry of
+    /// a list has a line of its own.
     Text { text: String },
     /// A picture: base64 of its bytes (standard alphabet, with padding).
     Image {
@@ -224,7 +225,7 @@ impl ToolResult {
     pub fn new(status: u16, body: serde_json::Value) -> ToolResult {
         ToolResult {
             content: vec![ToolContent::Text {
-                text: body.to_string(),
+                text: in_lines(&body),
             }],
             structured_content: body,
             is_error: !(200..300).contains(&status),
@@ -238,6 +239,25 @@ impl ToolResult {
             mime_type: mime_type.to_owned(),
         });
         self
+    }
+}
+
+/// The JSON of an answer with a line for each entry of its lists. A client that shows only the
+/// beginning of a long text cuts it between two lines.
+fn in_lines(json: &serde_json::Value) -> String {
+    use serde_json::Value;
+    match json {
+        Value::Array(entries) if entries.iter().any(Value::is_object) => {
+            let entries: Vec<String> = entries.iter().map(Value::to_string).collect();
+            format!("[\n{}\n]", entries.join(",\n"))
+        }
+        Value::Object(fields) => {
+            let fields = fields.iter();
+            let fields =
+                fields.map(|(k, v)| format!("{}:{}", Value::from(k.as_str()), in_lines(v)));
+            format!("{{{}}}", fields.collect::<Vec<_>>().join(","))
+        }
+        other => other.to_string(),
     }
 }
 
@@ -546,6 +566,42 @@ mod tests {
         );
         assert!(ToolResult::new(409, serde_json::json!({})).is_error);
         assert!(!ToolResult::new(201, serde_json::json!({})).is_error);
+    }
+
+    /// A client that shows only the beginning of a long text cuts it between two lines, and shows
+    /// nothing of a text that is all one line.
+    #[test]
+    fn the_text_of_a_tool_result_has_a_line_for_each_entry_of_a_list() {
+        let body = serde_json::json!({
+            "files": [
+                {"path": "plans/a.md", "tags": ["one\ntwo", "\"three\""]},
+                {"path": "plans/b.md", "parts": [{"n": 1}, {"n": 2}]},
+            ],
+            "more": false,
+            "read_only": [],
+            "view": {"places": [{"prefix": "design/"}]},
+        });
+        let r = ToolResult::new(200, body.clone());
+        let [ToolContent::Text { text }] = &r.content[..] else {
+            panic!("{r:?}");
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                r#"{"files":["#,
+                r#"{"path":"plans/a.md","tags":["one\ntwo","\"three\""]},"#,
+                r#"{"parts":[{"n":1},{"n":2}],"path":"plans/b.md"}"#,
+                r#"],"more":false,"read_only":[],"view":{"places":["#,
+                r#"{"prefix":"design/"}"#,
+                "]}}",
+            ]
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(text).unwrap(),
+            body
+        );
+        assert_eq!(r.structured_content, body);
     }
 
     #[test]

@@ -26,7 +26,7 @@ pub(crate) mod words;
 pub use files::{
     may, may_each, names_private, new_private_name, person_as_written, person_does, plan_order,
 };
-pub use listed::{Listed, listed};
+pub use listed::{Listed, Turn, listed};
 pub use shown::{groups, header, menu, opened, row, state, then};
 pub use told::{told, told_elsewhere};
 pub use words::*;

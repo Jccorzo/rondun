@@ -762,9 +762,11 @@ pub struct FileEntry {
     pub changed_at: Time,
     pub word: OpenWord<FileWord>,
     /// Why it isn't sent, when it isn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<OpenWord<HeldBack>>,
     pub read_only: bool,
     /// Set for a conflict copy: the path it was meant for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflict_of: Option<String>,
     /// The SHA-256 of the content on this machine: pass it as `seen` to write. For a file
     /// whose bytes are not on this machine, the SHA-256 of its newest version.
@@ -794,6 +796,8 @@ pub struct FilesList {
     pub project: ProjectRef,
     /// The folder on this machine, as a full path. `None` when the project isn't kept here.
     pub folder: Option<String>,
+    /// By their paths, but the plans that can start first, then those in progress, and those that
+    /// are done last (`rules::plan_order::Turn`).
     pub files: Vec<FileEntry>,
     /// Other places this session may read.
     pub read_only: Vec<ReadOnlyPlace>,

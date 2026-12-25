@@ -7,9 +7,23 @@ use super::shown::{
 };
 use super::*;
 
+/// Where a file stands in the list. An agent may be shown only the beginning of a long answer, so
+/// what it can take comes first and what is done last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Turn {
+    CanStart,
+    InProgress,
+    /// It waits, it goes with another plan, or nothing is written about its order.
+    NotNow,
+    /// A file that is no plan, or a plan of which nothing is said.
+    NoPlan,
+    Done,
+}
+
 /// One plan in the list of files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
+    pub turn: Turn,
     /// As the screen has it, on one line and cut.
     pub title: String,
     /// "Can start", "In progress, 2 of 6 done", "Waits for “plans/stock.md”".
@@ -37,9 +51,13 @@ pub fn listed(
         true => name.to_owned(),
         false => cut(name),
     };
-    let one = |plan| Listed {
-        title: cut(order.title(plan)),
-        state: state(&told, &stands, plan, with_sessions[plan].begun).quoted_by(name),
+    let one = |plan| {
+        let (turn, state) = state(&told, &stands, plan, with_sessions[plan].begun);
+        Listed {
+            turn,
+            title: cut(order.title(plan)),
+            state: state.quoted_by(name),
+        }
     };
     (0..plans.len()).map(one).collect()
 }
@@ -70,11 +88,11 @@ fn for_an_agent(plans: &[PlanFacts<'_>], order: &Order) -> Order {
 
 /// The place, then what the row says of it. "Waits for …" and "Part of …" are the place already.
 /// `open`: a session has the plan or a part of it open, or it has begun.
-fn state(order: &Order, stands: &[Stand], plan: usize, open: bool) -> Sentence {
+fn state(order: &Order, stands: &[Stand], plan: usize, open: bool) -> (Turn, Sentence) {
     let (at, stand) = (&order.placed[plan], &stands[plan]);
     let plain = |text: String| Sentence::from(Piece::Plain(text));
     if stand.place == Place::Done {
-        return plain(stand.place.label().to_owned());
+        return (Turn::Done, plain(stand.place.label().to_owned()));
     }
     let waits = waits(order, stands, plan);
     let with_its_whole = at.whole.is_some() && stand.place == Place::Waits;
@@ -93,9 +111,14 @@ fn state(order: &Order, stands: &[Stand], plan: usize, open: bool) -> Sentence {
     } else {
         (!said).then(|| label.to_owned())
     };
+    let turn = match stand.place {
+        _ if stand.begun => Turn::InProgress,
+        Place::CanStart if !at.note => Turn::CanStart,
+        _ => Turn::NotNow,
+    };
     let why = waits.or_else(|| free(order, stand, plan));
     let all = place.map(plain).into_iter().chain(why);
-    joined(all, ". ").unwrap_or_default()
+    (turn, joined(all, ". ").unwrap_or_default())
 }
 
 /// All that a plan waits for, where a row of the screen has room for the first thing only: up to
@@ -340,6 +363,24 @@ mod tests {
             "Waits for “the permit”. Waits for “plans/mails.md”, which waits for this one. Waits \
              for “plans/stock.md”"
         );
+    }
+
+    /// A tool may show only the beginning of a long answer.
+    #[test]
+    fn what_can_be_taken_comes_before_what_is_done() {
+        let shop = [
+            ("plans/a.md", "A", (2, 0, 0), ""),
+            ("plans/b.md", "B", LEFT, "Waits for: plans/c.md"),
+            ("plans/c.md", "C", (1, 0, 1), ""),
+            ("plans/d.md", "D", LEFT, ""),
+            ("plans/e.md", "E", NO_STEPS, "Part of: plans/d.md"),
+        ];
+        let mut all = told(&shop, &[]);
+        all.sort_by_key(|p| p.turn);
+        let titles: Vec<&str> = all.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles, ["D", "C", "B", "E", "A"]);
+        // What is no plan stands before the plans that are done.
+        assert!(all[3].turn < Turn::NoPlan && Turn::NoPlan < all[4].turn);
     }
 
     #[test]
