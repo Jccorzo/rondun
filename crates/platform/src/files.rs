@@ -154,7 +154,9 @@ fn replace_if(
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
     }
-    // What came out is somebody's save, unless it is known to be the old file.
+    // Whoever had the file open at that moment writes into what came out, and is done by now.
+    let on_disk = sync_folder_of(path);
+    // It is somebody's save, unless it is known to be the old file.
     let is_old = holds(&beside.0, old).unwrap_or(false);
     if !is_old {
         let put_back = || -> io::Result<()> {
@@ -163,7 +165,7 @@ fn replace_if(
             if !holds(&beside.0, Some(bytes))? {
                 crate::sys::exchange(&beside.0, path)?;
             }
-            Ok(())
+            sync_folder_of(path)
         };
         if let Err(e) = put_back() {
             // The save is in the temporary file, and must not go away with it.
@@ -171,8 +173,7 @@ fn replace_if(
             return Err(e);
         }
     }
-    sync_folder_of(path)?;
-    Ok(is_old)
+    on_disk.map(|()| is_old)
 }
 
 /// [`replace_file`] for a file only this user may read: mode `0600` on Unix. On Windows files
