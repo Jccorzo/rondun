@@ -676,6 +676,17 @@ fn a_person_saves_no_shared_plan_with_the_name_of_a_private_one() {
     p.plan(LAUNCH, &text("Waits for: @Ana: a private plan"));
     let mine = text("Waits for: card-reader.md");
     p.plan("personal/plans/launch.md", &mine);
+    // What is no plan has no order: there it is a word like any other.
+    let line = text("Waits for: personal/plans/card-reader.md");
+    for path in [
+        "notes.md",
+        "docs/launch.md",
+        "plans/launch.txt",
+        "plans/launch.csv",
+    ] {
+        p.plan(path, &line);
+        assert_eq!(p.text(path), line, "{path}");
+    }
 }
 
 /// A name that Windows can't hold comes from an editor, and rondun reads the file. So it is

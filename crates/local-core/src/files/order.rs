@@ -186,7 +186,7 @@ pub(super) fn told(
     Ok(order::told(&facts, 0, &saving.was, text))
 }
 
-/// The same refusal for a file that a person makes or brings here, in words for a person.
+/// The same refusal for a plan that a person makes or brings here, in words for a person.
 pub(super) fn names_no_private(
     store: &mut Store,
     folders: &platform::Folders,
@@ -194,6 +194,9 @@ pub(super) fn names_no_private(
     path: &str,
     text: &str,
 ) -> Result<(), FilesError> {
+    if !pf::is_plan_path(path) {
+        return Ok(());
+    }
     let saving = Saving::of(store, folders, p, path, text)?;
     match saving.new_private_name() {
         Some(_) => Err(refused(
