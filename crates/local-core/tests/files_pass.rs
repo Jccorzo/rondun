@@ -1673,6 +1673,70 @@ async fn a_file_that_the_team_never_had_is_not_waited_for() {
     let r = m.pass().await;
     assert_eq!((r.sent, r.conflicts, r.left), (1, 0, 0), "{r:?}");
 }
+
+/// A file with a secret stays here, and a deleted file of the team at its path needs no place in the
+/// folder: the one here keeps its name.
+#[tokio::test]
+async fn a_held_file_keeps_its_name_beside_a_deleted_one_of_the_team() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut laptop = Machine::of(&fake, &ana, &team, &project).await;
+    let mut desk = Machine::of(&fake, &ana, &team, &project).await;
+    let secret = b"token = ghp_abcdefghijklmnopqrstuvwxyz0123456789\n";
+    desk.put("plan.md", secret);
+    desk.pass().await;
+    assert_eq!(desk.row("plan.md").held, Some(HeldBack::Secret));
+    laptop.put("plan.md", b"the laptop's");
+    laptop.pass().await;
+    laptop.remove("plan.md");
+    laptop.pass().await;
+    for _ in 0..2 {
+        let r = desk.pass().await;
+        assert_eq!(r.left, 0, "{r:?}");
+        assert_eq!(desk.read("plan.md").as_deref(), Some(&secret[..]));
+    }
+    desk.put("plan.md", b"no secret any more");
+    for _ in 0..2 {
+        desk.pass().await;
+        laptop.pass().await;
+    }
+    for m in [&mut laptop, &mut desk] {
+        let text = m.read("plan.md");
+        assert_eq!(text.as_deref(), Some(&b"no secret any more"[..]));
+        let files = m.store.files(&m.project).unwrap();
+        assert_eq!(files.iter().filter(|f| f.on_disk).count(), 1);
+    }
+    let live = fake.project_files(&project);
+    let live = live.iter().filter(|f| f.state == FileState::Live);
+    assert_eq!(live.count(), 1);
+}
+
+/// The same for a file left behind that was saved again before the update, so the deleted one and the
+/// live one of the team are both at its path. An answer is lost after the update.
+#[tokio::test]
+async fn a_held_file_left_behind_keeps_its_name() {
+    let fake = FakeServer::start().await;
+    let texts = ["one", "two!", "three"];
+    let (team, project, mut laptop, mut desk) = left_behind(&fake, "plan.md", &texts, 3).await;
+    laptop.remove("plan.md");
+    laptop.pass().await;
+    saved_before_the_update(&team, "plan.md", &mut desk, b"saved again").await;
+    let secret = b"token = ghp_abcdefghijklmnopqrstuvwxyz0123456789\n";
+    desk.put("plan.md", secret);
+    updated(&mut laptop, &mut desk).await;
+    fake.lose_answer_once("project_file_versions");
+    for _ in 0..3 {
+        desk.pass().await;
+        assert_eq!(desk.read("plan.md").as_deref(), Some(&secret[..]));
+    }
+    let row = desk.row("plan.md");
+    let there = fake.project_files(&project);
+    let live = |f: &&testkit::server::ServerFile| f.state == FileState::Live;
+    let its = there.iter().find(live).unwrap();
+    assert_eq!((row.id.as_str(), row.on_disk), (its.id.as_str(), true));
+    assert_eq!((row.held, row.head_version), (Some(HeldBack::Secret), 1));
+}
+
 /// The team deleted the file and made another at its path, whose versions start at 1 again: that is
 /// the one the desk has from then on. What was saved on the desk meanwhile is a conflict copy.
 #[tokio::test]

@@ -2428,6 +2428,9 @@ Left open, each with what the code does:
     beside it, as with a small file that has not arrived yet (`Store::record_found`). Up to 0.2.21 it
     was the next version of the big file, whose text was then in nobody's folder. A person who had the
     file and gave its space back, and a tool that names the version it replaces, still write over it.
+29. **A file held back for a secret, and a deleted one of the team at its path.** The held one keeps its
+    name. It makes room only for a live file of the team. Up to 0.2.21 it could move to a conflict
+    copy's name.
 
 ## A message to a session that is over (2026-12-24)
 

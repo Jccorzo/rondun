@@ -15,7 +15,9 @@ use api::requests::One;
 use api::{Current, ErrorBody};
 use base64::Engine as _;
 use rules::project::{FolderMove, FolderState, Follow, ProjectHomeMove, ProjectState};
-use rules::project_file::{self as pf, FileSync, HeldBack, Place, SyncMove, VersionSource};
+use rules::project_file::{
+    self as pf, FileStatus, FileSync, HeldBack, Place, SyncMove, VersionSource,
+};
 use rules::project_media::{self as pm, PreviewSize, PreviewState};
 use rules::project_presence::{Presence, fetches_again_by_itself};
 use rules::repository::Home;
@@ -2153,7 +2155,8 @@ impl Pass<'_> {
     }
 
     /// After [`Store::record_head`] of `view`, under the project's lock: a file of this machine,
-    /// never sent, at its path is moved aside first if it is held back (a rename loses no bytes).
+    /// never sent, at its path is moved aside first if it is held back (a rename loses no bytes) and
+    /// the team's is a live one.
     /// Returns whether the change is recorded: one whose path the team's deleted file still has
     /// here is not, and is seen again after this pass removed that file.
     fn make_room(
@@ -2167,6 +2170,10 @@ impl Pass<'_> {
             HeadSeen::PathTaken(local) => {
                 if local.sync != FileSync::HeldBack || local.base_version != 0 {
                     // Pending: its send gets `stale` and a conflict copy.
+                    return Ok(true);
+                }
+                if view.status.known() != Some(FileStatus::Live) {
+                    // A deleted file never comes into the folder: the one here is in no way.
                     return Ok(true);
                 }
                 let is_there = disk_path(folder, &local.path).symlink_metadata().is_ok();
