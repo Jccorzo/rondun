@@ -30,8 +30,9 @@ use api::delivery::{LISTED_MAX, SHOWN_MAX, SessionMessages, SessionShown};
 use api::requests::Board;
 use api::views::MessageView;
 use rules::message::{
-    DeliveryMove, DeliveryState, GIVING_FOR, MessageWord, NEWS_FOR, Passing, Reach, SentState,
-    answer_id, delivery_now, delivery_step, message_key, still_news,
+    DeliveryMove, DeliveryState, GIVING_FOR, Hearing, MessageKind, MessageWord, NEWS_FOR, Passing,
+    Reach, SentState, answer_id, delivery_now, delivery_step, heard_before, message_key,
+    still_news,
 };
 use rules::session::SessionState;
 use rules::{ClosedList, Millis};
@@ -119,25 +120,33 @@ const BY_ITS_AGENT: &str =
     "d.state IN ('given', 'reported') AND (s.ended_at IS NULL OR d.given_at <= s.ended_at)";
 
 /// The messages, by `rules::message::message_key`, that the agent of `session` was given in an
-/// earlier session of the same conversation: closed and opened again, the agent still has them.
-/// Only what a hook printed counts. What one took and hadn't printed when the conversation was
-/// closed may never have reached the agent, so it is given again. Nor did what counts as given to a
-/// session since it is over: another agent heard that ([`heard_later`]).
-pub(crate) fn given_before(tx: &Transaction<'_>, session: &str) -> Result<HashSet<String>> {
-    let rows: Vec<(String, String, Option<String>)> = tx
-        .prepare_cached(&format!(
-            "SELECT d.session_id, d.message_id, d.for_session FROM sessions n
-               JOIN sessions s ON {} AND s.generation < n.generation
-               JOIN message_deliveries d ON d.session_id = s.id
-              WHERE n.id = ?1 AND {BY_ITS_AGENT}",
-            crate::session_links::same("s", "n")
-        ))?
-        .query_map([session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    let key = |(earlier, id, to): &(String, String, Option<String>)| {
-        message_key(id, to.as_deref().unwrap_or(earlier))
-    };
-    Ok(rows.iter().map(key).collect())
+/// earlier session of the same conversation, or is being given there now: closed and opened again,
+/// the agent still has them. What a hook took and didn't print in its time never reached the agent,
+/// so it isn't among them. Nor is what counts as given to a session since it is over: another agent
+/// heard that ([`heard_later`]).
+pub(crate) fn given_before(
+    tx: &Transaction<'_>,
+    session: &str,
+    now: Millis,
+) -> Result<HashMap<String, Hearing>> {
+    let mut stmt = tx.prepare_cached(&format!(
+        "SELECT d.message_id, coalesce(d.for_session, d.session_id), d.state, d.giving_until
+           FROM sessions n
+           JOIN sessions s ON {} AND s.generation < n.generation
+           JOIN message_deliveries d ON d.session_id = s.id
+          WHERE n.id = ?1 AND (d.state = 'giving' OR ({BY_ITS_AGENT}))",
+        crate::session_links::same("s", "n")
+    ))?;
+    let mut rows = stmt.query([session])?;
+    let mut out: HashMap<String, Hearing> = HashMap::new();
+    while let Some(r) = rows.next()? {
+        let key = message_key(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?);
+        let until: Option<i64> = r.get(3)?;
+        let state = delivery_now(word(&r.get::<_, String>(2)?)?, until.map(Millis), now);
+        let heard = out.entry(key).or_default();
+        *heard = state.heard().max(*heard);
+    }
+    Ok(out)
 }
 
 /// The rows that are the message with `key`, of those `whose` holds for.
@@ -167,18 +176,36 @@ fn rows_of(
     Ok(out)
 }
 
-/// Whether the message with `key` was heard for `session`, or is being given now: by its own agent
-/// or by the one of another session that was given it in its place. That stays heard
-/// when the link to that one is taken back.
-pub(crate) fn was_given(
+/// Whether the message with `key` was heard for `session`: by its own agent or by the one of
+/// another session that was given it in its place. That stays heard when the link to that one is
+/// taken back.
+pub(crate) fn heard_for(
     tx: &Transaction<'_>,
     session: &str,
     key: &str,
     now: Millis,
-) -> Result<bool> {
+) -> Result<Hearing> {
     let whose = "session_id = ?1 OR for_session = ?1";
     let rows = rows_of(tx, whose, session, key, now)?;
-    Ok(rows.iter().any(|(_, s)| *s != DeliveryState::Waiting))
+    let heard = rows.iter().map(|(_, state)| state.heard());
+    Ok(heard.max().unwrap_or_default())
+}
+
+/// What a hook took and didn't note in its time waits again ([`delivery_now`]). An open session's
+/// next hook finds that out. For one that is over, and for what was handed on, nothing that happens
+/// in the team says it, so every round asks. Whether there was any: [`hand_on`] sees to it then.
+pub(crate) fn times_ran_out(tx: &Transaction<'_>, repository: &str, now: Millis) -> Result<bool> {
+    let n = tx
+        .prepare_cached(&format!(
+            "UPDATE message_deliveries AS d SET state = ?3, giving_until = NULL
+              WHERE d.state = 'giving' AND d.giving_until <= ?2
+                AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = d.session_id
+                              AND s.repository_id = ?1
+                              AND (d.for_session IS NOT NULL OR s.state NOT IN ({})))",
+            open_states()
+        ))?
+        .execute(params![repository, now.0, DeliveryState::Waiting.as_str()])?;
+    Ok(n > 0)
 }
 
 /// Whether the answer to `session`'s own question is here, for it or for whoever goes on with its
@@ -287,7 +314,10 @@ fn list(
         .iter()
         .filter(|m| (full && m.is_notice()) || !own.has(m))
         .collect();
-    let before = given_before(tx, session)?;
+    // What an earlier session's hook has to print now may never reach the agent: it is given here.
+    let before = given_before(tx, session, now)?;
+    let has_before =
+        |m: &MessageView| before.get(&message_key(m.id.as_str(), session)) == Some(&Hearing::Yes);
     // What waits and isn't listed any more: answered or withdrawn, or shown by another report.
     let mut waiting: Vec<String> = tx
         .prepare_cached(
@@ -311,7 +341,7 @@ fn list(
             (None, Some(to)) => {
                 // Its sender passes on what this machine handed on: one message.
                 let key = message_key(m.id.as_str(), session);
-                let mut has_it = before.contains(&key) || own.has(m);
+                let mut has_it = has_before(m) || own.has(m);
                 let mut being_given = false;
                 for (id, state) in same_message(tx, session, &key, now)? {
                     match state {
@@ -348,7 +378,7 @@ fn list(
                 )?;
             }
             (Some(DeliveryState::Waiting), None) => {
-                let has_it = before.contains(&message_key(m.id.as_str(), session)) || own.has(m);
+                let has_it = has_before(m) || own.has(m);
                 // A version before 0.2.21 let it wait for this session all the same.
                 if let (true, Some(to)) = (has_it, delivery_step(from, DeliveryMove::HasIt)) {
                     tx.execute(
@@ -547,7 +577,8 @@ fn questions_passed_on(
 /// new one gets it here. When one of those on the way is, this machine passes it on by the team
 /// server ([`sent::take_up`]): the machine of the new session can't say for the old one that it was
 /// shown, and the machine of the old one is the only one that surely sees it. What a later session
-/// heard already counts as shown to the old one.
+/// heard already counts as shown to the old one. What a hook is giving now stays where it is until
+/// that is known ([`Hearing::Now`]): a round sees to it again ([`times_ran_out`]).
 ///
 /// `copy_seq`: the feed number of `board`. `fresh`: it was read just now. Repeating it changes
 /// nothing.
@@ -603,15 +634,41 @@ fn hand_on_one(
         true => sent::heard(tx, lines, (id, to), &way.through, &[], now)?,
         false => Heard::No,
     };
+    let mut by_any = heard.hearing();
     // Also by one that nothing here says is on the way from `to`. An open question goes on all the
     // same: the notice that passes it on was heard, and it has no answer yet.
-    let by_another = notice && followed == Some(SentState::Heard) && !open.contains_key(&key);
-    if by_another || matches!(heard, Heard::By(_)) {
-        if old_here {
-            let listed = fresh && w.listed_for.is_none();
-            heard_later(tx, to, id, m.created_at.into(), listed, now)?;
+    if notice && followed == Some(SentState::Heard) && !open.contains_key(&key) {
+        by_any = Hearing::Yes;
+    }
+    // Only this machine gives or sends an answer.
+    if m.answer.is_some() {
+        for session in &way.through {
+            by_any = by_any.max(heard_for(tx, session, &key, now)?);
         }
-        return Ok(w.listed_for.as_deref() != Some(to));
+    }
+    // An answer is heard once, like a notice.
+    let kind = if notice || m.answer.is_some() {
+        MessageKind::Notice
+    } else {
+        MessageKind::Question
+    };
+    let by_conversation = match way.reach.goes_on() {
+        Some(next) if kind == MessageKind::Question => {
+            sent::heard_by_conversation(tx, next, &key, now)?
+        }
+        _ => Hearing::No,
+    };
+    match heard_before(kind, by_any, by_conversation) {
+        Hearing::No => {}
+        Hearing::Now => return Ok(false),
+        Hearing::Yes => {
+            if notice && old_here {
+                let listed = fresh && w.listed_for.is_none();
+                heard_later(tx, to, id, m.created_at.into(), listed, now)?;
+            }
+            // The row of `to` says now that a notice was heard.
+            return Ok(!notice || w.listed_for.as_deref() != Some(to));
+        }
     }
     let linked = matches!(way.reach, Reach::Linked(_));
     let next = match way.reach {
@@ -641,18 +698,7 @@ fn hand_on_one(
     if own_words || !one_is_here || answer_followed {
         return Ok(true);
     }
-    let goes_on = if m.answer.is_some() {
-        // Only this machine gives or sends it.
-        let mut given = false;
-        for session in &way.through {
-            given |= was_given(tx, session, &key, now)?;
-        }
-        !given
-    } else {
-        notice || sent::question_goes_on(tx, &next, &key)?
-    };
     match heard {
-        _ if !goes_on => {}
         Heard::No if old_here && w.with == to && lines.here(tx, &next)? => {
             if same_message(tx, &next, &key, now)?.is_empty() {
                 give(tx, m, to, &next, now)?;
@@ -841,9 +887,13 @@ impl Store {
             for m in messages {
                 let from = state(tx, session, m.as_str(), now)?;
                 if let Some(to) = delivery_step(from, DeliveryMove::Printed) {
+                    // The session may be over by now. Its own agent got it all the same, and a time
+                    // after the end says that another one did ([`BY_ITS_AGENT`]).
                     tx.execute(
                         "UPDATE message_deliveries
-                            SET state = ?3, view = NULL, giving_until = NULL, given_at = ?4
+                            SET state = ?3, view = NULL, giving_until = NULL,
+                                given_at = min(?4, coalesce(
+                                  (SELECT ended_at FROM sessions WHERE id = ?1), ?4))
                           WHERE session_id = ?1 AND message_id = ?2
                             AND state IN ('waiting', 'giving')",
                         params![session, m.as_str(), to.as_str(), now.0],
@@ -1418,6 +1468,31 @@ mod tests {
         assert_eq!(pages(&mut s, &next, later).concat().len(), 1);
     }
 
+    /// The board says that a message was heard once a hook noted that it printed it.
+    #[test]
+    fn what_a_hook_is_giving_is_not_said_to_be_heard() {
+        let mut s = store();
+        let old = session(&mut s, "conv-1", 1);
+        let next = session(&mut s, "conv-2", 2);
+        let repository = s.session(&old, T0).unwrap().repository_id;
+        replaced(&s, &old, &next);
+        let m = to(&old, FIRST);
+        s.write(T0, |tx| give(tx, &m, &old, &next, T0)).unwrap();
+        let taken = s.take_messages(&next, 10_000, T0).unwrap().unwrap();
+        let through = [old, next.clone()];
+        let passing = |s: &mut Store| {
+            let lines = Lines {
+                repository: &repository,
+                board: None,
+            };
+            s.read(T0, |tx| sent::passing(tx, &lines, &m, &through, T0))
+                .unwrap()
+        };
+        assert_eq!(passing(&mut s), Passing::On);
+        s.messages_printed(&next, &taken.messages, T0).unwrap();
+        assert_eq!(passing(&mut s), Passing::Heard);
+    }
+
     /// An open question was passed on to a conversation that ended before it heard it, and from
     /// there to another one, which heard it. The first conversation is opened again and goes on
     /// with the work: its agent never got the question.
@@ -1447,8 +1522,10 @@ mod tests {
         let again = session(&mut s, "conv-1", 20);
         // The machine that passes the question on asks the same.
         let key = message_key(FIRST, first);
-        let goes_on = s.write(after(2), |tx| sent::question_goes_on(tx, &again, &key));
-        assert!(goes_on.unwrap());
+        let heard = s.write(after(2), |tx| {
+            sent::heard_by_conversation(tx, &again, &key, after(2))
+        });
+        assert_eq!(heard.unwrap(), Hearing::No);
         s.save_messages(&again, &[on(&again)], &[], after(2))
             .unwrap();
         assert_eq!(pages(&mut s, &again, after(2)).concat().len(), 1);

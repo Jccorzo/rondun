@@ -40,10 +40,10 @@ use api::views::MessageView;
 use api::{MessageId, SessionId, Word};
 use rules::actions::Surface;
 use rules::message::{
-    Address, DeliveryState, Fate, Followed, Line, MessageKind, NotArrived, Passing, Reach,
-    SentMove, SentState, Way, answer_for_successor, answer_id, fate, for_successor, goes_on,
-    heard_after_all_line, message_key, others_may_pass_on, passed_on, passed_on_id, passed_on_line,
-    send, sent_step, unlisted_is_closed, waits_line, way,
+    Address, Fate, Followed, Hearing, Line, MessageKind, NotArrived, Passing, Reach, SentMove,
+    SentState, Way, answer_for_successor, answer_id, fate, for_successor, heard_after_all_line,
+    heard_before, message_key, others_may_pass_on, passed_on, passed_on_id, passed_on_line, send,
+    sent_step, unlisted_is_closed, waits_line, way,
 };
 use rules::session::{SessionState, SessionWord, handle};
 use rules::{ClosedList, Code, Millis, Refusal};
@@ -242,8 +242,13 @@ pub(crate) enum Heard {
     /// This one did, the first of them.
     By(String),
     No,
-    /// Not known here: the team server has these messages, and says of each whether it was shown.
-    Ask(Vec<String>),
+    /// Not known yet.
+    Unknown {
+        /// A hook of this machine is giving it to one of them now ([`Hearing::Now`]).
+        giving: bool,
+        /// The team server has these messages, and says of each whether it was shown.
+        ask: Vec<String>,
+    },
 }
 
 /// Whether one of the sessions `through` which a notice went heard it: `id`, which was sent to
@@ -262,11 +267,13 @@ pub(crate) fn heard(
     now: Millis,
 ) -> Result<Heard> {
     let key = message_key(id, first_to);
-    let mut ask = Vec::new();
+    let (mut giving, mut ask) = (false, Vec::new());
     for session in through {
         if lines.here(tx, session)? {
-            if deliveries::was_given(tx, session, &key, now)? {
-                return Ok(Heard::By(session.clone()));
+            match deliveries::heard_for(tx, session, &key, now)? {
+                Hearing::Yes => return Ok(Heard::By(session.clone())),
+                Hearing::Now => giving = true,
+                Hearing::No => {}
             }
             continue;
         }
@@ -287,23 +294,35 @@ pub(crate) fn heard(
             None => ask.push(under),
         }
     }
-    Ok(if ask.is_empty() {
+    Ok(if !giving && ask.is_empty() {
         Heard::No
     } else {
-        Heard::Ask(ask)
+        Heard::Unknown { giving, ask }
     })
 }
 
-/// Whether an open question goes on to `next` ([`goes_on`]): not when another session of `next`'s own
-/// conversation was given it. Only that one's machine knows that.
-pub(crate) fn question_goes_on(tx: &Transaction<'_>, next: &str, key: &str) -> Result<bool> {
+impl Heard {
+    /// The same, by what is known on this machine.
+    pub(crate) fn hearing(&self) -> Hearing {
+        match self {
+            Heard::By(_) => Hearing::Yes,
+            Heard::Unknown { giving: true, .. } => Hearing::Now,
+            Heard::Unknown { .. } | Heard::No => Hearing::No,
+        }
+    }
+}
+
+/// Whether another session of `next`'s own conversation heard the message with `key`
+/// ([`heard_before`]). Only that one's machine knows that.
+pub(crate) fn heard_by_conversation(
+    tx: &Transaction<'_>,
+    next: &str,
+    key: &str,
+    now: Millis,
+) -> Result<Hearing> {
     // A link leads to the newest session of a conversation, so the ones before aren't on the way.
-    let by_conversation = deliveries::given_before(tx, next)?.contains(key);
-    Ok(goes_on(
-        MessageKind::Question,
-        by_conversation,
-        by_conversation,
-    ))
+    let given = deliveries::given_before(tx, next, now)?;
+    Ok(given.get(key).copied().unwrap_or_default())
 }
 
 /// The id under which the team server has message `id`, sent to `first_to`, for `session`.
@@ -387,7 +406,7 @@ pub(crate) fn passing(
     let mut on = false;
     for session in later {
         for (_, state) in deliveries::same_message(tx, session, &key, now)? {
-            if state != DeliveryState::Waiting {
+            if state.heard() == Hearing::Yes {
                 return Ok(Passing::Heard);
             }
             on = true;
@@ -506,7 +525,8 @@ fn followed_ones(tx: &Transaction<'_>, repository: &str) -> Result<Vec<SentRow>>
 
 /// What is to be done now about a message this machine follows.
 enum Next {
-    /// Nothing: it waits for whom it is with, or for a newer copy of the board.
+    /// Nothing: it waits for whom it is with, for the hook that is giving it, or for a newer copy of
+    /// the board.
     Waits,
     /// The team server is asked about these messages first.
     Ask(Vec<String>),
@@ -568,7 +588,8 @@ impl SentRow {
         if self.kind == MessageKind::Notice {
             match heard(tx, lines, (&self.id, &to.first), &through, read, now)? {
                 Heard::By(session) => return Ok(Next::Heard(session)),
-                Heard::Ask(ids) => ask = ids,
+                Heard::Unknown { giving: true, .. } => return Ok(Next::Waits),
+                Heard::Unknown { ask: ids, .. } => ask = ids,
                 Heard::No => {}
             }
         }
@@ -580,9 +601,10 @@ impl SentRow {
         {
             return Ok(Next::Done);
         }
-        if let Fate::PassOn(next) = &fate {
+        if let (MessageKind::Question, Fate::PassOn(next)) = (self.kind, &fate) {
             let key = message_key(&self.id, &to.first);
-            if self.kind == MessageKind::Question && !question_goes_on(tx, next, &key)? {
+            let by_conversation = heard_by_conversation(tx, next, &key, now)?;
+            if heard_before(self.kind, Hearing::No, by_conversation) != Hearing::No {
                 return Ok(Next::Waits);
             }
         }
@@ -1253,7 +1275,7 @@ impl Store {
             for row in rows.iter().filter(|r| r.kind == MessageKind::Notice) {
                 let Some(to) = &row.to else { continue };
                 let through = row.through(tx, &lines)?;
-                if let Heard::Ask(ids) =
+                if let Heard::Unknown { ask: ids, .. } =
                     heard(tx, &lines, (&row.id, &to.first), &through, &[], now)?
                 {
                     out.extend(ids.into_iter().map(MessageId::new));
@@ -1288,9 +1310,10 @@ impl Store {
     }
 
     /// Decides what becomes of the messages this machine follows in `repository`
-    /// (`rules::message::fate`) and does it. `read`: the messages of [`Store::sent_to_read`] as
-    /// the team server has them. What needs one that wasn't read waits for the next round.
-    /// Repeating it changes nothing. Whether something waits to be sent now.
+    /// (`rules::message::fate`), and of those that a stopped hook left, and does it. `read`: the
+    /// messages of [`Store::sent_to_read`] as the team server has them. What needs one that wasn't
+    /// read waits for the next round. Repeating it changes nothing. Whether something waits to be
+    /// sent now.
     pub fn follow_sent(
         &mut self,
         repository: &str,
@@ -1298,8 +1321,10 @@ impl Store {
         now: Millis,
     ) -> Result<bool> {
         self.write(now, |tx| {
+            // Before this round decides: what a stopped hook took may go on with the work now.
+            let wait_again = deliveries::times_ran_out(tx, repository, now)?;
             let rows = followed_ones(tx, repository)?;
-            let copy = if rows.is_empty() && untold(tx, repository)?.is_empty() {
+            let copy = if !wait_again && rows.is_empty() && untold(tx, repository)?.is_empty() {
                 None
             } else {
                 copy(tx, repository)?
@@ -1336,7 +1361,7 @@ impl Store {
                     }
                 }
             }
-            if let (true, Some((board, seq))) = (answers, &copy) {
+            if let (true, Some((board, seq))) = (answers || wait_again, &copy) {
                 deliveries::hand_on(tx, repository, board, *seq, false, now)?;
             }
             queued |= tell_elsewhere(tx, &lines, now)?;
