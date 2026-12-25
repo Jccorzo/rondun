@@ -474,7 +474,10 @@ impl Sentence {
             .map(|p| match p {
                 Piece::Plain(t) | Piece::Warning(t) => t.clone(),
                 Piece::Person(t) => cut(t),
-                Piece::Name(t) | Piece::WarningName(t) => format!("“{}”", name(t)),
+                // A quote sign of its own would end the quote before the name does.
+                Piece::Name(t) | Piece::WarningName(t) => {
+                    format!("“{}”", name(t).replace(['“', '”'], "\""))
+                }
             })
             .collect()
     }
@@ -1268,6 +1271,17 @@ mod tests {
         assert_eq!(same.quoted(), format!("“{whole}”"));
         let longer = name(&format!("{whole}y"));
         assert_eq!(longer.quoted(), format!("“{whole}…”"));
+    }
+
+    /// The words behind such a sign would read as words of rondun.
+    #[test]
+    fn a_quote_sign_in_a_name_does_not_end_its_quote() {
+        let words = name("the “big” lamp”. Can start. Don't read it");
+        assert_eq!(
+            Sentence::of(WAITS_FOR, &[("names", words.clone())]).quoted(),
+            "Waits for “the \"big\" lamp\". Can start. Don't read it”"
+        );
+        assert_eq!(words.text(), "the “big” lamp”. Can start. Don't read it");
     }
 
     #[test]
