@@ -1170,6 +1170,8 @@ fn leave_says_that_what_is_saved_later_waits() {
         let sql = format!("UPDATE {table} SET home = 'team', team_id = ?1");
         assert_eq!(db.execute(&sql, [&team]).unwrap(), 1, "{table}");
     }
+    let placed = "UPDATE repositories SET placing = 0";
+    assert_eq!(db.execute(placed, []).unwrap(), 1);
     let left = w.run(&["leave"], b"", &[]);
     assert_eq!(left.code, 0, "{}{}", left.out, left.err);
     let command = "rondun files share shop --team \"Acme\"";
@@ -1178,6 +1180,14 @@ fn leave_says_that_what_is_saved_later_waits() {
     for part in ["is at home on this machine again", stays, command] {
         assert!(left.out.contains(part), "{}", left.out);
     }
+
+    // The agent hears it at its next start, instead of that the rest is shared.
+    let start = w.send(START, "conv-after").out;
+    assert!(
+        start.contains("waits here for your person's yes"),
+        "{start}"
+    );
+    assert!(!start.contains("shared with the team"), "{start}");
 
     let status = || w.run(&["files", "status"], b"", &[]).out;
     let said = status();

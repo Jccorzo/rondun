@@ -227,6 +227,7 @@ fn laptop_line(
         &read_only,
         true,
         false,
+        project.sending,
         &found,
     ))
 }

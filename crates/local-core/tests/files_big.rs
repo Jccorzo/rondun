@@ -9,7 +9,7 @@ use api::{MachineId, ProjectId, TeamId};
 use local_core::files::blobs::{Blobs, sha256_hex};
 use local_core::files::{PassOptions, PassReport, folder_of, pass};
 use local_core::net::{NetConfig, Reply, Server, http_client};
-use rules::project_file::{FileSync, HeldBack, MAX_FILE_BYTES, Place};
+use rules::project_file::{FileState, FileSync, HeldBack, MAX_FILE_BYTES, Place};
 use rules::project_media::{FileKind, PreviewSize, PreviewState};
 use rules::project_presence::{Presence, UNSENT_NOT_FREED};
 use rules::project_upload::{
@@ -1032,6 +1032,349 @@ async fn a_conflict_keeps_both_big_files() {
     assert_eq!(m.row(&copy.path).sync, FileSync::Synced);
     let again = m.pass().await;
     assert_eq!((again.sent, again.changed), (0, 0), "{again:?}");
+}
+
+/// A big file made here where the team made a small one, whose text doesn't arrive at first. The
+/// team deletes its file meanwhile: the copy keeps the big one, and nothing is at the path.
+#[tokio::test]
+async fn a_big_files_conflict_that_waits_ends_with_the_teams_delete() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let (status, _) = fake.save_project_file(&ana, &project, "a.bin", b"small", 0);
+    assert_eq!(status, 200);
+    m.put("a.bin", &big(19));
+    fake.lose_answer_once("project_file");
+    m.pass().await;
+    assert_eq!(m.row("a.bin").sync, FileSync::Conflict);
+    let id = on_server(&fake, &project, "a.bin").unwrap().id;
+    assert_eq!(fake.delete_project_file(&ana, &id).0, 200);
+    fake.lose_answer_once("project_file");
+    m.pass().await;
+    for _ in 0..2 {
+        let r = m.pass().await;
+        assert_eq!(r.failed, None, "{r:?}");
+    }
+    assert_eq!(m.read("a.bin"), None);
+    let row = m.row("a.bin");
+    assert_eq!((row.id.as_str(), row.on_disk), (id.as_str(), false));
+    assert_eq!((row.sync, row.presence), (FileSync::Synced, None));
+    assert_eq!((row.base_version, row.base_deleted), (2, true));
+    let copy = copy_of(&fake, &project, "a.bin");
+    assert!(m.read(&copy.path).as_deref() == Some(big(19).as_slice()));
+    let again = m.pass().await;
+    assert_eq!((again.sent, again.changed), (0, 0), "{again:?}");
+}
+
+/// As a rondun before 0.2.21 left a big file that two machines had made at one path: not in the
+/// folder, under an id of its own. It takes the team's when the list is read again, and is one file
+/// here, or none once the team deleted it.
+#[tokio::test]
+async fn a_big_file_not_here_under_an_id_of_its_own_takes_the_teams() {
+    for deleted in [false, true] {
+        let fake = FakeServer::start().await;
+        let (ana, team, project) = team(&fake).await;
+        let mut m = Machine::of(&fake, &ana, &team, &project).await;
+        let s = m.store.files_settings().unwrap();
+        m.store
+            .change_files_settings(s.version, rules::project_presence::FETCH_UP_TO_MIN)
+            .unwrap();
+        fake.save_big_file(&ana, &project, "a.mp4", &big(20), 0);
+        m.pass().await;
+        assert_eq!(m.row("a.mp4").presence, Some(Presence::NotHere));
+        let id = m.row("a.mp4").id;
+        let db = m.folders.data().join(store::FILE_NAME);
+        let db = rusqlite::Connection::open(db).unwrap();
+        db.execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF;
+             UPDATE project_files SET id = 'own' WHERE id = '{id}';
+             UPDATE project_file_versions SET file_id = 'own' WHERE file_id = '{id}';"
+        ))
+        .unwrap();
+        match deleted {
+            true => fake.delete_project_file(&ana, &api::ProjectFileId::new(&id)),
+            false => fake.save_big_file(&ana, &project, "a.mp4", &big(21), 1),
+        };
+        m.store.reset_cursor(&m.project).unwrap();
+        for _ in 0..2 {
+            let r = m.pass().await;
+            assert_eq!((&r.failed, r.sent), (&None, 0), "{r:?}");
+        }
+        let rows = m.store.files(&m.project).unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!((&rows[0].id, rows[0].head_version), (&id, 2));
+        let want = (!deleted).then_some(Presence::NotHere);
+        assert_eq!((rows[0].presence, rows[0].head_deleted), (want, deleted));
+    }
+}
+
+/// This machine's store, opened a second time, to make the rows that an earlier rondun left.
+fn rows_of(m: &Machine) -> rusqlite::Connection {
+    let db = m.folders.data().join(store::FILE_NAME);
+    rusqlite::Connection::open(db).unwrap()
+}
+
+/// As a rondun before 0.2.21 left a big file that was left behind, deleted by the team and saved here
+/// again: the row is based on the new file's first version, and its newest is one of the older file,
+/// which the team never had for this one.
+#[tokio::test]
+async fn a_big_file_that_knows_a_version_of_an_older_one_takes_the_teams() {
+    for saved in [false, true] {
+        let fake = FakeServer::start().await;
+        let (ana, team, project) = team(&fake).await;
+        let mut m = Machine::of(&fake, &ana, &team, &project).await;
+        fake.save_big_file(&ana, &project, "a.mp4", &big(22), 0);
+        m.pass().await;
+        assert_eq!(m.row("a.mp4").presence, Some(Presence::Here));
+        rows_of(&m)
+            .execute_batch(
+                "UPDATE project_files SET head_version = 4, head_sha256 = 'older',
+                   fetch_failed = 'gone', fetch_failed_version = 4;",
+            )
+            .unwrap();
+        if saved {
+            fake.save_big_file(&ana, &project, "a.mp4", &big(23), 1);
+        }
+        m.store.reset_cursor(&m.project).unwrap();
+        let r = m.pass().await;
+        let fetched = usize::from(saved);
+        assert_eq!((r.sent, r.fetched, r.left), (0, fetched, 0), "{r:?}");
+        let (version, seed) = if saved { (2, 23) } else { (1, 22) };
+        assert!(m.read("a.mp4").as_deref() == Some(big(seed).as_slice()));
+        let row = m.row("a.mp4");
+        assert_eq!((row.base_version, row.head_version), (version, version));
+        assert_eq!((row.sync, row.fetch_failed), (FileSync::Synced, None));
+    }
+}
+
+/// The file that the team made anew at `a.bin`, as long as it is not deleted.
+fn made_anew(fake: &FakeServer, project: &ProjectId) -> Option<testkit::server::ServerFile> {
+    let mut all = fake.project_files(project).into_iter();
+    all.find(|f| f.path == "a.bin" && f.state == FileState::Live)
+}
+
+/// A small file left behind, which became a big one at the team in its version `versions`. This
+/// machine knows as many versions of the older one as there are `texts`.
+async fn small_and_big_at_the_team(
+    fake: &FakeServer,
+    texts: &[&[u8]],
+    versions: i64,
+) -> (Machine, ProjectId) {
+    let (ana, team, project) = team(fake).await;
+    let mut m = Machine::of(fake, &ana, &team, &project).await;
+    for text in texts {
+        m.put("a.bin", text);
+        m.pass().await;
+    }
+    let mut other = Machine::of(fake, &ana, &team, &project).await;
+    other.pass().await;
+    let older = on_server(fake, &project, "a.bin").unwrap().id;
+    for one in [&m, &other] {
+        rows_of(one)
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 UPDATE project_files SET id = 'own';
+                 UPDATE project_file_versions SET file_id = 'own';",
+            )
+            .unwrap();
+    }
+    assert_eq!(fake.delete_project_file(&ana, &older).0, 200);
+    // What is saved at the other one makes a new file at the team, whose versions start at 1.
+    for n in 1..versions {
+        other.put("a.bin", format!("saved again {n}").as_bytes());
+        other.pass().await;
+    }
+    other.put("a.bin", &big(24));
+    other.pass().await;
+    let there = made_anew(fake, &project).unwrap();
+    assert_eq!((there.id.as_str(), there.version), ("own", versions));
+    m.store.reset_cursor(&m.project).unwrap();
+    (m, project)
+}
+
+/// The same with a small file: the big one takes its place.
+#[tokio::test]
+async fn a_small_file_left_behind_gives_way_to_a_big_one() {
+    let fake = FakeServer::start().await;
+    let (mut m, _) = small_and_big_at_the_team(&fake, &[b"one", b"two!"], 2).await;
+    let r = m.pass().await;
+    assert_eq!((r.sent, r.fetched, r.left), (0, 1, 0), "{r:?}");
+    assert!(m.read("a.bin").as_deref() == Some(big(24).as_slice()));
+    let row = m.row("a.bin");
+    assert_eq!((row.base_version, row.head_version), (2, 2));
+    assert_eq!(row.presence, Some(Presence::Here));
+}
+
+/// The same, and the store can't be written at some step of it, as when the program ends there. A
+/// file missing here would read as one that a person deleted, and the team would take that: it has
+/// the number of its newest. Its file stays, and is here once the store can be written. When the big
+/// one is the team's first version, the text that was here is a copy beside it.
+#[tokio::test]
+async fn a_repair_cut_short_deletes_nothing_of_the_teams() {
+    for (texts, copies) in [(&[&b"one"[..], b"two!"][..], 0), (&[b"one"], 1)] {
+        for step in ["base_version", "head_version", "disk", "presence"] {
+            let versions = texts.len() as i64;
+            let why = format!("{versions} versions, {step}");
+            let fake = FakeServer::start().await;
+            let (mut m, project) = small_and_big_at_the_team(&fake, texts, versions).await;
+            let db = rows_of(&m);
+            db.execute_batch(&format!(
+                "CREATE TRIGGER full BEFORE UPDATE OF {step} ON project_files
+                 BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;"
+            ))
+            .unwrap();
+            m.pass().await;
+            db.execute_batch("DROP TRIGGER full;").unwrap();
+            for _ in 0..3 {
+                m.pass().await;
+            }
+            let there = made_anew(&fake, &project).expect(&why);
+            assert_eq!(there.version, versions, "{why}");
+            assert!(
+                m.read("a.bin").as_deref() == Some(big(24).as_slice()),
+                "{why}"
+            );
+            let row = m.row("a.bin");
+            assert_eq!(row.base_version, there.version, "{why}");
+            assert_eq!(row.sync, FileSync::Synced, "{why}");
+            let all = fake.project_files(&project);
+            let beside = all.iter().filter(|f| f.conflict_of.is_some());
+            let beside: Vec<_> = beside.map(|f| f.content.as_deref()).collect();
+            assert_eq!(beside, vec![Some(&b"one"[..]); copies], "{why}");
+        }
+    }
+}
+
+/// The same, and a person saved something in the small one before this machine heard of the big one.
+/// The server refuses that: the team never had the version it is written on. It is a copy beside the
+/// big one, and the project goes on.
+#[tokio::test]
+async fn an_edit_of_a_small_file_left_behind_is_a_copy_beside_the_big_one() {
+    let fake = FakeServer::start().await;
+    let texts = [&b"one"[..], b"two!", b"three"];
+    let (mut m, project) = small_and_big_at_the_team(&fake, &texts, 2).await;
+    m.put("a.bin", b"what a person wrote");
+    for _ in 0..3 {
+        let r = m.pass().await;
+        assert!(r.stopped.is_none() && r.failed.is_none(), "{r:?}");
+    }
+    assert_eq!(made_anew(&fake, &project).unwrap().version, 2);
+    assert!(m.read("a.bin").as_deref() == Some(big(24).as_slice()));
+    let row = m.row("a.bin");
+    assert_eq!((row.base_version, row.head_version), (2, 2));
+    assert_eq!(
+        (row.sync, row.presence),
+        (FileSync::Synced, Some(Presence::Here))
+    );
+    let all = fake.project_files(&project);
+    let beside = all.iter().filter(|f| f.conflict_of.is_some());
+    let beside: Vec<_> = beside.map(|f| f.content.as_deref()).collect();
+    assert_eq!(beside, [Some(&b"what a person wrote"[..])]);
+}
+
+/// The team's first version is big, and a person removes the small one before its copy is made. The
+/// big one comes then: nobody removed that.
+#[tokio::test]
+async fn a_small_file_left_behind_and_removed_lets_the_big_one_come() {
+    let fake = FakeServer::start().await;
+    let (mut m, project) = small_and_big_at_the_team(&fake, &[b"one"], 1).await;
+    m.pass().await;
+    assert_eq!(m.read("a.bin").as_deref(), Some(&b"one"[..]));
+    std::fs::remove_file(m.folder().join("a.bin")).unwrap();
+    for _ in 0..2 {
+        m.pass().await;
+    }
+    assert_eq!(made_anew(&fake, &project).unwrap().version, 1);
+    assert!(m.read("a.bin").as_deref() == Some(big(24).as_slice()));
+    assert_eq!(m.row("a.bin").presence, Some(Presence::Here));
+}
+
+/// A person removes a big file here while a teammate saves a newer version of it. The team's stays,
+/// and comes here as a file does that this machine never had: by itself up to the setting. Also when
+/// the team's server didn't take the delete at first, and this machine heard of the newer version
+/// meanwhile, or when the answer to the delete was lost, and the file saved again after it.
+#[tokio::test]
+async fn a_big_file_removed_here_that_the_team_saved_again_comes_back() {
+    for (by_itself, first) in [
+        (true, "taken"),
+        (false, "taken"),
+        (true, "busy"),
+        (false, "busy"),
+        (true, "lost"),
+        (false, "lost"),
+    ] {
+        let fake = FakeServer::start().await;
+        let (ana, team, project) = team(&fake).await;
+        let mut m = Machine::of(&fake, &ana, &team, &project).await;
+        fake.save_big_file(&ana, &project, "a.mp4", &big(25), 0);
+        m.pass().await;
+        assert!(m.read("a.mp4").is_some());
+        if !by_itself {
+            let s = m.store.files_settings().unwrap();
+            let least = rules::project_presence::FETCH_UP_TO_MIN;
+            m.store.change_files_settings(s.version, least).unwrap();
+        }
+        std::fs::remove_file(m.folder().join("a.mp4")).unwrap();
+        let mut seen = 1;
+        if first == "lost" {
+            fake.lose_answer_once("project_file_delete");
+            m.pass().await;
+            seen = 2;
+        }
+        fake.save_big_file(&ana, &project, "a.mp4", &big(26), seen);
+        if first == "busy" {
+            let busy = rules::Refusal::new(rules::Code::Unavailable);
+            fake.refuse_once("project_file_delete", busy);
+            m.pass().await;
+            let row = m.row("a.mp4");
+            assert!(row.write_id.is_some() && row.head_version == 2, "{row:?}");
+        }
+        for _ in 0..2 {
+            m.pass().await;
+        }
+        let row = m.row("a.mp4");
+        let why = format!("by itself {by_itself}, the delete {first}: {row:?}");
+        let versions = (row.base_version, row.head_version);
+        assert_eq!(versions, (seen + 1, seen + 1), "{why}");
+        assert_eq!(row.sync, FileSync::Synced);
+        if !by_itself {
+            let there = (row.presence, row.on_disk);
+            assert_eq!(there, (Some(Presence::NotHere), false), "{why}");
+            m.store.get_asked(&row.id).unwrap();
+            m.pass().await;
+        }
+        assert_eq!(m.row("a.mp4").presence, Some(Presence::Here), "{why}");
+        assert!(m.read("a.mp4").as_deref() == Some(big(26).as_slice()));
+        let again = m.pass().await;
+        assert_eq!((again.sent, again.fetched, again.left), (0, 0, 0));
+    }
+}
+
+/// An earlier rondun left such a file as one that is here, with nothing in the folder. It comes when
+/// the team's list is read again.
+#[tokio::test]
+async fn a_big_file_said_to_be_here_that_is_not_comes_back() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    fake.save_big_file(&ana, &project, "a.mp4", &big(27), 0);
+    m.pass().await;
+    std::fs::remove_file(m.folder().join("a.mp4")).unwrap();
+    rows_of(&m)
+        .execute_batch(
+            "UPDATE project_files SET disk = 'gone', disk_sha256 = NULL, disk_size = NULL,
+               disk_mtime_ns = NULL, base_version = 0, base_sha256 = NULL;",
+        )
+        .unwrap();
+    let row = m.row("a.mp4");
+    assert_eq!(
+        (row.presence, row.sync),
+        (Some(Presence::Here), FileSync::Synced)
+    );
+    m.store.reset_cursor(&m.project).unwrap();
+    m.pass().await;
+    assert!(m.read("a.mp4").as_deref() == Some(big(27).as_slice()));
 }
 
 /// A PNG of `w` × `h`.

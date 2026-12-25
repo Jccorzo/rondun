@@ -68,21 +68,31 @@ pub(crate) fn settings(tx: &Transaction<'_>) -> Result<FilesSettingsRow> {
     )?)
 }
 
-/// Keeps what the server says the version `v` is, when it is the file's newest known version:
-/// its size, where its bytes are, its kind, media type, facts and previews. A version without
-/// `stored` is in the database (an older server); a delete has none of it.
-pub(crate) fn note_stored(tx: &Transaction<'_>, id: &str, v: &ProjectFileView) -> Result<()> {
-    let live =
-        v.status.known() == Some(FileStatus::Live) && v.kind.known() != Some(VersionKind::Delete);
-    let s = v.stored.as_ref().filter(|_| live);
-    let place = match s {
+/// Whether `v` is the file as it is now, and not a delete.
+fn is_live(v: &ProjectFileView) -> bool {
+    v.status.known() == Some(FileStatus::Live) && v.kind.known() != Some(VersionKind::Delete)
+}
+
+/// Where the bytes of the version `v` are. A version without `stored` is in the database (an older
+/// server); a delete is nowhere.
+pub(crate) fn place_of(v: &ProjectFileView) -> Option<Place> {
+    let live = is_live(v);
+    match v.stored.as_ref().filter(|_| live) {
         Some(s) => s.place.known(),
         None if live => Some(v.size.map_or(Place::Database, |z| place_for(z.max(0) as u64))),
         None => None,
     }
     // A server that says the bytes are in the bucket of a file of 1 MiB or less, or a word this
     // version doesn't know: the size decides.
-    .or_else(|| live.then(|| place_for(v.size.unwrap_or(0).max(0) as u64)));
+    .or_else(|| live.then(|| place_for(v.size.unwrap_or(0).max(0) as u64)))
+}
+
+/// Keeps what the server says the version `v` is, when it is the file's newest known version:
+/// its size, where its bytes are, its kind, media type, facts and previews. A delete has none of it.
+pub(crate) fn note_stored(tx: &Transaction<'_>, id: &str, v: &ProjectFileView) -> Result<()> {
+    let live = is_live(v);
+    let s = v.stored.as_ref().filter(|_| live);
+    let place = place_of(v);
     let facts = s
         .and_then(|s| s.facts.as_ref())
         .map(serde_json::to_string)
@@ -120,8 +130,9 @@ pub(crate) fn note_stored(tx: &Transaction<'_>, id: &str, v: &ProjectFileView) -
 /// Puts a file's presence in step with its newest version, after the head moved:
 ///
 /// - newest in the bucket: a file with a presence keeps it (`NewVersion`); one on disk is
-///   `here`; one that never was is `coming` or `not_here` (`first_presence`). One not in the
-///   folder takes the team's newest as its base;
+///   `here`; one that never was, or that went with a delete which the team dropped for this
+///   version, is `coming` or `not_here` (`first_presence`). One not in the folder takes the
+///   team's newest as its base;
 /// - newest in the database, or a delete: no presence. One that was not in the folder is then
 ///   a file that never was here (to fetch as any), or one deleted.
 pub(crate) fn settle_presence(tx: &Transaction<'_>, id: &str, sandbox: bool) -> Result<()> {
@@ -133,7 +144,8 @@ pub(crate) fn settle_presence(tx: &Transaction<'_>, id: &str, sandbox: bool) -> 
     // A version newer than one whose fetch failed for good: that failure no longer counts.
     let failure_passed = r.fetch_failed_version.is_some()
         && fetches_again_by_itself(r.fetch_failed_version, r.head_version);
-    let next = match r.presence {
+    let went = r.presence == Some(Presence::Here) && !r.on_disk && clean(&r);
+    let next = match r.presence.filter(|_| !went) {
         Some(p) if failure_passed => {
             let p = presence_step(p, PresenceMove::NewVersion)?;
             let by_itself = fetches_by_itself(
@@ -171,7 +183,7 @@ pub(crate) fn settle_presence(tx: &Transaction<'_>, id: &str, sandbox: bool) -> 
 /// A file whose newest version is not in the bucket (in the database, or a delete) has no
 /// presence. One that was not in the folder is then a file that never was here (to fetch as
 /// any), or one deleted; a fetch of it stops.
-fn leave_bucket(tx: &Transaction<'_>, r: &FileRow) -> Result<()> {
+pub(crate) fn leave_bucket(tx: &Transaction<'_>, r: &FileRow) -> Result<()> {
     if r.presence.is_none() {
         return Ok(());
     }
@@ -627,6 +639,58 @@ mod tests {
             mtime_ns: 7,
             executable: false,
         }
+    }
+
+    /// A big file removed here while a teammate saved a newer version: its delete is dropped, and the
+    /// file is one that this machine never had.
+    #[test]
+    fn a_big_file_whose_delete_the_team_dropped_is_not_here() {
+        for (size, there) in [(2, Presence::Coming), (100, Presence::NotHere)] {
+            let mut s = store();
+            let p = team_project(&mut s);
+            s.record_head(&p, &big_view("f", "a.mp4", 1, 2 * MIB, "aa"), false)
+                .unwrap();
+            s.arrived("f", 1, &stat("aa", 2 * MIB), None, T0).unwrap();
+            let removed = DiskChange {
+                project: p.clone(),
+                path: "a.mp4".into(),
+                new_id: "other".into(),
+                content: None,
+                seen: Some("aa".into()),
+                made_by: VersionSource::Folder,
+                session: None,
+            };
+            s.record_change(&removed, T0).unwrap();
+            s.claim_write("f", "w-1").unwrap().unwrap();
+            let newer = big_view("f", "a.mp4", 2, size * MIB, "bb");
+            let dropped = SyncMove::DeleteDropped {
+                disk_is_what_was_sent: true,
+            };
+            let answer = crate::project_files::tests::stale_without_copy(&newer);
+            let r = s.settle_write("w-1", dropped, &answer).unwrap();
+            assert_eq!((r.presence, r.on_disk), (Some(there), false));
+            assert_eq!((r.base_version, r.head_version), (2, 2));
+            assert_eq!(r.sync, FileSync::Synced);
+        }
+    }
+
+    /// The team cleared a big file that nobody deleted, because its person was out of the team. The
+    /// one here stays. It isn't freed: that leaves the bytes to the team, which has none.
+    #[test]
+    fn a_big_file_that_the_team_cleared_stays_and_is_not_freed() {
+        let mut s = store();
+        let p = team_project(&mut s);
+        let mut v = big_view("f", "personal/a.mp4", 1, 2 * MIB, "aa");
+        s.record_head(&p, &v, false).unwrap();
+        s.arrived("f", 1, &stat("aa", 2 * MIB), None, T0).unwrap();
+        v.status = FileStatus::Gone.into();
+        for _ in 0..2 {
+            s.record_head(&p, &v, false).unwrap();
+            let r = s.file("f").unwrap();
+            assert_eq!((r.on_disk, r.presence), (true, None));
+            assert_eq!((r.sync, r.head_deleted), (FileSync::Synced, false));
+        }
+        assert!(s.free_asked("f").is_err());
     }
 
     #[test]

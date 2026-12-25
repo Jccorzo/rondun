@@ -118,6 +118,7 @@ pub fn parse(flag: Agent, tool_event: &str, input: &[u8], env: Env<'_>) -> Parse
         cwd: text(&v, &["cwd"]).map(clean_path),
         paths: Vec::new(),
         tool_actions: Vec::new(),
+        sent_to_everyone: Vec::new(),
         tool_call: None,
         turn: None,
         title: None,
@@ -282,6 +283,7 @@ fn claude_like(
             if let Some(action) = tool_action(tool, input, is_edit(tool)) {
                 ev.tool_actions.push(action);
             }
+            ev.sent_to_everyone.extend(sent_to_everyone(v));
             Ok(HookEvent::AfterTools)
         }
         "PostToolBatch" => {
@@ -311,6 +313,7 @@ fn claude_like(
                 if let Some(action) = tool_action(tool, input, is_edit(tool)) {
                     ev.tool_actions.push(action);
                 }
+                ev.sent_to_everyone.extend(sent_to_everyone(call));
             }
             Ok(HookEvent::AfterTools)
         }
@@ -676,6 +679,37 @@ fn tool_input(v: &Value) -> Option<&Value> {
 
 fn tool_call_id(v: &Value) -> Option<String> {
     text(v, &["tool_use_id", "toolUseId"]).map(str::to_string)
+}
+
+/// The notice to everyone that a finished tool call sent through rondun's connector. The person
+/// gives the connector its name in the tool, so only the end of the tool's name is known, and the
+/// answer must be the message with the text the call sent. An answer that names the session came
+/// from rondun on this machine, which knows its own.
+fn sent_to_everyone(call: &Value) -> Option<api::MessageId> {
+    let tool = tool_name(call);
+    if !tool.starts_with("mcp__") || !tool.ends_with("__sync_message") {
+        return None;
+    }
+    let body = text(tool_input(call)?, &["body"])?;
+    let answer = call
+        .get("tool_response")
+        .or_else(|| call.get("toolResponse"))?;
+    // The text the agent reads, alone or in the parts MCP has.
+    let parts = answer
+        .get("content")
+        .unwrap_or(answer)
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let texts = parts.iter().filter_map(|part| text(part, &["text"]));
+    let sent = answer.as_str().into_iter().chain(texts).find_map(|t| {
+        serde_json::from_str::<api::requests::One<api::views::MessageView>>(t).ok()
+    })?;
+    let m = sent.view;
+    (m.is_notice()
+        && m.address() == rules::message::Address::Everyone
+        && m.from_session.is_none()
+        && m.body == body)
+        .then_some(m.id)
 }
 
 /// The files a file tool's input names: Grok's resolved path first, then the usual keys, then

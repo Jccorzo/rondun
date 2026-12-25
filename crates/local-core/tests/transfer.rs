@@ -243,6 +243,34 @@ async fn the_newest_checkpoint_is_uploaded_once_and_a_lost_answer_is_sent_again(
     assert_eq!(f.download().await.checkpoint.seq, third);
 }
 
+/// A session that stopped at a limit takes no new work, and its work is still saved: a takeover
+/// goes on from there.
+#[tokio::test]
+async fn a_session_that_stopped_at_a_limit_still_saves() {
+    let f = Fixture::new("limit").await;
+    f.local.record(
+        &f.repo,
+        api::requests::ChangeBody::SessionEvent {
+            session: f.session.clone(),
+            agent: api::Word(Agent::ClaudeCode),
+            external_id: format!("conv-{}", f.session),
+            generation: 1,
+            attended: true,
+            event: api::Word(rules::session::HookEvent::TurnFailed),
+            reason: Some(api::Word(rules::session::PauseReason::RateLimit)),
+            title: None,
+            limit_resets_at: None,
+            child: false,
+        },
+        testkit::NOW.into(),
+    );
+    f.round().await;
+    let seq = f.save("fn login() { 1 }\n", T, None);
+    let done = f.pass(T + 1_000).await.unwrap();
+    assert_eq!(done.sent, [(f.session.as_str().to_owned(), seq)]);
+    assert_eq!(f.download().await.checkpoint.seq, seq);
+}
+
 #[tokio::test]
 async fn the_repository_setting_decides_what_leaves_the_machine() {
     let f = Fixture::new("setting").await;

@@ -1,14 +1,14 @@
 //! One pass over a project folder against the test team server (plan 07, 5 and 11.3): what the
 //! scan finds is sent, what a teammate saves is fetched, and the guards hold.
 
-use api::project::Projects;
+use api::project::{ProjectChanges, Projects};
 use api::requests::One;
 use api::{MachineId, ProjectId, TeamId};
 use local_core::files::blobs::sha256_hex;
 use local_core::files::{PassOptions, PassReport, folder_of, pass};
 use local_core::net::{NetConfig, Reply, Server, http_client};
 use rules::project::FolderState;
-use rules::project_file::{FileSync, HeldBack};
+use rules::project_file::{FileState, FileSync, HeldBack};
 use rules::repository::Home;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -769,6 +769,795 @@ async fn a_stale_send_puts_both_files_in_the_folder() {
     // Nothing more to do.
     let r = m.pass().await;
     assert_eq!((r.sent, r.conflicts, r.fetched), (0, 0, 0), "{r:?}");
+}
+
+/// Two machines write a file with the same path before either has the other's. The team has one file
+/// there, and both have it from then on: what one saves reaches the other, with no more copies.
+#[tokio::test]
+async fn one_new_path_on_two_machines_is_one_file_from_then_on() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut laptop = Machine::of(&fake, &ana, &team, &project).await;
+    let mut desk = Machine::of(&fake, &ana, &team, &project).await;
+    let plan = "plans/plan.md";
+    laptop.put(plan, b"the laptop's");
+    desk.put(plan, b"the desk's");
+    laptop.pass().await;
+    let r = desk.pass().await;
+    assert_eq!(r.conflicts, 1, "{r:?}");
+    assert_eq!(desk.read(plan).as_deref(), Some(&b"the laptop's"[..]));
+    let id = on_server(&fake, &project, plan).unwrap().id;
+    assert_eq!(laptop.row(plan).id, id.as_str());
+    assert_eq!(desk.row(plan).id, id.as_str(), "the team's file");
+    let copy = desk.store.files(&desk.project).unwrap();
+    let copy = copy.iter().find(|f| f.path != plan).expect("the copy");
+    assert_eq!(copy.conflict_of.as_deref(), Some(id.as_str()));
+
+    // Each saves in turn, and the other one gets it.
+    for (n, text) in [b"second", b"third."].into_iter().enumerate() {
+        let (from, to) = match n {
+            0 => (&mut laptop, &mut desk),
+            _ => (&mut desk, &mut laptop),
+        };
+        from.put(plan, text);
+        let r = from.pass().await;
+        assert_eq!((r.sent, r.conflicts), (1, 0), "{r:?}");
+        to.pass().await;
+        assert_eq!(to.read(plan).as_deref(), Some(&text[..]));
+        assert_eq!(to.row(plan).base_version, n as i64 + 2);
+    }
+    assert_eq!(fake.project_files(&project).len(), 2, "the file, one copy");
+}
+
+/// A teammate makes a file at `path`, where the team deleted one, with an id of its own. Its id.
+async fn made_again(m: &Machine, team: &TeamId, path: &str, text: &[u8]) -> String {
+    let (id, sha) = (new_id(), sha256_hex(text));
+    let body = local_core::files::push::write_body(path, 0, text, &sha, false, None);
+    let reply = m
+        .server
+        .route::<_, One<api::project::ProjectFileWritten>>(
+            "project_file_write",
+            &[team.as_str(), &m.project, &id, &new_id()],
+            None,
+            Some(&body),
+        )
+        .await;
+    assert!(matches!(reply, Reply::Done { .. }), "stored");
+    id
+}
+
+/// The deleted file `id` is deleted for good.
+async fn deleted_for_good(m: &Machine, team: &TeamId, id: &str, seen_version: i64) {
+    let reply = m
+        .server
+        .route::<_, One<api::project::ProjectFilePurged>>(
+            "project_file_purge",
+            &[team.as_str(), &m.project, id],
+            None,
+            Some(&api::project::ProjectFilePurge { seen_version }),
+        )
+        .await;
+    assert!(matches!(reply, Reply::Done { .. }), "deleted for good");
+}
+
+/// Two machines of Ana with the plan, after the team saved `texts` of it one after the other. The
+/// desk is as a rondun before 0.2.21 left it when both had made the file: its plan has an id of its
+/// own, up to date at the first `had` versions, and its cursor passed the ones that came after.
+async fn left_behind(
+    fake: &FakeServer,
+    plan: &str,
+    texts: &[&str],
+    had: usize,
+) -> (TeamId, ProjectId, Machine, Machine) {
+    let (ana, team, project) = team(fake).await;
+    let mut laptop = Machine::of(fake, &ana, &team, &project).await;
+    let mut desk = Machine::of(fake, &ana, &team, &project).await;
+    for (n, text) in texts.iter().enumerate() {
+        laptop.put(plan, text.as_bytes());
+        laptop.pass().await;
+        if n < had {
+            desk.pass().await;
+        }
+        if n + 1 == had {
+            let (id, own) = (desk.row(plan).id, new_id());
+            let db = desk.folders.data().join(store::FILE_NAME);
+            let db = rusqlite::Connection::open(db).unwrap();
+            db.execute_batch(&format!(
+                "PRAGMA foreign_keys = OFF;
+                 UPDATE project_files SET id = '{own}' WHERE id = '{id}';
+                 UPDATE project_file_versions SET file_id = '{own}' WHERE file_id = '{id}';"
+            ))
+            .unwrap();
+        }
+    }
+    (team, project, laptop, desk)
+}
+
+/// The update: the desk's cursor had passed all that the team has, and the store's step puts it back
+/// once.
+async fn updated(laptop: &mut Machine, desk: &mut Machine) {
+    laptop.pass().await;
+    let newest = laptop.store.project(&laptop.project).unwrap().cursor;
+    desk.store.set_cursor(&desk.project, newest).unwrap();
+    let r = desk.pass().await;
+    assert_eq!((r.fetched, r.left), (0, 0), "{r:?}");
+    desk.store.reset_cursor(&desk.project).unwrap();
+}
+
+/// Each of the two saves the plan, and the other one gets it, with no more copies.
+async fn go_on_together(plan: &str, laptop: &mut Machine, desk: &mut Machine) {
+    for (n, text) in [&b"the laptop goes on"[..], b"and the desk"]
+        .into_iter()
+        .enumerate()
+    {
+        let (from, to) = match n {
+            0 => (&mut *laptop, &mut *desk),
+            _ => (&mut *desk, &mut *laptop),
+        };
+        from.put(plan, text);
+        let r = from.pass().await;
+        assert_eq!((r.sent, r.conflicts), (1, 0), "{r:?}");
+        to.pass().await;
+        for m in [from, to] {
+            assert_eq!(m.read(plan).as_deref(), Some(text));
+            let r = m.pass().await;
+            assert_eq!((r.sent, r.fetched, r.left), (0, 0, 0), "{r:?}");
+        }
+    }
+}
+
+/// The next pass after the update has the team's text. Nothing is sent for it.
+#[tokio::test]
+async fn a_file_left_behind_under_an_id_of_its_own_catches_up() {
+    let fake = FakeServer::start().await;
+    let texts = ["first", "second", "third"];
+    let (_, project, mut laptop, mut desk) = left_behind(&fake, "plan.md", &texts, 1).await;
+    updated(&mut laptop, &mut desk).await;
+    assert_eq!(desk.read("plan.md").as_deref(), Some(&b"first"[..]));
+    let r = desk.pass().await;
+    assert_eq!((r.sent, r.conflicts, r.fetched), (0, 0, 1), "{r:?}");
+    assert_eq!(desk.read("plan.md").as_deref(), Some(&b"third"[..]));
+    let id = on_server(&fake, &project, "plan.md").unwrap().id;
+    assert_eq!(desk.row("plan.md").id, id.as_str());
+}
+
+/// The team deleted the file before the update. It goes from the desk too, as it went everywhere,
+/// and what is saved there next is the team's file again, on both machines.
+#[tokio::test]
+async fn a_file_left_behind_that_the_team_deleted_goes_too() {
+    for plan in ["plan.md", "personal/plan.md"] {
+        let fake = FakeServer::start().await;
+        let texts = ["one", "two!", "three"];
+        let (_, project, mut laptop, mut desk) = left_behind(&fake, plan, &texts, 3).await;
+        laptop.remove(plan);
+        laptop.pass().await;
+        updated(&mut laptop, &mut desk).await;
+        assert_eq!(desk.read(plan).as_deref(), Some(&b"three"[..]));
+        // No answer to what the desk asks about its file: it stays as it is, and is asked again.
+        fake.lose_answer_once("project_file_versions");
+        let r = desk.pass().await;
+        assert_eq!((r.fetched, r.left), (0, 1), "{r:?}");
+        assert_eq!(desk.read(plan).as_deref(), Some(&b"three"[..]));
+        let r = desk.pass().await;
+        assert_eq!((r.sent, r.fetched, r.left), (0, 1, 0), "{r:?}");
+        assert_eq!(desk.read(plan), None);
+
+        desk.put(plan, b"saved again");
+        let r = desk.pass().await;
+        assert_eq!((r.sent, r.conflicts), (1, 0), "{r:?}");
+        desk.pass().await;
+        assert_eq!(desk.read(plan).as_deref(), Some(&b"saved again"[..]));
+        laptop.pass().await;
+        assert_eq!(laptop.read(plan).as_deref(), Some(&b"saved again"[..]));
+        go_on_together(plan, &mut laptop, &mut desk).await;
+        let live = |f: &testkit::server::ServerFile| f.state == FileState::Live;
+        let files = fake.project_files(&project);
+        assert_eq!(files.iter().filter(|f| live(f)).count(), 1);
+    }
+}
+
+/// The same, and somebody saved the file on the desk before the desk read the team's list again.
+/// The save makes a new file of the team, whose versions start at 1, and no older text comes back.
+#[tokio::test]
+async fn a_save_in_a_file_left_behind_is_not_undone() {
+    let fake = FakeServer::start().await;
+    let texts = ["one", "two!", "three"];
+    let (_, project, mut laptop, mut desk) = left_behind(&fake, "plan.md", &texts, 3).await;
+    laptop.remove("plan.md");
+    laptop.pass().await;
+    updated(&mut laptop, &mut desk).await;
+    desk.put("plan.md", b"what the agent saves now");
+    for _ in 0..3 {
+        desk.pass().await;
+        laptop.pass().await;
+    }
+    for m in [&mut laptop, &mut desk] {
+        let text = m.read("plan.md");
+        assert_eq!(text.as_deref(), Some(&b"what the agent saves now"[..]));
+        let r = m.row("plan.md");
+        assert_eq!((r.base_version, r.head_version), (1, 1));
+        assert_eq!(r.sync, FileSync::Synced);
+    }
+    go_on_together("plan.md", &mut laptop, &mut desk).await;
+    let new = fake.project_files(&project);
+    let new = new.iter().find(|f| f.state == FileState::Live).unwrap();
+    assert_eq!(desk.row("plan.md").id, new.id.as_str());
+}
+
+/// What a rondun before 0.2.21 did with a save in a file left behind that the team had deleted. The
+/// team made a new file of it, with the desk's id and its first version. The desk still had the older
+/// file's newest version, whose number is higher, and took that text from its history again.
+async fn saved_before_the_update(team: &TeamId, plan: &str, desk: &mut Machine, text: &[u8]) {
+    let (row, sha) = (desk.row(plan), sha256_hex(text));
+    let old = desk.read(plan).unwrap();
+    let base = row.base_version;
+    let body = local_core::files::push::write_body(plan, base, text, &sha, false, None);
+    let reply = desk
+        .server
+        .route::<_, One<api::project::ProjectFileWritten>>(
+            "project_file_write",
+            &[team.as_str(), &desk.project, &row.id, &new_id()],
+            None,
+            Some(&body),
+        )
+        .await;
+    assert!(matches!(reply, Reply::Done { answer, .. } if answer.view.created));
+    let blobs = local_core::files::blobs::Blobs::new(&desk.folders);
+    blobs.put(text).unwrap();
+    let db = desk.folders.data().join(store::FILE_NAME);
+    let db = rusqlite::Connection::open(db).unwrap();
+    for (sha, size, by, version) in [
+        (sha, text.len(), "folder", 1),
+        (sha256_hex(&old), old.len(), "team", base),
+    ] {
+        db.execute(
+            "INSERT INTO project_file_versions (file_id, n, kind, sha256, size, at, made_by,
+               server_version)
+             SELECT file_id, max(n) + 1, 'write', ?2, ?3, max(at) + 1, ?4, ?5
+               FROM project_file_versions WHERE file_id = ?1",
+            rusqlite::params![row.id, sha, size as i64, by, version],
+        )
+        .unwrap();
+    }
+    assert_eq!(desk.row(plan), row, "up to date with the older file's text");
+}
+
+/// The file left behind that the desk saved again before the update, once the laptop has it too and
+/// saved it `more` times. Then the update.
+async fn saved_and_updated(
+    fake: &FakeServer,
+    more: usize,
+) -> (TeamId, ProjectId, Machine, Machine) {
+    let texts = ["one", "two!", "three"];
+    let (team, project, mut laptop, mut desk) = left_behind(fake, "plan.md", &texts, 3).await;
+    laptop.remove("plan.md");
+    laptop.pass().await;
+    saved_before_the_update(&team, "plan.md", &mut desk, b"what the agent saved").await;
+    laptop.pass().await;
+    for text in &["and the laptop", "and once more"][..more] {
+        laptop.put("plan.md", text.as_bytes());
+        laptop.pass().await;
+    }
+    updated(&mut laptop, &mut desk).await;
+    assert_eq!(desk.read("plan.md").as_deref(), Some(&b"three"[..]));
+    (team, project, laptop, desk)
+}
+
+/// How often the team saved that file after the desk did. After the second time it has as many
+/// versions as the desk knows of the older one.
+const SAVES: std::ops::Range<usize> = 0..3;
+
+/// The team deleted the file, and somebody saved it on the desk, before the update. The first pass
+/// after it puts the text there that the team has. When an answer is lost, that is one pass later at
+/// most, and the older text stays until then.
+#[tokio::test]
+async fn a_file_left_behind_and_saved_before_the_update_catches_up() {
+    let ask = Some("project_file_versions");
+    for (more, lost) in [
+        (0, None),
+        (1, None),
+        (2, None),
+        (0, ask),
+        (1, Some("project_file")),
+    ] {
+        let why = format!("saved {more} times, lost {lost:?}");
+        let fake = FakeServer::start().await;
+        let (_, project, _, mut desk) = saved_and_updated(&fake, more).await;
+        let files = fake.project_files(&project);
+        let its = files.iter().find(|f| f.state == FileState::Live).unwrap();
+        let mut fetched = 0;
+        if let Some(route) = lost {
+            fake.lose_answer_once(route);
+            let r = desk.pass().await;
+            assert_eq!((r.sent, r.left), (0, 1), "{why}: {r:?}");
+            let text = desk.read("plan.md");
+            assert!(r.fetched == 1 || text.as_deref() == Some(&b"three"[..]));
+            assert_eq!(desk.row("plan.md").sync, FileSync::Synced);
+            fetched = r.fetched;
+        }
+        let r = desk.pass().await;
+        assert_eq!((r.sent, r.left), (0, 0), "{why}: {r:?}");
+        assert_eq!(fetched + r.fetched, 1, "{why}");
+        assert_eq!(desk.read("plan.md"), its.content, "{why}");
+        let row = desk.row("plan.md");
+        assert_eq!(row.id, its.id.as_str());
+        let versions = (row.base_version, row.head_version);
+        assert_eq!(versions, (its.version, its.version), "{why}");
+        let again = desk.pass().await;
+        assert_eq!((again.sent, again.fetched, again.left), (0, 0, 0));
+    }
+}
+
+/// The same: what the desk saves next is no conflict copy, and the laptop gets it.
+#[tokio::test]
+async fn what_is_saved_in_such_a_file_after_the_update_is_the_teams() {
+    for more in SAVES {
+        let fake = FakeServer::start().await;
+        let (_, project, mut laptop, mut desk) = saved_and_updated(&fake, more).await;
+        desk.pass().await;
+        desk.put("plan.md", b"the desk saves");
+        let r = desk.pass().await;
+        assert_eq!((r.sent, r.conflicts), (1, 0), "{more}: {r:?}");
+        desk.pass().await;
+        assert_eq!(
+            desk.read("plan.md").as_deref(),
+            Some(&b"the desk saves"[..])
+        );
+        laptop.pass().await;
+        let got = laptop.read("plan.md");
+        assert_eq!(got.as_deref(), Some(&b"the desk saves"[..]));
+        let files = fake.project_files(&project);
+        assert_eq!(files.len(), 2, "the deleted one and this: {files:?}");
+    }
+}
+
+/// The same: what the laptop saves next reaches the desk, and they go on together.
+#[tokio::test]
+async fn what_the_team_saves_in_such_a_file_after_the_update_arrives() {
+    for more in SAVES {
+        let fake = FakeServer::start().await;
+        let (_, _, mut laptop, mut desk) = saved_and_updated(&fake, more).await;
+        desk.pass().await;
+        laptop.put("plan.md", b"the laptop saves");
+        laptop.pass().await;
+        desk.pass().await;
+        let got = desk.read("plan.md");
+        assert_eq!(got.as_deref(), Some(&b"the laptop saves"[..]), "{more}");
+        go_on_together("plan.md", &mut laptop, &mut desk).await;
+    }
+}
+
+/// The same, and the desk saves the file before its first pass after the update. That save was made
+/// from the older text: it is a conflict copy, and the team's text is at the path from then on. Also
+/// when the save's answer is lost, and the team's list is read while the save is on its way.
+#[tokio::test]
+async fn a_save_in_such_a_file_right_after_the_update_is_one_copy() {
+    for lost in 0..3 {
+        let fake = FakeServer::start().await;
+        let (_, project, mut laptop, mut desk) = saved_and_updated(&fake, 1).await;
+        desk.put("plan.md", b"the desk's edit");
+        for _ in 0..lost {
+            fake.lose_answer_once("project_file_write");
+            desk.pass().await;
+            assert!(desk.row("plan.md").write_id.is_some());
+        }
+        for _ in 0..3 {
+            desk.pass().await;
+            laptop.pass().await;
+        }
+        for m in [&mut laptop, &mut desk] {
+            let text = m.read("plan.md");
+            assert_eq!(text.as_deref(), Some(&b"and the laptop"[..]), "lost {lost}");
+            let files = m.store.files(&m.project).unwrap();
+            let copies: Vec<_> = files.iter().filter(|f| f.conflict_of.is_some()).collect();
+            assert_eq!(copies.len(), 1, "{copies:?}");
+            let text = m.read(&copies[0].path);
+            assert_eq!(text.as_deref(), Some(&b"the desk's edit"[..]));
+        }
+        go_on_together("plan.md", &mut laptop, &mut desk).await;
+        let files = fake.project_files(&project);
+        assert_eq!(files.len(), 3, "the deleted one, this and its copy");
+    }
+}
+
+/// The same, and the team deleted that file too, maybe for good. It goes from the desk, and what is
+/// saved there next is a file of the team again.
+#[tokio::test]
+async fn such_a_file_that_the_team_deleted_again_goes_too() {
+    for (more, purged) in [(0, false), (0, true), (1, false), (1, true)] {
+        let fake = FakeServer::start().await;
+        let (team, project, mut laptop, mut desk) = saved_and_updated(&fake, more).await;
+        let id = laptop.row("plan.md").id;
+        laptop.remove("plan.md");
+        laptop.pass().await;
+        if purged {
+            deleted_for_good(&laptop, &team, &id, more as i64 + 2).await;
+        }
+        let r = desk.pass().await;
+        assert_eq!((r.sent, r.left), (0, 0), "{r:?}");
+        assert_eq!(desk.read("plan.md"), None);
+        desk.put("plan.md", b"saved again");
+        for _ in 0..3 {
+            desk.pass().await;
+            laptop.pass().await;
+        }
+        for m in [&mut laptop, &mut desk] {
+            let text = m.read("plan.md");
+            assert_eq!(
+                text.as_deref(),
+                Some(&b"saved again"[..]),
+                "{more} {purged}"
+            );
+        }
+        go_on_together("plan.md", &mut laptop, &mut desk).await;
+        let files = fake.project_files(&project);
+        let live = files.iter().filter(|f| f.state == FileState::Live);
+        assert_eq!(live.count(), 1);
+    }
+}
+
+/// A team server that has `changes` in its list, and says of anything else that it isn't there. Its
+/// address.
+async fn lists_only(changes: One<ProjectChanges>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let none = rules::Refusal::new(rules::Code::NotFound);
+    let none = api::error::ErrorBody::from_refusal(&none, None);
+    let list = serde_json::to_string(&changes).unwrap();
+    let none = serde_json::to_string(&none).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut to, _)) = listener.accept().await {
+            let mut asked = Vec::new();
+            while !asked.ends_with(b"\r\n\r\n") {
+                match to.read_u8().await {
+                    Ok(byte) => asked.push(byte),
+                    Err(_) => break,
+                }
+            }
+            let asked = String::from_utf8_lossy(&asked).into_owned();
+            let (status, body) = match asked.contains("/changes?") {
+                true => ("200 OK", &list),
+                false => ("404 Not Found", &none),
+            };
+            let answer = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = to.write_all(answer.as_bytes()).await;
+        }
+    });
+    format!("http://{address}")
+}
+
+/// A person was out of the team for longer than it keeps their personal files, and is invited again.
+/// The team lists what they wrote as gone, and nobody deleted it. The text on their machine can be
+/// the only one, so it stays when the list is read again: also when the team had a newer one, and in
+/// a file left behind under an id of its own.
+#[tokio::test]
+async fn a_personal_file_that_the_team_cleared_stays_here() {
+    for (newer, own_id) in [(0, false), (1, false), (1, true)] {
+        let why = format!("{newer} newer versions, own id {own_id}");
+        let fake = FakeServer::start().await;
+        let (_, team, project) = team(&fake).await;
+        let ben = fake.add_person("ben");
+        fake.add_member(&team, &ben, rules::people::Role::Member);
+        let mut m = Machine::of(&fake, &ben, &team, &project).await;
+        m.put("personal/notes.md", b"what Ben wrote");
+        m.pass().await;
+        let reply = m
+            .server
+            .route::<(), One<ProjectChanges>>(
+                "project_changes",
+                &[team.as_str(), &m.project],
+                Some("after=0&limit=100"),
+                None,
+            )
+            .await;
+        let Reply::Done { mut answer, .. } = reply else {
+            panic!("listed")
+        };
+        let [file] = &mut answer.view.files[..] else {
+            panic!("one file")
+        };
+        file.status = rules::project_file::FileStatus::Gone.into();
+        file.version += newer;
+        if own_id {
+            file.id = api::common::ProjectFileId::new(new_id());
+        }
+        let url = lists_only(answer).await;
+        m.server = Server::new(
+            http_client(&NetConfig::default()).unwrap(),
+            &url,
+            Some("token".into()),
+        );
+        m.store.reset_cursor(&m.project).unwrap();
+        let before = m.row("personal/notes.md");
+        for _ in 0..2 {
+            let r = m.pass().await;
+            assert_eq!((r.sent, r.fetched, r.left), (0, 0, 0), "{why}: {r:?}");
+            let text = m.read("personal/notes.md");
+            assert_eq!(text.as_deref(), Some(&b"what Ben wrote"[..]), "{why}");
+            assert_eq!(m.row("personal/notes.md"), before, "{why}");
+        }
+    }
+}
+
+/// The team deleted the file and made another at its path, whose versions start at 1 again: that is
+/// the one the desk has from then on. What was saved on the desk meanwhile is a conflict copy.
+#[tokio::test]
+async fn a_file_left_behind_gives_way_to_the_teams_new_one() {
+    // `purged`: the first one was deleted for good.
+    for (edited, purged) in [(false, false), (false, true), (true, false), (true, true)] {
+        let fake = FakeServer::start().await;
+        let texts = ["one", "two!", "three"];
+        let (team, project, mut laptop, mut desk) = left_behind(&fake, "plan.md", &texts, 3).await;
+        let old = on_server(&fake, &project, "plan.md").unwrap().id;
+        laptop.remove("plan.md");
+        laptop.pass().await;
+        made_again(&laptop, &team, "plan.md", b"made again").await;
+        if purged {
+            deleted_for_good(&laptop, &team, old.as_str(), 4).await;
+        }
+        updated(&mut laptop, &mut desk).await;
+        if edited {
+            desk.put("plan.md", b"the desk's edit");
+        }
+        for _ in 0..3 {
+            desk.pass().await;
+            laptop.pass().await;
+        }
+        let why = format!("edited {edited}, purged {purged}");
+        for m in [&mut laptop, &mut desk] {
+            let text = m.read("plan.md");
+            assert_eq!(text.as_deref(), Some(&b"made again"[..]), "{why}");
+            let files = m.store.files(&m.project).unwrap();
+            let here: Vec<_> = files.iter().filter(|f| f.on_disk).collect();
+            assert_eq!(here.len(), 1 + usize::from(edited), "{why}: {here:?}");
+            if let Some(copy) = here.iter().find(|f| f.path != "plan.md") {
+                let text = m.read(&copy.path);
+                assert_eq!(text.as_deref(), Some(&b"the desk's edit"[..]));
+            }
+        }
+        go_on_together("plan.md", &mut laptop, &mut desk).await;
+    }
+}
+
+/// The team deleted a file and has another one at its path, which this machine has. When the list is
+/// read again it names the deleted one first, with more versions: that says nothing about this one.
+#[tokio::test]
+async fn a_deleted_file_with_the_path_of_a_live_one_changes_nothing() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    for text in [&b"one"[..], b"two!", b"three"] {
+        m.put("a.md", text);
+        m.pass().await;
+    }
+    let old = on_server(&fake, &project, "a.md").unwrap().id;
+    assert_eq!(fake.delete_project_file(&ana, &old).0, 200);
+    m.pass().await;
+    made_again(&m, &team, "a.md", b"made again").await;
+    m.pass().await;
+    let before = m.row("a.md");
+    assert_eq!(m.read("a.md").as_deref(), Some(&b"made again"[..]));
+    assert_ne!(before.id, old.as_str());
+    m.store.reset_cursor(&m.project).unwrap();
+    let r = m.pass().await;
+    assert_eq!((r.sent, r.fetched, r.left), (0, 0, 0), "{r:?}");
+    assert_eq!(m.row("a.md"), before);
+    // The desk never had the deleted one, and its store knows nothing of it.
+    let mut desk = Machine::of(&fake, &ana, &team, &project).await;
+    desk.pass().await;
+    let db = rusqlite::Connection::open(desk.folders.data().join(store::FILE_NAME)).unwrap();
+    db.execute("DELETE FROM project_files WHERE id = ?1", [old.as_str()])
+        .unwrap();
+    let before = desk.row("a.md");
+    assert_eq!(before.base_version, 1);
+    desk.store.reset_cursor(&desk.project).unwrap();
+    let r = desk.pass().await;
+    assert_eq!((r.sent, r.fetched, r.left), (0, 0, 0), "{r:?}");
+    assert_eq!(desk.row("a.md"), before);
+    assert_eq!(desk.read("a.md").as_deref(), Some(&b"made again"[..]));
+}
+
+/// The desk can't put a conflict in place yet: the team's text doesn't arrive. The team goes on
+/// meanwhile, and the desk has the team's newest once it can, also when that is a delete.
+#[tokio::test]
+async fn a_conflict_that_waits_ends_with_the_teams_newest() {
+    for deleted in [false, true] {
+        let fake = FakeServer::start().await;
+        let (ana, team, project) = team(&fake).await;
+        let mut laptop = Machine::of(&fake, &ana, &team, &project).await;
+        let mut desk = Machine::of(&fake, &ana, &team, &project).await;
+        let plan = "plans/plan.md";
+        laptop.put(plan, b"the laptop's");
+        desk.put(plan, b"the desk's");
+        laptop.pass().await;
+        fake.lose_answer_once("project_file");
+        desk.pass().await;
+        assert_eq!(desk.row(plan).sync, FileSync::Conflict);
+        match deleted {
+            true => laptop.remove(plan),
+            false => laptop.put(plan, b"second"),
+        }
+        laptop.pass().await;
+        fake.lose_answer_once("project_file");
+        desk.pass().await;
+        assert_eq!(desk.row(plan).sync, FileSync::Conflict);
+        for _ in 0..3 {
+            desk.pass().await;
+        }
+        let want = (!deleted).then_some(&b"second"[..]);
+        assert_eq!(desk.read(plan).as_deref(), want);
+        let team_has = fake.project_files(&project);
+        let its = team_has.iter().find(|f| f.path == plan).unwrap();
+        let row = desk.row(plan);
+        assert_eq!(
+            (row.id.as_str(), row.base_version, row.head_version),
+            (its.id.as_str(), 2, 2)
+        );
+        assert_eq!(row.sync, FileSync::Synced);
+        let copy = desk.store.files(&desk.project).unwrap();
+        let copy = copy.iter().find(|f| f.path != plan).expect("the copy");
+        let text = desk.read(&copy.path);
+        assert_eq!(text.as_deref(), Some(&b"the desk's"[..]));
+    }
+}
+
+/// The team took an edit, and its answer was lost twice. Meanwhile the team deleted the file and
+/// made another at its path: that one arrives once the write is settled.
+#[tokio::test]
+async fn a_file_made_again_arrives_when_a_write_of_the_deleted_one_was_on_its_way() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("a.md", b"one");
+    m.pass().await;
+    m.put("a.md", b"two!");
+    fake.lose_answer_once("project_file_write");
+    m.pass().await;
+    let old = on_server(&fake, &project, "a.md").unwrap();
+    assert_eq!((old.version, m.row("a.md").write_id.is_some()), (2, true));
+    assert_eq!(fake.delete_project_file(&ana, &old.id).0, 200);
+    let new = made_again(&m, &team, "a.md", b"made again").await;
+    fake.lose_answer_once("project_file_write");
+    for _ in 0..4 {
+        m.pass().await;
+    }
+    assert_eq!(m.read("a.md").as_deref(), Some(&b"made again"[..]));
+    let row = m.row("a.md");
+    assert_eq!((row.id, row.sync), (new, FileSync::Synced));
+}
+
+/// The team made a file again where it had deleted one, and its text doesn't arrive at first. What
+/// is saved at the path here meanwhile is a copy of the new one, and the new one's text is there.
+#[tokio::test]
+async fn a_save_where_the_teams_new_file_is_still_to_come_is_a_copy_of_it() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut laptop = Machine::of(&fake, &ana, &team, &project).await;
+    let mut desk = Machine::of(&fake, &ana, &team, &project).await;
+    laptop.put("a.md", b"one");
+    laptop.pass().await;
+    desk.pass().await;
+    laptop.remove("a.md");
+    laptop.pass().await;
+    let new = made_again(&laptop, &team, "a.md", b"made again").await;
+    // The new one has more versions than the desk knows of the deleted one.
+    for text in [&b"and again"[..], b"and once more"] {
+        laptop.pass().await;
+        laptop.put("a.md", text);
+        laptop.pass().await;
+    }
+    desk.pass().await;
+    fake.lose_answer_once("project_file");
+    let r = desk.pass().await;
+    assert_eq!((r.fetched, r.left), (0, 1), "{r:?}");
+    desk.put("a.md", b"the desk's");
+    for _ in 0..3 {
+        desk.pass().await;
+        laptop.pass().await;
+    }
+    for m in [&mut laptop, &mut desk] {
+        assert_eq!(m.read("a.md").as_deref(), Some(&b"and once more"[..]));
+        assert_eq!(m.row("a.md").id, new);
+        let files = m.store.files(&m.project).unwrap();
+        let copy = files.iter().find(|f| f.path != "a.md").expect("the copy");
+        let text = m.read(&copy.path);
+        assert_eq!(text.as_deref(), Some(&b"the desk's"[..]));
+    }
+    go_on_together("a.md", &mut laptop, &mut desk).await;
+}
+
+/// A change that has to be seen again doesn't bring back the ones before it.
+#[tokio::test]
+async fn the_changes_before_one_that_waits_are_not_read_again() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut laptop = Machine::of(&fake, &ana, &team, &project).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    laptop.put("a.md", b"one");
+    laptop.pass().await;
+    m.pass().await;
+    let start = m.store.project(&m.project).unwrap().cursor;
+    laptop.put("before.md", b"before");
+    laptop.pass().await;
+    laptop.remove("a.md");
+    laptop.pass().await;
+    made_again(&laptop, &team, "a.md", b"made again").await;
+    laptop.put("after.md", b"after");
+    laptop.pass().await;
+    let r = m.pass().await;
+    assert_eq!(r.left, 1, "{r:?}");
+    assert_eq!(m.store.project(&m.project).unwrap().cursor, start + 2);
+    assert_eq!(m.read("after.md").as_deref(), Some(&b"after"[..]));
+    let r = m.pass().await;
+    assert_eq!((r.left, r.fetched), (0, 1), "{r:?}");
+    assert_eq!(m.read("a.md").as_deref(), Some(&b"made again"[..]));
+    let newest = fake.project_files(&project).len() as i64 + 1;
+    assert_eq!(m.store.project(&m.project).unwrap().cursor, newest);
+}
+
+/// An edit of a file that the team deleted meanwhile, while another one took its path: the team has
+/// one live file there, and the edit is a conflict copy of it.
+#[tokio::test]
+async fn an_edit_of_a_deleted_file_whose_path_is_taken_is_a_copy_of_the_new_one() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    for text in [&b"one"[..], b"two!", b"three"] {
+        m.put("a.md", text);
+        m.pass().await;
+    }
+    let old = on_server(&fake, &project, "a.md").unwrap().id;
+    assert_eq!(fake.delete_project_file(&ana, &old).0, 200);
+    made_again(&m, &team, "a.md", b"made again").await;
+    m.put("a.md", b"an edit of the old one");
+    let r = m.pass().await;
+    assert_eq!(r.conflicts, 1, "{r:?}");
+    m.pass().await;
+    let files = fake.project_files(&project);
+    let live: Vec<_> = files
+        .iter()
+        .filter(|f| f.state == FileState::Live)
+        .collect();
+    assert_eq!(live.len(), 2, "{live:?}");
+    let new = live.iter().find(|f| f.path == "a.md").unwrap();
+    assert_eq!(m.read("a.md").as_deref(), Some(&b"made again"[..]));
+    let row = m.row("a.md");
+    assert_eq!((row.id.as_str(), row.base_version), (new.id.as_str(), 1));
+    let copy = live.iter().find(|f| f.path != "a.md").unwrap();
+    assert_eq!(copy.conflict_of.as_ref(), Some(&new.id));
+    let text = m.read(&copy.path);
+    assert_eq!(text.as_deref(), Some(&b"an edit of the old one"[..]));
+}
+
+/// The team deleted a file, and somebody made another one at its path, while this machine was off.
+/// The new one arrives, though the old one still lies in the folder when it is heard of.
+#[tokio::test]
+async fn a_file_made_again_where_the_team_deleted_one_arrives() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("a.md", b"one");
+    m.pass().await;
+    m.put("a.md", b"two");
+    m.pass().await;
+    let old = on_server(&fake, &project, "a.md").unwrap();
+    assert_eq!(fake.delete_project_file(&ana, &old.id).0, 200);
+    let new = made_again(&m, &team, "a.md", b"made again").await;
+    m.pass().await;
+    m.pass().await;
+    assert_eq!(m.read("a.md").as_deref(), Some(&b"made again"[..]));
+    let row = m.row("a.md");
+    assert_eq!(
+        (row.id.as_str(), row.sync),
+        (new.as_str(), FileSync::Synced)
+    );
+    let again = m.pass().await;
+    assert_eq!((again.sent, again.fetched), (0, 0), "{again:?}");
 }
 
 #[tokio::test]

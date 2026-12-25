@@ -26,7 +26,8 @@
 //! tool, and waits [`ASK_WAIT`] at most, so a message sent while the session was idle reaches the
 //! agent at that very prompt. After a tool nothing is asked before the answer: the request that
 //! goes after it brings the messages, and the next tool's answer gives them. What the hook gave
-//! to the agent is reported with the next request that goes, right after the answer.
+//! to the agent is reported with the next event's request, because the hook notes it last: a tool
+//! that stops the hook drops its answer.
 //!
 //! The repository is named by `rules::cloud_pair::cloud_repository`, so a cloud session and a
 //! laptop's clone land on one board; an address of a form it doesn't know is reported to the
