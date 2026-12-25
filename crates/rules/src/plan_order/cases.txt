@@ -1436,6 +1436,96 @@ Waits 1
     [!Everyone who gets this file can read the name of your private plan.]
   (Ideas for the till: In progress)
 
+== … and the private one waits for it too
+# Only their reader has both plans, so nobody else is told of the circle.
+Take cards online | personal/plans/cards.md | 0 0 3 | shop | -
+    Waits for: plans/points.md
+Points for each payment | plans/points.md | 0 0 4 | shop | -
+    Waits for: personal/plans/cards.md
+--
+2 plans
+Can start 0 | Nothing now.
+Waits 2 | [!Some wait for each other. Choose which goes first.]
+  Points for each payment | Waits for your private plan[!, which waits for this one] | Do this first: your private plan
+    [!Everyone who gets this file can read the name of your private plan.]
+  Take cards online | Waits for **Points for each payment**[!, which waits for this one] | Do this first: Points for each payment
+-- personal/plans/cards.md
+Take cards online | Waits
+  Waits for
+    **Points for each payment** [Do this first]
+      [!It waits for this one.]
+-- plans/points.md
+Points for each payment | Waits
+  Waits for
+    **Your private plan** [Do this first]
+      [!It waits for this one.]
+  -
+    [!Everyone who gets this file can read the name of your private plan.]
+
+== … over another plan, and the shared one waits for two private ones
+# The circle is always said, and the button takes away the wait that the sentence names.
+Order online | plans/orders.md | 0 0 2 | shop | -
+    Waits for: personal/plans/lamps.md
+    Waits for: personal/plans/cards.md
+Take cards online | personal/plans/cards.md | 0 0 3 | shop | -
+    Waits for: plans/mails.md
+Send a mail when the order is ready | plans/mails.md | 0 0 4 | shop | -
+    Waits for: plans/orders.md
+What we paid for the lamps | personal/plans/lamps.md | 0 0 1 | shop | -
+--
+4 plans · [1 can start]
+Can start 1
+  What we paid for the lamps | - | Start
+    -> After this: **Order online**, then 2 more
+Waits 3 | [!Some wait for each other. Choose which goes first.]
+  Order online | Waits for your private plan, and for your private plan (2 of 2)[!, which waits for this one] | Do this first: your private plan (2 of 2)
+    [!Everyone who gets this file can read the name of your private plan.]
+  Take cards online | Waits for **Send a mail when the order is ready**[!, which waits for this one] | Do this first: Send a mail when the order is ready
+  Send a mail when the order is ready | Waits for **Order online**[!, which waits for this one] | Do this first: Order online
+
+== … through a part of the shared one
+Spring launch | plans/spring.md | 0 0 2 | shop | -
+    Waits for: personal/plans/cards.md
+Spring launch: the home page | plans/home.md | 0 0 2 | shop | -
+    Part of: plans/spring.md
+Take cards online | personal/plans/cards.md | 0 0 3 | shop | -
+    Waits for: plans/home.md
+--
+2 plans
+Can start 0 | Nothing now.
+Waits 2 | [!Some wait for each other. Choose which goes first.]
+  Spring launch | Waits for your private plan[!, which waits for a part of this one] | Do this first: your private plan
+    Part: **The home page**
+    [!Everyone who gets this file can read the name of your private plan.]
+  Take cards online | Waits for **Spring launch: the home page**[!, which waits for this one] | Do this first: Spring launch: the home page
+  (Spring launch: the home page: Waits)
+-- plans/spring.md
+Spring launch | Waits
+  Waits for
+    **Your private plan** [Do this first]
+      [!It waits for a part of this one.]
+  Part
+    **The home page**
+  -
+    [!Everyone who gets this file can read the name of your private plan.]
+
+== … and the private one has begun
+# It goes on, so nothing stands still.
+Take cards online | personal/plans/cards.md | 1 0 3 | shop | -
+    Waits for: plans/points.md
+Points for each payment | plans/points.md | 0 0 4 | shop | -
+    Waits for: personal/plans/cards.md
+--
+2 plans · 1 in progress
+In progress 1 | 1 waits for another plan.
+  Take cards online | - | Continue
+    Begun, though it waits for **Points for each payment**
+    -> After this: **Points for each payment**
+Can start 0 | Nothing now.
+Waits 1
+  Points for each payment | Waits for your private plan | -
+    [!Everyone who gets this file can read the name of your private plan.]
+
 == A private part of a shared whole
 # It never counts for "done", or two people would see two answers.
 Spring launch | plans/spring.md | 0 0 0 | shop | -

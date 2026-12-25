@@ -35,7 +35,7 @@ pub fn plan_order(plans: &[PlanFacts<'_>], me: Option<&str>) -> Order {
             stays_done: false,
             ordered: false,
             on: Vec::new(),
-            on_private: Vec::new(),
+            on_all: Vec::new(),
             ignored: Vec::new(),
         });
     }
@@ -824,7 +824,6 @@ fn add_waits(order: &mut Order, i: usize, files: &Files<'_>, lines: &PlanLines, 
     let (mut waits, mut missing): (Vec<OpenWait>, Vec<Missing>) = (Vec::new(), Vec::new());
     let (mut over, mut notes) = (Vec::new(), Vec::new());
     let mut ignored = Vec::new();
-    let mut on_private = Vec::new();
     // Who waits for a note waits for its whole.
     let meant = |named: usize| {
         let whole = order.placed[named].whole;
@@ -839,6 +838,7 @@ fn add_waits(order: &mut Order, i: usize, files: &Files<'_>, lines: &PlanLines, 
     };
     for wait in &lines.waits {
         let written = wait.written.clone();
+        let mut own = None;
         let (on, same) = if let Waited::Path(path) = &wait.what {
             let same = Same::Path(key_of(files.inside(i, path).unwrap_or(path)));
             match files.find(i, path) {
@@ -871,9 +871,7 @@ fn add_waits(order: &mut Order, i: usize, files: &Files<'_>, lines: &PlanLines, 
                         let to = meant(named);
                         let other = &order.placed[to];
                         let holds = order.plans[to].private && !other.done;
-                        if holds && other.whole != Some(i) && !on_private.contains(&to) {
-                            on_private.push(to);
-                        }
+                        own = (holds && other.whole != Some(i)).then_some(to);
                     }
                     let mine = files.is_mine(i, path);
                     (On::Private { who: None, mine }, same)
@@ -900,6 +898,7 @@ fn add_waits(order: &mut Order, i: usize, files: &Files<'_>, lines: &PlanLines, 
                 written: Vec::new(),
                 on,
                 ring: None,
+                private: own,
             });
             waits.len() - 1
         });
@@ -913,11 +912,11 @@ fn add_waits(order: &mut Order, i: usize, files: &Files<'_>, lines: &PlanLines, 
     at.says_order = nothing || !(waits.is_empty() && over.is_empty() && missing.is_empty());
     if at.done {
         waits.clear();
-        on_private.clear();
     }
     let plan = &mut order.plans[i];
     plan.on = waits.iter().filter_map(OpenWait::plan).collect();
-    (plan.on_private, plan.ignored) = (on_private, ignored);
+    plan.on_all = waits.iter().filter_map(OpenWait::leads_to).collect();
+    plan.ignored = ignored;
     (at.waits, at.over, at.missing, at.notes) = (waits, over, missing, notes);
 }
 
@@ -1002,12 +1001,13 @@ pub fn person_does(who: Option<&str>, what: &str) -> Result<Waited, &'static str
 ///
 /// A plan that is not done needs the plans it waits for and those its whole waits for, until one
 /// of its steps is ticked (for the whole's waits: or one of the whole's); and a whole that is
-/// done by its parts needs the open ones.
+/// done by its parts needs the open ones. A circle over a private plan is one for the reader who has
+/// that plan, and for nobody else.
 fn mark_rings(order: &mut Order) {
     let placed = &order.placed;
     let open_waits = |i: usize| -> &[usize] {
         let holds = !placed[i].done && !placed[i].started;
-        if holds { &order.plans[i].on } else { &[] }
+        if holds { &order.plans[i].on_all } else { &[] }
     };
     let needs: Vec<Vec<usize>> = placed
         .iter()
@@ -1038,7 +1038,7 @@ fn mark_rings(order: &mut Order) {
         let held = held.filter(|p| !placed[**p].started);
         let held: HashSet<usize> = held.map(|p| circle[*p]).collect();
         let ring = |wait: &OpenWait| {
-            let to = wait.plan()?;
+            let to = wait.leads_to()?;
             if circle[to] == circle[i] {
                 Some(Ring::ThisOne)
             } else if held.contains(&circle[to]) {
@@ -1072,8 +1072,8 @@ impl Order {
             if at.done {
                 return Vec::new();
             }
-            let mut on = self.plans[i].on.clone();
-            on.extend(at.whole.iter().flat_map(|w| &self.plans[*w].on));
+            let mut on = self.plans[i].on_all.clone();
+            on.extend(at.whole.iter().flat_map(|w| &self.plans[*w].on_all));
             on.extend(at.parts.iter().filter(|p| !self.placed[**p].done));
             on
         });
@@ -1084,7 +1084,7 @@ impl Order {
     pub(super) fn circles(&self) -> HashSet<(usize, usize)> {
         let of = |(plan, at): (usize, &Placed)| -> Vec<(usize, usize)> {
             let ringed = at.waits.iter().filter(|w| w.ring.is_some());
-            ringed.filter_map(|w| Some((plan, w.plan()?))).collect()
+            ringed.filter_map(|w| Some((plan, w.leads_to()?))).collect()
         };
         self.placed.iter().enumerate().flat_map(of).collect()
     }

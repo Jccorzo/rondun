@@ -247,12 +247,12 @@ pub(super) enum Far {
 /// person, a private plan, a name that fits several, words, a circle, and only then the plans.
 pub(super) fn first_said(at: &Placed) -> Option<&OpenWait> {
     at.waits.iter().min_by_key(|w| match (&w.on, w.ring) {
-        (On::You(_), _) => 0,
-        (On::Person { .. }, _) => 1,
-        (On::Private { .. }, _) => 2,
-        (On::Several { .. }, _) => 3,
-        (On::Words(_), _) => 4,
-        (On::Plan(_), Some(_)) => 5,
+        (_, Some(_)) => 5,
+        (On::You(_), None) => 0,
+        (On::Person { .. }, None) => 1,
+        (On::Private { .. }, None) => 2,
+        (On::Several { .. }, None) => 3,
+        (On::Words(_), None) => 4,
         (On::Plan(_), None) => 6,
     })
 }
@@ -276,13 +276,16 @@ fn waits_for(
             Ring::ThisOne => WHICH_WAITS_FOR_THIS,
             Ring::APartOfIt => WHICH_WAITS_FOR_PART,
         };
-        let mut out = called(order, wait.plan()?, whole);
+        let mut out = match wait.plan() {
+            Some(to) => called(order, to, whole),
+            None => Piece::Plain(order.wait_to_end(plan, |w| w == wait)?.name).into(),
+        };
         out.push(Piece::Warning(which.to_owned()));
         Some(out)
     };
-    let mut out = match (waits_for_no_plan(&first.on), in_a_circle(first)) {
-        (Some(waits), _) => waits,
-        (None, Some(name)) => return Some(Sentence::of(WAITS_FOR, &[("names", name)])),
+    let mut out = match (in_a_circle(first), waits_for_no_plan(&first.on)) {
+        (Some(name), _) => return Some(Sentence::of(WAITS_FOR, &[("names", name)])),
+        (None, Some(waits)) => waits,
         (None, None) => waits_for_plans(order, stands, on, far, whole),
     };
     let and_plans = matches!(first.on, On::You(_) | On::Person { .. } | On::Words(_));
@@ -729,11 +732,14 @@ fn waits_in_the_box(
     let gone = to_end.split_off(at.waits.len());
     let waits = at.waits.iter().zip(to_end).map(|(wait, to_end)| {
         let mut first = Vec::new();
+        let ring = wait.ring.map(|ring| match ring {
+            Ring::ThisOne => warning(IT_WAITS_FOR_THIS),
+            Ring::APartOfIt => warning(IT_WAITS_FOR_PART),
+        });
         let (words, under) = match &wait.on {
             On::Plan(to) => {
-                let under = match wait.ring {
-                    Some(Ring::ThisOne) => vec![warning(IT_WAITS_FOR_THIS)],
-                    Some(Ring::APartOfIt) => vec![warning(IT_WAITS_FOR_PART)],
+                let under = match ring {
+                    Some(ring) => vec![ring],
                     None => {
                         // What this plan waits for itself has an item of its own.
                         first = order.before(stands, *to);
@@ -755,7 +761,8 @@ fn waits_in_the_box(
             On::Private { who, .. } => {
                 let who = who.as_deref().map(|w| w.trim_start_matches('@'));
                 let says = who.map(|who| plain(fill(ONLY_THEY_SEE, &[("name", who)])));
-                (name(large_first(&to_end.name)), Vec::from_iter(says))
+                let under = says.into_iter().chain(ring).collect();
+                (name(large_first(&to_end.name)), under)
             }
             On::Several { name: file, count } => {
                 let says = fill(BOX_SEVERAL, &[("n", &count.to_string())]);

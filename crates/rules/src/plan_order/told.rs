@@ -1,6 +1,6 @@
 //! What an agent is told of the order in a plan's text that it saved.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use super::files::{Files, Found};
 use super::shown::{Far, first_said, joined, names, waits_for_no_plan, waits_for_plans};
@@ -29,6 +29,7 @@ pub fn told(plans: &[PlanFacts<'_>], plan: usize, was: &str, is: &str) -> Vec<St
             new,
             before: &before,
             after: &after,
+            circles: [circles(&facts, plan, &before), circles(plans, plan, &after)],
         };
         if !at.done {
             change.waits(&mut out);
@@ -150,6 +151,32 @@ struct Change<'a> {
     new: &'a PlanLines,
     before: &'a Order,
     after: &'a Order,
+    /// Those that may be told, before and after.
+    circles: [Circles; 2],
+}
+
+/// The waits that stand in a circle: the plan that waits, and the one it waits for.
+type Circles = HashSet<(usize, usize)>;
+
+/// The circles of an order that the answer to a plan may tell. An agent may write into a shared
+/// plan what it is told of it, so there it is told those that everyone sees: private plans wait
+/// for nothing in them.
+fn circles(plans: &[PlanFacts<'_>], plan: usize, order: &Order) -> Circles {
+    let all = order.circles();
+    let private = |plan: usize| order.plans[plan].private;
+    if private(plan) || !all.iter().any(|(from, to)| private(*from) || private(*to)) {
+        return all;
+    }
+    let nothing = PlanLines::default();
+    let lines = |(i, at)| match private(i) {
+        true => PlanFacts {
+            lines: &nothing,
+            ..at
+        },
+        false => at,
+    };
+    let everyone: Vec<PlanFacts<'_>> = plans.iter().copied().enumerate().map(lines).collect();
+    plan_order(&everyone, None).circles()
 }
 
 impl Change<'_> {
@@ -211,9 +238,9 @@ impl Change<'_> {
 
     /// The plans of a circle that the lines close or that this plan stands in, itself first.
     fn circle(&self) -> Vec<usize> {
-        let known = self.before.circles();
-        let circles = self.after.circles().into_iter();
-        let here = circles.filter(|wait| wait.0 == self.plan || !known.contains(wait));
+        let [known, circles] = &self.circles;
+        let here = circles.iter().copied();
+        let here = here.filter(|wait| wait.0 == self.plan || !known.contains(wait));
         let all: BTreeSet<usize> = here.flat_map(|(from, to)| [from, to]).collect();
         let mut all: Vec<usize> = all.into_iter().collect();
         all.sort_by_key(|plan| *plan != self.plan);
@@ -988,6 +1015,62 @@ mod tests {
             ]
         );
         assert_eq!(to(READER, named, named), [""; 0]);
+    }
+
+    /// The answer to a private plan names the plans of the circle. That to a shared one names no
+    /// private plan: what an agent reads there it may write into the file.
+    #[test]
+    fn a_circle_over_a_private_plan_is_told_to_that_plan_only() {
+        let text = |lines: &str| format!("# Any\n\n{lines}\n");
+        let read = |text: &str| read(&lines(text));
+        let window = "Waits for: personal/plans/card-reader.md";
+        let told_to = |this: usize, was: &str, is: [&str; 3]| {
+            let all = is.map(text);
+            let lines = [&all[0], &all[1], &all[2]].map(|t| read(t));
+            let plans = [
+                (READER, "The card reader"),
+                ("plans/window.md", "The shop window"),
+                (TILL, "The till"),
+            ];
+            let facts = |((path, title), lines)| PlanFacts {
+                project: "p1",
+                project_name: "shop",
+                folder: "shop",
+                path,
+                title,
+                done: 0,
+                doing: 0,
+                left: 1,
+                lines,
+            };
+            let facts: Vec<PlanFacts<'_>> = plans.into_iter().zip(&lines).map(facts).collect();
+            told(&facts, this, &text(was), &all[this])
+        };
+        let waits = "Waits for: plans/window.md";
+        assert_eq!(
+            told_to(0, "", [waits, window, ""]),
+            [
+                "It waits for “The shop window”.",
+                "These wait for each other: “The card reader” and “The shop window”. One must go \
+                 first: take its wait away.",
+            ]
+        );
+        let everyone = told_to(1, window, ["", window, ""]);
+        assert_eq!(everyone.len(), 1);
+        assert_eq!(told_to(1, window, [waits, window, ""]), everyone);
+        // Half of a longer one would be false: for everyone else the window waits for no till.
+        let to_window = "It waits for “The shop window”.";
+        let over_two = ["Waits for: plans/till.md", window, waits];
+        assert_eq!(told_to(2, "", over_two), [to_window]);
+        // Nor when the private one is a part of the shared one.
+        let a_part = "Part of: plans/window.md\nWaits for: plans/till.md";
+        assert_eq!(told_to(2, "", [a_part, "", waits]), [to_window]);
+        // A circle of shared ones is told, whatever private one stands in it too.
+        let both = "Waits for: plans/till.md\nWaits for: personal/plans/card-reader.md";
+        let circle = "These wait for each other: “The till” and “The shop window”. One must go \
+                      first: take its wait away.";
+        let private = "Waits for: plans/till.md";
+        assert_eq!(told_to(2, "", [private, both, waits]), [to_window, circle]);
     }
 
     #[test]

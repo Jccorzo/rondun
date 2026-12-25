@@ -110,9 +110,9 @@ struct Plan {
     ordered: bool,
     /// The plans among its open waits, each once.
     on: Vec<usize>,
-    /// The reader's own private plans among them. Only what is said of these uses it: the lines
-    /// of a shared plan never lead to one.
-    on_private: Vec<usize>,
+    /// These and the reader's own private plans among its open waits ([`OpenWait::leads_to`]). For
+    /// what only this reader is told: what comes after a private plan, and a circle over one.
+    on_all: Vec<usize>,
     /// The plans that its waits name and that are its whole or its parts: they count for nothing.
     ignored: Vec<usize>,
 }
@@ -153,6 +153,9 @@ pub struct OpenWait {
     pub on: On,
     /// Set when the plan it names leads back to this one.
     pub ring: Option<Ring>,
+    /// The reader's own private plan that a shared one waits for, while that is open. What is said
+    /// of the shared plan never names it.
+    private: Option<usize>,
 }
 
 impl OpenWait {
@@ -162,6 +165,11 @@ impl OpenWait {
             On::Plan(plan) => Some(plan),
             _ => None,
         }
+    }
+
+    /// The same, or the private plan that is only its reader's.
+    fn leads_to(&self) -> Option<usize> {
+        self.plan().or(self.private)
     }
 }
 
@@ -713,11 +721,8 @@ impl Order {
             .collect();
 
         // Who waits for each plan, the newest first.
-        let on = self
-            .plans
-            .iter()
-            .map(|p| [p.on.as_slice(), &p.on_private].concat());
-        let waiting = graph::turned(&on.collect::<Vec<_>>());
+        let on: Vec<Vec<usize>> = self.plans.iter().map(|p| p.on_all.clone()).collect();
+        let waiting = graph::turned(&on);
 
         // A whole without steps stands where its parts stand, and a note where its whole does.
         let mut in_turn: Vec<usize> = (0..self.placed.len()).collect();

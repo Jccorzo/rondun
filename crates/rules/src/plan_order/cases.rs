@@ -255,7 +255,7 @@ fn wrong(text: &str) -> (usize, Vec<String>) {
 #[test]
 fn each_case_of_the_file_is_shown_as_it_says() {
     let (cases, wrong) = wrong(include_str!("cases.txt"));
-    assert_eq!(cases, 120);
+    assert_eq!(cases, 124);
     assert!(
         wrong.is_empty(),
         "{} are different.\n{}",
@@ -968,6 +968,27 @@ fn a_circle_through_a_third_plan_can_not_be_written() {
     assert_eq!(both_may(&plans, 2, 3), [other.clone(), other]);
 }
 
+/// The shared plan names the private one already. Its reader is told, as the row does it, before the
+/// private one closes the circle.
+#[test]
+fn a_circle_over_a_private_plan_can_not_be_written() {
+    let plan = |path: &str, lines: &[&str]| Made::new(path, path, (0, 0, 1), lines);
+    let (this, fine) = (Err(WhyNot::WaitsForThis), Ok(()));
+    let mut plans = vec![
+        plan("personal/plans/cards.md", &[]),
+        plan("plans/points.md", &["Waits for: personal/plans/cards.md"]),
+        plan("plans/mails.md", &["Waits for: plans/points.md"]),
+        plan("plans/hours.md", &[]),
+    ];
+    assert_eq!(both_may(&plans, 0, 1)[0], this);
+    assert_eq!(both_may(&plans, 0, 2), [this.clone(), this.clone()]);
+    assert_eq!(both_may(&plans, 0, 3), [fine.clone(), fine.clone()]);
+    // Also for a shared plan in the middle. Who doesn't have the private one is not refused.
+    plans[0].say(&["Waits for: plans/hours.md"]);
+    assert_eq!(both_may(&plans, 3, 2)[0], this);
+    assert_eq!(both_may(&plans[1..], 2, 1)[0], fine);
+}
+
 #[test]
 fn a_shared_plan_can_not_be_given_the_name_of_a_private_one() {
     let plans = [
@@ -1371,9 +1392,11 @@ fn a_shared_plan_never_shows_the_title_or_the_path_of_a_private_one() {
             &["Waits for: plans/a.md"],
         );
         let theirs = all_texts(std::slice::from_ref(&shared));
-        let mine = all_texts(&[shared.clone(), private]);
+        let mine = all_texts(&[shared.clone(), private.clone()]);
         assert!(mine.contains(warned), "{line}: {mine}");
         assert!(!theirs.contains(warned), "{line}: {theirs}");
+        // Nor that the two wait for each other.
+        assert!(!theirs.contains(WHICH_WAITS_FOR_THIS), "{line}: {theirs}");
         assert!(
             by_name || !theirs.to_lowercase().contains("lamps.md"),
             "{line}: {theirs}"
@@ -1382,20 +1405,26 @@ fn a_shared_plan_never_shows_the_title_or_the_path_of_a_private_one() {
             !theirs.to_lowercase().contains("personal"),
             "{line}: {theirs}"
         );
-        // The owner's own private plan has its rows; nothing of it stands in those of the other.
-        let facts = [
-            shared,
-            Made::new("personal/plans/lamps.md", "What we paid", (0, 0, 1), &[]),
-        ];
-        let (order, stands) = both(&facts);
-        let row = shown_row(&order, &stands, 0) + &shown_box(&order, &stands, 0);
-        assert!(!row.contains("What we paid"), "{line}: {row}");
-        assert!(
-            by_name || !row.to_lowercase().contains("lamps.md"),
-            "{line}: {row}"
-        );
-        assert!(!row.to_lowercase().contains("personal"), "{line}: {row}");
-        assert_eq!(order.placed[1].parts, [0; 0], "{line}");
+        // The owner's own private plan has its rows; nothing of it stands in those of the other,
+        // also when the private one waits for the shared one.
+        let mut alone = private.clone();
+        alone.say(&[]);
+        for (private, waits) in [(alone, false), (private, true)] {
+            let (order, stands) = both(&[shared.clone(), private]);
+            let mut row = shown_row(&order, &stands, 0) + &shown_box(&order, &stands, 0);
+            if waits {
+                // What comes after it is its reader's own.
+                row = row.replace("After this: **What we paid**", "");
+                row = row.replace("  After this\n    **What we paid**\n", "");
+            }
+            assert!(!row.contains("What we paid"), "{line}: {row}");
+            assert!(
+                by_name || !row.to_lowercase().contains("lamps.md"),
+                "{line}: {row}"
+            );
+            assert!(!row.to_lowercase().contains("personal"), "{line}: {row}");
+            assert_eq!(order.placed[1].parts, [0; 0], "{line}");
+        }
     }
 }
 
@@ -1642,7 +1671,7 @@ fn answers(plans: &[Made]) -> Vec<String> {
         let mut rings: Vec<_> = at
             .waits
             .iter()
-            .filter_map(|w| Some((name(w.plan()?), w.ring)))
+            .filter_map(|w| Some((name(w.leads_to()?), w.ring)))
             .collect();
         rings.sort_by_key(|(name, _)| *name);
         format!(
@@ -1914,9 +1943,14 @@ fn many_made_up_groups_come_to_an_end_and_say_nothing_false() {
     let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
     // How many groups end with all done, and how many at a circle; how many changes were allowed.
     let (mut ends, mut stops, mut allowed) = (0, 0, [0; 2]);
+    // How many have a shared plan in a circle over a private one.
+    let mut over_private = 0;
     for run in 0..2_000 {
         let plans = made_up(&mut dice, "shop", run % 2 == 1);
         let mine = answers(&plans);
+        let placed = both(&plans).0.placed;
+        let mut waits = placed.iter().flat_map(|at| &at.waits);
+        over_private += usize::from(waits.any(|w| w.plan().is_none() && w.ring.is_some()));
 
         // The order of the plans changes no answer, and another project none either.
         let mut mixed = plans.clone();
@@ -1961,6 +1995,7 @@ fn many_made_up_groups_come_to_an_end_and_say_nothing_false() {
     // Enough of each kind was tried.
     assert!(ends > 500 && stops > 200, "{ends} end, {stops} stop");
     assert!(allowed.iter().all(|n| *n > 400), "{allowed:?}");
+    assert!(over_private > 50, "{over_private}");
 }
 
 /// A plan without lines that no other plan names stands where it stands alone; only what is not
@@ -1968,10 +2003,7 @@ fn many_made_up_groups_come_to_an_end_and_say_nothing_false() {
 /// steps and the sessions.
 fn check_without_lines(plans: &[Made]) {
     let (order, stands) = both(plans);
-    let named = order
-        .plans
-        .iter()
-        .flat_map(|p| p.on.iter().chain(&p.on_private));
+    let named = order.plans.iter().flat_map(|p| &p.on_all);
     let named: HashSet<usize> = named.copied().collect();
     let mut bare = plans.to_vec();
     bare.iter_mut().for_each(|p| p.say(&[]));
