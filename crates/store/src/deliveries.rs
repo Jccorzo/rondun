@@ -220,7 +220,9 @@ pub(crate) fn wait_for(tx: &Transaction<'_>, session: &str, m: &MessageView) -> 
 /// report of it.
 ///
 /// Such a row is from after the session's end, also when both are noted in one write: its own agent
-/// didn't get the message ([`given_before`]). One that its agent got keeps its time.
+/// didn't get the message ([`given_before`]). This store may learn of the end only later, from the
+/// board that comes after this news. Then the row is from a time that no such end reaches. A row
+/// that the session's agent got keeps its time.
 pub(crate) fn heard_later(
     tx: &Transaction<'_>,
     session: &str,
@@ -249,11 +251,11 @@ pub(crate) fn heard_later(
     tx.execute(
         "INSERT INTO message_deliveries (session_id, message_id, state, sent_at, given_at)
          VALUES (?1, ?2, ?3, ?4,
-           max(?5, coalesce((SELECT ended_at + 1 FROM sessions WHERE id = ?1), ?5)))
+           max(?5, coalesce((SELECT ended_at + 1 FROM sessions WHERE id = ?1), ?6)))
          ON CONFLICT DO UPDATE SET state = ?3, view = NULL, giving_until = NULL,
              given_at = coalesce(given_at, excluded.given_at)
            WHERE state IN ('waiting', 'giving', 'reported')",
-        params![row, message, to.as_str(), sent_at.0, now.0],
+        params![row, message, to.as_str(), sent_at.0, now.0, (now + KEEP).0],
     )?;
     Ok(())
 }
@@ -1450,6 +1452,27 @@ mod tests {
         s.save_messages(&again, &[on(&again)], &[], after(2))
             .unwrap();
         assert_eq!(pages(&mut s, &again, after(2)).concat().len(), 1);
+    }
+
+    /// The same, when this machine learns that another agent heard it before it learns that the
+    /// session is over, as after it was asleep.
+    #[test]
+    fn what_another_agent_heard_is_known_before_the_sessions_end() {
+        let mut s = store();
+        let first = "00000000-0000-4000-8000-00000000abcd";
+        let one = session(&mut s, "conv-1", 1);
+        let on = |session: &str| {
+            let id = rules::message::passed_on_id(FIRST, first, session).unwrap();
+            to(session, &id)
+        };
+        let id = on(&one).id;
+        s.write(T0, |tx| heard_later(tx, &one, id.as_str(), T0, false, T0))
+            .unwrap();
+        assert_eq!(s.reports_due(&one, T0).unwrap(), [id]);
+        let again = open_again(&mut s, "conv-1", 5, after(60_000));
+        s.save_messages(&again, &[on(&again)], &[], after(60_000))
+            .unwrap();
+        assert_eq!(pages(&mut s, &again, after(60_000)).concat().len(), 1);
     }
 
     /// The same, when this machine is the one that passes the question on: it is sent once,
