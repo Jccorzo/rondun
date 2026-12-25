@@ -13,6 +13,7 @@ use api::project::{
 use api::project_media::{
     FileFacts, FileGetInput, FileGot, FileLook, FileLookInput, LookImage, NotText,
 };
+use rules::plan_order::Turn;
 use rules::project::{Reach, agent_reach};
 use rules::project_file::{self as pf, HeldBack, VersionKind, VersionSource};
 use rules::project_media::{self as pm, FileKind, PreviewSize};
@@ -134,7 +135,6 @@ pub fn files_list(
         let _ = super::ready_folder(store, &p, &folder_of(folders, &p));
     }
     let mut files = Vec::new();
-    let mut more = false;
     for f in store.files(&t.project.id)? {
         if !f.on_disk && !away(&f) {
             continue;
@@ -148,12 +148,7 @@ pub fn files_list(
         if r == Reach::None {
             continue;
         }
-        if files.len() >= pf::LIST_LIMIT {
-            more = true;
-            break;
-        }
-        let e = entry(store, folders, &t.project, &f, r == Reach::Read);
-        files.push((f.id, e));
+        files.push((f, r));
     }
     // Only a plan that this session may write can be begun by it. Through a shortcut it doesn't
     // see all that a plan waits for.
@@ -161,9 +156,12 @@ pub fn files_list(
         true => super::order::listed(store, folders, &t.project, session, now)?,
         false => HashMap::new(),
     };
-    let files = files.into_iter().map(|(id, e)| FileEntry {
-        plan: plans.remove(&id),
-        ..e
+    files.sort_by_key(|(f, _)| plans.get(&f.id).map_or(Turn::NoPlan, |(turn, _)| *turn));
+    let more = files.len() > pf::LIST_LIMIT;
+    files.truncate(pf::LIST_LIMIT);
+    let files = files.into_iter().map(|(f, r)| FileEntry {
+        plan: plans.remove(&f.id).map(|(_, plan)| plan),
+        ..entry(store, folders, &t.project, &f, r == Reach::Read)
     });
     let files = files.collect();
     let read_only = store

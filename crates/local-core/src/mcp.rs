@@ -99,16 +99,6 @@ fn rpc_result(id: Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
-/// A tool's answer: the JSON the route gave, or the refusal with its current state.
-fn tool_result(status: u16, body: Value) -> Value {
-    let is_error = !(200..300).contains(&status);
-    json!({
-        "content": [{"type": "text", "text": body.to_string()}],
-        "structuredContent": body,
-        "isError": is_error,
-    })
-}
-
 fn refusal(r: Refusal) -> (u16, Value) {
     let body = ErrorBody::from_refusal(&r, None);
     (
@@ -177,7 +167,7 @@ impl<A: LocalApi> Mcp<'_, A> {
                     });
                 }
                 match self.call(name, args) {
-                    Ok((status, body)) => rpc_result(id, tool_result(status, body)),
+                    Ok((status, body)) => rpc_result(id, json!(ToolResult::new(status, body))),
                     Err(message) => rpc_error(id, INVALID_PARAMS, &message),
                 }
             }

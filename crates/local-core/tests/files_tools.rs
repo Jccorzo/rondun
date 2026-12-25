@@ -786,6 +786,94 @@ fn plans_that_another_agent_only_wrote_can_start() {
     assert_eq!(states, ["Can start", "Can start", open]);
 }
 
+/// A client may show only the beginning of the answer, up to the end of a line.
+#[test]
+fn the_plans_that_can_start_are_the_first_lines_and_those_that_are_done_the_last() {
+    let s = Setup::new();
+    let h = s.session("shop", "c1");
+    s.list(json!({"session": h}));
+    for (path, text) in [
+        ("plans/a.md", "# A\n\n- [x] Look\n"),
+        ("plans/b.md", "# B\n\nWaits for: c.md\n\n- [ ] Look\n"),
+        ("plans/c.md", "# C\n\n- [x] Look\n- [ ] Build\n"),
+        ("plans/d.md", "# D\n\n- [ ] Look\n"),
+        ("plans/e.md", "# E\n\n- [ ] Look\n"),
+        ("notes/look.md", "# A note\n"),
+        ("personal/plans/f.md", "# F\n\n- [x] Look\n"),
+    ] {
+        s.a_person_writes("shop", path, text);
+    }
+    let mcp = Mcp {
+        api: &s.local,
+        now,
+        new_id,
+        folder: None,
+    };
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "sync_files_list", "arguments": {"session": h}}});
+    let reply = mcp.handle_line(&request.to_string()).expect("an answer");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    let entries = text.lines().filter_map(|line| {
+        let entry: Value = serde_json::from_str(line.trim_end_matches(',')).ok()?;
+        Some(entry["path"].as_str()?.to_owned())
+    });
+    assert_eq!(
+        entries.collect::<Vec<_>>(),
+        [
+            "plans/d.md",
+            "plans/e.md",
+            "plans/c.md",
+            "plans/b.md",
+            "notes/look.md",
+            "personal/plans/f.md",
+            "plans/a.md",
+        ]
+    );
+    let whole: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(whole, reply["result"]["structuredContent"]);
+}
+
+/// The list has room for 500 files. The plans that are done are left out before one that can start.
+#[test]
+fn a_plan_that_can_start_is_listed_however_many_are_done() {
+    let s = Setup::new();
+    let h = s.session("shop", "c1");
+    s.list(json!({"session": h}));
+    // Many files of one content, as the scan of the folder records them.
+    let most = rules::project_file::LIST_LIMIT;
+    let (project, folder) = (s.project("shop").id, s.folder_of("shop"));
+    let done = "# Lamps\n\n- [x] Hang them\n";
+    let blobs = local_core::files::blobs::Blobs::new(&s.folders);
+    let content = store::DiskStat {
+        sha256: Some(blobs.put(done.as_bytes()).unwrap()),
+        size: done.len() as i64,
+        mtime_ns: 1,
+        executable: false,
+    };
+    std::fs::create_dir_all(folder.join("plans")).unwrap();
+    for n in 0..most {
+        let path = format!("plans/a-{n}.md");
+        std::fs::write(folder.join(&path), done).unwrap();
+        let change = store::DiskChange {
+            project: project.clone(),
+            path,
+            new_id: new_id(),
+            content: Some(content.clone()),
+            seen: None,
+            made_by: VersionSource::Folder,
+            session: None,
+        };
+        let record = |st: &mut Store, now| st.record_change(&change, now);
+        s.local.with(record).unwrap();
+    }
+    let plan = "# Till\n\nWaits for: nothing\n\n- [ ] Sell\n";
+    s.a_person_writes("shop", "plans/till.md", plan);
+    let list = s.ok("sync_files_list", json!({"session": h}));
+    let files = list["files"].as_array().unwrap();
+    assert_eq!((files.len(), &list["more"]), (most, &json!(true)));
+    assert_eq!(files[0]["path"], "plans/till.md");
+}
+
 /// Another project's plans can't be begun from here, and some that they wait for may be hidden.
 #[test]
 fn the_plans_that_a_shortcut_shows_have_no_state() {

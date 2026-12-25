@@ -17,7 +17,7 @@ use rules::actions::Surface;
 use rules::attention::session_group;
 use rules::plan_lines::{self, LineChange, PlanLines, Waited};
 use rules::plan_order::{
-    self as order, On, OnIt, Order, Piece, PlanChange, PlanFacts, Sentence, WaitToEnd,
+    self as order, On, OnIt, Order, Piece, PlanChange, PlanFacts, Sentence, Turn, WaitToEnd,
 };
 use rules::project_file::{self as pf, FileSync, PlanCounts, VersionSource};
 use rules::{Code, Millis};
@@ -193,14 +193,14 @@ pub(super) fn told(
 /// same rules.
 ///
 /// The session itself is not among them: it knows what it works on, and a plan that it read to see
-/// whether it can take it is not begun.
+/// whether it can take it is not begun. With each plan comes its turn in the list.
 pub(super) fn listed(
     store: &mut Store,
     folders: &platform::Folders,
     p: &ProjectRow,
     asks: &str,
     now: Millis,
-) -> Result<HashMap<String, EntryPlan>, FilesError> {
+) -> Result<HashMap<String, (Turn, EntryPlan)>, FilesError> {
     let mut plans = super::views::plans(store, folders, Some(asks), now)?(folders).plans;
     plans.retain(|plan| plan.project.id.as_str() == p.id);
     let lines = plans.iter().map(|plan| match &plan.order {
@@ -242,7 +242,8 @@ pub(super) fn listed(
     let listed = order::listed(&facts, None, |plan| on_it[plan].clone());
     let listed = plans.iter().zip(listed).map(|(plan, says)| {
         let (title, state) = (says.title, says.state);
-        (plan.file.as_str().to_owned(), EntryPlan { title, state })
+        let plan = plan.file.as_str().to_owned();
+        (plan, (says.turn, EntryPlan { title, state }))
     });
     Ok(listed.collect())
 }

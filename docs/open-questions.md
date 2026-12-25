@@ -2670,9 +2670,17 @@ made on several branches. What was decided where they meet:
    own project has `plan` in its entry: its title, and in `state` where it stands: "Can start", "In
    progress, 2 of 6 done", "Waits for “plans/stock.md”", "Waits for its owner: “buy a lamp”", "Part
    of …", "Done". `rules::plan_order::listed` makes it of the places and sentences of the screen,
-   with a path where the screen has a title. The sessions of this machine count as they do there,
-   but for the one that asks: a plan that it only read is not begun. With 233 plans the
-   answer grew from 79,694 to 100,826 bytes (27 %), and took 24 ms, or 116 ms with 200 sessions.
+   with a path where the screen has a title, and it names or counts all that a plan waits for. In
+   one thing it differs from the screen: there a plan is in progress as soon as another session has
+   it open, also when that one only wrote or read it. The list says "In progress" only when a step is
+   done or being done, and else "Can start; a session has it open".
+   What can start comes first, then what is in progress, and what is done last, and each entry has a
+   line of its own: a client that shows the first 50 KB showed nothing of an answer that was one
+   line. For 230 made-up plans the answer was one line of 98,868 bytes and is 232 lines with 91,969;
+   the first 50 KB hold 125 of the plans, with all 92 that can start or are in progress. `held` and
+   `conflict_of` are left out when they say nothing. `read_only` is not: 0.2.19 to 0.2.21 read no
+   entry without it. When the states came in, the answer for 233 plans took 24 ms, or 116 ms with
+   200 sessions.
    Plans that a shortcut shows have no state: nobody can begin them from there, and what they wait
    for may be hidden.
    **Open:** only an agent with rondun's MCP server is told, so Claude Code and Codex are not
