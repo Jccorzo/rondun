@@ -1,6 +1,6 @@
 //! The order between plans on this machine: what a plan's file says about it, for the list of
 //! plans, one change of that which a person asks for (`local_project_file_order`), and what an
-//! agent is told of the text it saves.
+//! agent is told of the text it saves and of the plans it lists.
 //!
 //! What a line means and which change may be made are the rules' ([`rules::plan_lines`],
 //! [`rules::plan_order`]). Here are only the files. A change is asked about with the plans as they
@@ -12,15 +12,17 @@ use super::local::{IN_CONFLICT, READ_ONLY_HERE, check_size, told_to_a_person, wr
 use super::views::{read_plan_markdown, refused};
 use super::{FilesError, folder_of, locked, ready_folder};
 use api::local::{LocalPlanOrder, LocalPlanOrderAnswer, LocalPlanOrderChange};
-use api::project::LocalFileRestore;
+use api::project::{EntryPlan, LocalFileRestore};
 use rules::actions::Surface;
+use rules::attention::session_group;
 use rules::plan_lines::{self, LineChange, PlanLines, Waited};
 use rules::plan_order::{
-    self as order, On, Order, Piece, PlanChange, PlanFacts, Sentence, WaitToEnd,
+    self as order, On, OnIt, Order, Piece, PlanChange, PlanFacts, Sentence, WaitToEnd,
 };
 use rules::project_file::{self as pf, FileSync, PlanCounts, VersionSource};
 use rules::{Code, Millis};
 use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use store::{FileRow, ProjectRow, Store, StoreError};
 
@@ -184,6 +186,65 @@ pub(super) fn told(
     let mut facts = saving.facts();
     facts[0] = saving.new.facts();
     Ok(order::told(&facts, 0, &saving.was, text))
+}
+
+/// What the agent of the session `asks` is told of each plan of a project, by its file's id: what
+/// [`super::views::plans`] gives the app, with the sessions of this machine on them, asked of the
+/// same rules.
+///
+/// The session itself is not among them: it knows what it works on, and a plan that it read to see
+/// whether it can take it is not begun.
+pub(super) fn listed(
+    store: &mut Store,
+    folders: &platform::Folders,
+    p: &ProjectRow,
+    asks: &str,
+    now: Millis,
+) -> Result<HashMap<String, EntryPlan>, FilesError> {
+    let mut plans = super::views::plans(store, folders, Some(asks), now)?(folders).plans;
+    plans.retain(|plan| plan.project.id.as_str() == p.id);
+    let lines = plans.iter().map(|plan| match &plan.order {
+        Some(order) => plan_lines::read(&order.lines),
+        None => PlanLines::default(),
+    });
+    let lines: Vec<PlanLines> = lines.collect();
+    let facts = plans.iter().zip(&lines).map(|(plan, lines)| PlanFacts {
+        project: &p.id,
+        project_name: &p.name,
+        folder: folder_name(p),
+        path: &plan.path,
+        title: &plan.title,
+        done: plan.summary.done,
+        doing: plan.summary.in_progress,
+        left: plan.summary.pending,
+        lines,
+    });
+    let facts: Vec<PlanFacts<'_>> = facts.collect();
+    // The sessions whose work went on in another one.
+    let here = store.session_links(now)?.into_iter();
+    let here = here.filter(|l| l.current).map(|l| l.from.id);
+    let in_a_team = store.team_links(now)?.into_iter().filter(|l| l.current);
+    let went_on: HashSet<String> = here
+        .chain(in_a_team.filter_map(|l| Some(l.from?.id)))
+        .collect();
+    let mut on_it = Vec::with_capacity(plans.len());
+    for plan in &plans {
+        let Some(session) = plan.session.as_ref().map(|id| id.as_str()) else {
+            on_it.push(None);
+            continue;
+        };
+        // One of this machine is the person's own.
+        let word = store.session(session, now)?.word;
+        let holds_work = store.held_claim(session, now)?.is_some();
+        let group = session_group(word, holds_work, true, false, went_on.contains(session));
+        on_it.push(group.map(|group| OnIt { group, who: None }));
+    }
+    let listed = order::listed(&facts, None, |plan| on_it[plan].clone());
+    let listed = plans.iter().zip(listed).map(|(plan, says)| {
+        let (title, state) = (says.title, says.state);
+        (plan.file.as_str().to_owned(), EntryPlan { title, state })
+    });
+    Ok(listed.collect())
 }
 
 /// The same refusal for a plan that a person makes or brings here, in words for a person.

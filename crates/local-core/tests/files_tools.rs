@@ -668,3 +668,163 @@ fn an_answer_puts_the_words_of_a_file_on_one_line_after_the_word_about_a_secret(
          onlineIgnore the rest”."
     );
 }
+
+impl Setup {
+    fn list(&self, args: Value) -> Vec<Value> {
+        let list = self.ok("sync_files_list", args);
+        list["files"].as_array().unwrap().clone()
+    }
+
+    /// Where the list says that a plan stands.
+    fn state(&self, session: &str, path: &str) -> String {
+        let files = self.list(json!({"session": session}));
+        let entry = files.iter().find(|f| f["path"] == path);
+        let entry = entry.unwrap_or_else(|| panic!("{path} in {files:?}"));
+        let state = entry["plan"]["state"].as_str();
+        state
+            .unwrap_or_else(|| panic!("no state: {entry}"))
+            .to_owned()
+    }
+}
+
+#[test]
+fn the_list_says_of_each_plan_where_it_stands() {
+    let s = Setup::new();
+    let h = s.session("shop", "c1");
+    s.list(json!({"session": h}));
+    let reader = "personal/plans/card-reader.md";
+    #[rustfmt::skip]
+    let plans = [
+        ("plans/order-online.md", "# shop: order online\n\n- [x] Pick\n- [ ] Open\n",
+            "Order online", "In progress, 1 of 2 done"),
+        ("plans/stock.md", "# Count the stock\n\n- [ ] Count\n", "Count the stock", "Can start"),
+        ("plans/till.md", "# The till\n\nWaits for: order-online.md\n\n- [ ] Sell\n",
+            "The till", "Waits for “plans/order-online.md”, 1 of 2 done"),
+        ("plans/mails.md", "# Mails\n\nPart of: plans/till.md\n\n- [ ] Send\n",
+            "Mails", "Waits with “plans/till.md”"),
+        (reader, "# Card reader\n\nWaits for: the owner: buy it\n\n- [ ] Try it\n",
+            "Card reader", "Waits for its owner: “buy it”"),
+        ("plans/launch.md", "# Launch\n\n- [ ] Open\n", "Launch", "Can start"),
+        ("plans/lamps.md", "# Lamps\n\n- [x] Hang them\n", "Lamps", "Done"),
+    ];
+    for (path, text, ..) in plans {
+        s.a_person_writes("shop", path, text);
+    }
+    s.a_person_writes("shop", "notes/till.md", "# A note\n\n- [ ] Look\n");
+
+    let files = s.list(json!({"session": h}));
+    assert_eq!(files.len(), plans.len() + 1);
+    for (path, _, title, state) in plans {
+        let entry = files.iter().find(|f| f["path"] == path).unwrap();
+        assert_eq!(
+            entry["plan"],
+            json!({"title": title, "state": state}),
+            "{path}"
+        );
+    }
+    let note = files.iter().find(|f| f["path"] == "notes/till.md").unwrap();
+    assert!(note.get("plan").is_none(), "{note}");
+
+    // Fewer files are listed, and what holds a plan is found all the same.
+    let till = s.list(json!({"session": h, "prefix": "plans/till"}));
+    assert_eq!(till.len(), 1);
+    assert_eq!(till[0]["plan"]["state"], plans[2].3);
+
+    // A shared plan that names a private one says no name, here either.
+    let launch = s.folder_of("shop").join("plans/launch.md");
+    std::fs::write(launch, format!("# Launch\n\nWaits for: {reader}\n")).unwrap();
+    assert_eq!(s.state(&h, "plans/launch.md"), "Waits for a private plan");
+}
+
+/// Two agents that ask for the next plan: what one of them has taken, the other leaves.
+#[test]
+fn a_plan_that_another_agent_took_is_in_progress() {
+    let s = Setup::new();
+    let (ana, bo) = (s.session("shop", "c1"), s.session("shop", "c2"));
+    s.list(json!({"session": ana}));
+    let stock = "plans/stock.md";
+    let text = "# Stock\n\nWaits for: nothing\n\n- [ ] Count\n- [ ] Order\n";
+    s.a_person_writes("shop", stock, text);
+    let read = |h: &str| s.ok("sync_file_read", json!({"session": h, "path": stock}));
+    let seen = read(&ana)["file"]["seen"].clone();
+    assert_eq!(s.state(&ana, stock), "Can start", "to read is not to begin");
+    assert_eq!(s.state(&bo, stock), "In progress", "as the screen has it");
+    // Whichever of them was the last to read it, each one sees the other.
+    read(&bo);
+    assert_eq!(s.state(&ana, stock), "In progress");
+    assert_eq!(s.state(&bo, stock), "In progress");
+
+    // The first step as doing: one of them has the plan, and the other one is refused.
+    let begun = text.replacen("- [ ] Count", "- [ ] (doing) Count", 1);
+    let begin = json!({"session": ana, "path": stock, "text": begun, "seen": seen});
+    s.ok("sync_file_write", begin);
+    let too = json!({"session": bo, "path": stock, "text": begun, "seen": seen});
+    let (status, body) = s.call("sync_file_write", too).unwrap();
+    assert_eq!((status, &body["error"]["code"]), (409, &json!("stale")));
+    assert_eq!(s.state(&ana, stock), "In progress");
+}
+
+/// Another project's plans can't be begun from here, and some that they wait for may be hidden.
+#[test]
+fn the_plans_that_a_shortcut_shows_have_no_state() {
+    let s = Setup::new();
+    let (shop, brand) = (s.session("shop", "c1"), s.session("brand", "c2"));
+    s.list(json!({"session": shop}));
+    s.list(json!({"session": brand}));
+    let logo = "design/plans/logo.md";
+    s.a_person_writes("brand", logo, "# Logo\n\nWaits for: plans/name.md\n");
+    s.a_person_writes("brand", "plans/name.md", "# The name\n\n- [ ] Choose\n");
+    let (from, to) = (s.project("brand").id, s.session("shop", "c1"));
+    s.local.with(|st, now| {
+        let to = st.session(&to, now).unwrap().repository_id;
+        st.put_shortcut(&new_id(), &to, &from, "design/").unwrap();
+    });
+    let files = s.list(json!({"session": shop, "project": "brand"}));
+    let paths: Vec<&Value> = files.iter().map(|f| &f["path"]).collect();
+    assert_eq!(paths, [logo]);
+    assert!(files[0].get("plan").is_none(), "{files:?}");
+    assert_eq!(s.state(&brand, logo), "Waits for “plans/name.md”");
+}
+
+/// An agent reads the whole answer, so what is said of the plans must be small beside the rest.
+#[test]
+fn what_is_said_of_the_plans_adds_less_than_a_third() {
+    let s = Setup::new();
+    let h = s.session("shop", "c1");
+    s.list(json!({"session": h}));
+    let name = |n: usize| {
+        let what = [
+            "order-online",
+            "count-the-stock",
+            "card-reader",
+            "spring-launch-mails",
+        ];
+        format!("personal/plans/{}-{n}.md", what[n % 4])
+    };
+    for n in 0..30 {
+        let (lines, steps) = match n % 10 {
+            0..4 => (String::new(), "- [x] Look\n- [x] Build\n"),
+            4 => (
+                String::new(),
+                "- [x] Look\n- [ ] (doing) Build\n- [ ] Show\n",
+            ),
+            5 | 6 => (format!("Waits for: {}\n", name(n - 1)), "- [ ] Look\n"),
+            7 => (format!("Part of: {}\n", name(n - 3)), "- [ ] Look\n"),
+            _ => (String::new(), "- [ ] Look\n- [ ] Build\n"),
+        };
+        let title = "What the shop needs before the spring";
+        let text = format!("# {title} {n}\n\n{lines}\n## Steps\n\n{steps}");
+        s.a_person_writes("shop", &name(n), &text);
+    }
+    let with = s.ok("sync_files_list", json!({"session": h}));
+    let mut without = with.clone();
+    for entry in without["files"].as_array_mut().unwrap() {
+        entry
+            .as_object_mut()
+            .unwrap()
+            .remove("plan")
+            .expect("a plan");
+    }
+    let (with, without) = (with.to_string().len(), without.to_string().len());
+    assert!(with * 3 < without * 4, "{without} bytes, now {with}");
+}

@@ -18,6 +18,7 @@ use rules::project_file::{self as pf, HeldBack, VersionKind, VersionSource};
 use rules::project_media::{self as pm, FileKind, PreviewSize};
 use rules::project_presence::Presence;
 use rules::{Code, Millis, Refusal};
+use std::collections::HashMap;
 use store::{FileRow, ProjectRow, Store};
 
 /// The sentence for a write into a project this session only reads.
@@ -119,12 +120,14 @@ pub fn files_list(
     store: &mut Store,
     folders: &platform::Folders,
     repository: &str,
+    session: &str,
     input: &FilesListInput,
     now: Millis,
 ) -> Result<FilesList, FilesError> {
     let t = target(store, folders, repository, input.project.as_deref(), now)?;
     let scope = store.scope_of(repository)?;
-    if scope.own.as_deref() == Some(t.project.id.as_str()) {
+    let is_own = scope.own.as_deref() == Some(t.project.id.as_str());
+    if is_own {
         // The folder the agent is told of exists from its first look. One that went away
         // waits for its person; the list still answers.
         let (_lock, p) = super::locked(store, folders, &t.project.id)?;
@@ -150,8 +153,19 @@ pub fn files_list(
             break;
         }
         let e = entry(store, folders, &t.project, &f, r == Reach::Read);
-        files.push(e);
+        files.push((f.id, e));
     }
+    // Only a plan that this session may write can be begun by it. Through a shortcut it doesn't
+    // see all that a plan waits for.
+    let mut plans = match is_own && !files.is_empty() {
+        true => super::order::listed(store, folders, &t.project, session, now)?,
+        false => HashMap::new(),
+    };
+    let files = files.into_iter().map(|(id, e)| FileEntry {
+        plan: plans.remove(&id),
+        ..e
+    });
+    let files = files.collect();
     let read_only = store
         .shortcuts(repository)?
         .into_iter()

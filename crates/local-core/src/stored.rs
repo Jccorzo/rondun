@@ -862,9 +862,11 @@ impl crate::local::LocalApi for StoreLocal {
             v.map_err(|e| Refusal::with_message(Code::Internal, e.to_string()))
         };
         self.try_with(|s, now| match call {
-            FilesCall::List(i) => tools::files_list(s, folders, repository, i, now)
-                .map_err(|e| e.refusal())
-                .and_then(|v| json(serde_json::to_value(v))),
+            FilesCall::List(i) => {
+                tools::files_list(s, folders, repository, session.session.as_str(), i, now)
+                    .map_err(|e| e.refusal())
+                    .and_then(|v| json(serde_json::to_value(v)))
+            }
             FilesCall::Read(i) => {
                 tools::file_read(s, folders, repository, session.session.as_str(), i, now)
                     .map_err(|e| e.refusal())

@@ -1894,10 +1894,12 @@ fn known_sessions(
 /// a session works from ([`find_plan_for_session`]). Each names the tools whose sessions wrote
 /// or carried it, so the app can list the plans of every tool in one place, and who had the work
 /// when it moved from one session to another. The store says which files they are; what this
-/// returns reads them and is called without the store.
+/// returns reads them and is called without the store. `but`: a session whose conversation is left
+/// out, as if it had touched no plan.
 pub fn plans(
     store: &mut Store,
     folders: &platform::Folders,
+    but: Option<&str>,
     now: Millis,
 ) -> Result<impl FnOnce(&platform::Folders) -> LocalPlans + use<>, FilesError> {
     let links = store.session_links(now)?;
@@ -1910,6 +1912,10 @@ pub fn plans(
         now_in.insert(id, newest.id.clone());
         now_in.insert(newest.id.clone(), newest.id.clone());
         known.insert(newest.id.clone(), newest);
+    }
+    if let Some(left_out) = but.and_then(|id| now_in.get(id).cloned()) {
+        now_in.retain(|_, newest| *newest != left_out);
+        known.retain(|id, _| now_in.contains_key(id));
     }
     let known = known;
     let projects = store.projects()?;

@@ -2666,10 +2666,19 @@ made on several branches. What was decided where they meet:
    goes for `rondun files put` of a file that is at its place already.
 3. **Open: the team server's own `sync_file_write`** says nothing of the order yet. It can call the
    same two functions with the plans of the project.
-4. **Open: which plan is next.** An agent that is told to take the next plan must read every plan:
-   `sync_files_list` says nothing of the order. It could say for each plan whether it can start and
-   what it waits for, from the same `plan_order`. That is a change of the contract that the team
-   server's tool of the same name has too, so it is not made here alone. A hook could tell it at the
-   start of a session as well.
+4. **Decided 2026-12-25: `sync_files_list` says which plan is next.** Each plan of the repository's
+   own project has `plan` in its entry: its title, and in `state` where it stands: "Can start", "In
+   progress, 2 of 6 done", "Waits for “plans/stock.md”", "Waits for its owner: “buy a lamp”", "Part
+   of …", "Done". `rules::plan_order::listed` makes it of the places and sentences of the screen,
+   with a path where the screen has a title. The sessions of this machine count as they do there,
+   but for the one that asks: a plan that it only read is not begun. With 233 plans the
+   answer grew from 79,694 to 100,826 bytes (27 %), and took 24 ms, or 116 ms with 200 sessions.
+   Plans that a shortcut shows have no state: nobody can begin them from there, and what they wait
+   for may be hidden.
+   **Open:** only an agent with rondun's MCP server is told, so Claude Code and Codex are not
+   (`rondun connect` gives it only to opencode). `rondun files list` or a hook at the start of a
+   session could say the same. The team server's tool sends no state yet; its description tells the
+   agent to read the lines.
 5. **Open: two agents that begin the same plan.** They are told to save the first step as `(doing)`
-   before they begin, and the second write is refused as stale. Nothing makes them do it.
+   before they begin, also in the description of `sync_files_list`, and the second write is refused
+   as stale. Nothing makes them do it.

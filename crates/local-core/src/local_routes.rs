@@ -647,7 +647,7 @@ impl MachineFacts for StoreLocal {
                 read.map(|read| serde_json::to_value(read(&folders)))
             }
             "local_plans" => {
-                let read = self.with(|s, now| views::plans(s, &folders, now));
+                let read = self.with(|s, now| views::plans(s, &folders, None, now));
                 read.map(|read| serde_json::to_value(read(&folders)))
             }
             "local_session_plan" => {
