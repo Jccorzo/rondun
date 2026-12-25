@@ -2600,8 +2600,8 @@ made on several branches. What was decided where they meet:
    circle together. Two computers can, and so can an editor: a circle is shown, with a button that
    ends it.
 3. **Open: the name of a private plan that a shared file already has.** rondun lets nobody add one
-   with its tool or its app, but what stands in the file can be read by the team, also in its
-   history. The row warns the owner. To hide the name takes two steps today: remove the wait, then
+   with its tool, its app or `rondun files put`, but an editor can, and what stands in the file can
+   be read by the team, also in its history. The row warns the owner. To hide the name takes two steps today: remove the wait, then
    add "Something a person does…". One button could do both. And a file's name alone (`stock.md`)
    tells another person's rondun nothing: it says that the file is not there.
 4. **Open: is a plan with steps of its own done while one of its parts is open?** Today it is: with
@@ -2615,21 +2615,38 @@ made on several branches. What was decided where they meet:
 7. **Open: the team server, the connector and the web app** don't read the lines. They show them as
    text and keep the old groups. When they do, the order must be worked out for each reader, so that
    the title of a private plan never leaves the server.
-8. **Open: an agent learns of the lines only from the instructions of rondun's MCP server** and from
-   the description of `sync_file_write`. One whose tool shows neither knows nothing of them. A
-   section of its own in `AGENTS.md` and `CLAUDE.md` would tell it, from the next `rondun connect`.
+8. **Open: most agents learn of the lines from one sentence** in the text that a session begins
+   with. The full account stands in the instructions of rondun's MCP server and in the description of
+   `sync_file_write`, and `rondun connect` gives that server only to opencode. A section of its own
+   in `AGENTS.md` and `CLAUDE.md` would tell every agent, from the next `rondun connect`.
 9. **Open: Start doesn't ask** when a session in the project works on a plan that rondun doesn't
    know. It may be this one, and then two agents work on it.
-10. **Open: a plan that nobody has begun shows "Now:" and its first step,** as before. Nothing goes
-    on there, so its tool alone may be better.
-11. **Open: time with very many plans.** With 220 plans in one project "Add a wait…" takes about
-    90 ms to open, because `plan_order::may` works out the whole order twice for each plan. A
-    function that answers for all plans at once would end that.
+10. **Decided: a plan that nobody has begun shows its tool,** and no "Now:" with its first step, as
+    the drawings have it. The opened plan has that step under "Next step".
+11. **Open: time with very many plans.** Why a plan can't be chosen is worked out for all plans at
+    once (`plan_order::may_each`: 4 ms with 220 plans, 50 ms with 1,000). But the list and the
+    picker still draw every row, also those out of sight.
 12. **Not tried: a screen reader.** Names, roles and the order of reading are checked in tests.
     Whether VoiceOver or NVDA speaks the line at the bottom by itself is not known.
 13. **Open: the time in "The plan was changed at …"** is the last change that rondun recorded. When
     an editor saved the file a moment ago and rondun has not looked at the folder since, that is the
     change before it. With Undo it is wrong by no more than the time the line was open.
+14. **Open: "2 wait for other plans." beside "In progress 1".** The number counts rows and the
+    sentence counts parts too, as the agreed words say. With one row whose two parts wait it reads
+    wrong. "2 parts wait for other plans." would say what is counted.
+15. **Open: the numbers of the header where every plan has a row.** By name and by project the parts
+    have rows of their own, but the header does not count them as plans: "4 plans" can stand above 18
+    rows. A search counts what it shows. "4 plans, 14 parts" would hold everywhere.
+16. **Open: "None waits for another." after the first wait of a project.** From then on every plan
+    that has steps and has not begun stands under "Can start", also those of which nobody said
+    anything. "No wait is written for them." would claim less.
+17. **Open: titles in a list a little over 700 wide.** The wide row begins there, as agreed, and
+    beside a long tag and "Only you" few letters of a title are left ("Checkout f…"). The narrow row
+    shows it whole. The limit could be 800, or "Only you" only its lock up to there.
+18. **Open: a save in the very moment of a write, on Linux and Windows.** rondun reads the file again
+    right before it replaces it. On macOS the two files change places in one step, so a save after
+    that look is found and put back. Elsewhere it is lost, in the very short time between the two.
+    Linux could do the same with `renameat2`.
 
 ## What an agent is told of a plan's order
 
@@ -2643,3 +2660,10 @@ made on several branches. What was decided where they meet:
    goes for `rondun files put` of a file that is at its place already.
 3. **Open: the team server's own `sync_file_write`** says nothing of the order yet. It can call the
    same two functions with the plans of the project.
+4. **Open: which plan is next.** An agent that is told to take the next plan must read every plan:
+   `sync_files_list` says nothing of the order. It could say for each plan whether it can start and
+   what it waits for, from the same `plan_order`. That is a change of the contract that the team
+   server's tool of the same name has too, so it is not made here alone. A hook could tell it at the
+   start of a session as well.
+5. **Open: two agents that begin the same plan.** They are told to save the first step as `(doing)`
+   before they begin, and the second write is refused as stale. Nothing makes them do it.
