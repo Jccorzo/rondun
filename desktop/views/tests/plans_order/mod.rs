@@ -512,6 +512,24 @@ pub fn plans_order_menu_pressed() {
     assert!(opened, "the first line opens the plan");
 }
 
+/// A name of any length: the menu keeps its width, cuts the name, and reads it aloud whole.
+pub fn plans_order_menu_long() {
+    check(
+        "plans-order-menu-long",
+        scenes::plans_order_menu_long(),
+        &[],
+    );
+    let mut live = Live::open(scenes::plans_order_menu_long());
+    let title = row(&live.plans(), "prices").title;
+    let menu = live.find("plan-menu").bounds();
+    assert!(menu.size.width <= px(320.), "{menu:?}");
+    let words = format!("Remove wait for {title}");
+    let all = live.elements();
+    let line = all.iter().find(|e| e.label() == Some(words.as_str()));
+    let line = line.expect("the line").bounds();
+    assert!(line.right() < menu.right() && line.size.height == px(28.));
+}
+
 /// "I did it" goes with its press: the focus is on the plan, not on the button that came in
 /// its place, so that a second Return starts nothing.
 pub fn plans_order_did_it() {
@@ -957,7 +975,7 @@ pub fn plans_order_person_of_the_team() {
 }
 
 /// Sixty plans: the line that the keys are at is in view, the panel is inside the window and
-/// stays where it is while the search makes it shorter. One plan alone: it says so.
+/// stays where it is while the search makes it shorter. One plan alone: only a person is left.
 pub fn plans_order_picker_long() {
     check(
         "plans-order-picker-long",
@@ -1003,14 +1021,15 @@ pub fn plans_order_picker_long() {
 
     let alone = scenes::plans_order_picker_alone();
     let b = picks(picker_of(props(&alone).gesture).unwrap());
-    assert!(b.lines.is_empty());
-    let message = b.message.expect("why there is nothing");
+    assert!(b.lines.is_empty() && b.message.is_none());
     check(
         "plans-order-picker-alone",
         alone,
-        &[&message, "Something a person does…"],
+        &["Something a person does…"],
     );
     let mut live = Live::open(scenes::plans_order_picker_alone());
+    live.write("bread");
+    assert!(picks(live.picker().unwrap()).message.is_some());
     live.press("down enter");
     live.write("ask the town");
     live.press("enter");

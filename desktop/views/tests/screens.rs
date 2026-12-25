@@ -2969,6 +2969,7 @@ const TESTS: &[(&str, fn())] = &[
         "plans_order_menu_pressed",
         plans_order::plans_order_menu_pressed,
     ),
+    ("plans_order_menu_long", plans_order::plans_order_menu_long),
     ("plans_order_did_it", plans_order::plans_order_did_it),
     (
         "plans_order_double_click",

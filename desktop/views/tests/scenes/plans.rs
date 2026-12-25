@@ -280,6 +280,16 @@ pub fn plans_order_menu() -> Scene {
     s
 }
 
+/// The menu of a plan that waits for one with a long title.
+pub fn plans_order_menu_long() -> Scene {
+    let plans = "\
+mail | cafe | personal/plans/mail.md | Send a mail when it is ready | 0 0 4 Choose | codex | | 100 | Waits for: personal/plans/prices.md
+prices | cafe | personal/plans/prices.md | Move every price, every discount and every tax rate of the shop to one table | 1 1 2 Tax rates | claude-code | | 101 |";
+    let mut s = with(plans, (1000., 660.));
+    open_menu(&mut s, "mail");
+    s
+}
+
 pub fn open_menu(s: &mut Scene, file: &str) {
     act(
         s,

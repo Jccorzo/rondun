@@ -133,6 +133,9 @@ pub(crate) fn under(
         .into_any_element()
 }
 
+/// The widest menu: a longer name of a plan is cut. A screen reader says it whole.
+const WIDEST: f32 = 320.;
+
 fn menu(
     m: &PlanMenuProps,
     pal: &Palette,
@@ -155,6 +158,7 @@ fn menu(
         .group("plan-menu")
         .occlude()
         .min_w(px(190.))
+        .max_w(px(WIDEST))
         .p(px(5.))
         .gap(px(1.))
         .popover_style(cx)
@@ -224,6 +228,6 @@ fn line(
                 cb.emit(action.clone(), window, cx);
             }
         })
-        .child(l.words.clone())
+        .child(div().min_w_0().truncate().child(l.words.clone()))
         .into_any_element()
 }

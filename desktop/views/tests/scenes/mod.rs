@@ -2572,6 +2572,7 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("plans-order-done", plans_order_done()),
         ("plans-order-long", plans_order_long()),
         ("plans-order-menu", plans_order_menu()),
+        ("plans-order-menu-long", plans_order_menu_long()),
         ("plans-order-told", plans_order_told()),
         ("plans-order-picker", plans_order_picker()),
         ("plans-order-picker-part", plans_order_picker_part()),
