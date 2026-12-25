@@ -2532,9 +2532,13 @@ Left open, each with what the code does:
     nobody is told that it was heard. After that each round sees to it, also when nothing else
     happens in the team (`store::deliveries::times_ran_out`). So whoever goes on with the work hears
     the message some seconds later, once. What a hook printed counts for its own conversation, also
-    when it notes that after the session's end. **Open:** a hook that printed a message and can't
+    when it notes that after the session's end. When the answer to a question took the question's
+    place by then, because the computer slept between the print and the note, the note says nothing
+    of the answer: it still waits. **Open:** a hook that printed a message and can't
     note it, because the store is busy until its deadline, counts as stopped, and the message is
-    heard twice. That is better than lost.
+    heard twice. That is better than lost. **Also open:** a hook in a fence says only the ids of
+    what it printed, so there such a late note still takes the answer for heard. To do: it says for
+    which session each message was, too (`api::local::FenceMessagesPrinted`).
 12. **Settled: an open question that comes back with the work is heard once.** A conversation hears a
     question, another one takes the work over, and the first takes it back and is closed and opened
     again before its next prompt. The notice that passes the question on is now compared with what

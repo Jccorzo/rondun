@@ -151,7 +151,7 @@ impl Messages {
     /// better than to note it before the print, which could lose it.
     pub fn printed(&self, taken: &TakenMessages, deadline: &Deadline) {
         deadline.retry(|| {
-            self.with(|s| s.messages_printed(&self.session, &taken.messages, system_now()))
+            self.with(|s| s.messages_printed(&self.session, taken, system_now()))
                 .is_some()
         });
     }
@@ -160,7 +160,7 @@ impl Messages {
     /// the note.
     fn note_last(&self, taken: &TakenMessages) -> bool {
         Store::open(&self.file)
-            .and_then(|s| s.messages_printed_last(&self.session, &taken.messages, system_now()))
+            .and_then(|s| s.messages_printed_last(&self.session, taken, system_now()))
             .is_ok()
     }
 

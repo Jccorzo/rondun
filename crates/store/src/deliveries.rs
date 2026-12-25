@@ -25,10 +25,10 @@
 use crate::error::word;
 use crate::sent::{self, Heard, Lines};
 use crate::{Result, Store, sessions};
-use api::MessageId;
 use api::delivery::{LISTED_MAX, SHOWN_MAX, SessionMessages, SessionShown};
 use api::requests::Board;
 use api::views::MessageView;
+use api::{MessageId, SessionId};
 use rules::message::{
     DeliveryMove, DeliveryState, GIVING_FOR, Hearing, MessageKind, MessageWord, NEWS_FOR, Passing,
     Reach, SentState, answer_id, delivery_now, delivery_step, heard_before, message_key,
@@ -48,6 +48,18 @@ const KEEP: Millis = Millis::days(30);
 pub struct TakenMessages {
     pub text: String,
     pub messages: Vec<MessageId>,
+    /// Those of them that were handed on, each with the session it is for. An answer has the id of
+    /// its question, and may take its place meanwhile ([`answer_there`]): this tells them apart.
+    pub handed: Vec<(MessageId, SessionId)>,
+}
+
+impl TakenMessages {
+    /// The session `message` is for, when that is another one than the one that took it.
+    fn for_session(&self, message: &MessageId) -> Option<&str> {
+        let mut handed = self.handed.iter();
+        let (_, to) = handed.find(|(id, _)| id == message)?;
+        Some(to.as_str())
+    }
 }
 
 /// What the core has to tell and ask the team server about a repository's messages.
@@ -779,6 +791,31 @@ fn give(tx: &Transaction<'_>, m: &MessageView, to: &str, next: &str, now: Millis
     Ok(())
 }
 
+/// The hook of `session` printed `message`, which is for `to` when that is another session.
+fn printed(
+    tx: &Transaction<'_>,
+    session: &str,
+    message: &MessageId,
+    to: Option<&str>,
+    now: Millis,
+) -> Result<()> {
+    let from = state(tx, session, message.as_str(), now)?;
+    if let Some(given) = delivery_step(from, DeliveryMove::Printed) {
+        // The session may be over by now. Its own agent got it all the same, and a time after the
+        // end says that another one did ([`BY_ITS_AGENT`]).
+        tx.execute(
+            "UPDATE message_deliveries
+                SET state = ?3, view = NULL, giving_until = NULL,
+                    given_at = min(?4, coalesce(
+                      (SELECT ended_at FROM sessions WHERE id = ?1), ?4))
+              WHERE session_id = ?1 AND message_id = ?2 AND for_session IS ?5
+                AND state IN ('waiting', 'giving')",
+            params![session, message.as_str(), given.as_str(), now.0, to],
+        )?;
+    }
+    Ok(())
+}
+
 /// Of the sessions `handed` whose messages were handed on to `session`, those whose work goes on
 /// elsewhere by now, or whose link was taken back.
 fn no_longer_for<'a>(
@@ -870,7 +907,7 @@ impl Store {
                             now,
                         ) =>
                     {
-                        views.push((m, for_session.map(api::SessionId::new)));
+                        views.push((m, for_session.map(SessionId::new)));
                     }
                     _ => {
                         tx.execute(
@@ -891,7 +928,8 @@ impl Store {
                 return Ok(None);
             };
             let mut messages = Vec::with_capacity(n);
-            for (m, _) in &views[..n] {
+            let mut handed = Vec::new();
+            for (m, to_another) in &views[..n] {
                 let from = state(tx, session, m.id.as_str(), now)?;
                 let Some(to) = delivery_step(from, DeliveryMove::Take) else {
                     continue;
@@ -910,14 +948,35 @@ impl Store {
                     ],
                 )?;
                 messages.push(m.id.clone());
+                handed.extend(to_another.clone().map(|to| (m.id.clone(), to)));
             }
-            Ok(Some(TakenMessages { text, messages }))
+            Ok(Some(TakenMessages {
+                text,
+                messages,
+                handed,
+            }))
         })
     }
 
     /// The hook printed the messages it took: the agent has them, and the report is due. Their
-    /// text is forgotten.
+    /// text is forgotten. What took the place of one of them since waits as before.
     pub fn messages_printed(
+        &mut self,
+        session: &str,
+        taken: &TakenMessages,
+        now: Millis,
+    ) -> Result<()> {
+        self.write(now, |tx| {
+            for m in &taken.messages {
+                printed(tx, session, m, taken.for_session(m), now)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The same for a fenced hook, which says only the ids: what is there under them counts as what
+    /// it printed.
+    pub fn messages_printed_by_id(
         &mut self,
         session: &str,
         messages: &[MessageId],
@@ -925,20 +984,15 @@ impl Store {
     ) -> Result<()> {
         self.write(now, |tx| {
             for m in messages {
-                let from = state(tx, session, m.as_str(), now)?;
-                if let Some(to) = delivery_step(from, DeliveryMove::Printed) {
-                    // The session may be over by now. Its own agent got it all the same, and a time
-                    // after the end says that another one did ([`BY_ITS_AGENT`]).
-                    tx.execute(
-                        "UPDATE message_deliveries
-                            SET state = ?3, view = NULL, giving_until = NULL,
-                                given_at = min(?4, coalesce(
-                                  (SELECT ended_at FROM sessions WHERE id = ?1), ?4))
-                          WHERE session_id = ?1 AND message_id = ?2
-                            AND state IN ('waiting', 'giving')",
-                        params![session, m.as_str(), to.as_str(), now.0],
-                    )?;
-                }
+                let to: Option<Option<String>> = tx
+                    .query_row(
+                        "SELECT for_session FROM message_deliveries
+                          WHERE session_id = ?1 AND message_id = ?2",
+                        params![session, m.as_str()],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                printed(tx, session, m, to.flatten().as_deref(), now)?;
             }
             Ok(())
         })
@@ -952,12 +1006,12 @@ impl Store {
     pub fn messages_printed_last(
         self,
         session: &str,
-        messages: &[MessageId],
+        taken: &TakenMessages,
         now: Millis,
     ) -> Result<()> {
         let mut store = std::mem::ManuallyDrop::new(self);
         store.conn.execute_batch("PRAGMA synchronous = NORMAL;")?;
-        store.messages_printed(session, messages, now)
+        store.messages_printed(session, taken, now)
     }
 
     /// The messages given to `session`'s agent that the team server hasn't taken the report of,
@@ -1143,7 +1197,7 @@ mod tests {
         // A second hook at the same moment gets nothing, and it isn't reported yet.
         assert_eq!(s.take_messages(&me, 10_000, T0).unwrap(), None);
         assert!(s.reports_due(&me, T0).unwrap().is_empty());
-        s.messages_printed(&me, &taken.messages, T0).unwrap();
+        s.messages_printed(&me, &taken, T0).unwrap();
         assert_eq!(s.reports_due(&me, T0).unwrap(), ids(&["m-1"]));
         let kept: Option<String> = s
             .conn()
@@ -1201,7 +1255,7 @@ mod tests {
             .unwrap();
         let taken = s.take_messages(&me, 10_000, T0).unwrap().unwrap();
         assert_eq!(taken.messages, ids(&["m-2"]));
-        s.messages_printed(&me, &taken.messages, T0).unwrap();
+        s.messages_printed(&me, &taken, T0).unwrap();
         // A notice to everyone, read a day later.
         let everyone = MessageView {
             to_session: None,
@@ -1245,7 +1299,7 @@ mod tests {
     fn pages(s: &mut Store, session: &str, now: Millis) -> Vec<Vec<MessageId>> {
         let mut out = Vec::new();
         while let Some(taken) = s.take_messages(session, 10_000, now).unwrap() {
-            s.messages_printed(session, &taken.messages, now).unwrap();
+            s.messages_printed(session, &taken, now).unwrap();
             out.push(taken.messages);
         }
         out
@@ -1259,14 +1313,14 @@ mod tests {
         s.save_messages(&me, &notices(40), &[], now).unwrap();
         let first = s.take_messages(&me, 10_000, now).unwrap().unwrap();
         assert_eq!(first.messages[0].as_str(), "m-039");
-        s.messages_printed(&me, &first.messages, now).unwrap();
+        s.messages_printed(&me, &first, now).unwrap();
         // One more is sent while 30 old ones still wait.
         let given = first.messages.len();
         s.save_messages(&me, &notices(41), &first.messages, now)
             .unwrap();
         let next = s.take_messages(&me, 10_000, now).unwrap().unwrap();
         assert_eq!(next.messages[0].as_str(), "m-040");
-        s.messages_printed(&me, &next.messages, now).unwrap();
+        s.messages_printed(&me, &next, now).unwrap();
         // The old ones follow, each once.
         let mut all: Vec<MessageId> = pages(&mut s, &me, now).concat();
         all.extend(first.messages);
@@ -1290,7 +1344,7 @@ mod tests {
         let now = after(3_600_000);
         s.save_messages(&me, &notices(3), &[], now).unwrap();
         let given = s.take_messages(&me, 10_000, now).unwrap().unwrap();
-        s.messages_printed(&me, &given.messages, now).unwrap();
+        s.messages_printed(&me, &given, now).unwrap();
         // Two more come: a hook took one of them, and was stopped before it printed it.
         s.save_messages(&me, &notices(4), &given.messages, now)
             .unwrap();
@@ -1305,7 +1359,7 @@ mod tests {
         let mut due = s.reports_due(&again, now).unwrap();
         due.sort();
         assert_eq!(due, ids(&["m-000", "m-001", "m-002"]));
-        s.messages_printed(&again, &taken.messages, now).unwrap();
+        s.messages_printed(&again, &taken, now).unwrap();
 
         // Another conversation gets everything, and a third opening of this one nothing.
         let other = session(&mut s, "conv-2", 20);
@@ -1507,7 +1561,9 @@ mod tests {
 
     /// The session that goes on with the work was asked the question itself, and somebody else answers
     /// it. The answer has the id of the question. It is given once, whatever became of the question:
-    /// not yet while a hook is giving that one, or while it is to be reported.
+    /// not yet while a hook is giving that one, or while it is to be reported. A hook that notes the
+    /// question after the answer took its place, because the computer slept, notes nothing: nobody
+    /// has the answer by then.
     #[test]
     fn an_answer_takes_the_place_of_its_question() {
         #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1515,12 +1571,14 @@ mod tests {
             Waits,
             Printed,
             HookStopped,
+            NotedLate,
             Reported,
         }
         for case in [
             Question::Waits,
             Question::Printed,
             Question::HookStopped,
+            Question::NotedLate,
             Question::Reported,
         ] {
             let mut s = store();
@@ -1537,14 +1595,17 @@ mod tests {
             };
             s.save_messages(&next, std::slice::from_ref(&question), &[], T0)
                 .unwrap();
-            let mut taken = Vec::new();
-            if case != Question::Waits {
-                let took = s.take_messages(&next, 10_000, T0).unwrap().unwrap();
-                taken = took.messages;
-            }
+            let taken = match case {
+                Question::Waits => None,
+                _ => s.take_messages(&next, 10_000, T0).unwrap(),
+            };
+            let notes = |s: &mut Store, now| {
+                let taken = taken.as_ref().expect("the hook took it");
+                s.messages_printed(&next, taken, now).unwrap();
+            };
             if case == Question::Reported {
-                s.messages_printed(&next, &taken, T0).unwrap();
-                s.save_messages(&next, &[], &taken, T0).unwrap();
+                notes(&mut s, T0);
+                s.save_messages(&next, &[], &ids(&[FIRST]), T0).unwrap();
             }
             let answer = MessageView {
                 word: MessageWord::Answered.into(),
@@ -1555,11 +1616,11 @@ mod tests {
             s.write(after(1), |tx| wait_for(tx, &old, &answer)).unwrap();
             copy_comes(&mut s, &old, (vec![], vec![]), 1, after(1));
             let mut now = after(1);
-            if matches!(case, Question::Printed | Question::HookStopped) {
+            if !matches!(case, Question::Waits | Question::Reported) {
                 assert_eq!(s.take_messages(&next, 10_000, now).unwrap(), None);
             }
             if case == Question::Printed {
-                s.messages_printed(&next, &taken, now).unwrap();
+                notes(&mut s, now);
                 copy_comes(&mut s, &old, (vec![], vec![]), 2, now);
                 assert_eq!(s.take_messages(&next, 10_000, now).unwrap(), None);
                 let due = s.deliveries_due(&repository, now).unwrap().unwrap();
@@ -1567,16 +1628,21 @@ mod tests {
                 s.deliveries_answered(&repository, &due, Some((&[], now)), now)
                     .unwrap();
             }
-            if case == Question::HookStopped {
+            if matches!(case, Question::HookStopped | Question::NotedLate) {
                 now = after(GIVING_FOR.0);
                 s.follow_sent(&repository, &[], now).unwrap();
+            }
+            if case == Question::NotedLate {
+                notes(&mut s, now);
+                let due = s.deliveries_due(&repository, now).unwrap();
+                assert!(due.is_none_or(|due| due.shown.is_empty()), "nobody has it");
             }
             // A list of before the answer comes late.
             s.save_messages(&next, std::slice::from_ref(&question), &[], now)
                 .unwrap();
             let given = s.take_messages(&next, 10_000, now).unwrap().expect("it");
             assert!(given.text.contains("Port 8080."), "{case:?}: {given:?}");
-            s.messages_printed(&next, &given.messages, now).unwrap();
+            s.messages_printed(&next, &given, now).unwrap();
             assert_eq!(s.take_messages(&next, 10_000, now).unwrap(), None);
             let due = s.deliveries_due(&repository, now).unwrap().unwrap();
             assert_eq!(due.shown[0].session.as_str(), old, "{case:?}");
@@ -1606,7 +1672,7 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(passing(&mut s), Passing::On);
-        s.messages_printed(&next, &taken.messages, T0).unwrap();
+        s.messages_printed(&next, &taken, T0).unwrap();
         assert_eq!(passing(&mut s), Passing::Heard);
     }
 
@@ -1808,7 +1874,7 @@ mod tests {
         s.save_messages(&me, &[message("m-1", "Hi")], &[], T0)
             .unwrap();
         let taken = s.take_messages(&me, 10_000, T0).unwrap().unwrap();
-        s.messages_printed_last(&me, &taken.messages, T0).unwrap();
+        s.messages_printed_last(&me, &taken, T0).unwrap();
         let mut next = Store::open(&file).unwrap();
         assert_eq!(next.reports_due(&me, T0).unwrap(), ids(&["m-1"]));
         drop(next);

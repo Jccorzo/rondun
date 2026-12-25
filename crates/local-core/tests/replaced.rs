@@ -168,7 +168,7 @@ impl Machine {
     /// The second half: the hook printed it, and notes that.
     fn notes(&self, session: &str, taken: &TakenMessages) {
         self.local
-            .with(|s, now| s.messages_printed(session, &taken.messages, now))
+            .with(|s, now| s.messages_printed(session, taken, now))
             .unwrap();
     }
 
