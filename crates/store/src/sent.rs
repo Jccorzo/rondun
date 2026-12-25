@@ -296,24 +296,9 @@ pub(crate) fn heard(
 
 /// Whether an open question goes on to `next` ([`goes_on`]): not when another session of `next`'s own
 /// conversation was given it. Only that one's machine knows that.
-pub(crate) fn question_goes_on(
-    tx: &Transaction<'_>,
-    next: &str,
-    key: &str,
-    now: Millis,
-) -> Result<bool> {
+pub(crate) fn question_goes_on(tx: &Transaction<'_>, next: &str, key: &str) -> Result<bool> {
     // A link leads to the newest session of a conversation, so the ones before aren't on the way.
-    let others: Vec<String> = tx
-        .prepare_cached(&format!(
-            "SELECT s.id FROM sessions n JOIN sessions s ON {} AND s.id <> n.id WHERE n.id = ?1",
-            session_links::same("n", "s")
-        ))?
-        .query_map([next], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut by_conversation = false;
-    for session in others {
-        by_conversation |= deliveries::has_it(tx, &session, key, now)?;
-    }
+    let by_conversation = deliveries::given_before(tx, next)?.contains(key);
     Ok(goes_on(
         MessageKind::Question,
         by_conversation,
@@ -597,7 +582,7 @@ impl SentRow {
         }
         if let Fate::PassOn(next) = &fate {
             let key = message_key(&self.id, &to.first);
-            if self.kind == MessageKind::Question && !question_goes_on(tx, next, &key, now)? {
+            if self.kind == MessageKind::Question && !question_goes_on(tx, next, &key)? {
                 return Ok(Next::Waits);
             }
         }

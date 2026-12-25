@@ -118,7 +118,7 @@ pub(crate) fn same_message(
 /// Only what a hook printed counts. What one took and hadn't printed when the conversation was
 /// closed may never have reached the agent, so it is given again. Nor did what counts as given to a
 /// session since it is over: another agent heard that ([`heard_later`]).
-fn given_before(tx: &Transaction<'_>, session: &str) -> Result<HashSet<String>> {
+pub(crate) fn given_before(tx: &Transaction<'_>, session: &str) -> Result<HashSet<String>> {
     let rows: Vec<(String, String, Option<String>)> = tx
         .prepare_cached(&format!(
             "SELECT d.session_id, d.message_id, d.for_session FROM sessions n
@@ -163,14 +163,8 @@ fn rows_of(
     Ok(out)
 }
 
-/// Whether the agent of `session` itself has the message with `key`, or a hook is giving it now.
-pub(crate) fn has_it(tx: &Transaction<'_>, session: &str, key: &str, now: Millis) -> Result<bool> {
-    let rows = same_message(tx, session, key, now)?;
-    Ok(rows.iter().any(|(_, s)| *s != DeliveryState::Waiting))
-}
-
 /// Whether the message with `key` was heard for `session`, or is being given now: by its own agent
-/// ([`has_it`]), or by the one of another session that was given it in its place. That stays heard
+/// or by the one of another session that was given it in its place. That stays heard
 /// when the link to that one is taken back.
 pub(crate) fn was_given(
     tx: &Transaction<'_>,
@@ -220,6 +214,9 @@ pub(crate) fn wait_for(tx: &Transaction<'_>, session: &str, m: &MessageView) -> 
 /// who asks about that one knows it: its sender, the web app, a machine that doesn't know who goes
 /// on with the work. `listed`: the team server says now that it wasn't shown, after it took the
 /// report of it.
+///
+/// Such a row is from after the session's end, also when both are noted in one write: its own agent
+/// didn't get the message ([`given_before`]). One that its agent got keeps its time.
 pub(crate) fn heard_later(
     tx: &Transaction<'_>,
     session: &str,
@@ -247,8 +244,10 @@ pub(crate) fn heard_later(
     };
     tx.execute(
         "INSERT INTO message_deliveries (session_id, message_id, state, sent_at, given_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT DO UPDATE SET state = ?3, view = NULL, giving_until = NULL, given_at = ?5
+         VALUES (?1, ?2, ?3, ?4,
+           max(?5, coalesce((SELECT ended_at + 1 FROM sessions WHERE id = ?1), ?5)))
+         ON CONFLICT DO UPDATE SET state = ?3, view = NULL, giving_until = NULL,
+             given_at = coalesce(given_at, excluded.given_at)
            WHERE state IN ('waiting', 'giving', 'reported')",
         params![row, message, to.as_str(), sent_at.0, now.0],
     )?;
@@ -274,10 +273,14 @@ fn list(
     }
     // Its own messages aren't given back to it, nor reported: nobody else heard them because of
     // that. But they keep their places in the server's list until they are reported, and a full list
-    // leaves newer messages out. So then they count as given.
+    // leaves newer messages out. So then its notices count as given. Its questions don't: under a
+    // question's id its answer comes.
     let own = sent::Own::of(tx, session)?;
     let full = listed.len() >= LISTED_MAX;
-    let listed: Vec<&MessageView> = listed.iter().filter(|m| full || !own.has(m)).collect();
+    let listed: Vec<&MessageView> = listed
+        .iter()
+        .filter(|m| (full && m.is_notice()) || !own.has(m))
+        .collect();
     let before = given_before(tx, session)?;
     // What waits and isn't listed any more: answered or withdrawn, or shown by another report.
     let mut waiting: Vec<String> = tx
@@ -338,8 +341,20 @@ fn list(
                     params![session, m.id.as_str(), to.as_str()],
                 )?;
             }
-            // Still waiting: its words may have changed (a question is overdue now).
             (Some(DeliveryState::Waiting), None) => {
+                let has_it = before.contains(&message_key(m.id.as_str(), session)) || own.has(m);
+                // A version before 0.2.21 let it wait for this session all the same.
+                if let (true, Some(to)) = (has_it, delivery_step(from, DeliveryMove::HasIt)) {
+                    tx.execute(
+                        "UPDATE message_deliveries
+                            SET state = ?3, view = NULL, giving_until = NULL, given_at = ?4
+                          WHERE session_id = ?1 AND message_id = ?2
+                            AND state IN ('waiting', 'giving')",
+                        params![session, m.id.as_str(), to.as_str(), now.0],
+                    )?;
+                    continue;
+                }
+                // Still waiting: its words may have changed (a question is overdue now).
                 tx.execute(
                     "UPDATE message_deliveries SET view = ?3
                       WHERE session_id = ?1 AND message_id = ?2 AND state IN ('waiting', 'giving')",
@@ -629,7 +644,7 @@ fn hand_on_one(
         }
         !given
     } else {
-        notice || sent::question_goes_on(tx, &next, &key, now)?
+        notice || sent::question_goes_on(tx, &next, &key)?
     };
     match heard {
         _ if !goes_on => {}
@@ -832,6 +847,22 @@ impl Store {
             }
             Ok(())
         })
+    }
+
+    /// [`Store::messages_printed`] as the last thing this process does. A tool that stops it later
+    /// drops what it printed, so nothing slow comes after the note: the disk isn't waited for, and
+    /// the store isn't closed, which would write the log back into its file. When the power goes,
+    /// the note can be lost, and the messages are given once more. The next process reads the log,
+    /// as after any that was stopped.
+    pub fn messages_printed_last(
+        self,
+        session: &str,
+        messages: &[MessageId],
+        now: Millis,
+    ) -> Result<()> {
+        let mut store = std::mem::ManuallyDrop::new(self);
+        store.conn.execute_batch("PRAGMA synchronous = NORMAL;")?;
+        store.messages_printed(session, messages, now)
     }
 
     /// The messages given to `session`'s agent that the team server hasn't taken the report of,
@@ -1204,7 +1235,7 @@ mod tests {
             ..notices(1).remove(0)
         };
         for session in [&other, &me] {
-            s.save_messages(session, &[seen.clone()], &[], after(60_000))
+            s.save_messages(session, std::slice::from_ref(&seen), &[], after(60_000))
                 .unwrap();
             assert_eq!(
                 pages(&mut s, session, after(60_000)).concat(),
@@ -1383,10 +1414,108 @@ mod tests {
             word: MessageWord::Waiting.into(),
             ..to(first, FIRST)
         };
-        board_comes(&mut s, &one, vec![on(&one)], vec![question], after(1));
+        // At the very moment that the session ended.
+        board_comes(&mut s, &one, vec![on(&one)], vec![question], T0);
         let again = session(&mut s, "conv-1", 20);
+        // The machine that passes the question on asks the same.
+        let key = message_key(FIRST, first);
+        let goes_on = s.write(after(2), |tx| sent::question_goes_on(tx, &again, &key));
+        assert!(goes_on.unwrap());
         s.save_messages(&again, &[on(&again)], &[], after(2))
             .unwrap();
         assert_eq!(pages(&mut s, &again, after(2)).concat().len(), 1);
+    }
+
+    /// The team server lost the report of what a session was given, and says so when it is over. The
+    /// report goes once more, and the conversation still has the message.
+    #[test]
+    fn a_report_that_goes_again_does_not_make_a_message_new() {
+        let mut s = store();
+        let me = session(&mut s, "conv-1", 1);
+        let m = notices(1).remove(0);
+        s.save_messages(&me, std::slice::from_ref(&m), &[], T0)
+            .unwrap();
+        assert_eq!(pages(&mut s, &me, T0).concat().len(), 1);
+        s.save_messages(&me, &[], &ids(&["m-000"]), T0).unwrap();
+        let again = open_again(&mut s, "conv-1", 10, T0);
+        s.write(after(1), |tx| {
+            heard_later(tx, &me, "m-000", T0, true, after(1))
+        })
+        .unwrap();
+        assert_eq!(s.reports_due(&me, after(1)).unwrap(), ids(&["m-000"]));
+        s.save_messages(&again, &[m], &[], after(2)).unwrap();
+        assert_eq!(s.take_messages(&again, 10_000, after(2)).unwrap(), None);
+    }
+
+    /// Rows of a version that didn't look at the conversation: what it was given before, and its
+    /// own words.
+    #[test]
+    fn what_an_older_version_let_wait_is_not_given_again() {
+        for n in [LISTED_MAX - 1, LISTED_MAX] {
+            let mut s = store();
+            let me = session(&mut s, "conv-1", 1);
+            let now = after(3_600_000);
+            let listed = notices(n);
+            s.save_messages(&me, &listed[..1], &[], now).unwrap();
+            assert_eq!(pages(&mut s, &me, now).concat(), ids(&["m-000"]));
+            s.sent_through_connector(&me, &ids(&["m-001"]), now)
+                .unwrap();
+            let again = open_again(&mut s, "conv-1", 10, now);
+            for m in &listed[..2] {
+                s.write(now, |tx| wait_for(tx, &again, m)).unwrap();
+            }
+            s.save_messages(&again, &listed, &[], now).unwrap();
+            let given = pages(&mut s, &again, now).concat();
+            assert_eq!(given.len(), n - 2, "{n}");
+            assert!(!given.contains(&listed[0].id) && !given.contains(&listed[1].id));
+        }
+    }
+
+    /// The conversation asked about the item it holds, and the server lists that question for its
+    /// new session. The answer comes under the question's id.
+    #[test]
+    fn an_own_question_in_a_full_list_leaves_room_for_its_answer() {
+        for n in [LISTED_MAX - 1, LISTED_MAX] {
+            let mut s = store();
+            let me = session(&mut s, "conv-1", 1);
+            let now = after(3_600_000);
+            let again = open_again(&mut s, "conv-1", 10, now);
+            let mut listed = notices(n);
+            listed[0] = MessageView {
+                kind: rules::message::MessageKind::Question.into(),
+                word: MessageWord::Waiting.into(),
+                from_session: Some(api::SessionId::new(&me)),
+                to_item: Some(api::ItemId::new("i-1")),
+                ..listed[0].clone()
+            };
+            s.save_messages(&again, &listed, &[], now).unwrap();
+            assert_eq!(pages(&mut s, &again, now).concat().len(), n - 1, "{n}");
+            let answered = MessageView {
+                word: MessageWord::Answered.into(),
+                answer: Some("8080".into()),
+                answered_at: Some(api::Time(now.0)),
+                ..listed[0].clone()
+            };
+            s.write(now, |tx| wait_for(tx, &again, &answered)).unwrap();
+            assert_eq!(pages(&mut s, &again, now).concat(), ids(&["m-000"]), "{n}");
+        }
+    }
+
+    /// The next process finds the note that a hook made last, although the store wasn't closed.
+    #[test]
+    fn the_last_note_of_a_process_is_kept() {
+        let dir = std::env::temp_dir().join(format!("rondun-last-note-{}", crate::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(crate::FILE_NAME);
+        let mut s = Store::open(&file).unwrap();
+        let me = session(&mut s, "conv-1", 1);
+        s.save_messages(&me, &[message("m-1", "Hi")], &[], T0)
+            .unwrap();
+        let taken = s.take_messages(&me, 10_000, T0).unwrap().unwrap();
+        s.messages_printed_last(&me, &taken.messages, T0).unwrap();
+        let mut next = Store::open(&file).unwrap();
+        assert_eq!(next.reports_due(&me, T0).unwrap(), ids(&["m-1"]));
+        drop(next);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
