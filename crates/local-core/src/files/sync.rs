@@ -2043,28 +2043,92 @@ impl Pass<'_> {
         let local = {
             let _lock = lock_project(self.folders, &p.id)?;
             match self.store.record_head(&p.id, view, sandbox)? {
-                HeadSeen::MaybeThis(local) => local,
+                HeadSeen::MaybeThis(local) | HeadSeen::Earlier(local) => local,
                 seen => return self.make_room(p, folder, view, seen),
             }
         };
-        let Some(its) = self.file_of_the_team(p, &local.id).await else {
+        let its = match local.write_id {
+            // The answer to its write says more.
+            Some(_) => None,
+            None => self.file_of_the_team(p, &local.id).await,
+        };
+        let Some(its) = its else {
             self.report.left += 1;
             return Ok(false);
         };
-        let _lock = lock_project(self.folders, &p.id)?;
-        let seen = match its {
-            Some(its) => self.store.record_head(&p.id, &its, sandbox)?,
-            None => self.store.record_head_of(&p.id, view, sandbox, &local.id)?,
-        };
-        self.make_room(p, folder, view, seen)
+        {
+            let _lock = lock_project(self.folders, &p.id)?;
+            let seen = match &its {
+                Some(its) => self.store.record_head(&p.id, &its.file, sandbox)?,
+                None => self.store.record_head_of(&p.id, view, sandbox, &local.id)?,
+            };
+            if seen != HeadSeen::Earlier(local.clone()) {
+                return self.make_room(p, folder, view, seen);
+            }
+        }
+        // `view` is of this file when the team has none of its id.
+        let its = its.unwrap_or_else(|| ProjectFileVersions {
+            file: view.clone(),
+            versions: Vec::new(),
+        });
+        self.count_again(p, folder, &local, &its).await
     }
 
-    /// The team's file with this id, or `Some(None)` when it has none. `None`: not known now.
+    /// The team is at an earlier version of `f` than its row, and `its` are the versions it has: the
+    /// row counts as the team does from now on. When the text here was another file's, the team's
+    /// goes in its place in the same step. Returns whether the change is recorded.
+    async fn count_again(
+        &mut self,
+        p: &ProjectRow,
+        folder: &Path,
+        f: &FileRow,
+        its: &ProjectFileVersions,
+    ) -> Result<bool, FilesError> {
+        let head = &its.file;
+        let replaced = f.on_disk && f.sync == FileSync::Synced && f.based_on(its) == Some(0);
+        let live = head.status.known() == Some(pf::FileStatus::Live);
+        let bytes = if replaced && live && !in_bucket(head) {
+            match self.content(p, head).await {
+                Ok(bytes) => Some(bytes),
+                Err(FilesError::Refused(_)) => {
+                    self.report.left += 1;
+                    return Ok(false);
+                }
+                Err(e) => return Err(e),
+            }
+        } else {
+            None
+        };
+        let _lock = lock_project(self.folders, &p.id)?;
+        let at = disk_path(folder, &f.path);
+        if self.store.file(&f.id)? != *f || (replaced && !self.disk_is_as_scanned(f, &at)?) {
+            self.report.left += 1;
+            return Ok(false);
+        }
+        let mut on_disk = None;
+        if let Some(bytes) = &bytes {
+            if write_whole(&at, bytes, head.executable).is_err() {
+                self.report.left += 1;
+                return Ok(false);
+            }
+            on_disk = Some(stat_of(&at, head.sha256.clone(), head.executable)?);
+            self.report.fetched += 1;
+        } else if replaced && !self.taken_out(folder, &at) {
+            return Ok(false);
+        }
+        let sandbox = self.options.sandbox;
+        self.store
+            .count_again(f, its, sandbox, on_disk.as_ref(), now())?;
+        Ok(true)
+    }
+
+    /// The versions of the team's file with this id, or `Some(None)` when it has none. `None`: not
+    /// known now.
     async fn file_of_the_team(
         &mut self,
         p: &ProjectRow,
         id: &str,
-    ) -> Option<Option<ProjectFileView>> {
+    ) -> Option<Option<ProjectFileVersions>> {
         let (Some(server), Some(team)) = (self.server, p.team_id.clone()) else {
             return None;
         };
@@ -2075,7 +2139,7 @@ impl Pass<'_> {
             .route::<(), _>("project_file_versions", &[&team, &p.id, id], None, None)
             .await;
         match reply {
-            Reply::Done { answer, .. } => Some(Some(answer.view.file)),
+            Reply::Done { answer, .. } => Some(Some(answer.view)),
             Reply::Refused { body, .. } if body.error.code.known() == Some(Code::NotFound) => {
                 Some(None)
             }
@@ -2112,7 +2176,7 @@ impl Pass<'_> {
                     HeadSeen::PathTaken(_)
                 ))
             }
-            HeadSeen::PathLeaves(_) | HeadSeen::MaybeThis(_) => {
+            HeadSeen::PathLeaves(_) | HeadSeen::MaybeThis(_) | HeadSeen::Earlier(_) => {
                 self.report.left += 1;
                 Ok(false)
             }
@@ -2239,20 +2303,26 @@ impl Pass<'_> {
             return Ok(());
         }
         move_unsent_big_aside(self.store, folder, &f)?;
-        if f.on_disk {
-            match std::fs::remove_file(&at) {
-                Ok(()) => remove_empty_parents(folder, &at),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => {
-                    self.report.left += 1;
-                    return Ok(());
-                }
-            }
+        if f.on_disk && !self.taken_out(folder, &at) {
+            return Ok(());
         }
         self.store
             .pulled(&f.id, f.head_version, None, None, None, now())?;
         self.report.fetched += 1;
         Ok(())
+    }
+
+    /// Removes the file at `at` from the folder. `false`: it is in use, and is left for the next pass.
+    fn taken_out(&mut self, folder: &Path, at: &Path) -> bool {
+        match std::fs::remove_file(at) {
+            Ok(()) => remove_empty_parents(folder, at),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                self.report.left += 1;
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether the disk still holds what the row says (nothing there when the row says gone).

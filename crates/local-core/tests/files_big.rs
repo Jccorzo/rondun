@@ -1115,6 +1115,81 @@ fn rows_of(m: &Machine) -> rusqlite::Connection {
     rusqlite::Connection::open(db).unwrap()
 }
 
+/// As a rondun before 0.2.21 left a big file that was left behind, deleted by the team and saved here
+/// again: the row is based on the new file's first version, and its newest is one of the older file,
+/// which the team never had for this one.
+#[tokio::test]
+async fn a_big_file_that_knows_a_version_of_an_older_one_takes_the_teams() {
+    for saved in [false, true] {
+        let fake = FakeServer::start().await;
+        let (ana, team, project) = team(&fake).await;
+        let mut m = Machine::of(&fake, &ana, &team, &project).await;
+        fake.save_big_file(&ana, &project, "a.mp4", &big(22), 0);
+        m.pass().await;
+        assert_eq!(m.row("a.mp4").presence, Some(Presence::Here));
+        rows_of(&m)
+            .execute_batch(
+                "UPDATE project_files SET head_version = 4, head_sha256 = 'older',
+                   fetch_failed = 'gone', fetch_failed_version = 4;",
+            )
+            .unwrap();
+        if saved {
+            fake.save_big_file(&ana, &project, "a.mp4", &big(23), 1);
+        }
+        m.store.reset_cursor(&m.project).unwrap();
+        let r = m.pass().await;
+        let fetched = usize::from(saved);
+        assert_eq!((r.sent, r.fetched, r.left), (0, fetched, 0), "{r:?}");
+        let (version, seed) = if saved { (2, 23) } else { (1, 22) };
+        assert!(m.read("a.mp4").as_deref() == Some(big(seed).as_slice()));
+        let row = m.row("a.mp4");
+        assert_eq!((row.base_version, row.head_version), (version, version));
+        assert_eq!((row.sync, row.fetch_failed), (FileSync::Synced, None));
+    }
+}
+
+/// The same with a small file, which became a big one at the team. It has as many versions as this
+/// machine knows of the older one.
+#[tokio::test]
+async fn a_small_file_left_behind_gives_way_to_a_big_one() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    for text in [&b"one"[..], b"two!"] {
+        m.put("a.bin", text);
+        m.pass().await;
+    }
+    let older = on_server(&fake, &project, "a.bin").unwrap().id;
+    rows_of(&m)
+        .execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             UPDATE project_files SET id = 'own';
+             UPDATE project_file_versions SET file_id = 'own';",
+        )
+        .unwrap();
+    assert_eq!(fake.delete_project_file(&ana, &older).0, 200);
+    let (text, sha) = (b"saved again", sha256_hex(b"saved again"));
+    let body = local_core::files::push::write_body("a.bin", 2, text, &sha, false, None);
+    let reply = m
+        .server
+        .route::<_, One<api::project::ProjectFileWritten>>(
+            "project_file_write",
+            &[team.as_str(), &m.project, "own", &new_id()],
+            None,
+            Some(&body),
+        )
+        .await;
+    assert!(matches!(reply, Reply::Done { answer, .. } if answer.view.created));
+    fake.save_big_file(&ana, &project, "a.bin", &big(24), 1);
+    m.store.reset_cursor(&m.project).unwrap();
+    let r = m.pass().await;
+    assert_eq!((r.sent, r.fetched, r.left), (0, 1, 0), "{r:?}");
+    assert!(m.read("a.bin").as_deref() == Some(big(24).as_slice()));
+    let row = m.row("a.bin");
+    assert_eq!((row.base_version, row.head_version), (2, 2));
+    assert_eq!(row.presence, Some(Presence::Here));
+}
+
 /// A person removes a big file here while a teammate saves a newer version of it. The team's stays,
 /// and comes here as a file does that this machine never had: by itself up to the setting. Also when
 /// the team's server didn't take the delete at first, and this machine heard of the newer version
