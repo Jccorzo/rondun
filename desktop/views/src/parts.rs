@@ -37,7 +37,12 @@ pub fn search_scroll(
     handle.clone()
 }
 
-pub fn list_search(slot: &'static str, slots: &mut UiSlots, pal: &Palette) -> impl IntoElement {
+pub fn list_search(
+    slot: &'static str,
+    width: f32,
+    slots: &mut UiSlots,
+    pal: &Palette,
+) -> impl IntoElement {
     let shortcut = if cfg!(target_os = "macos") {
         "⌘F"
     } else {
@@ -47,7 +52,7 @@ pub fn list_search(slot: &'static str, slots: &mut UiSlots, pal: &Palette) -> im
         .min_w_0()
         .gap_2()
         .items_center()
-        .child(div().w(px(200.)).min_w_0().children(slots.try_take(slot)))
+        .child(div().w(px(width)).min_w_0().children(slots.try_take(slot)))
         .child(quiet(shortcut, pal))
 }
 

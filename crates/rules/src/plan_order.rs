@@ -1065,7 +1065,7 @@ mod tests {
                 can_start: None,
             }
         );
-        let button = |plan| row(&order, &stands, plan).button;
+        let button = |plan| row(&order, &stands, plan, true).button;
         assert_eq!(button(2), Button::ContinueNow);
         assert_eq!(button(0), Button::None);
         assert_eq!(button(9), Button::None);
@@ -1074,14 +1074,14 @@ mod tests {
         assert_eq!(button(4), Button::Start);
         assert_eq!(button(6), Button::None);
         for plan in 0..plans.len() {
-            let row = row(&order, &stands, plan);
+            let row = row(&order, &stands, plan, true);
             assert_eq!((row.sentence, row.marked, row.under), (None, None, vec![]));
-            assert!(opened(&order, &stands, plan).is_empty());
+            assert!(opened(&order, &stands, plan, true).is_empty());
         }
         // The tag of a done plan is gone, and one without a session has none.
-        assert_eq!(row(&order, &stands, 0).tag, Some(0));
-        assert_eq!(row(&order, &stands, 6).tag, None);
-        assert_eq!(row(&order, &stands, 4).tag, None);
+        assert_eq!(row(&order, &stands, 0, true).tag, Some(0));
+        assert_eq!(row(&order, &stands, 6, true).tag, None);
+        assert_eq!(row(&order, &stands, 4, true).tag, None);
         assert_eq!(state(&order, &stands, 0), "In progress, 2 of 6 done");
         assert_eq!(state(&order, &stands, 8), "In progress");
         assert_eq!(state(&order, &stands, 2), "Needs you");
@@ -1234,7 +1234,7 @@ mod tests {
         let plans = [facts(SHOP, "plans/a.md", "A", (0, 0, 1), &lines)];
         let order = plan_order(&plans, None);
         let stands = order.stands(|_| None);
-        let sentence = row(&order, &stands, 0).sentence.unwrap();
+        let sentence = row(&order, &stands, 0, true).sentence.unwrap();
         assert_eq!(sentence.text(), fill(SHOULD_WAIT, &[("path", &path)]));
         let cut = crate::message::one_line(&path);
         assert!(cut.len() < 100);

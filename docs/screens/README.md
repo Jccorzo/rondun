@@ -15,6 +15,17 @@ model and its effort, here Opus and High. `continue-with-named-model-light.png` 
 Antigravity picked and its model typed by name. `files-plan-start-light.png` is a plan's panel
 in Projects: "Start this plan" with a button for each provider, and each one's model and effort.
 
+`plans-order-*.png` are the Plans screen when plans say what they wait for: what can start has a
+Start button, a plan that waits says for what, and under a plan stands what comes after it or
+its parts. `plans-order-narrow-*.png` are the same plans in a window 620 wide, and
+`plans-order-circle-*.png` plans that wait for each other, each with "Do this first".
+`plans-order-picker-*.png` is "Add a wait…" pressed in a plan's menu: "What must be done first?",
+with a search, the other plans of the project, the one that can't be chosen in grey with its
+reason, and "Something a person does…". `plans-order-opened-*.png` is a project's own tab of
+plans, by order, with a plan opened beside the list: a box says what it waits for and names its
+parts, and each name leads to that plan. `plans-order-shared-*.png` is the same tab in a team,
+with a shared plan that waits for a private plan of Ana's.
+
 `now-*.png` are Sessions: the groups Needs you, Your turn, Working and Quiet, with a card for
 what asks for an answer and a row for the rest, the pill filters, and "Agents now" at the bottom
 of the left panel. `now-light.png` and `now-dark.png` are one person's sessions;

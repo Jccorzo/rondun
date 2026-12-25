@@ -21,6 +21,7 @@ use crate::connection::Connection;
 use crate::files::{FilesViewMode, NeedKind};
 use crate::load::{Load, Look};
 use crate::now::{Group, Order, Row, history_rows, now_rows};
+use crate::plans::PlanFile;
 use crate::review::{Review, apply_label};
 use crate::style::{StateStyle, Tone};
 use crate::work::{
@@ -197,8 +198,41 @@ pub enum Action {
     },
     /// [Dismiss] on the question where a session's work went on.
     DismissLinks(String),
-    /// [Undo] on the line at the bottom of Sessions.
+    /// [Undo] on the line at the bottom of a screen.
     Undo,
+    /// The person points at that line, or it has the focus: it stays. `false`: no longer.
+    PointUndoLine(bool),
+    /// The close mark of that line.
+    CloseUndoLine,
+    /// "…" on a plan (the project's id, the file's id): opens its menu, or closes it.
+    OpenPlanMenu {
+        project: String,
+        file: String,
+    },
+    /// "Add a wait…" and "Make it part of…" in the menu of a plan.
+    OpenPlanPicker {
+        project: String,
+        file: String,
+        pick: crate::plans::PickFor,
+    },
+    /// Up and Down in the menu or the picker of a plan.
+    StepPlanGesture {
+        down: bool,
+    },
+    SetPlanPickSearch(String),
+    /// "Something a person does…" in the picker; `false`: Back.
+    PickPerson {
+        open: bool,
+    },
+    /// Who does it: the id of a person of the team, `None` for the reader.
+    PickPlanWho(Option<String>),
+    SetPlanPickWhat(String),
+    /// One change of the lines about order in a plan's file.
+    ChangePlan {
+        project: String,
+        file: String,
+        ask: crate::plans::PlanAsk,
+    },
     /// A key on Sessions; `typing`: a text field has the focus.
     SessionsKey {
         key: crate::sessions::SessionsKey,
@@ -227,6 +261,16 @@ pub enum Action {
     SetDemoPhase(DemoPhase),
     ToggleOnboardingCli,
     SetFileOrder(crate::files::FileOrder),
+    /// "Order" in the tab of a project's plans.
+    ShowPlanOrder,
+    /// "← Plans" over a plan opened from there: back to its row.
+    BackToPlans,
+    /// A plan's file: its row has the focus now, or gets it.
+    PlanAt(String),
+    /// An arrow key in a list of plans: the row below, or above.
+    StepPlan {
+        down: bool,
+    },
     TogglePlanFiles,
     ToggleCompletedSteps,
     SetProjectTab(crate::files::ProjectTab),
@@ -595,6 +639,31 @@ impl Action {
             },
             Action::DismissLinks(s) => Msg::DismissLinks(api::SessionId::new(s)),
             Action::Undo => Msg::Undo { now },
+            Action::PointUndoLine(on) => Msg::PointUndoLine { on, now },
+            Action::CloseUndoLine => Msg::CloseUndoLine { now },
+            Action::OpenPlanMenu { project, file } => Msg::OpenPlanMenu {
+                plan: PlanFile::new(project, file),
+                now,
+            },
+            Action::OpenPlanPicker {
+                project,
+                file,
+                pick,
+            } => Msg::OpenPlanPicker {
+                plan: PlanFile::new(project, file),
+                pick,
+                now,
+            },
+            Action::StepPlanGesture { down } => Msg::StepPlanGesture { down },
+            Action::SetPlanPickSearch(q) => Msg::SetPlanPickSearch(q),
+            Action::PickPerson { open } => Msg::PickPerson { open },
+            Action::PickPlanWho(who) => Msg::PickPlanWho(who),
+            Action::SetPlanPickWhat(what) => Msg::SetPlanPickWhat(what),
+            Action::ChangePlan { project, file, ask } => Msg::ChangePlan {
+                plan: PlanFile::new(project, file),
+                ask,
+                now,
+            },
             Action::SessionsKey { key, typing } => Msg::SessionsKey { key, typing, now },
             Action::SetFollow(p, on) => Msg::SetFollow {
                 project: api::ProjectId::new(p),
@@ -624,6 +693,10 @@ impl Action {
             Action::FinishOnboarding => Msg::FinishOnboarding { now },
             Action::SetDemoPhase(phase) => Msg::SetDemoPhase(phase),
             Action::ToggleOnboardingCli => Msg::ToggleOnboardingCli,
+            Action::ShowPlanOrder => Msg::ShowPlanOrder,
+            Action::BackToPlans => Msg::BackToPlans { now },
+            Action::PlanAt(file) => Msg::PlanAt(api::ProjectFileId::new(file)),
+            Action::StepPlan { down } => Msg::StepPlan { down, now },
             Action::SetFileOrder(order) => Msg::SetFileOrder(order),
             Action::TogglePlanFiles => Msg::TogglePlanFiles,
             Action::ToggleCompletedSteps => Msg::ToggleCompletedSteps,
@@ -1193,6 +1266,25 @@ fn format_workspace_line(
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
+impl AppModel {
+    /// "@Ana" or "Cloud" for a session that isn't the person's own on this machine.
+    pub(crate) fn provenance(&self, r: &Row) -> Option<String> {
+        let my_name = self.account.signed_in().map(|me| me.person.name.as_str());
+        let is_local_repo = self.repositories.data().is_some_and(|list| {
+            list.repositories
+                .iter()
+                .any(|lr| lr.repository.id == r.repository)
+        });
+        match &r.session_view.person {
+            Some(p) if my_name.is_some_and(|me| !p.name.is_empty() && p.name != me) => {
+                Some(format!("@{}", p.name))
+            }
+            _ if !is_local_repo => Some("Cloud".to_owned()),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
     let age = (now - r.last_event_at).0.max(0) as f32;
     let head = (1.0 - age / LANE_SPAN.0 as f32).clamp(0.0, 1.0);
@@ -1222,19 +1314,6 @@ pub(crate) fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
     let needs_attention = r.group == Group::NeedsYou;
     let can_continue =
         needs_attention && r.can_continue() && m.connection.may_write() && m.offers_continue();
-    let is_local_repo = m.repositories.data().is_some_and(|list| {
-        list.repositories
-            .iter()
-            .any(|lr| lr.repository.id == r.repository)
-    });
-    let my_name = m.account.signed_in().map(|me| me.person.name.as_str());
-    let provenance = match &r.session_view.person {
-        Some(p) if my_name.is_some_and(|me| !p.name.is_empty() && p.name != me) => {
-            Some(format!("@{}", p.name))
-        }
-        _ if !is_local_repo => Some("Cloud".to_owned()),
-        _ => None,
-    };
     let busy = m.loop_busy.contains_key(&r.session);
     let loop_error = m
         .loop_error
@@ -1251,7 +1330,7 @@ pub(crate) fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
         agent_word: r.session_view.agent.as_str().to_owned(),
         project: r.project.clone(),
         repo_name: r.repo_name.clone(),
-        provenance,
+        provenance: m.provenance(r),
         since: format!("for {}", r.since(now)),
         short_time: short_time_label(r, now, m.offset),
         when: format!("last event {}", hh_mm(r.last_event_at, m.offset)),
@@ -2487,24 +2566,6 @@ impl AppModel {
             .open
             .as_ref()
             .is_some_and(|pid| self.confirm_delete_project.as_ref() == Some(pid));
-        let mut plans = Vec::new();
-        if let (Some(id), Some(list)) = (&self.files.open, self.plans.data()) {
-            let rows = self.rows();
-            let mut entries: Vec<_> = list.plans.iter().filter(|p| &p.project.id == id).collect();
-            use crate::files::FileOrder;
-            match self.files.browser.plans {
-                FileOrder::Recent => entries.sort_by_key(|p| std::cmp::Reverse(p.changed_at)),
-                FileOrder::Oldest => entries.sort_by_key(|p| p.changed_at),
-                FileOrder::Name => entries.sort_by_cached_key(|p| p.title.to_lowercase()),
-                FileOrder::NameDesc => {
-                    entries.sort_by_cached_key(|p| std::cmp::Reverse(p.title.to_lowercase()))
-                }
-            }
-            plans = entries
-                .into_iter()
-                .map(|p| self.plan_row(p, &rows, now))
-                .collect();
-        }
         let mut p = self.files.props_with_context(
             now,
             self.offset,
@@ -2523,7 +2584,7 @@ impl AppModel {
             confirm_delete,
             self.delete_project_busy,
             self.delete_project_error.clone(),
-            plans,
+            self.project_plans_props(now),
         );
         p.search.clone_from(&self.projects_search);
         if p.open.is_none() && !p.search.trim().is_empty() {
@@ -2539,15 +2600,12 @@ impl AppModel {
         if let Some(open) = p.open.as_mut() {
             let p = api::ProjectId::new(open.project.id.clone());
             open.web_enabled = self.web_scope(&p).map(|_| self.web_plans.contains_key(&p));
-            if open.plans.is_empty() {
-                open.plans_message = Some(if let Some(err) = self.plans.failure() {
-                    err.message.clone()
-                } else if self.plans.data().is_none() {
-                    "Loading plans…".into()
-                } else {
-                    "No plans in this project yet.".into()
-                });
+            if let Some(h) = open.history.as_mut() {
+                let path = crate::files::full_path(&open.project.folder, &h.path);
+                let waits = self.plan_waits(&p, &h.path);
+                h.start_prompt = crate::work::plan_start_prompt_for(&path, true, waits);
             }
+            open.back = self.project_back();
             open.start_options = open
                 .start_providers
                 .iter()

@@ -102,6 +102,8 @@ const CHEV_DOWN_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBo
 const CHEV_UD_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 6 8 3.5 10.5 6M5.5 10 8 12.5 10.5 10"/></svg>"##;
 const ARROW_LEFT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 8H3.8M7.5 4.2 3.8 8l3.7 3.8"/></svg>"##;
 const ARROW_RIGHT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8h8.7M8.5 4.2 12.2 8l-3.7 3.8"/></svg>"##;
+const AFTER_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5v5a2.5 2.5 0 0 0 2.5 2.5H13"/><path d="m10 7 3 3-3 3"/></svg>"##;
+const RETURN_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3.5v3A2.5 2.5 0 0 1 10.5 9H3"/><path d="M6 6 3 9l3 3"/></svg>"##;
 const CLOSE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 4.2 11.8 11.8M11.8 4.2 4.2 11.8"/></svg>"##;
 const REFRESH_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8a5 5 0 1 0 1.4-3.5L3 5.8"/><path d="M3 3v2.8h2.8"/></svg>"##;
 // The pictures of a file's kind, drawn where a file has no preview (`media::kind_icon`). The
@@ -394,6 +396,8 @@ impl RenderOnce for UiIcon {
             "chevrons-up-down" => Some(CHEV_UD_SVG),
             "arrow-left" => Some(ARROW_LEFT_SVG),
             "arrow-right" => Some(ARROW_RIGHT_SVG),
+            "after" => Some(AFTER_SVG),
+            "return" => Some(RETURN_SVG),
             "close" => Some(CLOSE_SVG),
             "refresh" => Some(REFRESH_SVG),
             "maximize" => Some(MAXIMIZE_SVG),
@@ -502,6 +506,8 @@ pub struct PlanBar {
     pub total: u32,
     pub width: f32,
     pub show_ratio: bool,
+    /// The ratio takes the room of so many signs, so that the bars of a list begin at one edge.
+    pub ratio_signs: u32,
 }
 
 impl PlanBar {
@@ -511,7 +517,13 @@ impl PlanBar {
             total,
             width,
             show_ratio,
+            ratio_signs: 0,
         }
+    }
+
+    pub fn ratio_signs(mut self, signs: u32) -> PlanBar {
+        self.ratio_signs = signs;
+        self
     }
 }
 
@@ -541,6 +553,8 @@ impl RenderOnce for PlanBar {
                     div()
                         .font_family(brand::MONO)
                         .text_size(px(11.))
+                        // A sign of this font is 0.6 of its size wide.
+                        .min_w(px(self.ratio_signs as f32 * 11. * 0.6))
                         .text_color(c(pal.ink_3))
                         .child(format!("{}/{}", self.done, self.total)),
                 )

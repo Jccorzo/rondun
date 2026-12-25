@@ -8,6 +8,7 @@
 //! (one line per test) and a test's name with `--exact` (run that test alone, here, on the
 //! main thread).
 
+mod plans_order;
 mod scenes;
 
 use std::cell::RefCell;
@@ -1588,28 +1589,32 @@ fn plans() {
     assert_eq!(titles, ["Needs you", "In progress", "Not started", "Done"]);
     // The stopped session's plan is on top and offers Continue; a working one doesn't.
     let first = &p.groups[0].rows[0];
-    assert!(first.can_continue);
-    assert_eq!(first.session.as_deref(), Some(testkit::core::STOPPED));
-    assert!(p.groups[1].rows.iter().all(|r| !r.can_continue));
-    // Continue and Start are never offered together, and a finished plan offers neither.
-    let rows = || p.groups.iter().flat_map(|g| &g.rows);
-    assert!(rows().all(|r| !(r.can_continue && r.start_with.is_some())));
-    assert!(first.start_with.is_none());
-    assert!(p.groups[3].rows.iter().all(|r| r.start_with.is_none()));
+    let go_on = first.button.as_ref().expect("Continue");
+    assert!(go_on.primary && go_on.label == "Continue");
+    let stopped = Action::OpenWork(testkit::core::STOPPED.into());
+    assert_eq!(first.open, stopped);
+    let filled = |g: usize| {
+        let buttons = p.groups[g].rows.iter().filter_map(|r| r.button.as_ref());
+        buttons.filter(|b| b.primary).count()
+    };
+    assert_eq!((filled(1), filled(2)), (0, 0));
+    // A finished plan offers nothing.
+    assert!(p.groups[3].rows.iter().all(|r| r.button.is_none()));
     // The plan written by hand has no session: it offers Start, with the provider it would run.
+    let rows = || p.groups.iter().flat_map(|g| &g.rows);
     let by_hand = rows()
         .find(|r| r.title == "Q3 rollout")
         .expect("Q3 rollout");
-    assert!(by_hand.start_with.is_some());
-    let start = by_hand.start_spoken.clone().expect("what Start says");
+    let start = by_hand.button.clone().expect("Start").spoken;
     assert!(start.starts_with("Start Q3 rollout with "), "{start}");
     check(
         "plans",
         scene,
         &[
             "Plans",
-            "Needs you, Checkout fails when the cart is empty, Claude Code, 3 of 6 steps done, shop",
-            "Not started, Q3 rollout, Written by hand, 0 of 6 steps done, shop",
+            "Needs you. Checkout fails when the cart is empty. Stopped: usage limit. 3 of 6 steps \
+             done. Claude Code. Now: Wire retry backoff into webhook worker. Project shop. Only you.",
+            "Not started. Q3 rollout. 0 of 6 steps done. Written by hand. Project shop.",
             &start,
         ],
     );
@@ -2953,6 +2958,63 @@ const TESTS: &[(&str, fn())] = &[
     ("history", history),
     ("plans", plans),
     ("plans_by_provider", plans_by_provider),
+    ("plans_order", plans_order::plans_order),
+    ("plans_order_states", plans_order::plans_order_states),
+    ("plans_order_circle", plans_order::plans_order_circle),
+    ("plans_order_done", plans_order::plans_order_done),
+    ("plans_order_keys", plans_order::plans_order_keys),
+    ("plans_order_tab", plans_order::plans_order_tab),
+    ("plans_order_menu", plans_order::plans_order_menu),
+    (
+        "plans_order_menu_pressed",
+        plans_order::plans_order_menu_pressed,
+    ),
+    ("plans_order_did_it", plans_order::plans_order_did_it),
+    ("plans_order_can_start", plans_order::plans_order_can_start),
+    ("plans_order_long", plans_order::plans_order_long),
+    ("plans_order_told", plans_order::plans_order_told),
+    ("undo_line_return", plans_order::undo_line_return),
+    ("plans_order_not_saved", plans_order::plans_order_not_saved),
+    ("plans_order_narrow", plans_order::plans_order_narrow),
+    ("plans_order_picker", plans_order::plans_order_picker),
+    (
+        "plans_order_wait_by_keys",
+        plans_order::plans_order_wait_by_keys,
+    ),
+    (
+        "plans_order_wait_pressed",
+        plans_order::plans_order_wait_pressed,
+    ),
+    ("plans_order_person", plans_order::plans_order_person),
+    (
+        "plans_order_picker_long",
+        plans_order::plans_order_picker_long,
+    ),
+    (
+        "plans_order_picker_narrow",
+        plans_order::plans_order_picker_narrow,
+    ),
+    ("plans_order_refused", plans_order::plans_order_refused),
+    (
+        "plans_order_do_this_first",
+        plans_order::plans_order_do_this_first,
+    ),
+    ("project_plans_order", plans_order::project_plans_order),
+    ("plans_order_opened", plans_order::plans_order_opened),
+    ("plans_order_shared", plans_order::plans_order_shared),
+    (
+        "plans_order_opened_narrow",
+        plans_order::plans_order_opened_narrow,
+    ),
+    (
+        "plans_order_person_of_the_team",
+        plans_order::plans_order_person_of_the_team,
+    ),
+    ("plans_order_boxes", plans_order::plans_order_boxes),
+    (
+        "plans_order_box_buttons",
+        plans_order::plans_order_box_buttons,
+    ),
     ("now_loop_warning", now_loop_warning),
     ("list_search_keys", list_search_keys),
     ("history_no_match", history_no_match),

@@ -512,14 +512,15 @@ pub fn count_user_plan_steps(title: &str, body_raw: &str) -> u32 {
     rules::project_file::parse_plan_steps(&md).steps.len() as u32
 }
 
-/// The prompt sent to a provider to begin implementing a saved plan file.
-pub fn plan_start_prompt(plan_full_path: &str) -> String {
-    plan_start_prompt_for(plan_full_path, true)
-}
+/// Behind the Start prompt of a plan that waits. It names no other plan: titles come from files
+/// that others may have written, and a team may read a prompt later. No semicolon: Windows
+/// Terminal splits at one.
+const NOT_FREE_YET: &str = "This plan is not free yet. The lines under its title say what it waits for. Begin only with what does not need it. If the plan has no checklist, add one and tick what you finish.";
 
-/// Prompt tailored to whether the user already wrote steps or left a blank draft to flesh out.
-pub fn plan_start_prompt_for(plan_full_path: &str, has_steps: bool) -> String {
-    if has_steps {
+/// The prompt that starts an agent on a saved plan, for every way to start it. `has_steps`: the
+/// person wrote steps, and not a blank draft to flesh out. `waits`: it waits for something.
+pub fn plan_start_prompt_for(plan_full_path: &str, has_steps: bool, waits: bool) -> String {
+    let mut prompt = if has_steps {
         format!(
             "Read and implement the plan at {plan_full_path}. Work through each unchecked step and mark steps [x] in that plan file as you finish them."
         )
@@ -527,7 +528,12 @@ pub fn plan_start_prompt_for(plan_full_path: &str, has_steps: bool) -> String {
         format!(
             "Read the plan draft at {plan_full_path}, inspect the codebase, write concrete checklist steps (- [ ]) into that file, and mark each step [x] as you complete it."
         )
+    };
+    if waits {
+        prompt.push(' ');
+        prompt.push_str(NOT_FREE_YET);
     }
+    prompt
 }
 
 fn shell_quote(s: &str) -> String {
@@ -545,7 +551,7 @@ fn shell_quote(s: &str) -> String {
 /// Returns `None` for Antigravity with nothing chosen: copying the prompt and opening the
 /// project folder is the cleanest flow for its app.
 pub fn plan_start_command(tool: Agent, folder: &str, plan_full_path: &str) -> Option<String> {
-    plan_start_command_for(tool, folder, plan_full_path, true, &[])
+    plan_start_command_for(tool, folder, plan_full_path, true, false, &[])
 }
 
 /// `chosen` is what `rules::launch::choice_args` gave for the model and the effort the person
@@ -556,9 +562,10 @@ pub fn plan_start_command_for(
     folder: &str,
     plan_full_path: &str,
     has_steps: bool,
+    waits: bool,
     chosen: &[String],
 ) -> Option<String> {
-    let prompt = plan_start_prompt_for(plan_full_path, has_steps);
+    let prompt = plan_start_prompt_for(plan_full_path, has_steps, waits);
     let chosen: String = chosen
         .iter()
         .map(|word| format!("{} ", shell_quote(word)))
@@ -756,7 +763,9 @@ mod tests {
                 .len(),
             1
         );
-        assert!(plan_start_prompt_for("/p.md", false).contains("write concrete checklist steps"));
+        assert!(
+            plan_start_prompt_for("/p.md", false, false).contains("write concrete checklist steps")
+        );
 
         let claude = plan_start_command(
             Agent::ClaudeCode,

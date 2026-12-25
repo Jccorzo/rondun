@@ -963,7 +963,7 @@ fn inspector(
     let selected = o
         .selected_file
         .as_ref()
-        .filter(|f| o.browser.reveal_plans || !o.plans.iter().any(|p| p.file == f.id));
+        .filter(|f| o.browser.reveal_plans || !o.plans.files.contains(&f.id));
     let hist = o.history.as_ref();
     let start_providers = &o.start_providers;
     let other_projects = &o.other_projects;
@@ -1194,7 +1194,8 @@ fn inspector(
                                 && !start_providers.is_empty(),
                             |el| {
                                 let plan_progress = hist.and_then(|h| h.plan_progress.clone());
-                                let prompt = desktop_model::work::plan_start_prompt(&full);
+                                let prompt =
+                                    hist.map(|h| h.start_prompt.clone()).unwrap_or_default();
                                 el.child(
                                     v_flex()
                                         .mt_1()
@@ -1562,7 +1563,7 @@ pub fn render_fullscreen_file(
             )
             // Optional compact plan actions strip
             .when(show_plan_strip, |el| {
-                let prompt = desktop_model::work::plan_start_prompt(&full);
+                let prompt = h.start_prompt.clone();
                 el.child(
                     h_flex()
                         .px_5()
@@ -2205,11 +2206,12 @@ fn project_docs(
                                 .px_3()
                                 .pb_2()
                                 .child(project_plans::order_controls(
-                                    o.browser.documents,
+                                    Some(o.browser.documents),
+                                    false,
                                     pal,
                                     on_action,
                                 ))
-                                .when(!o.plans.is_empty(), |el| {
+                                .when(!o.plans.files.is_empty(), |el| {
                                     el.child(parts::ghost(
                                         "show-plan-files",
                                         if o.browser.reveal_plans {
@@ -2241,13 +2243,24 @@ fn project_docs(
         .into_any_element()
 }
 
-fn opened(
-    inspector_width: Pixels,
+/// How the window holds an opened project.
+struct Room {
+    /// The first width of what stands beside the list.
+    inspector: Pixels,
+    /// The window is too narrow for both: an opened plan stands under its row.
     inline: bool,
+    /// A menu or a dialog of the window lies over it.
+    covered: bool,
+}
+
+fn opened(
+    room: &Room,
     o: &OpenProjectProps,
     pal: &Palette,
     slots: &mut UiSlots,
     on_action: &UiCallback<Action>,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     let p = &o.project;
     let id = p.id.clone();
@@ -2300,8 +2313,8 @@ fn opened(
     };
 
     let tab_body: AnyElement = match o.tab {
-        ProjectTab::Plans => project_plans::render(inspector_width,inline,o,pal,on_action),
-        ProjectTab::Docs => project_docs(inspector_width, o, pal, slots, on_action, create),
+        ProjectTab::Plans => project_plans::render(room, o, pal, slots, on_action, window, cx),
+        ProjectTab::Docs => project_docs(room.inspector, o, pal, slots, on_action, create),
         ProjectTab::Sessions => div()
             .id("project-sessions-scroll")
             .flex_1()
@@ -2579,8 +2592,8 @@ fn opened(
                 .overflow_hidden()
                 .child(div().flex_none().child(parts::ghost(
                     "files-back",
-                    "← Projects",
-                    Action::ShowFiles,
+                    o.back.label.clone(),
+                    o.back.action.clone(),
                     on_action,
                 )))
                 .child(div().flex_none().child(parts::quiet("/", pal)))
@@ -2679,6 +2692,7 @@ fn opened(
 #[hot_ui::hot_ui]
 pub fn render_files(
     props: &FilesProps,
+    covered: bool,
     pal: &Palette,
     slots: &mut UiSlots,
     on_action: UiCallback<Action>,
@@ -2687,8 +2701,12 @@ pub fn render_files(
 ) -> AnyElement {
     if let Some(o) = &props.open {
         // Leave room for the file list next to a narrow inspector.
-        let inspector_width =
-            px((f32::from(window.viewport_size().width) - 560.).clamp(260., 420.));
+        let width = window.viewport_size().width;
+        let room = Room {
+            inspector: px((f32::from(width) - 560.).clamp(260., 420.)),
+            inline: width < px(860.),
+            covered,
+        };
         return v_flex()
             .id("files")
             .size_full()
@@ -2705,16 +2723,14 @@ pub fn render_files(
             .when_some(crate::media::transfers(&props.transfers, pal), |el, t| {
                 el.child(div().w_full().px_5().pt_3().child(t))
             })
-            .child(div().flex_1().min_h_0().child(opened(
-                inspector_width,
-                window.viewport_size().width < px(860.),
-                o,
-                pal,
-                slots,
-                &on_action,
-            )))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(opened(&room, o, pal, slots, &on_action, window, cx)),
+            )
             .when_some(props.undo.as_ref(), |el, u| {
-                el.child(crate::now::undo_line(u, pal, &on_action))
+                el.child(crate::now::undo_line(u, pal, &on_action, window, cx))
             })
             .into_any_element();
     }
@@ -2836,7 +2852,7 @@ pub fn render_files(
                 .child(div().flex_1())
                 .when(
                     !props.projects.is_empty() || !props.search.is_empty(),
-                    |el| el.child(parts::list_search("projects-search", slots, pal)),
+                    |el| el.child(parts::list_search("projects-search", 200., slots, pal)),
                 )
                 .children(parts::look_line(&props.look, pal))
                 .when_some(props.move_button.clone(), |el, label| {
@@ -2886,7 +2902,7 @@ pub fn render_files(
                 ),
         )
         .when_some(props.undo.as_ref(), |el, u| {
-            el.child(crate::now::undo_line(u, pal, &on_action))
+            el.child(crate::now::undo_line(u, pal, &on_action, window, cx))
         })
         .into_any_element()
 }

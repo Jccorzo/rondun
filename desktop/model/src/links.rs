@@ -775,7 +775,7 @@ impl AppModel {
     }
 
     /// A team with others in it. The person's own workspace has nobody else.
-    fn has_others(&self, team: Option<TeamId>) -> bool {
+    pub(crate) fn has_others(&self, team: Option<TeamId>) -> bool {
         team.is_some_and(|t| self.team_view(&t).is_none_or(|t| !t.is_personal))
     }
 

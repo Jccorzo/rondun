@@ -31,6 +31,9 @@ use rules::setup::{ConnectionWord, DiffSide, SetupChange};
 use rules::takeover::TakeoverStatus;
 use rules::words::SessionWord;
 
+mod plans;
+pub use plans::OrderFailure;
+
 /// The demo repository's id.
 pub const REPO: &str = "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60";
 /// The demo's stopped session (Claude Code, usage limit), whose work is continued.
@@ -66,6 +69,8 @@ struct State {
     /// Loop watches `local_ledger` lists.
     loops: Vec<api::views::LoopView>,
     settings: api::local::MachineSettings,
+    plans: Vec<plans::PlanFile>,
+    fail_next_order: Option<OrderFailure>,
     /// Answers held back: requests whose answer the test releases later.
     hold: bool,
     held: Vec<(Writer, SocketAnswer)>,
@@ -303,6 +308,8 @@ impl FakeCore {
                     new_repositories: Some(rules::settings::NewRepositories::Cloud.into()),
                     link_questions: Some(rules::settings::LinkQuestions::On.into()),
                 },
+                plans: Vec::new(),
+                fail_next_order: None,
                 hold: false,
                 held: Vec::new(),
             }),
@@ -602,6 +609,9 @@ impl FakeCore {
                 }
                 None => refuse(rules::Code::NotFound, "No such repository.", None),
             },
+            "local_plans" => plans::list(&s),
+            "local_project_file_order" => plans::change(&mut s, &values[0], &values[1], body),
+            "local_project_file_restore" => plans::restore(&mut s, &values[0], &values[1], body),
             "local_tool_preview" => {
                 let Ok(r) = serde_json::from_value::<SetupPreviewRequest>(body) else {
                     return refuse(rules::Code::BadInput, "Not a preview request.", None);

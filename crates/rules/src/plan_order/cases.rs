@@ -90,8 +90,19 @@ fn session(on: &OnIt) -> String {
     }
 }
 
+fn shown_button(button: &Button) -> (&'static str, Option<&WaitToEnd>) {
+    match button {
+        Button::DidIt(wait) => (I_DID_IT, Some(wait)),
+        Button::DoThisFirst(wait) => (DO_THIS_FIRST, Some(wait)),
+        Button::ContinueNow => ("Continue now", None),
+        Button::Continue => (CONTINUE, None),
+        Button::Start => (START, None),
+        Button::None => ("-", None),
+    }
+}
+
 fn shown_row(order: &Order, stands: &[Stand], plan: usize) -> String {
-    let row = row(order, stands, plan);
+    let row = row(order, stands, plan, true);
     let tag = row.tag.map_or_else(String::new, |t| {
         format!(
             " [{}]",
@@ -104,13 +115,9 @@ fn shown_row(order: &Order, stands: &[Stand], plan: usize) -> String {
         (None, None) => "-".into(),
         (Some(sentence), Some(also)) => format!("{} and {also}", marked(sentence)),
     };
-    let button = match row.button {
-        Button::DidIt(wait) => format!("{I_DID_IT}: {}", wait.name),
-        Button::DoThisFirst(wait) => format!("{DO_THIS_FIRST}: {}", wait.name),
-        Button::ContinueNow => "Continue now".into(),
-        Button::Continue => CONTINUE.into(),
-        Button::Start => START.into(),
-        Button::None => "-".into(),
+    let button = match shown_button(&row.button) {
+        (words, Some(wait)) => format!("{words}: {}", wait.name),
+        (words, None) => words.to_owned(),
     };
     let mut out = format!("  {}{tag} | {says} | {button}\n", order.title(plan));
     for under in row.under {
@@ -150,7 +157,7 @@ fn shown_list(order: &Order, stands: &[Stand], found: Option<&[usize]>) -> Strin
 fn shown_box(order: &Order, stands: &[Stand], plan: usize) -> String {
     let state = state(order, stands, plan);
     let mut out = format!("{} | {state}\n", order.title(plan));
-    for row in opened(order, stands, plan) {
+    for row in opened(order, stands, plan, true) {
         out.push_str(&format!("  {}\n", row.title.unwrap_or("-")));
         for item in row.items {
             out.push_str(&format!("    {}", marked(&item.words)));
@@ -277,7 +284,7 @@ fn a_tag_shows_the_session_that_says_the_most() {
         plans[0].session.clone_from(on_whole);
         plans[1].session.clone_from(on_part);
         let (order, stands) = both(&plans);
-        let row = row(&order, &stands, 0);
+        let row = row(&order, &stands, 0, true);
         assert_eq!(row.tag, tag, "{on_whole:?}, {on_part:?}");
     }
 }
@@ -997,6 +1004,70 @@ fn a_menu_has_only_lines_that_can_be_used() {
 }
 
 #[test]
+fn a_plan_that_a_session_saves_offers_no_change_of_its_lines() {
+    let on = |group| Some(OnIt { group, who: None });
+    let plan = |steps, lines: &[&str]| {
+        let mut plans = vec![
+            Made::new("personal/plans/a.md", "A", steps, lines),
+            Made::new(
+                "personal/plans/b.md",
+                "B",
+                (0, 0, 1),
+                &["Waits for: personal/plans/a.md"],
+            ),
+            Made::new("plans/c.md", "C", (0, 0, 1), &[]),
+            Made::new("personal/plans/d.md", "D", (0, 0, 1), &["Part of: a.md"]),
+        ];
+        // No line means it, and none in it is changed here.
+        plans.push(Made::new("personal/till.md", "The till", steps, lines));
+        plans
+    };
+    let mine = "Waits for: the owner: buy tape";
+    let (new, begun) = ((0, 0, 1), (1, 0, 1));
+    for (steps, lines, session, may, may_not) in [
+        (new, &[mine][..], None, I_DID_IT, "-"),
+        (begun, &[mine], None, I_DID_IT, CONTINUE),
+        (begun, &[mine], on(SessionGroup::Quiet), I_DID_IT, CONTINUE),
+        (begun, &[mine], on(SessionGroup::Working), I_DID_IT, "-"),
+        (
+            begun,
+            &[mine],
+            on(SessionGroup::NeedsYou),
+            I_DID_IT,
+            "Continue now",
+        ),
+        (new, &["Waits for: b.md"], None, DO_THIS_FIRST, "-"),
+        (new, &["Waits for: c.md"], None, "-", "-"),
+        (new, &[], None, START, START),
+        (begun, &["Waits for: c.md"], None, CONTINUE, CONTINUE),
+    ] {
+        let mut plans = plan(steps, lines);
+        for made in [0, 4] {
+            plans[made].session.clone_from(&session);
+        }
+        let (order, stands) = both(&plans);
+        let button = |plan, can_change| {
+            let row = row(&order, &stands, plan, can_change);
+            shown_button(&row.button).0
+        };
+        assert_eq!(button(0, true), may, "{lines:?}, {session:?}");
+        assert_eq!(button(0, false), may_not, "{lines:?}, {session:?}");
+        let outside = [true, false].map(|can_change| button(4, can_change));
+        assert!(
+            !outside.contains(&I_DID_IT) && !outside.contains(&DO_THIS_FIRST),
+            "{lines:?}, {session:?}"
+        );
+        // The box says the same, with nothing to press.
+        for plan in 0..plans.len() {
+            let mut rows = opened(&order, &stands, plan, true);
+            let items = rows.iter_mut().flat_map(|r| &mut r.items);
+            items.for_each(|item| item.button = None);
+            assert_eq!(opened(&order, &stands, plan, false), rows);
+        }
+    }
+}
+
+#[test]
 fn the_line_after_a_change_names_what_can_start_and_what_still_holds() {
     let after = |plans: &[Made], plan: usize, change: LineChange<'_>, what| {
         let mut new = plans.to_vec();
@@ -1567,7 +1638,7 @@ fn check_the_words(plans: &[Made]) {
     }
     for (p, stand) in stands.iter().enumerate() {
         let at = &order.placed[p];
-        let row = row(&order, &stands, p);
+        let row = row(&order, &stands, p, true);
         let sentence = row.sentence.map_or_else(String::new, |s| s.text());
         let under: Vec<String> = row.under.iter().map(|u| u.words.text()).collect();
         let says = |what: &str| sentence.contains(what) || under.iter().any(|u| u.contains(what));
@@ -1616,7 +1687,7 @@ fn check_the_words(plans: &[Made]) {
                 );
             }
         }
-        let opened = opened(&order, &stands, p);
+        let opened = opened(&order, &stands, p, true);
         let has = |title| opened.iter().any(|r| r.title == Some(title));
         assert!(stand.place != Place::Done || !has(BOX_AFTER), "{why}");
         assert!(!has(BOX_BESIDE) || at.waits.is_empty(), "{why}");
@@ -1783,7 +1854,8 @@ fn check_without_lines(plans: &[Made]) {
             _ => Place::InProgress,
         };
         assert_eq!(bare_stands[p].place, today);
-        assert!(bare_stands[p].own_row && row(&bare_order, &bare_stands, p).under.is_empty());
+        let under = row(&bare_order, &bare_stands, p, true).under;
+        assert!(bare_stands[p].own_row && under.is_empty());
         let at = &order.placed[p];
         let apart = at.parts.is_empty() && !named.contains(&p);
         if apart && plan.lines == PlanLines::default() {
@@ -1831,7 +1903,7 @@ fn a_chain_of_a_hundred_thousand_plans_does_not_run_out_of_stack() {
     let waits: Vec<usize> = (0..length - 1).rev().collect();
     assert_eq!(groups[1].rows, waits);
     assert_eq!(
-        opened(&order, &stands, 0)[0].items[0].first.len(),
+        opened(&order, &stands, 0, true)[0].items[0].first.len(),
         length - 2
     );
     // One circle of all of them.
