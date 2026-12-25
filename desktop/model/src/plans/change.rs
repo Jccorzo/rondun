@@ -1011,9 +1011,12 @@ impl AppModel {
             },
             (false, _) => {
                 let stale = fresh && failure.code.as_deref() == Some(Code::Stale.as_str());
-                let changed = at.filter(|_| stale).map(|at| {
-                    let time = hh_mm(list.plans[at].changed_at.into(), self.offset);
-                    fill(plan_order::CHANGED_AT, &[("time", &time)])
+                let changed = stale.then(|| match at {
+                    Some(at) => {
+                        let time = hh_mm(list.plans[at].changed_at.into(), self.offset);
+                        fill(plan_order::CHANGED_AT, &[("time", &time)])
+                    }
+                    None => plan_order::MOVED_OR_RENAMED.to_owned(),
                 });
                 Told {
                     line: sent.asked.not_saved(&changed.unwrap_or(failure.message)),

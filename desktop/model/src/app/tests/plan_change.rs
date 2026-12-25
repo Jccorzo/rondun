@@ -824,6 +824,14 @@ fn an_undo_that_comes_too_late_says_so() {
     let why = "Not saved: Paper bags waits for you: buy bags. The plan was changed at 11:03. \
                [Open plan] x";
     assert_eq!(s.told(), why);
+
+    // Somebody took the plan away: there is nothing to open.
+    s.does(change("f3", PlanAsk::NoWait("plans/mail.md".into())));
+    s.core.remove_plan("f3");
+    s.does(Action::Undo);
+    let why = "Not saved: Ask how it tasted waits for Send a mail when it is ready. \
+               This plan was moved or renamed. x";
+    assert_eq!(s.told(), why);
 }
 
 #[test]
