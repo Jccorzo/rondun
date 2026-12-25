@@ -34,9 +34,12 @@ struct Fake {
     messages: Arc<Mutex<Messages>>,
 }
 
-/// One notice to everyone, as the server has it.
-struct Notice {
+/// One message, as the server has it.
+struct Message {
     id: String,
+    kind: &'static str,
+    /// The session it was sent to by its name. `None`: to everyone.
+    to: Option<String>,
     body: String,
     sent_at: i64,
 }
@@ -44,8 +47,8 @@ struct Notice {
 /// What the fake server knows of messages, and how it fails.
 #[derive(Default)]
 struct Messages {
-    /// What every session hears that hasn't been shown it. `None`: a server from before messages.
-    waiting: Option<Vec<Notice>>,
+    /// What the sessions hear that haven't been shown it. `None`: a server from before messages.
+    waiting: Option<Vec<Message>>,
     /// `(session, id)`, in the order of the reports.
     shown: Vec<(String, String)>,
     /// The next requests get no answer.
@@ -76,10 +79,13 @@ impl Messages {
         let (Some(waiting), Some(session)) = (&self.waiting, session) else {
             return Some(None);
         };
-        let was_shown = |m: &&Notice| {
+        // One by name is listed to the next session of the conversation too, as long as no session
+        // reported it. For a real server the rule is `rules::message::surely_unheard`.
+        let was_shown = |m: &&Message| {
+            let by_name_to_another = m.to.as_ref().is_some_and(|to| to != session);
             self.shown
                 .iter()
-                .any(|(to, id)| to == session && *id == m.id)
+                .any(|(by, id)| *id == m.id && (by_name_to_another || by == session))
         };
         let listed = waiting
             .iter()
@@ -87,9 +93,17 @@ impl Messages {
             // The oldest, as the real server does.
             .take(LISTED_MAX)
             .map(|m| {
-                json!({"id": m.id, "kind": "notice", "word": "sent",
+                let mut view = json!({"id": m.id, "kind": m.kind, "word": "sent",
                        "from_person": {"id": "u-1", "name": "Bob"}, "body": m.body,
-                       "created_at": m.sent_at, "actions": []})
+                       "created_at": m.sent_at, "actions": []});
+                if m.kind == "question" {
+                    view["word"] = json!("waiting");
+                    view["due_at"] = json!(m.sent_at + 3_600_000);
+                }
+                if let Some(to) = &m.to {
+                    view["to_session"] = json!(to);
+                }
+                view
             })
             .collect();
         Some(Some(listed))
@@ -138,9 +152,33 @@ impl Fake {
     }
 
     fn message_of(&self, id: &str, body: &str, sent_at: i64) {
-        let (id, body) = (id.to_owned(), body.to_owned());
-        let one = Notice { id, body, sent_at };
+        self.add("notice", None, id, body, sent_at);
+    }
+
+    /// A message to a session by its name.
+    fn message_to(&self, session: &str, kind: &'static str, id: &str, body: &str) {
+        self.add(kind, Some(session.to_owned()), id, body, now_ms());
+    }
+
+    fn add(&self, kind: &'static str, to: Option<String>, id: &str, body: &str, sent_at: i64) {
+        let one = Message {
+            id: id.to_owned(),
+            kind,
+            to,
+            body: body.to_owned(),
+            sent_at,
+        };
         self.inbox(|m| m.waiting.as_mut().unwrap().push(one));
+    }
+
+    /// The session that asked for its messages last.
+    fn last_to_ask(&self) -> String {
+        let events = self.events();
+        let mut asked = events
+            .iter()
+            .rev()
+            .filter_map(|g| g.body["session"].as_str());
+        asked.next().expect("a session asked").to_owned()
     }
 
     /// `n` long notices, `m-0` the oldest, a minute apart until a minute ago.
@@ -806,6 +844,54 @@ fn a_session_that_comes_back_still_gets_the_rest() {
     }
     given.sort();
     assert_eq!(given, (0..N).collect::<Vec<_>>(), "each once");
+}
+
+/// A sandbox sleeps, and a message was sent by name to the session that is over then. The server
+/// lists it to the conversation's next session, as it is: it still names the one it was sent to.
+/// The agent gets it there, once, and that session says so in its own name.
+#[test]
+fn a_message_to_the_session_before_is_heard_once() {
+    const START: &str = "claude-code/session-start";
+    const STOP: &str = "claude-code/stop";
+    const END: &str = "claude-code/session-end";
+    let told = |out: &str| {
+        (
+            told_count(out, "> The tests moved."),
+            told_count(out, "> Which port?"),
+        )
+    };
+    // Sent before the turn's end, whose answer brings it when nothing can give it any more; while
+    // the session rests; while its sandbox sleeps.
+    for before in [STOP, END, START] {
+        let fake = Fake::with_messages(&[]);
+        let w = World::new();
+        w.send(&fake, START);
+        let first = fake.last_to_ask();
+        w.send(&fake, PROMPT);
+        let mut out = String::new();
+        for event in [STOP, END, START] {
+            assert_eq!(told(&out), (0, 0), "{before}: {out}");
+            if event == before {
+                fake.message_to(&first, "notice", "m-1", "The tests moved.");
+                fake.message_to(&first, "question", "m-2", "Which port?");
+            }
+            out = w.send(&fake, event);
+        }
+        assert_eq!(told(&out), (1, 1), "{before}: {out}");
+        assert!(out.contains("call sync_answer"), "{before}: {out}");
+        let second = fake.last_to_ask();
+        assert_ne!(second, first, "{before}");
+        // Not again, by this session or the one after it.
+        for event in [PROMPT, BATCH, STOP, END, START, PROMPT, BATCH] {
+            let out = w.send(&fake, event);
+            assert_eq!(told(&out), (0, 0), "{before}, {event}: {out}");
+        }
+        assert_ne!(fake.last_to_ask(), second, "{before}");
+        let mut shown = fake.inbox(|m| m.shown.clone());
+        shown.sort_by(|a, b| a.1.cmp(&b.1));
+        let by_second = |id: &str| (second.clone(), id.to_owned());
+        assert_eq!(shown, [by_second("m-1"), by_second("m-2")], "{before}");
+    }
 }
 
 /// A message that comes while old ones still wait is in the very next answer.

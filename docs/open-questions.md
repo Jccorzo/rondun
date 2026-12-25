@@ -2713,7 +2713,7 @@ made on several branches. What was decided where they meet:
 ## Messages in a cloud session (2026-12-24)
 
 A Claude Code cloud session has no core: its hook asks the team server for the session's messages
-itself (`local_core::cloud_pair`). Five things made them come late or twice.
+itself (`local_core::cloud_pair`). Five things made them come late or twice, and a sixth still can.
 
 1. **Settled: a conversation that opens again gets only what it wasn't given.** When a sandbox
    sleeps, Claude Code ends the session, and the next message opens the conversation again. That is a
@@ -2723,10 +2723,15 @@ itself (`local_core::cloud_pair`). Five things made them come late or twice.
    the new session has those messages. It is the same on a person's machine. Only what a hook
    printed counts. **Open:** a sandbox that is made anew has an empty store, so there everything of
    the last day comes once more. Only the server can close that ("A message to a session that is
-   over", 8). **Also open:** a message sent to the session by its name that waited when the sandbox
-   went to sleep isn't given to the new session, and one sent to it while it sleeps isn't either (the
-   same section, 3). A message to everyone is. One to an item reaches no cloud session at all: on the
-   server a cloud session holds no item.
+   over", 8). **Also open, server:** a message sent to the session by its name that waited when the
+   sandbox went to sleep isn't given to the new session, and one sent to it while it sleeps isn't
+   either (the same section, 3). To do: the server lists it to the conversation's next session, as it
+   is, when it is sure that no other session of the conversation heard it. The rule for that is
+   `rules::message::surely_unheard`. The hook needs nothing new: it gives what it is listed, whoever
+   it was sent to, and reports it for its own session. That must stay so, and
+   `a_message_to_the_session_before_is_heard_once` in `crates/cli/tests/hook_cloud_pair.rs` sees to
+   it. A message to everyone is given to the new session. One to an item reaches no cloud session at
+   all: on the server a cloud session holds no item.
 2. **Settled: the newest message is given first.** An answer holds about 10,000 characters. Messages
    were given from the oldest on, so a new one waited behind every old one. Now the newest that fit
    go in, in the order they were sent, each with how long ago that was, and a last line says how
@@ -2764,6 +2769,15 @@ itself (`local_core::cloud_pair`). Five things made them come late or twice.
    them. Since 0.2.20 every step with tools does, on the session's main thread. The request that
    follows one step brings a message, and the next step gives it. In 0.2.19 the start that Claude
    Code sends when a subagent compacts gave it to the subagent, and it counted as the session's.
+6. **Open: a hook that can't read its store says that it has nothing to report** (`Messages::hears`
+   in `cmd/hook/messages.rs`), also when its agent was given a message. A server that lists a
+   message to the conversation's next session (1) takes that, at the end of a turn, for "everything
+   is told". The request with the session's end would still bring the report. When that one gets
+   lost too, the next session is listed the message. A sandbox with 0.2.19 or 0.2.20 then gives it a
+   second time. Since 0.2.21 the store knows that the session before was given it. To do: such a hook
+   sends nothing. Its events wait in the queue, and the next hook sends them with the report. A
+   request that names no session is no way out: with the end of its only session in it, that server
+   takes it for "everything is told" too.
 
 **Open: nothing wakes an idle cloud session.** A message that comes then waits for the next prompt.
 Claude Code has one way that needs no sign-in: a hook that runs in the background (`async` with
