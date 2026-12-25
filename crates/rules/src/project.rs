@@ -939,7 +939,7 @@ pub fn local_project_actions(
 // ---- 4.5 The line an agent is told ----
 
 /// The most bytes of the line, when the folder paths are of a usual length.
-pub const BRIEFING_LINE_MAX: usize = 700;
+pub const BRIEFING_LINE_MAX: usize = 900;
 
 /// The line an agent is told at the start of a session about its project's files (plan 07, 4.5).
 /// `folder`: the project's folder, ending with `/`, as the agent should use it (a full path on a
@@ -982,7 +982,7 @@ pub fn briefing_line(
         Some(Sending::ByItself) | None => "; the rest is shared with the team",
     });
     how.push_str(
-        ". Save your plan there as personal/plans/<name>.md, and any proposal, notes or other document for a person, before you say you are done; not in the repository. ",
+        ". Save your plan there as personal/plans/<name>.md, and any proposal, notes or other document for a person, before you say you are done; not in the repository. If nothing in a plan can begin before another plan is done, write `Waits for: personal/plans/<name>.md` under its title; in a part of a bigger plan `Part of: personal/plans/<name>.md`. ",
     );
     how.push_str(if cloud {
         "Never `git add` anything under .rondun/."
@@ -1759,7 +1759,32 @@ mod tests {
     }
 
     #[test]
-    fn the_briefing_line_fits_700_bytes_with_ten_shortcuts() {
+    fn the_briefing_line_says_how_a_plan_names_what_it_waits_for() {
+        for cloud in [false, true] {
+            let line = briefing_line("shop/", "shop", &[], true, cloud, None);
+            let mut forms = line
+                .split('`')
+                .filter(|t| crate::plan_lines::lines(t).len() == 1);
+            let plan = |form: Option<&str>| {
+                let form = form
+                    .map(|f| f.replace("<name>", "stock"))
+                    .unwrap_or_default();
+                crate::plan_lines::read(&[form])
+            };
+            let waits = plan(forms.next()).waits;
+            let stock = crate::plan_lines::Waited::Path("personal/plans/stock.md".into());
+            assert_eq!(waits.first().map(|w| &w.what), Some(&stock), "{line}");
+            let part_of = plan(forms.next()).part_of;
+            assert_eq!(
+                part_of.as_deref(),
+                Some("personal/plans/stock.md"),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_briefing_line_fits_its_limit_with_ten_shortcuts() {
         let folder = "/Users/ana/rondun/projects/shop/";
         let places: Vec<String> = (0..10)
             .map(|i| format!("/Users/ana/rondun/projects/brand-{i}/design/"))
