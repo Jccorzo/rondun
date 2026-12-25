@@ -2285,6 +2285,16 @@ Left open, each with what the code does:
     it. The team can have deleted several files at one path, so the machine first asks whether the
     team has a file of the id that it knows. What was edited there and not sent yet becomes a copy
     of the team's file, or a file of the team again when there is none.
+    When the team had deleted the file and somebody saved it there before the update, the team made
+    a new file of that save, with the machine's id, whose versions count from 1 again. The machine
+    then knows more versions than the team has. It asks for the file's versions, and has the
+    team's text when they say that the file was made anew.
+    **Open:** when they don't say so, the file here stays as it is until the team has more versions
+    of it. The team's server may have been put back to an earlier copy, and the text here be the
+    only one. And an edit made there after the update, before the first pass, is a copy as above,
+    but for one case: when the new file has just as many versions as the machine knows of the old
+    one, the edit is the new file's next version, as a delete there is. The text before it is in
+    the file's history.
 25. **The team deleted a file and made another at its path.** A machine that hears of both at once
     removes the first and has the second a pass later. Before 0.2.21, it never got the second.
     **Open:** when the first was edited there and that edit is held back (it waits for a yes, say),
