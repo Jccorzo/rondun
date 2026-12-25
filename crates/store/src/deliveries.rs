@@ -192,8 +192,9 @@ pub(crate) fn heard_for(
 }
 
 /// What a hook took and didn't note in its time waits again ([`delivery_now`]). An open session's
-/// next hook finds that out. For one that is over, and for what was handed on, nothing that happens
-/// in the team says it, so every round asks. Whether there was any: [`hand_on`] sees to it then.
+/// next hook finds that out. For one that is over, for what was handed on, and for a question whose
+/// answer waits for its place ([`answer_there`]), nothing that happens in the team says it, so every
+/// round asks. Whether there was any: [`hand_on`] sees to it then.
 pub(crate) fn times_ran_out(tx: &Transaction<'_>, repository: &str, now: Millis) -> Result<bool> {
     let n = tx
         .prepare_cached(&format!(
@@ -201,7 +202,11 @@ pub(crate) fn times_ran_out(tx: &Transaction<'_>, repository: &str, now: Millis)
               WHERE d.state = 'giving' AND d.giving_until <= ?2
                 AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = d.session_id
                               AND s.repository_id = ?1
-                              AND (d.for_session IS NOT NULL OR s.state NOT IN ({})))",
+                              AND (d.for_session IS NOT NULL OR s.state NOT IN ({})
+                                OR EXISTS (SELECT 1 FROM message_deliveries a
+                                            WHERE a.message_id = d.message_id
+                                              AND a.session_id <> d.session_id
+                                              AND a.state = 'waiting')))",
             open_states()
         ))?
         .execute(params![repository, now.0, DeliveryState::Waiting.as_str()])?;
@@ -384,16 +389,18 @@ fn list(
                     tx.execute(
                         "UPDATE message_deliveries
                             SET state = ?3, view = NULL, giving_until = NULL, given_at = ?4
-                          WHERE session_id = ?1 AND message_id = ?2
+                          WHERE session_id = ?1 AND message_id = ?2 AND for_session IS NULL
                             AND state IN ('waiting', 'giving')",
                         params![session, m.id.as_str(), to.as_str(), now.0],
                     )?;
                     continue;
                 }
-                // Still waiting: its words may have changed (a question is overdue now).
+                // Still waiting: its words may have changed (a question is overdue now). An answer
+                // that took its place since stays.
                 tx.execute(
                     "UPDATE message_deliveries SET view = ?3
-                      WHERE session_id = ?1 AND message_id = ?2 AND state IN ('waiting', 'giving')",
+                      WHERE session_id = ?1 AND message_id = ?2 AND for_session IS NULL
+                        AND state IN ('waiting', 'giving')",
                     params![session, m.id.as_str(), view],
                 )?;
             }
@@ -640,11 +647,10 @@ fn hand_on_one(
     if notice && followed == Some(SentState::Heard) && !open.contains_key(&key) {
         by_any = Hearing::Yes;
     }
-    // Only this machine gives or sends an answer.
+    // Only this machine gives or sends an answer. It has the id of its question, which a session on
+    // the way may have been asked itself: only a row for the one who asked is the answer's.
     if m.answer.is_some() {
-        for session in &way.through {
-            by_any = by_any.max(heard_for(tx, session, &key, now)?);
-        }
+        by_any = by_any.max(heard_for(tx, to, &key, now)?);
     }
     // Of a notice too: it may pass on a question that this conversation was given before.
     let by_conversation = match way.reach.goes_on() {
@@ -699,7 +705,14 @@ fn hand_on_one(
     }
     match heard {
         Heard::No if old_here && w.with == to && lines.here(tx, &next)? => {
-            if same_message(tx, &next, &key, now)?.is_empty() {
+            let there = match m.answer {
+                Some(_) => match answer_there(tx, to, &next, id, now)? {
+                    Some(there) => there,
+                    None => return Ok(false),
+                },
+                None => !same_message(tx, &next, &key, now)?.is_empty(),
+            };
+            if !there {
                 give(tx, m, to, &next, now)?;
             }
         }
@@ -710,6 +723,34 @@ fn hand_on_one(
         _ => sent::take_up(tx, lines, m, (to, &w.with), copy_seq)?,
     }
     Ok(true)
+}
+
+/// Whether `next` has the answer to the question `id` that `to` asked. When it was asked that itself,
+/// its row of the question gives way: a question that has an answer isn't given any more. `None`: not
+/// yet, because a hook is giving the question now, or it is still to be reported. A round sees to it
+/// after that ([`times_ran_out`], [`Store::deliveries_answered`]).
+fn answer_there(
+    tx: &Transaction<'_>,
+    to: &str,
+    next: &str,
+    id: &str,
+    now: Millis,
+) -> Result<Option<bool>> {
+    let there: bool = tx
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM message_deliveries
+              WHERE session_id = ?1 AND message_id = ?2 AND for_session = ?3)",
+        )?
+        .query_row([next, id, to], |r| r.get(0))?;
+    if there {
+        return Ok(Some(true));
+    }
+    match state(tx, next, id, now)? {
+        Some(DeliveryState::Giving | DeliveryState::Given) => return Ok(None),
+        Some(DeliveryState::Waiting | DeliveryState::Reported) => drop_row(tx, next, id)?,
+        None => {}
+    }
+    Ok(Some(false))
 }
 
 /// `m`, a message for session `to`, waits for `next`, which goes on with the work of `to`.
@@ -1465,6 +1506,86 @@ mod tests {
         let later = after(GIVING_FOR.0);
         board_comes(&mut s, &old, vec![m], vec![], later);
         assert_eq!(pages(&mut s, &next, later).concat().len(), 1);
+    }
+
+    /// The session that goes on with the work was asked the question itself, and somebody else answers
+    /// it. The answer has the id of the question. It is given once, whatever became of the question:
+    /// not yet while a hook is giving that one, or while it is to be reported.
+    #[test]
+    fn an_answer_takes_the_place_of_its_question() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Question {
+            Waits,
+            Printed,
+            HookStopped,
+            Reported,
+        }
+        for case in [
+            Question::Waits,
+            Question::Printed,
+            Question::HookStopped,
+            Question::Reported,
+        ] {
+            let mut s = store();
+            let old = session(&mut s, "conv-1", 1);
+            let next = session(&mut s, "conv-2", 2);
+            let repository = s.session(&old, T0).unwrap().repository_id;
+            s.apply_event(&event(HookEvent::End, 5), T0).unwrap();
+            replaced(&s, &old, &next);
+            let question = MessageView {
+                kind: rules::message::MessageKind::Question.into(),
+                word: MessageWord::Waiting.into(),
+                from_session: Some(api::SessionId::new(&old)),
+                ..to(&next, FIRST)
+            };
+            s.save_messages(&next, std::slice::from_ref(&question), &[], T0)
+                .unwrap();
+            let mut taken = Vec::new();
+            if case != Question::Waits {
+                let took = s.take_messages(&next, 10_000, T0).unwrap().unwrap();
+                taken = took.messages;
+            }
+            if case == Question::Reported {
+                s.messages_printed(&next, &taken, T0).unwrap();
+                s.save_messages(&next, &[], &taken, T0).unwrap();
+            }
+            let answer = MessageView {
+                word: MessageWord::Answered.into(),
+                answer: Some("Port 8080.".into()),
+                answered_at: Some(api::Time(T0.0 + 1)),
+                ..question.clone()
+            };
+            s.write(after(1), |tx| wait_for(tx, &old, &answer)).unwrap();
+            copy_comes(&mut s, &old, (vec![], vec![]), 1, after(1));
+            let mut now = after(1);
+            if matches!(case, Question::Printed | Question::HookStopped) {
+                assert_eq!(s.take_messages(&next, 10_000, now).unwrap(), None);
+            }
+            if case == Question::Printed {
+                s.messages_printed(&next, &taken, now).unwrap();
+                copy_comes(&mut s, &old, (vec![], vec![]), 2, now);
+                assert_eq!(s.take_messages(&next, 10_000, now).unwrap(), None);
+                let due = s.deliveries_due(&repository, now).unwrap().unwrap();
+                assert_eq!(due.shown[0].session.as_str(), next);
+                s.deliveries_answered(&repository, &due, Some((&[], now)), now)
+                    .unwrap();
+            }
+            if case == Question::HookStopped {
+                now = after(GIVING_FOR.0);
+                s.follow_sent(&repository, &[], now).unwrap();
+            }
+            // A list of before the answer comes late.
+            s.save_messages(&next, std::slice::from_ref(&question), &[], now)
+                .unwrap();
+            let given = s.take_messages(&next, 10_000, now).unwrap().expect("it");
+            assert!(given.text.contains("Port 8080."), "{case:?}: {given:?}");
+            s.messages_printed(&next, &given.messages, now).unwrap();
+            assert_eq!(s.take_messages(&next, 10_000, now).unwrap(), None);
+            let due = s.deliveries_due(&repository, now).unwrap().unwrap();
+            assert_eq!(due.shown[0].session.as_str(), old, "{case:?}");
+            copy_comes(&mut s, &old, (vec![], vec![]), 3, now);
+            assert_eq!(s.take_messages(&next, 10_000, now).unwrap(), None);
+        }
     }
 
     /// The board says that a message was heard once a hook noted that it printed it.

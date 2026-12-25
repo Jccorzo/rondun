@@ -1751,6 +1751,69 @@ async fn an_answer_comes_back_when_the_link_is_taken_back() {
     assert_eq!(times(&all, "Port 8080."), 1, "{all}");
 }
 
+/// A session asks another one, which goes on with its work then: it took the work over, or a person
+/// linked it. When a third one answers, that is news for the one that was asked too, although it was
+/// given the question under the same id. Also when it wasn't given the question before.
+#[tokio::test]
+async fn an_answer_from_somebody_else_goes_to_the_session_that_was_asked() {
+    for (link, was_given) in [(false, true), (true, true), (true, false)] {
+        let why = format!("linked: {link}, given the question: {was_given}");
+        let w = world().await;
+        let asked = w.ana.start("asked");
+        w.ana.round().await;
+        w.ana.question(&w.old, &asked.handle, "Which port?");
+        w.ana.round().await;
+        let board =
+            |s: &mut Store, now| s.board(&w.ana.repo, rules::actions::Surface::Command, now);
+        let id = w.ana.local.with(board).unwrap().questions[0].id.clone();
+        if was_given {
+            let text = w.ana.listens("asked").await;
+            assert_eq!(times(&text, "> Which port?"), 1, "{why}: {text}");
+        }
+        if link {
+            w.ana.event("old", HookEvent::End);
+            w.later(Millis::SECOND);
+            w.ana.event("asked", HookEvent::TurnDone);
+            w.ana.says(&w.old, &asked, LinkState::Linked);
+            w.ana.round().await;
+        } else {
+            w.ana.takes_over(&w.fake, &w.old, "asked").await;
+        }
+        answers(&w, id.as_str()).await;
+        let text = heard_once(&w.ana, "asked", &w.old, "> Port 8080.").await;
+        assert_eq!(times(&text, "Which port?"), 1, "{why}: {text}");
+        // The team server knows that it was shown to the one who asked.
+        assert!(w.fake.shown_to(&id).contains(&SessionId::new(&w.old.id)));
+        w.later(Millis::MINUTE);
+        let again = w.ana.opens_again("old").await;
+        assert_eq!(times(&again, "> Port 8080."), 0, "{why}: {again}");
+    }
+}
+
+/// The same, and the one who asked is opened again before the other one runs a hook: it hears the
+/// answer itself.
+#[tokio::test]
+async fn an_answer_from_somebody_else_goes_to_the_asker_that_comes_back_first() {
+    let w = world().await;
+    let id = asked(&w).await;
+    let third = w.ana.start("third");
+    w.ana.event("old", HookEvent::End);
+    w.later(Millis::SECOND);
+    w.ana.event("other", HookEvent::TurnDone);
+    w.ana.says(&w.old, &w.other, LinkState::Linked);
+    w.ana.round().await;
+    let answer = json!({"session": third.handle, "message": id, "answer": "Port 8080."});
+    let (status, answer) = w.ana.call("sync_answer", answer);
+    assert_eq!(status, 202, "{answer}");
+    w.ana.round().await;
+    w.ana.round().await;
+    w.later(Millis::MINUTE);
+    let text = w.ana.opens_again("old").await;
+    assert_eq!(times(&text, "> Port 8080."), 1, "{text}");
+    let all = w.ana.listens("other").await;
+    assert_eq!(times(&all, "Port 8080."), 0, "{all}");
+}
+
 /// The conversation is opened again and works: the link is over with that, and the hook that runs
 /// next knows it before any round does.
 #[tokio::test]

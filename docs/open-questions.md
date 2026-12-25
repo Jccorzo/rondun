@@ -2451,11 +2451,15 @@ Left open, each with what the code does:
     again before its next prompt. The notice that passes the question on is now compared with what
     the conversation was given before, and with what a hook is giving it now
     (`store::sent::heard_by_conversation`). It then counts as shown.
-13. **An answer from somebody else to a question that the next session was asked itself.** A session
-    asks another one and is over, and that other one goes on with its work. When a third one answers
-    the question, the one that goes on doesn't hear the answer. The answer has the id of the
-    question, which that session has already, so the answer counts as given. It is on the board. To
-    do: tell the delivery of an answer from the one of its question.
+13. **Settled: an answer from somebody else to a question that the next session was asked itself.** A
+    session asks another one and is over, and that other one goes on with its work. When a third one
+    answers the question, the one that goes on hears the answer, once, or the one who asked does when
+    it is opened again first. The answer has the id of the question, so a delivery counts as the
+    answer's only when it is for the session that asked (`store::deliveries::answer_there`). The
+    question gives its place to the answer, but not while a hook is giving it or before the team
+    server knows that it was shown. **Open:** a session that sends a question to itself. When it is
+    over, whoever goes on with its work doesn't hear somebody else's answer: both are for the
+    session that asked.
 
 ## Links between sessions (2026-12-24)
 
