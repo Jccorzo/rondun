@@ -17,8 +17,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ExternalPaths, FontWeight, IntoElement, ParentElement as _, Pixels, Role,
-    SharedString, Styled as _, TestSupportExt as _, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, DispatchPhase, Entity, ExternalPaths, FontWeight, IntoElement,
+    MouseDownEvent, ParentElement as _, Pixels, Role, SharedString, Styled as _,
+    TestSupportExt as _, Window, canvas, div, prelude::*, px,
 };
 
 use crate::brand::{self, Palette, color as c};
@@ -372,9 +373,55 @@ fn select_box(f: &FileRowProps, pal: &Palette, on_action: &UiCallback<Action>) -
         .into_any_element()
 }
 
+/// The file whose row the first click of a double click fell on. That click may have opened the
+/// project or moved its rows, and then the second one falls on the row of another file.
+struct FirstClick(Entity<Option<String>>);
+
+impl FirstClick {
+    fn of(window: &mut Window, cx: &mut App) -> FirstClick {
+        FirstClick(window.use_keyed_state("project-first-click", cx, |_, _| None))
+    }
+
+    /// Forgets the file at the first press of each click, wherever it is.
+    fn forget(&self) -> impl IntoElement {
+        let first = self.0.clone();
+        let listen = move |_, (), window: &mut Window, _: &mut App| {
+            window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture && ev.click_count < 2 {
+                    first.update(cx, |file, _| *file = None);
+                }
+            });
+        };
+        canvas(|_, _, _| (), listen).absolute().size_0()
+    }
+
+    /// What a click on the row of a file does: the first one `open`, and the second one shows the
+    /// file full screen if the first fell on this row too.
+    fn on_row(
+        &self,
+        project: &str,
+        file: &str,
+        open: Action,
+        on_action: &UiCallback<Action>,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let (first, cb) = (self.0.clone(), on_action.clone());
+        let (project, file) = (project.to_owned(), file.to_owned());
+        move |ev, window, cx| {
+            if parts::is_first(ev) {
+                first.update(cx, |first, _| *first = Some(file.clone()));
+                cb.emit(open.clone(), window, cx);
+            } else if first.read(cx).as_ref() == Some(&file) {
+                let full = Action::OpenFileFullScreen(project.clone(), file.clone());
+                cb.emit(full, window, cx);
+            }
+        }
+    }
+}
+
 fn tree_row(
     r: &FileTreeRowProps,
     project: &str,
+    first_click: &FirstClick,
     select: bool,
     pal: &Palette,
     on_action: &UiCallback<Action>,
@@ -468,8 +515,7 @@ fn tree_row(
         return parts::nothing();
     };
     let s = pal.signal(f.tone);
-    let cb = on_action.clone();
-    let (p, id) = (project.to_owned(), f.id.clone());
+    let open = Action::OpenFileHistory(project.to_owned(), f.id.clone());
     let spoken = match &f.reason {
         Some(reason) => format!("{}: {}, {}", f.path, f.word, reason),
         None => format!("{}: {}", f.path, f.word),
@@ -490,17 +536,7 @@ fn tree_row(
         .when(select && f.selectable, |el| {
             el.child(select_box(f, pal, on_action))
         })
-        .on_click(move |ev, window, cx| {
-            if ev.click_count() >= 2 {
-                cb.emit(
-                    Action::OpenFileFullScreen(p.clone(), id.clone()),
-                    window,
-                    cx,
-                )
-            } else {
-                cb.emit(Action::OpenFileHistory(p.clone(), id.clone()), window, cx)
-            }
-        })
+        .on_click(first_click.on_row(project, &f.id, open, on_action))
         .child(crate::media::file_icon(f, r.is_personal, 20.))
         .child(
             v_flex()
@@ -2074,7 +2110,7 @@ fn deleted_button(on_action: &UiCallback<Action>) -> Button {
 }
 
 fn project_docs(
-    inspector_width: Pixels,
+    room: &Room,
     o: &OpenProjectProps,
     pal: &Palette,
     slots: &mut UiSlots,
@@ -2125,7 +2161,7 @@ fn project_docs(
             .children(
                 o.tree
                     .iter()
-                    .map(|r| tree_row(r, id, o.space.team, pal, on_action)),
+                    .map(|r| tree_row(r, id, &room.first_click, o.space.team, pal, on_action)),
             )
             .into_any_element(),
         FilesViewMode::Deleted => deleted_files(&o.space, pal, on_action),
@@ -2229,7 +2265,7 @@ fn project_docs(
             )
             .child(
                 resizable_panel()
-                    .size(inspector_width)
+                    .size(room.inspector)
                     .size_range(px(260.)..Pixels::MAX)
                     .fixed()
                     .child(inspector(o, pal, slots, on_action)),
@@ -2251,6 +2287,7 @@ struct Room {
     inline: bool,
     /// A menu or a dialog of the window lies over it.
     covered: bool,
+    first_click: FirstClick,
 }
 
 fn opened(
@@ -2314,7 +2351,7 @@ fn opened(
 
     let tab_body: AnyElement = match o.tab {
         ProjectTab::Plans => project_plans::render(room, o, pal, slots, on_action, window, cx),
-        ProjectTab::Docs => project_docs(room.inspector, o, pal, slots, on_action, create),
+        ProjectTab::Docs => project_docs(room, o, pal, slots, on_action, create),
         ProjectTab::Sessions => div()
             .id("project-sessions-scroll")
             .flex_1()
@@ -2582,6 +2619,7 @@ fn opened(
 
     v_flex()
         .size_full()
+        .child(room.first_click.forget())
         .child(
             h_flex()
                 .px_5()
@@ -2706,6 +2744,7 @@ pub fn render_files(
             inspector: px((f32::from(width) - 560.).clamp(260., 420.)),
             inline: width < px(860.),
             covered,
+            first_click: FirstClick::of(window, cx),
         };
         return v_flex()
             .id("files")

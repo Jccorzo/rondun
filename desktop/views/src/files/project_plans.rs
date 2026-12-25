@@ -11,8 +11,8 @@ use desktop_model::plans::{
     PlanRowProps, PlanStateProps, PlanUnderProps,
 };
 use desktop_model::props::PlanProgressProps;
+use gpui_kit::FocusHandle;
 use gpui_kit::component::ThemeStyled as _;
-use gpui_kit::{DispatchPhase, Entity, FocusHandle, MouseDownEvent, canvas};
 
 /// Name and Updated. `by_order`: "Order" stands before them, and is chosen for `None`.
 pub(super) fn order_controls(
@@ -481,50 +481,31 @@ fn details(
     panel.into_any_element()
 }
 
-/// The plan whose row the first click of a double click fell on. That click may have opened the tab
-/// or moved its rows, and then the second one falls on the row of another plan.
-type FirstClick = Entity<Option<String>>;
-
-/// Forgets the row at the first press of each click, wherever it is.
-fn forget_first_click(first: &FirstClick) -> impl IntoElement {
-    let first = first.clone();
-    let listen = move |_, (), window: &mut Window, _: &mut App| {
-        window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
-            if phase == DispatchPhase::Capture && ev.click_count < 2 {
-                first.update(cx, |file, _| *file = None);
-            }
-        });
-    };
-    canvas(|_, _, _| (), listen).absolute().size_0()
-}
-
 /// One plan of the tab: its title, its bar or the sentence about its order, and the lines under it.
 /// In a project without an order it is as it always was: the title, and the bar.
 struct TabRow<'a> {
     plan: &'a PlanRowProps,
+    first_click: &'a FirstClick,
     /// An order is written in the project.
     ordered: bool,
     /// The plan is opened.
     open: bool,
     keys: (FocusHandle, bool),
-    first_click: FirstClick,
 }
 
 fn row(r: TabRow<'_>, pal: &Palette, cb: &UiCallback<Action>) -> AnyElement {
     let TabRow {
         plan: p,
+        first_click,
         ordered,
         open: active,
         keys: (focus, ring),
-        first_click,
     } = r;
     // On the ground of the opened plan amber words are too weak.
     let on = Palette {
         warn_text: if active { pal.ink } else { pal.warn_text },
         ..*pal
     };
-    let (project, file) = (p.project_id.clone(), p.file.clone());
-    let (action, open) = (cb.clone(), p.open.clone());
     let indent = px(if ordered { 21.5 } else { 23. });
     let line = |u: &PlanUnderProps| {
         let arrow = h_flex().w(px(15.)).h(px(LINE)).flex_none().items_center();
@@ -555,15 +536,7 @@ fn row(r: TabRow<'_>, pal: &Palette, cb: &UiCallback<Action>) -> AnyElement {
         .border_color(c(pal.line))
         .hover(|st| st.bg(c(pal.surface)))
         .when(active, |el| el.bg(c(pal.surface_2)))
-        .on_click(move |ev, w, cx| {
-            if parts::is_first(ev) {
-                first_click.update(cx, |first, _| *first = Some(file.clone()));
-                action.emit(open.clone(), w, cx);
-            } else if first_click.read(cx).as_ref() == Some(&file) {
-                let full = Action::OpenFileFullScreen(project.clone(), file.clone());
-                action.emit(full, w, cx);
-            }
-        })
+        .on_click(first_click.on_row(&p.project_id, &p.file, p.open.clone(), cb))
         .child(
             h_flex()
                 .items_center()
@@ -648,7 +621,6 @@ pub(super) fn render(
         };
         details(p, pal, cb, window, cx)
     });
-    let first_click = window.use_keyed_state("project-plans-first-click", cx, |_, _| None);
     let free = o.plans.header.can_start.as_ref().map(|b| &b.file);
     let (mut items, mut rows, mut lead, mut stop) = (Vec::new(), Vec::new(), None, None);
     for g in &o.plans.groups {
@@ -678,10 +650,10 @@ pub(super) fn render(
             rows.push((p.file.clone(), row_keys.row.clone()));
             let tab_row = TabRow {
                 plan: p,
+                first_click: &room.first_click,
                 ordered: o.plans.has_order,
                 open: selected.is_some_and(|(plan, _)| plan.file == p.file),
                 keys: (row_keys.row, row_keys.ring),
-                first_click: first_click.clone(),
             };
             items.push(row(tab_row, pal, cb));
             if room.inline && selected.is_some_and(|(plan, _)| plan.row.as_ref() == Some(&p.file)) {
@@ -751,7 +723,6 @@ pub(super) fn render(
     v_flex()
         .flex_1()
         .min_h_0()
-        .child(forget_first_click(&first_click))
         .child(
             h_flex()
                 .items_center()

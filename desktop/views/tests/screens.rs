@@ -2078,6 +2078,37 @@ fn files_double_click_opens_fullscreen() {
     );
 }
 
+/// Both clicks of a double click must fall on the row of one file to show it full screen.
+fn files_double_click_on_two_rows() {
+    let opened = |live: &Live| {
+        let desktop_model::props::ScreenProps::Files(p) = live.scene.borrow().props().1 else {
+            panic!("another screen");
+        };
+        let file = p.open.and_then(|o| o.history).expect("an opened file");
+        (file.file, file.full_screen)
+    };
+    let mut live = Live::open(scenes::files_history());
+    let [one, two] = [0, 1].map(|n| format!("f11e0000-0000-4000-8000-00000000000{n}"));
+    let at = |live: &mut Live, id: String| live.find(&id).bounds().center();
+    let [first, second] = [&one, &two].map(|file| at(&mut live, format!("tree-file-{file}")));
+    // The first click opens a file. That may move the rows, and another one comes under the hand.
+    live.click_of_two(1, second);
+    live.click_of_two(2, first);
+    assert_eq!(opened(&live), (two.clone(), false));
+
+    // The first on something else, after a click on that row.
+    let folder = at(&mut live, "dir-scripts".to_owned());
+    let second = at(&mut live, format!("tree-file-{two}"));
+    live.click_of_two(1, second);
+    live.click_of_two(1, folder);
+    live.click_of_two(2, second);
+    assert_eq!(opened(&live), (two.clone(), false));
+
+    live.click_of_two(1, second);
+    live.click_of_two(2, second);
+    assert_eq!(opened(&live), (two, true));
+}
+
 fn handover_with_plan() {
     let mut scene = scenes::work_with_plan();
     scene.wide = true;
@@ -3059,6 +3090,10 @@ const TESTS: &[(&str, fn())] = &[
     (
         "files_double_click_opens_fullscreen",
         files_double_click_opens_fullscreen,
+    ),
+    (
+        "files_double_click_on_two_rows",
+        files_double_click_on_two_rows,
     ),
     ("work_with_plan", work_with_plan),
     ("handover_with_plan", handover_with_plan),

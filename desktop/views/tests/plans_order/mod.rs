@@ -170,7 +170,7 @@ impl Live {
             .unwrap()
     }
 
-    fn find(&mut self, id: &str) -> ElementSnapshot {
+    pub(super) fn find(&mut self, id: &str) -> ElementSnapshot {
         self.try_find(id).unwrap_or_else(|| panic!("no {id}"))
     }
 
@@ -222,7 +222,7 @@ impl Live {
     }
 
     /// The first or the second click of a double click.
-    fn click_of_two(&mut self, click_count: usize, position: Point<Pixels>) {
+    pub(super) fn click_of_two(&mut self, click_count: usize, position: Point<Pixels>) {
         let (button, modifiers) = (MouseButton::Left, Default::default());
         let to = MouseMoveEvent {
             position,
