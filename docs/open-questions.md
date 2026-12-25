@@ -2609,7 +2609,7 @@ itself (`local_core::cloud_pair`). Five things made them come late or twice.
    the hook goes on for some seconds after its answer, and the message counted as given by then. Now
    the note is the hook's last step, and the server is told with the next event. A hook that is
    stopped leaves the message waiting for `rules::message::GIVING_FOR`; then a later event gives it.
-   A stop in the last fraction of a millisecond, between the note and the hook's end, still loses it.
+   A stop at the very last moment, while the note is written to the disk, can still lose it.
    On a person's machine nothing slow comes after the answer, and the note is made at once as before,
    because another machine may take the work over. **Open, on every machine:** when another
    `UserPromptSubmit` hook refuses the prompt, or the person stops the turn while that hook still
@@ -2641,5 +2641,9 @@ decide, after a try in a real cloud session.
 
 **A sandbox keeps the version it was made with.** The hook's script installs rondun only when none is
 there (`.rondun/cloud/hook.sh`), and the version is the one that `rondun connect --cloud` wrote into
-the repository. After a release, a repository gets the new version when somebody runs that command
-again with it and commits the files, and only in sandboxes that are made after that.
+the repository, or the newest one when that command found no release to write down. After a release,
+a repository with a version written down gets the new one when somebody runs that command again with
+it and commits the files, and only in sandboxes that are made after that. In a sandbox that is open,
+`sh .rondun/cloud/install.sh` puts the new version over the old one (tried from 0.2.19 to 0.2.20).
+**Open:** nobody is told. A sandbox can stay open for days on an old version. To do: the hook says at
+a start that a newer release is out, and which command to run.
