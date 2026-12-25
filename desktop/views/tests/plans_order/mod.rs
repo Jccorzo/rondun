@@ -58,6 +58,12 @@ const UNDO: &str = if cfg!(target_os = "macos") {
     "ctrl-z"
 };
 
+const FIND: &str = if cfg!(target_os = "macos") {
+    "cmd-f"
+} else {
+    "ctrl-f"
+};
+
 /// The window of a scene, with keys that are pressed and let go, and what has the focus.
 impl Live {
     fn plans(&self) -> PlansProps {
@@ -394,7 +400,8 @@ pub fn plans_order_keys() {
     live.press("up");
     assert_eq!(live.focus(), "plan-mail");
     // Typing in the search leaves the arrows to the field.
-    live.press("cmd-f down");
+    live.press(FIND);
+    live.press("down");
     assert_eq!(live.focus(), "");
     assert_eq!(live.plans().stop.as_deref(), Some("mail"));
     live.click("plan-hours");
@@ -840,7 +847,7 @@ pub fn plans_order_wait_by_keys() {
         };
         assert!(all.iter().any(|e| inside(&e)), "the focus left the picker");
     }
-    live.press("cmd-f");
+    live.press(FIND);
     live.press("enter");
     assert_eq!(live.picker(), None);
     assert!(
