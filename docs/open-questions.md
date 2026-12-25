@@ -1222,6 +1222,9 @@ PF57. **When a copy beside a checkout is read again (2026-12-24).** The core com
     the file open. A file to remove moves aside and is looked at again there
     (`platform::remove_file_if`). With another text there, nothing changes and the next pass
     decides. A new file never takes the place of one that came since.
+    For the length of a flush the old file has a temporary name and its old date, as something that a
+    program left half way has. So a pass removes such files under the project's lock, which whoever
+    replaces a file has too, and a change whose old file was taken away there counts as made.
     The project's own folder has the same care where a pass changes a file of up to 1 MiB: the
     team's version of it comes or is deleted, or takes the place of a save that was sent too late.
     So has the answer to the two versions of a file (`files::sync::write_over`, `remove_if`), and

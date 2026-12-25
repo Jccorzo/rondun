@@ -156,9 +156,13 @@ impl Machine {
 
 /// Dates a file 10 seconds back.
 fn settle(at: &Path) {
+    dated(at, Duration::from_secs(10));
+}
+
+/// Dates a file that long ago.
+fn dated(at: &Path, ago: Duration) {
     let f = std::fs::File::options().write(true).open(at).unwrap();
-    f.set_modified(SystemTime::now() - Duration::from_secs(10))
-        .unwrap();
+    f.set_modified(SystemTime::now() - ago).unwrap();
 }
 
 fn options() -> PassOptions {
@@ -673,6 +677,38 @@ async fn a_save_while_the_teams_version_arrives_is_kept() {
     m.pass().await;
     let saved = saver.end();
     all_is_kept(&fake, &project, &mut m, &saved).await;
+}
+
+/// While another program of rondun replaces an old file, that file has a temporary name for a moment,
+/// with its old date. A pass takes nothing of such a name away then: the other one would tell that
+/// its write failed. What a program that ended half way left goes with the next pass.
+#[tokio::test]
+async fn a_pass_leaves_the_file_that_another_program_replaces_right_now() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("plans/b.md", b"the new text");
+    m.pass().await;
+    let beside =
+        [".b.md.4242-7.tmp", ".b.md.rondun.part"].map(|n| m.folder().join("plans").join(n));
+    for at in &beside {
+        std::fs::write(at, b"the old text").unwrap();
+        dated(at, Duration::from_secs(2 * 60 * 60));
+    }
+    let lock = m.folders.locks().join(format!("files-{}.lock", m.project));
+    let lock = platform::FileLock::acquire(&lock, Duration::from_secs(1)).unwrap();
+    let files = beside.clone();
+    let other = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        let there = files.iter().all(|at| at.exists());
+        drop(lock);
+        there
+    });
+    m.pass().await;
+    assert!(other.join().unwrap(), "taken away under the other's hands");
+    m.pass().await;
+    assert!(beside.iter().all(|at| !at.exists()));
+    assert_eq!(m.read("plans/b.md").as_deref(), Some(&b"the new text"[..]));
 }
 
 /// The same while the pass puts the team's version over a file whose own send came too late.

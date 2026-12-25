@@ -566,45 +566,46 @@ impl Pass<'_> {
 
     // ---- 1. Repair ----
 
-    /// What writes that died half way left ([`is_stray_temp`]): the file each was meant to replace
-    /// is whole. And part files of fetches and puts that nothing goes on with
+    /// Removes what writes that died half way left ([`is_stray_temp`]): the file each was meant to
+    /// replace is whole. And part files of fetches and puts that nothing goes on with
     /// ([`STRAY_PART_AGE`]).
+    ///
+    /// While a file is replaced or removed, the old one has such a name for a moment, with the date
+    /// it had ([`platform::replace_file_if`]). Whoever does that here has the project's lock. So
+    /// what is found is removed under that lock, after one more look. While another program has it,
+    /// this waits for the next pass.
     fn remove_stray_temps(&mut self, folder: &Path) {
-        // Part files of fetches that go on in a later pass: kept.
-        let owned: std::collections::HashSet<PathBuf> = self
-            .store
+        let mut found = Vec::new();
+        stray_files(folder, 0, &self.parts_in_use(folder), &mut found);
+        if found.is_empty() {
+            return;
+        }
+        let at_once = std::time::Duration::ZERO;
+        let locked = super::locked_within(self.store, self.folders, &self.project, at_once);
+        let Ok((_lock, p)) = locked else {
+            return;
+        };
+        // Joined another project meanwhile: its files are moved under that one's lock.
+        if folder_of(self.folders, &p) != folder {
+            return;
+        }
+        let in_use = self.parts_in_use(folder);
+        for at in found {
+            if is_stray_file(&at, &in_use) {
+                let _ = std::fs::remove_file(&at);
+            }
+        }
+    }
+
+    /// Part files of fetches that go on in a later pass: kept.
+    fn parts_in_use(&mut self, folder: &Path) -> HashSet<PathBuf> {
+        self.store
             .transfers()
             .unwrap_or_default()
             .into_iter()
             .filter(|t| t.project_id == self.project)
             .map(|t| super::presence::part_path(&disk_path(folder, &t.path)))
-            .collect();
-        fn walk(dir: &Path, depth: usize, owned: &std::collections::HashSet<PathBuf>) {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                return;
-            };
-            for e in entries.flatten() {
-                let Ok(meta) = e.path().symlink_metadata() else {
-                    continue;
-                };
-                let name = e.file_name();
-                let name = name.to_string_lossy();
-                if meta.is_dir() && depth < 64 && !pf::ignored(&format!("{name}/")) {
-                    walk(&e.path(), depth + 1, owned);
-                    continue;
-                }
-                // A part file of a fetch or a put that no transfer owns, untouched for an
-                // hour: what a fetch whose file went away or moved to the database, or a put
-                // cut by a stop, left. Up to 5 GiB each.
-                let stray_part = super::presence::is_part(&name)
-                    && !owned.contains(&e.path())
-                    && age_of(&meta) >= STRAY_PART_AGE;
-                if meta.is_file() && (is_stray_temp(&name, &meta) || stray_part) {
-                    let _ = std::fs::remove_file(e.path());
-                }
-            }
-        }
-        walk(folder, 0, &owned);
+            .collect()
     }
 
     /// A project on its way to a team (`joining`): the server is asked to keep it, through each
@@ -2464,6 +2465,35 @@ fn folder_refusal() -> Refusal {
         Code::WrongState,
         "The project folder needs a person's decision first: rondun files status.",
     )
+}
+
+/// Whether the file at `at` is one that a write, a fetch or a put left behind. A part file that no
+/// transfer goes on with (`in_use`) and that is untouched for an hour is what a fetch whose file went
+/// away or moved to the database, or a put cut by a stop, left. Up to 5 GiB each.
+fn is_stray_file(at: &Path, in_use: &HashSet<PathBuf>) -> bool {
+    let (Some(name), Ok(meta)) = (at.file_name(), at.symlink_metadata()) else {
+        return false;
+    };
+    let name = name.to_string_lossy();
+    let part = || {
+        super::presence::is_part(&name) && !in_use.contains(at) && age_of(&meta) >= STRAY_PART_AGE
+    };
+    meta.is_file() && (is_stray_temp(&name, &meta) || part())
+}
+
+/// Every such file in `dir` and in the folders in it.
+fn stray_files(dir: &Path, depth: usize, in_use: &HashSet<PathBuf>, found: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let is_dir = e.path().symlink_metadata().is_ok_and(|m| m.is_dir());
+        if is_dir {
+            let name = e.file_name();
+            if depth < 64 && !pf::ignored(&format!("{}/", name.to_string_lossy())) {
+                stray_files(&e.path(), depth + 1, in_use, found);
+            }
+        } else if is_stray_file(&e.path(), in_use) {
+            found.push(e.path());
+        }
+    }
 }
 
 /// Writes a file whole, making its folders, with the run bit the team's version has.
