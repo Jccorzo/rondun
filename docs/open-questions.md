@@ -2553,6 +2553,13 @@ Left open, each with what the code does:
     server knows that it was shown. **Open:** a session that sends a question to itself. When it is
     over, whoever goes on with its work doesn't hear somebody else's answer: both are for the
     session that asked.
+14. **Settled: the sender goes on with the work itself.** It took the work over from the session it
+    wrote to, or a person linked the two. It isn't given its own words, also not when it was closed
+    and opened again since, or when another machine passes them on (`store::sent::Own`). Nobody else
+    heard the message, so it doesn't count as heard: it is still followed. The answer to a question
+    comes to the one who asked, or to whoever goes on after it. A notice goes to the session it was
+    sent to when that one works again, or to the next one that goes on with the work. After a day it
+    counts as not arrived, and its sender isn't told: it knows.
 
 ## Links between sessions (2026-12-24)
 

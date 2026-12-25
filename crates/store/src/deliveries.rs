@@ -215,6 +215,24 @@ pub(crate) fn heard_for(
     Ok(heard.max().unwrap_or_default())
 }
 
+/// Whether the answer to the question `id` that `session` asked was heard for it. The answer has the
+/// id of its question, which a session on the way may have been asked itself, or passed on to the one
+/// who asked: only a row with that id for the one who asked is the answer's.
+fn answer_heard(tx: &Transaction<'_>, session: &str, id: &str, now: Millis) -> Result<Hearing> {
+    let rows: Vec<(String, Option<i64>)> = tx
+        .prepare_cached(
+            "SELECT state, giving_until FROM message_deliveries
+              WHERE message_id = ?2 AND coalesce(for_session, session_id) = ?1",
+        )?
+        .query_map([session, id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut heard = Hearing::No;
+    for (state, until) in rows {
+        heard = heard.max(delivery_now(word(&state)?, until.map(Millis), now).heard());
+    }
+    Ok(heard)
+}
+
 /// What a hook took and didn't note in its time waits again ([`delivery_now`]). An open session's
 /// next hook finds that out. For one that is over, for what was handed on, and for a question whose
 /// answer waits for its place ([`answer_there`]), nothing that happens in the team says it, so every
@@ -346,8 +364,12 @@ fn list(
         .collect();
     // What an earlier session's hook has to print now may never reach the agent: it is given here.
     let before = given_before(tx, session, now)?;
-    let has_before =
-        |m: &MessageView| before.get(&message_key(m.id.as_str(), session)) == Some(&Hearing::Yes);
+    // An answer is one to the session's own question, and its id is the question's. So what was
+    // given under that id before, or passed it on, was the question.
+    let has_before = |m: &MessageView| {
+        m.answer.is_none()
+            && before.get(&message_key(m.id.as_str(), session)) == Some(&Hearing::Yes)
+    };
     // What waits and isn't listed any more: answered or withdrawn, or shown by another report.
     let mut waiting: Vec<String> = tx
         .prepare_cached(
@@ -373,7 +395,11 @@ fn list(
                 let key = message_key(m.id.as_str(), session);
                 let mut has_it = has_before(m) || own.has(m);
                 let mut being_given = false;
-                for (id, state) in same_message(tx, session, &key, now)? {
+                let same = match m.answer {
+                    Some(_) => Vec::new(),
+                    None => same_message(tx, session, &key, now)?,
+                };
+                for (id, state) in same {
                     match state {
                         DeliveryState::Waiting => drop_row(tx, session, &id)?,
                         DeliveryState::Giving => being_given = true,
@@ -672,10 +698,9 @@ fn hand_on_one(
     if notice && followed == Some(SentState::Heard) && !open.contains_key(&key) {
         by_any = Hearing::Yes;
     }
-    // Only this machine gives or sends an answer. It has the id of its question, which a session on
-    // the way may have been asked itself: only a row for the one who asked is the answer's.
+    // Only this machine gives or sends an answer.
     if m.answer.is_some() {
-        by_any = by_any.max(heard_for(tx, to, &key, now)?);
+        by_any = by_any.max(answer_heard(tx, to, id, now)?);
     }
     // Of a notice too: it may pass on a question that this conversation was given before.
     let by_conversation = match way.reach.goes_on() {

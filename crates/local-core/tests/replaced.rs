@@ -1854,6 +1854,112 @@ async fn an_answer_from_somebody_else_goes_to_the_asker_that_comes_back_first() 
     assert_eq!(times(&all, "Port 8080."), 0, "{all}");
 }
 
+/// The one who asked goes on with the work of the session it asked, and a third one answers. That is
+/// news for it: also when the question came to it with the work, and when it is closed at that
+/// moment and opened again.
+#[tokio::test]
+async fn an_answer_comes_to_an_asker_that_goes_on_with_the_work_itself() {
+    for (way, closed) in [
+        ("over a third session", false),
+        ("a takeover", true),
+        ("a link", true),
+    ] {
+        let why = format!("{way}, closed and opened again: {closed}");
+        let w = world().await;
+        let third = w.ana.start("third");
+        w.ana.question(&w.other, &w.old.handle, "Which port?");
+        w.ana.round().await;
+        let board =
+            |s: &mut Store, now| s.board(&w.ana.repo, rules::actions::Surface::Command, now);
+        let id = w.ana.local.with(board).unwrap().questions[0].id.clone();
+        match way {
+            "over a third session" => {
+                let middle = w.ana.takes_over(&w.fake, &w.old, "middle").await;
+                w.ana.round().await;
+                w.ana.takes_over(&w.fake, &middle, "other").await;
+            }
+            "a takeover" => {
+                w.ana.takes_over(&w.fake, &w.old, "other").await;
+            }
+            _ => {
+                w.ana.event("old", HookEvent::End);
+                w.later(Millis::SECOND);
+                w.ana.event("other", HookEvent::TurnDone);
+                w.ana.says(&w.old, &w.other, LinkState::Linked);
+            }
+        }
+        let mut all = w.ana.listens("other").await;
+        let answer = json!({"session": third.handle, "message": id, "answer": "Port 8080."});
+        let (status, answer) = w.ana.call("sync_answer", answer);
+        assert_eq!(status, 202, "{why}: {answer}");
+        w.ana.round().await;
+        if closed {
+            w.ana.event("other", HookEvent::End);
+            w.ana.round().await;
+            w.later(Millis::SECOND);
+            all += &w.ana.opens_again("other").await;
+        }
+        all += &w.ana.listens("other").await;
+        w.later(GIVING_FOR);
+        all += &w.ana.listens("other").await;
+        assert_eq!(times(&all, "> Port 8080."), 1, "{why}: {all}");
+        assert!(w.fake.shown_to(&id).contains(&SessionId::new(&w.other.id)));
+    }
+}
+
+/// The one who wrote to a session goes on with its work for a while, and then the session works
+/// again: nobody heard the message until then, and no board says so.
+#[tokio::test]
+async fn a_message_whose_sender_went_on_with_the_work_for_a_while_is_heard_by_its_session() {
+    for taken_back in [false, true] {
+        let w = world().await;
+        w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+        w.ana.question(&w.other, &w.old.handle, "Which port?");
+        w.ana.round().await;
+        w.ana.event("old", HookEvent::End);
+        w.later(Millis::SECOND);
+        w.ana.event("other", HookEvent::TurnDone);
+        w.ana.says(&w.old, &w.other, LinkState::Linked);
+        let mut told = w.ana.listens("other").await;
+        assert_eq!(w.ana.word("The tests moved."), "passed_on");
+        if taken_back {
+            w.ana.says(&w.old, &w.other, LinkState::Dismissed);
+            told += &w.ana.listens("other").await;
+        }
+        w.later(Millis::MINUTE);
+        let all = w.ana.opens_again("old").await;
+        for body in ["The tests moved.", "Which port?"] {
+            assert_eq!(times(&all, body), 1, "{all}");
+        }
+        told += &w.ana.listens("other").await;
+        assert!(!told.contains("didn't arrive"), "{told}");
+        assert!(!told.contains("after all"), "{told}");
+        assert_eq!(w.ana.word("The tests moved."), "shown");
+    }
+}
+
+/// The same, and the session never works again: its sender did the work, so it isn't told that the
+/// message didn't arrive.
+#[tokio::test]
+async fn a_sender_that_went_on_with_the_work_is_not_told_that_its_message_did_not_arrive() {
+    let w = world().await;
+    w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    w.ana.round().await;
+    w.ana.event("old", HookEvent::End);
+    w.later(Millis::SECOND);
+    w.ana.event("other", HookEvent::TurnDone);
+    w.ana.says(&w.old, &w.other, LinkState::Linked);
+    let mut told = w.ana.listens("other").await;
+    w.later(Millis::DAY);
+    told += &w.ana.listens("other").await;
+    w.ana.event("other", HookEvent::End);
+    w.ana.round().await;
+    w.later(rules::message::COMES_BACK);
+    w.ana.round().await;
+    told += &w.ana.opens_again("other").await;
+    assert_eq!(times(&told, "The tests moved."), 0, "{told}");
+}
+
 /// The conversation is opened again and works: the link is over with that, and the hook that runs
 /// next knows it before any round does.
 #[tokio::test]
