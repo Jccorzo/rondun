@@ -73,6 +73,7 @@ mod people;
 mod weeks;
 pub use big_files::{BucketRequest, ServerUpload};
 pub use files::ServerFile;
+pub(crate) use files::sha_hex;
 pub use me_feed::FeedBody;
 
 /// A running test server. Dropping it stops it.
