@@ -17,6 +17,10 @@ use rules::repository::Home;
 use rules::{ClosedList, Code, Millis, Refusal};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 
+/// How old a project's `last_scan_at` and `last_sync_at` get before they are written again. They
+/// say that its passes go on, and nothing is decided by them.
+const TIMES_EVERY: Millis = Millis::MINUTE;
+
 /// A project this machine keeps.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectRow {
@@ -32,6 +36,7 @@ pub struct ProjectRow {
     pub folder_state: FolderState,
     /// The server's change number this machine is current to.
     pub cursor: i64,
+    /// When a scan and a pass with the team last ended, at most a minute and a pass too old.
     pub last_scan_at: Option<Millis>,
     pub last_sync_at: Option<Millis>,
     /// Why sending stopped for the whole project: the refusal, as `{"code","message"}`.
@@ -900,20 +905,41 @@ impl Store {
         })
     }
 
-    /// When a scan or a pass with the team last ended.
+    /// When a scan or a pass with the team last ended. Of a project's passes, one every few seconds,
+    /// it writes the time of one a minute ([`TIMES_EVERY`]).
     pub fn set_project_times(
         &mut self,
         id: &str,
         scan: Option<Millis>,
         sync: Option<Millis>,
     ) -> Result<()> {
+        // Never written, old enough, or ahead of the new one: the clock was set back.
+        let due = |new: &str, old: &str| {
+            let every = TIMES_EVERY.0;
+            format!("coalesce({new} < {old} OR {new} >= {old} + {every}, {new} IS NOT NULL)")
+        };
+        let due = format!(
+            "({} OR {})",
+            due("?2", "last_scan_at"),
+            due("?3", "last_sync_at")
+        );
+        let (scan, sync) = (scan.map(|m| m.0), sync.map(|m| m.0));
+        // Asked in a read first: a write takes the store's lock, also one that changes nothing.
+        let is_due: Option<bool> = self.read(Millis::ZERO, |tx| {
+            Ok(tx
+                .prepare_cached(&format!("SELECT {due} FROM projects WHERE id = ?1"))?
+                .query_row(params![id, scan, sync], |r| r.get(0))
+                .optional()?)
+        })?;
+        if !is_due.ok_or_else(|| Refusal::new(Code::NotFound))? {
+            return Ok(());
+        }
         self.write(Millis::ZERO, |tx| {
-            get(tx, id)?;
-            tx.execute(
+            tx.prepare_cached(&format!(
                 "UPDATE projects SET last_scan_at = coalesce(?2, last_scan_at),
-                   last_sync_at = coalesce(?3, last_sync_at) WHERE id = ?1",
-                params![id, scan.map(|m| m.0), sync.map(|m| m.0)],
-            )?;
+                   last_sync_at = coalesce(?3, last_sync_at) WHERE id = ?1 AND {due}"
+            ))?
+            .execute(params![id, scan, sync])?;
             Ok(())
         })
     }
@@ -1124,6 +1150,7 @@ pub(crate) fn save_shortcuts(
 #[cfg(test)]
 mod tests {
     use crate::test_support::{T0, repo, store};
+    use rules::Millis;
     use rules::project::Follow;
     use rules::repository::Home;
 
@@ -1146,6 +1173,44 @@ mod tests {
         v.id = api::common::ProjectId::new(id);
         v.name = name.into();
         v
+    }
+
+    /// A pass ends every few seconds for each project. Most of them write no time, and take no lock
+    /// for it: here another program holds it.
+    #[test]
+    fn the_times_of_a_project_are_written_once_a_minute() {
+        let dir = std::env::temp_dir().join(format!("as-times-{}", crate::new_id()));
+        let open = || crate::Store::open(&dir.join(crate::FILE_NAME)).unwrap();
+        let (mut s, mut other) = (open(), open());
+        s.create_project("p", "notes", "notes").unwrap();
+        let times = |s: &mut crate::Store| {
+            let p = s.project("p").unwrap();
+            (p.last_scan_at, p.last_sync_at)
+        };
+        s.set_project_times("p", Some(T0), None).unwrap();
+        assert_eq!(times(&mut s), (Some(T0), None));
+        // The other time was never written: it is due.
+        s.set_project_times("p", None, Some(T0)).unwrap();
+        assert_eq!(times(&mut s), (Some(T0), Some(T0)));
+
+        let soon = T0 + Millis::MINUTE - Millis(1);
+        other
+            .write(soon, |_| {
+                s.set_project_times("p", Some(soon), None)?;
+                s.set_project_times("p", None, Some(soon))
+            })
+            .unwrap();
+        assert_eq!(times(&mut s), (Some(T0), Some(T0)));
+
+        let due = T0 + Millis::MINUTE;
+        s.set_project_times("p", Some(due), Some(due)).unwrap();
+        assert_eq!(times(&mut s), (Some(due), Some(due)));
+        // The clock was set back: a time that lies ahead doesn't stay until the clock is there.
+        s.set_project_times("p", None, Some(T0)).unwrap();
+        assert_eq!(times(&mut s), (Some(due), Some(T0)));
+        assert!(s.set_project_times("gone", Some(due), None).is_err());
+        drop((s, other));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
