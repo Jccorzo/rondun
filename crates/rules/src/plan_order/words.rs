@@ -212,7 +212,7 @@ constants! {
     TOLD_OWNER "It waits for the owner of the plan: {what}. Don't do it yourself.", "A new wait for the person whose plan it is";
     TOLD_WORDS "It waits for the words {what}, not for a plan or a person. A plan is written as its path (`plans/….md`), a person as `@name: what they do`.", "A new wait for words";
     TOLD_WORDS_OWN "It waits for the words {what}, not for a plan or a person. A plan is written as its path (`plans/….md`), your person as `the owner: what they do`, anybody else as `@name: what they do`.", "The same in a private plan, where the owner is known";
-    TOLD_OTHER_WORDS "`{words}:` is not read. Write `{line}:` {path} in its place, under the title.", "A line that says it in other words, as `Depends on:`";
+    TOLD_OTHER_WORDS "`{words}:` is not read. Write `{line}:` {paths} in its place, under the title.", "A line that says it in other words, as `Depends on:`; {paths} are all that it names, with commas";
     TOLD_OTHER_PRIVATE "`{words}:` is not read. A wait for a private plan is written `Waits for: @name: a private plan`, with the first name of the person whose plan it is.", "The same in a shared plan, with the path of a private one";
     TOLD_NO_PLAN "{line} counts for nothing in this file. Such a line is read only in a file under `plans/` or `personal/plans/`.", "A line of the order in a file that is no plan";
     TOLD_BEGUN "This plan has begun already, so what it waits for does not hold it back.", "A new wait in a plan with a step done or in progress";

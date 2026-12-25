@@ -112,13 +112,22 @@ pub(crate) fn is_order_line(line: &str) -> bool {
     order_line(line).is_some()
 }
 
-/// The lines of a text, wherever they stand, that say in other words what a line of the order says
-/// and that nobody reads: `Depends on: plans/a.md`. Of each the words, those that are read, and
-/// the path. Without a path of a Markdown file it is a line of many texts.
-pub(crate) fn in_other_words(text: &str) -> Vec<(&'static str, &'static str, String)> {
-    let lines = text.lines().filter_map(|line| {
+/// The lines of a text, wherever they stand but in a block of code, that say in other words what a
+/// line of the order says and that nobody reads: `Depends on: plans/a.md, b.md`. Of each the words,
+/// those that are read, and the paths, each once; the line `Part of:` has only one. Without a path
+/// of a Markdown file it is a line of many texts.
+pub(crate) fn in_other_words(text: &str) -> Vec<(&'static str, &'static str, Vec<String>)> {
+    let mut code = Code::default();
+    let lines = text.lines().filter(|line| !code.holds(line));
+    let lines = lines.filter_map(|line| {
         let ((other, key), value) = keyed_line(line, |k: &(&'static str, Key)| k.0, &OTHER_WORDS)?;
-        Some((other, key.word(), whole_of(value)?))
+        let said = say([(key, value)].into_iter());
+        let waits = said.waits.into_iter().filter_map(|w| match w.what {
+            Waited::Path(path) => Some(path),
+            Waited::Owner(_) | Waited::Named { .. } | Waited::Words(_) => None,
+        });
+        let paths: Vec<String> = waits.chain(said.part_of).collect();
+        (!paths.is_empty()).then(|| (other, key.word(), paths))
     });
     lines.collect()
 }
@@ -244,27 +253,15 @@ impl<'a> Head<'a> {
             title: None,
         };
         let mut end = head.top;
-        let mut code: Option<(char, usize)> = None;
+        let mut code = Code::default();
         // Nothing came yet but empty lines and code, so a heading is the title.
         let mut first = true;
         for whole in text[head.top..].split_inclusive('\n') {
             let start = end;
             end += whole.len();
             let line = whole.trim_end_matches(['\r', '\n']);
-            match (code, fence(line)) {
-                (Some((mark, long)), found) => {
-                    if found.is_some_and(|(m, n, rest)| {
-                        m == mark && n >= long && rest.trim().is_empty()
-                    }) {
-                        code = None;
-                    }
-                    continue;
-                }
-                (None, Some((mark, long, _))) => {
-                    code = Some((mark, long));
-                    continue;
-                }
-                (None, None) => {}
+            if code.holds(line) {
+                continue;
             }
             if is_heading(line) {
                 if head.title.is_some() || !first {
@@ -464,6 +461,33 @@ fn fence(line: &str) -> Option<(char, usize, &str)> {
     let long = line.len() - rest.len();
     // Three backticks and one more further on are code inside a line.
     (long >= 3 && !(mark == '`' && rest.contains('`'))).then_some((mark, long, rest))
+}
+
+/// The block of code that the lines of a text are in, one line after the other: the sign that began
+/// it, and how often it stood there.
+#[derive(Default)]
+struct Code(Option<(char, usize)>);
+
+impl Code {
+    /// Whether the next line is in a block of code, or begins or ends one.
+    fn holds(&mut self, line: &str) -> bool {
+        let found = fence(line);
+        match self.0 {
+            Some((mark, long)) => {
+                let ends = |(m, n, rest): (char, usize, &str)| {
+                    m == mark && n >= long && rest.trim().is_empty()
+                };
+                if found.is_some_and(ends) {
+                    self.0 = None;
+                }
+                true
+            }
+            None => {
+                self.0 = found.map(|(mark, long, _)| (mark, long));
+                self.0.is_some()
+            }
+        }
+    }
 }
 
 /// The signs that can stand around a key, a name or a whole line.

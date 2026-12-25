@@ -494,7 +494,7 @@ fn parts_line(order: &Order, stands: &[Stand], plan: usize) -> Option<Sentence> 
 }
 
 /// Sentences behind each other. `None` for none.
-fn joined(all: impl Iterator<Item = Sentence>, between: &str) -> Option<Sentence> {
+pub(super) fn joined(all: impl Iterator<Item = Sentence>, between: &str) -> Option<Sentence> {
     all.reduce(|mut out, next| {
         out.push(Piece::Plain(between.to_owned()));
         out.append(next);

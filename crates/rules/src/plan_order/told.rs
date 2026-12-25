@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use super::files::{Files, Found};
-use super::shown::{Far, first_said, names, waits_for_no_plan, waits_for_plans};
+use super::shown::{Far, first_said, joined, names, waits_for_no_plan, waits_for_plans};
 use super::*;
 use crate::plan_lines::{Ignored, Waited, in_other_words, key_of, lines, out_of_place, read};
 use crate::project_file::is_plan_path;
@@ -64,26 +64,35 @@ pub fn told_elsewhere(was: &str, is: &str) -> Vec<String> {
     out.sentences()
 }
 
-/// The new lines that say in other words what a line of the order says, with a plan's path.
+/// The new lines that say in other words what a line of the order says, with the paths of plans.
+/// Each of these is named, or what is written in the place of a private one's.
 fn other_words(plans: &[PlanFacts<'_>], plan: usize, was: &str, is: &str, out: &mut Told) {
     let files = Files::of(plans);
     let known = in_other_words(was);
     for one in in_other_words(is).iter().filter(|l| !known.contains(l)) {
-        let (words, line, path) = one;
+        let (words, line, paths) = one;
         let plain = |text: &str| Sentence::from(Piece::Plain(text.to_owned()));
-        match files.find(plan, path) {
-            Found::Private => out.say(TOLD_OTHER_PRIVATE, &[("words", plain(words))]),
-            Found::NotThere if !is_plan_path(path) => {}
-            Found::Other => {}
-            Found::Plan(_) | Found::Several(_) | Found::NotThere => {
-                let path = name(&files.for_a_screen(plan, path));
-                let values = [
-                    ("words", plain(words)),
-                    ("line", plain(line)),
-                    ("path", path),
-                ];
-                out.say(TOLD_OTHER_WORDS, &values);
+        let mut private = false;
+        let named = paths.iter().filter(|path| match files.find(plan, path) {
+            Found::Private => {
+                private = true;
+                false
             }
+            Found::NotThere => is_plan_path(path),
+            Found::Other => false,
+            Found::Plan(_) | Found::Several(_) => true,
+        });
+        let named = named.map(|path| name(&files.for_a_screen(plan, path)));
+        if let Some(paths) = joined(named, ", ") {
+            let values = [
+                ("words", plain(words)),
+                ("line", plain(line)),
+                ("paths", paths),
+            ];
+            out.say(TOLD_OTHER_WORDS, &values);
+        }
+        if private {
+            out.say(TOLD_OTHER_PRIVATE, &[("words", plain(words))]);
         }
     }
 }
@@ -738,6 +747,55 @@ mod tests {
             assert_eq!(told_at(TILL, (0, 0, 1), "", &below), wanted, "{line}");
             // Once is enough.
             assert_eq!(told_at(TILL, (0, 0, 1), line, line), [""; 0], "{line}");
+        }
+        // Each path of the line is named, and each kind of them told as it is.
+        let of_two = "`Depends on:` is not read. Write `Waits for:` “plans/stock.md”, “order-online.md” \
+                      in its place, under the title.";
+        let private = "`Depends on:` is not read. A wait for a private plan is written `Waits for: \
+                       @name: a private plan`, with the first name of the person whose plan it is.";
+        for (line, wanted) in [
+            ("plans/stock.md, order-online.md", &[of_two][..]),
+            (
+                "`plans/stock.md`, [the order](order-online.md) and stock.md",
+                &[
+                    "`Depends on:` is not read. Write `Waits for:` “plans/stock.md”, \
+                   “order-online.md”, “stock.md” in its place, under the title.",
+                ],
+            ),
+            ("docs/till.md, plans/stock.md, order-online.md", &[of_two]),
+            (
+                "plans/stock.md, personal/plans/prices.md, order-online.md",
+                &[of_two, private],
+            ),
+        ] {
+            let line = format!("Depends on: {line}");
+            assert_eq!(told_at(TILL, (0, 0, 1), "", &line), wanted, "{line}");
+        }
+        // One more is something new.
+        let (one, two) = (
+            "Depends on: stock.md",
+            "Depends on: stock.md, plans/lamps.md",
+        );
+        assert_eq!(told_at(TILL, (0, 0, 1), one, two).len(), 1);
+        // A plan is a part of one other.
+        assert_eq!(
+            told_at(
+                TILL,
+                (0, 0, 1),
+                "",
+                "Parent: plans/launch.md, plans/stock.md"
+            ),
+            [not_read("Parent", "Part of", "plans/launch.md")]
+        );
+        // In a block of code it is somebody's example.
+        for mark in ["```", "~~~~"] {
+            let code = format!("{mark}yaml\nDepends on: plans/stock.md\n{mark}");
+            assert_eq!(told_at(TILL, (0, 0, 1), "", &code), [""; 0], "{code}");
+            let behind = format!("## Order\n\n{code}\nRequires: stock.md");
+            assert_eq!(
+                told_at(TILL, (0, 0, 1), "", &behind),
+                [not_read("Requires", "Waits for", "stock.md")]
+            );
         }
         // A plan's name alone is enough when there is such a plan.
         assert_eq!(
