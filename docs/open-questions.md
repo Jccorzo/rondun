@@ -2581,3 +2581,16 @@ made on several branches. What was decided where they meet:
    from its own sessions, nor in one that another repository's session has to one of its. The
    person's word stays here, and is told once both are in a team again. That a link the team has was
    taken back is told all the same.
+
+## What an agent is told of a plan's order
+
+1. **Decided: the same words wherever an agent saves a plan and reads an answer.** These are
+   `sync_file_write` and `rondun files put` when no person runs it. `rules::plan_order::told` makes
+   the sentences, and `new_private_name` the one refusal. In the tool's answer they stand in
+   `message`, as the sentence about a secret does.
+2. **Open: a plan that an agent writes as a file on the disk has no answer.** A pass reads it later,
+   and by then nobody waits for one. So a shared plan written like that can name a private one: the
+   app shows the warning, and the agent hears of it when it saves the plan with the tool. The same
+   goes for `rondun files put` of a file that is at its place already.
+3. **Open: the team server's own `sync_file_write`** says nothing of the order yet. It can call the
+   same two functions with the plans of the project.

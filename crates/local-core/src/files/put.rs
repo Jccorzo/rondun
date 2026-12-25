@@ -10,7 +10,7 @@
 //! team for a big file already sent. A big file with changes not sent is never replaced.
 
 use super::blobs::{Blobs, sha256_hex};
-use super::local::{STALE_WRITE, hold_secret, write_bytes};
+use super::local::{STALE_WRITE, hold_secret, write_bytes, write_of_agent};
 use super::{FilesError, bucket, folder_of, locked, ready_folder};
 use api::project_media::LocalFilePut;
 use rules::project_file::{self as pf, VersionSource};
@@ -416,6 +416,26 @@ pub fn read_in_place(
 
 fn stale() -> FilesError {
     FilesError::Refused(Refusal::with_message(Code::Stale, STALE_WRITE))
+}
+
+/// [`put`] for an agent, with what it is told of the order in a plan's text. A bigger file is no
+/// text that anybody reads as a plan.
+pub fn put_of_agent(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    body: &LocalFilePut,
+    made_by: VersionSource,
+    now: Millis,
+) -> Result<(FileRow, Vec<String>), FilesError> {
+    if let Source::Small(bytes) = source(body)? {
+        let (path, seen) = (&body.path, body.seen.as_deref());
+        return write_of_agent(
+            store, folders, project, path, &bytes, seen, made_by, None, now,
+        );
+    }
+    let row = put(store, folders, project, body, made_by, now)?;
+    Ok((row, Vec::new()))
 }
 
 /// A whole put, for a caller that may hold the store while a big file is copied (tests).

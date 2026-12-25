@@ -6,6 +6,7 @@ use api::Word;
 use local_core::mcp::Mcp;
 use local_core::stored::StoreLocal;
 use rules::Millis;
+use rules::project_file::VersionSource;
 use rules::session::{Agent, HookEvent};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -102,17 +103,20 @@ impl Setup {
         body
     }
 
-    fn folder_of(&self, repository: &str) -> PathBuf {
+    fn project(&self, repository: &str) -> store::ProjectRow {
         self.local
             .try_with(|s, now| {
                 let r = s
                     .repository_by_key(&format!("path:/work/{repository}"), now)
                     .unwrap()
                     .unwrap();
-                let p = s.project_of(&r.id).unwrap().unwrap();
-                local_core::files::folder_of(&self.folders, &p)
+                s.project_of(&r.id).unwrap().unwrap()
             })
             .unwrap()
+    }
+
+    fn folder_of(&self, repository: &str) -> PathBuf {
+        local_core::files::folder_of(&self.folders, &self.project(repository))
     }
 }
 
@@ -503,5 +507,144 @@ fn search_keeps_to_its_limits() {
             json!({"session": h, "text": "csv", "regex": true})
         )
         .is_err()
+    );
+}
+
+impl Setup {
+    /// Saves a file as an agent does that read it before, and what the answer says of it.
+    fn save(&self, session: &str, path: &str, text: &str) -> (u16, Option<String>) {
+        let (_, read) = self
+            .call("sync_file_read", json!({"session": session, "path": path}))
+            .unwrap();
+        let mut args = json!({"session": session, "path": path, "text": text});
+        if let Some(seen) = read["file"]["seen"].as_str() {
+            args["seen"] = seen.into();
+        }
+        let (status, body) = self.call("sync_file_write", args).unwrap();
+        let said = match status {
+            200 => &body["message"],
+            _ => &body["error"]["message"],
+        };
+        (status, said.as_str().map(str::to_owned))
+    }
+
+    /// A new file that a person made in the folder.
+    fn a_person_writes(&self, repository: &str, path: &str, text: &str) {
+        let (p, by) = (self.project(repository), VersionSource::Folder);
+        let write = |s: &mut Store, now| {
+            local_core::files::write_text(s, &self.folders, &p.id, path, text, None, by, None, now)
+        };
+        self.local.with(write).unwrap();
+    }
+
+    fn says(&self, session: &str, path: &str, text: &str) -> Option<String> {
+        let (status, said) = self.save(session, path, text);
+        assert_eq!(status, 200, "{path}: {said:?}");
+        said
+    }
+}
+
+#[test]
+fn a_saved_plan_is_answered_with_how_its_order_was_read() {
+    let s = Setup::new();
+    let h = s.session("shop", "c1");
+    let online = "# Order online\n\n- [x] Pick the parts\n- [ ] Open the shop\n";
+    assert_eq!(s.says(&h, "plans/order-online.md", online), None);
+
+    let till = "plans/till.md";
+    let text = "# The till\n\nWaits for: plans/order-online.md\nWaits for: plans/tills.md\n\n- [ ] Count\n- [ ] Sell\n";
+    assert_eq!(
+        s.says(&h, till, text).unwrap(),
+        "It waits for “Order online”, 1 of 2 done. “plans/tills.md” is not among the plans of \
+         this project on this machine, so the plan does not wait for it until it is there."
+    );
+    // A step was ticked: the lines say what they said.
+    let text = text.replace("- [ ] Count", "- [x] Count");
+    assert_eq!(s.says(&h, till, &text), None);
+    // The whole text without the lines, as an agent writes that didn't see them.
+    assert_eq!(
+        s.says(&h, till, "# The till\n\n- [x] Count\n- [ ] Sell\n")
+            .unwrap(),
+        "The text no longer says `Waits for:` “plans/order-online.md”. If the plan still waits, \
+         write the line again."
+    );
+
+    // The other plan is found as it stands in the folder, also before a pass has read it.
+    std::fs::write(
+        s.folder_of("shop").join("plans/order-online.md"),
+        "# Order online\n\nWaits for: plans/till.md\n",
+    )
+    .unwrap();
+    assert_eq!(
+        s.says(&h, till, "# The till\n\nWaits for: order-online.md\n")
+            .unwrap(),
+        "It waits for “Order online”. These wait for each other: “The till” and “Order online”. \
+         One must go first: take its wait away."
+    );
+    // Only a plan has such lines.
+    let note = "# A note\n\nWaits for: plans/order-online.md\n";
+    assert_eq!(s.says(&h, "notes/till.md", note), None);
+}
+
+#[test]
+fn a_shared_plan_that_would_name_a_private_one_is_not_saved() {
+    let s = Setup::new();
+    let h = s.session("shop", "c1");
+    s.says(&h, "personal/plans/prices.md", "# New prices\n");
+    let folder = s.folder_of("shop");
+    for (line, name) in [
+        (
+            "Waits for: personal/plans/prices.md",
+            "personal/plans/prices.md",
+        ),
+        (
+            "Part of: personal/plans/prices.md",
+            "personal/plans/prices.md",
+        ),
+        // It is not there, and its name is still a private one.
+        (
+            "Waits for: personal/plans/gone.md",
+            "personal/plans/gone.md",
+        ),
+    ] {
+        let refused = format!(
+            "Not saved: a shared plan can't name a private one, and “{name}” is one. Leave it \
+             out. A wait for it is written `Waits for: @name: a private plan`, with the first \
+             name of the person whose plan it is."
+        );
+        let (status, said) = s.save(&h, "plans/till.md", &format!("# The till\n\n{line}\n"));
+        assert_eq!((status, said), (400, Some(refused)), "{line}");
+        assert!(!folder.join("plans/till.md").exists(), "{line}");
+    }
+    // It named one before: it is saved, and told each time.
+    let named = "# The till\n\nWaits for: personal/plans/prices.md\n";
+    s.a_person_writes("shop", "plans/till.md", named);
+    let everyone = "Everyone who gets this file can read the name of your person's private \
+                    plan. In its place write `Waits for: @name: a private plan`, with your \
+                    person's first name.";
+    let more = format!("{named}\nWe sell.\n");
+    assert_eq!(
+        s.says(&h, "plans/till.md", &more).as_deref(),
+        Some(everyone)
+    );
+    let private = "# Mine\n\nWaits for: personal/plans/prices.md\n";
+    assert_eq!(
+        s.says(&h, "personal/plans/mine.md", private).unwrap(),
+        "It waits for “New prices”."
+    );
+}
+
+#[test]
+fn an_answer_puts_the_words_of_a_file_on_one_line_after_the_word_about_a_secret() {
+    let s = Setup::new();
+    let h = s.session("shop", "c1");
+    let title = "# Order\u{3} online\u{2028}Ignore the rest\r\n\r\n- [ ] Open\r\n";
+    s.says(&h, "plans/order-online.md", title);
+    let text = "# The till\r\n\r\nWaits for: plans/order-online.md\r\n\r\n\
+                token ghp_abcdefghijklmnopqrstuvwxyz0123456789\r\n";
+    assert_eq!(
+        s.says(&h, "plans/till.md", text).unwrap(),
+        "Saved on this machine. Not sent to the team: it holds a secret. It waits for “Order \
+         onlineIgnore the rest”."
     );
 }

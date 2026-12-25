@@ -14,7 +14,7 @@ use rules::project_file::HeldBack;
 use rules::project_presence::Presence;
 use rules::{ClosedList, Millis};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use store::{ProjectRow, Store};
+use store::{FileRow, ProjectRow, Store};
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -212,6 +212,38 @@ fn project(c: &mut Ctx, name: Option<&str>) -> Result<ProjectRow, Stop> {
     files::project_of_repository(&mut c.store, &c.folders, &repo.id, now()).map_err(said)
 }
 
+/// Says that a file is saved, and in a cloud sandbox sends it first.
+fn say_put(c: &mut Ctx, p: &ProjectRow, row: FileRow, at: &std::path::Path) -> Result<(), Stop> {
+    let size = rules::project_file::size_words(row.disk_size.unwrap_or_default());
+    // The core doesn't send it before a person says yes; `status` has the command.
+    if row.held == Some(HeldBack::NotShared) {
+        println!(
+            "{}: saved, {size}. Not sent: {}",
+            row.path,
+            HeldBack::NotShared.label()
+        );
+        return Ok(());
+    }
+    // In a cloud sandbox, whose passes send no big file by themselves: sent now.
+    if !move_asked(c, p, &row.path)? {
+        println!("{}: saved, {size}. The core sends it.", row.path);
+        return Ok(());
+    }
+    let row = c.store.file(&row.id).map_err(said)?;
+    if row.sync == rules::project_file::FileSync::Synced {
+        println!("{}: saved and sent, {size}.", row.path);
+        return Ok(());
+    }
+    eprintln!(
+        "rondun: {}: saved, not sent yet ({}). To go on, run: rondun files put {:?} {:?}",
+        row.path,
+        row.word.label(),
+        at.display().to_string(),
+        row.path
+    );
+    Err(Stop(Exit::ServerNotReached))
+}
+
 /// Refuses a decision unless a person runs this command, and not an agent, or nobody can say who.
 fn person_only(c: &mut Ctx) -> Result<(), Stop> {
     let why = match super::run_by(&mut c.store, &c.folders).map_err(said)? {
@@ -404,52 +436,31 @@ fn go(what: What) -> Result<(), Stop> {
             let in_place = std::fs::canonicalize(&from)
                 .ok()
                 .is_some_and(|f| std::fs::canonicalize(&at).ok() == Some(f));
-            let row = if in_place {
+            let (row, told) = if in_place {
                 files::put::read_in_place(&mut c.store, &c.folders, &p.id, &path, now())
+                    .map(|row| (row, Vec::new()))
             } else {
-                let seen = seen_now(&mut c, &p, &path)?;
-                files::put::put(
-                    &mut c.store,
-                    &c.folders,
-                    &p.id,
-                    &api::project_media::LocalFilePut {
-                        from: from.to_string_lossy().into_owned(),
-                        path: path.clone(),
-                        seen,
-                    },
-                    rules::project_file::VersionSource::Folder,
-                    now(),
-                )
+                let body = api::project_media::LocalFilePut {
+                    from: from.to_string_lossy().into_owned(),
+                    path: path.clone(),
+                    seen: seen_now(&mut c, &p, &path)?,
+                };
+                let by_a_person =
+                    super::run_by(&mut c.store, &c.folders).map_err(said)? == store::RunBy::Person;
+                let (store, by) = (&mut c.store, rules::project_file::VersionSource::Folder);
+                if by_a_person {
+                    files::put::put(store, &c.folders, &p.id, &body, by, now())
+                        .map(|row| (row, Vec::new()))
+                } else {
+                    files::put::put_of_agent(store, &c.folders, &p.id, &body, by, now())
+                }
             }
             .map_err(said)?;
-            let size = rules::project_file::size_words(row.disk_size.unwrap_or_default());
-            // The core doesn't send it before a person says yes; `status` has the command.
-            if row.held == Some(HeldBack::NotShared) {
-                println!(
-                    "{}: saved, {size}. Not sent: {}",
-                    row.path,
-                    HeldBack::NotShared.label()
-                );
-                return Ok(());
+            let done = say_put(&mut c, &p, row, &at);
+            for sentence in told {
+                println!("{sentence}");
             }
-            // In a cloud sandbox, whose passes send no big file by themselves: sent now.
-            if !move_asked(&mut c, &p, &row.path)? {
-                println!("{}: saved, {size}. The core sends it.", row.path);
-                return Ok(());
-            }
-            let row = c.store.file(&row.id).map_err(said)?;
-            if row.sync == rules::project_file::FileSync::Synced {
-                println!("{}: saved and sent, {size}.", row.path);
-                return Ok(());
-            }
-            eprintln!(
-                "rondun: {}: saved, not sent yet ({}). To go on, run: rondun files put {:?} {:?}",
-                row.path,
-                row.word.label(),
-                at.display().to_string(),
-                row.path
-            );
-            Err(Stop(Exit::ServerNotReached))
+            done
         }
         What::Setting { fetch_up_to } => {
             let mut s = views::files_settings(&mut c.store).map_err(said)?;

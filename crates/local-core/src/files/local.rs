@@ -80,6 +80,49 @@ pub(crate) fn write_bytes(
     session: Option<&str>,
     now: Millis,
 ) -> Result<FileRow, FilesError> {
+    let nothing = |_: &mut Store, _: &ProjectRow| Ok(());
+    write_after(
+        store, folders, project, path, bytes, seen, made_by, session, now, nothing,
+    )
+    .map(|(row, ())| row)
+}
+
+/// [`write_bytes`] for an agent, with what it is told of the order in a plan's text
+/// (`order::told`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn write_of_agent(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    path: &str,
+    bytes: &[u8],
+    seen: Option<&str>,
+    made_by: MadeBy,
+    session: Option<&str>,
+    now: Millis,
+) -> Result<(FileRow, Vec<String>), FilesError> {
+    let told = |store: &mut Store, p: &ProjectRow| {
+        super::order::told(store, folders, p, path, &String::from_utf8_lossy(bytes))
+    };
+    write_after(
+        store, folders, project, path, bytes, seen, made_by, session, now, told,
+    )
+}
+
+/// Writes under the project's lock, after `first`, which may refuse.
+#[allow(clippy::too_many_arguments)]
+fn write_after<T>(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    path: &str,
+    bytes: &[u8],
+    seen: Option<&str>,
+    made_by: MadeBy,
+    session: Option<&str>,
+    now: Millis,
+    first: impl FnOnce(&mut Store, &ProjectRow) -> Result<T, FilesError>,
+) -> Result<(FileRow, T), FilesError> {
     pf::check_path(path)?;
     if pf::ignored(path) {
         return Err(bad(format!(
@@ -87,14 +130,16 @@ pub(crate) fn write_bytes(
         )));
     }
     check_size(bytes.len())?;
-    let row = {
+    let written = {
         let held = locked(store, folders, project)?;
-        write_locked(
+        let first = first(store, &held.1)?;
+        let row = write_locked(
             store, folders, &held, path, bytes, seen, made_by, session, now,
-        )?
+        )?;
+        (row, first)
     };
     let _ = super::mirror::sync_project_mirrors(store, folders, project);
-    Ok(row)
+    Ok(written)
 }
 
 /// The size of a whole file that is read and written here.

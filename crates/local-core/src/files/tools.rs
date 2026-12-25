@@ -3,7 +3,8 @@
 //! sends it later.
 
 use super::blobs::{Blobs, sha256_hex};
-use super::{FilesError, folder_of, project_of_repository, stored, write_text};
+use super::local::write_of_agent;
+use super::{FilesError, folder_of, project_of_repository, stored};
 use api::Time;
 use api::project::{
     FileEntry, FileHistory, FileHistoryEntry, FileHistoryInput, FileRead, FileReadInput,
@@ -381,7 +382,7 @@ pub fn file_write(
     session: &str,
     input: &FileWriteInput,
     now: Millis,
-) -> Result<(FileWritten, Option<&'static str>), FilesError> {
+) -> Result<(FileWritten, Option<String>), FilesError> {
     // Only this repository's project is written: any other one, under a shortcut or not, is
     // refused before anything is looked up or made.
     let own = project_of_repository(store, folders, repository, now)?;
@@ -396,19 +397,21 @@ pub fn file_write(
     let created = store
         .file_at(&t.project.id, &input.path)?
         .is_none_or(|f| !f.on_disk);
-    let row = write_text(
+    let (row, told) = write_of_agent(
         store,
         folders,
         &t.project.id,
         &input.path,
-        &input.text,
+        input.text.as_bytes(),
         input.seen.as_deref(),
         VersionSource::Tool,
         Some(session),
         now,
     )?;
-    let said =
-        matches!(row.held, Some(HeldBack::Secret | HeldBack::SecretFile)).then_some(HELD_SECRET);
+    let is_secret = matches!(row.held, Some(HeldBack::Secret | HeldBack::SecretFile));
+    let mut said: Vec<&str> = is_secret.then_some(HELD_SECRET).into_iter().collect();
+    said.extend(told.iter().map(String::as_str));
+    let said = (!said.is_empty()).then(|| said.join(" "));
     let file = entry(store, folders, &t.project, &row, false);
     Ok((FileWritten { file, created }, said))
 }

@@ -561,3 +561,47 @@ fn a_decision_run_by_an_agent_is_refused() {
         assert!(out.status.success(), "{}", text(&out.stderr));
     }
 }
+
+/// `rondun files put` copies a plan as the tool writes one: an agent reads how its order was read,
+/// and a shared plan with the name of a private one is not saved. A person is asked nothing.
+#[test]
+fn an_agent_that_puts_a_plan_is_told_how_its_order_was_read() {
+    let place = Place::new();
+    let draft = place.root.join("draft.md");
+    let put = |text: &str, path: &str| {
+        std::fs::write(&draft, text).unwrap();
+        place.run(&["files", "put", draft.to_str().unwrap(), path])
+    };
+    let private = "# The till\n\nWaits for: personal/plans/prices.md\n";
+    let out = put(private, "plans/by-a-person.md");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout).lines().count(),
+        1,
+        "{}",
+        text(&out.stdout)
+    );
+
+    session_above(&place, "conv-1", HookEvent::Start, 1);
+    let out = put("# Order online\n", "plans/order-online.md");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let out = put(
+        "# The till\n\nWaits for: plans/order-online.md\nDone: the draft\n",
+        "plans/till.md",
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let said = text(&out.stdout);
+    assert_eq!(
+        said.lines().skip(1).collect::<Vec<_>>(),
+        [
+            "It waits for “Order online”.",
+            "A line `Done:` counts for nothing without a day. It says that the whole plan is \
+             finished, as in `Done: 2026-12-24`."
+        ],
+        "{said}"
+    );
+    let out = put(private, "plans/stock.md");
+    assert_eq!(out.status.code(), Some(2));
+    let said = text(&out.stderr);
+    assert!(said.contains("“personal/plans/prices.md” is one"), "{said}");
+}

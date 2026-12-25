@@ -1,5 +1,6 @@
 //! The order between plans on this machine: what a plan's file says about it, for the list of
-//! plans, and one change of that which a person asks for (`local_project_file_order`).
+//! plans, one change of that which a person asks for (`local_project_file_order`), and what an
+//! agent is told of the text it saves.
 //!
 //! What a line means and which change may be made are the rules' ([`rules::plan_lines`],
 //! [`rules::plan_order`]). Here are only the files. A change is asked about with the plans as they
@@ -14,7 +15,9 @@ use api::local::{LocalPlanOrder, LocalPlanOrderAnswer, LocalPlanOrderChange};
 use api::project::LocalFileRestore;
 use rules::actions::Surface;
 use rules::plan_lines::{self, LineChange, PlanLines, Waited};
-use rules::plan_order::{self as order, On, Order, PlanChange, PlanFacts, WaitToEnd};
+use rules::plan_order::{
+    self as order, On, Order, Piece, PlanChange, PlanFacts, Sentence, WaitToEnd,
+};
 use rules::project_file::{self as pf, FileSync, PlanCounts, VersionSource};
 use rules::{Code, Millis, Refusal};
 use std::cmp::Reverse;
@@ -166,29 +169,68 @@ fn does(who: Option<&str>, what: &str) -> Result<Waited, FilesError> {
     })
 }
 
+/// What an agent is told of the order in the text that it saves as the plan at `path`: how its
+/// lines were read, and which are gone. A shared plan that would name a private one is refused.
+/// Asked with the project's lock and before the write, so that the old text is still there. Empty
+/// for another file.
+pub(super) fn told(
+    store: &mut Store,
+    folders: &platform::Folders,
+    p: &ProjectRow,
+    path: &str,
+    text: &str,
+) -> Result<Vec<String>, FilesError> {
+    if !pf::is_plan_path(path) {
+        return Ok(Vec::new());
+    }
+    let row = store.file_at(&p.id, path)?;
+    let path = row.as_ref().map_or(path, |f| &f.path);
+    let at = folder_of(folders, p).join(path);
+    let was = std::fs::read_to_string(platform::long_path(&at)).unwrap_or_default();
+    // Most plans say nothing of an order, and then the others need not be read.
+    let says_nothing = |text: &str| {
+        plan_lines::lines(text).is_empty() && plan_lines::out_of_place(text).is_empty()
+    };
+    if says_nothing(&was) && says_nothing(text) {
+        return Ok(Vec::new());
+    }
+    let mut others = plans_beside(store, folders, p, row.as_ref().map(|f| f.id.as_str()))?;
+    sort_as_listed(&mut others);
+    let (old, new) = (Plan::of(p, path, &was), Plan::of(p, path, text));
+    let others = others.iter().map(|(_, plan)| plan.facts());
+    let mut facts: Vec<PlanFacts<'_>> = [old.facts()].into_iter().chain(others).collect();
+    if let Some(name) = order::new_private_name(&facts, 0, &new.lines) {
+        let name = Piece::Name(name).into();
+        let why = Sentence::of(order::TOLD_PRIVATE_REFUSED, &[("name", name)]);
+        return Err(refused(Code::BadInput, why.quoted()));
+    }
+    facts[0] = new.facts();
+    Ok(order::told(&facts, 0, &was, text))
+}
+
 /// One plan, as its file says it.
 struct Plan<'a> {
     project: &'a ProjectRow,
-    file: FileRow,
+    path: String,
     title: String,
     counts: PlanCounts,
     lines: PlanLines,
 }
 
 impl<'a> Plan<'a> {
-    fn of(project: &'a ProjectRow, file: FileRow, text: &str) -> Plan<'a> {
+    fn of(project: &'a ProjectRow, path: &str, text: &str) -> Plan<'a> {
         Plan {
             project,
-            title: pf::plan_title(&file.path, Some(text)),
+            path: path.to_owned(),
+            title: pf::plan_title(path, Some(text)),
             counts: pf::parse_plan_steps(text).counts(),
             lines: plan_lines::read(&plan_lines::lines(text)),
-            file,
         }
     }
 
-    fn read(folders: &platform::Folders, project: &'a ProjectRow, file: FileRow) -> Plan<'a> {
-        let text = read_plan_markdown(folders, project, &file).unwrap_or_default();
-        Plan::of(project, file, &text)
+    fn read(folders: &platform::Folders, project: &'a ProjectRow, file: &FileRow) -> Plan<'a> {
+        let text = read_plan_markdown(folders, project, file).unwrap_or_default();
+        Plan::of(project, &file.path, &text)
     }
 
     fn facts(&self) -> PlanFacts<'_> {
@@ -196,7 +238,7 @@ impl<'a> Plan<'a> {
             project: &self.project.id,
             project_name: &self.project.name,
             folder: folder_name(self.project),
-            path: &self.file.path,
+            path: &self.path,
             title: &self.title,
             done: self.counts.done,
             doing: self.counts.in_progress,
@@ -204,6 +246,31 @@ impl<'a> Plan<'a> {
             lines: &self.lines,
         }
     }
+}
+
+/// The plans of a project that are on the disk, but for the file `but`.
+fn plans_beside<'a>(
+    store: &mut Store,
+    folders: &platform::Folders,
+    p: &'a ProjectRow,
+    but: Option<&str>,
+) -> Result<Vec<(FileRow, Plan<'a>)>, FilesError> {
+    let mut plans = Vec::new();
+    for f in store.files(&p.id)? {
+        let is_plan = pf::is_plan_path(&f.path) && f.on_disk && f.conflict_of.is_none();
+        if is_plan && but != Some(f.id.as_str()) {
+            let plan = Plan::read(folders, p, &f);
+            plans.push((f, plan));
+        }
+    }
+    Ok(plans)
+}
+
+/// As in the list of plans: of two paths that are one to a line, the first counts.
+fn sort_as_listed(plans: &mut [(FileRow, Plan<'_>)]) {
+    plans.sort_by(|(a, _), (b, _)| {
+        (Reverse(a.changed_at), &a.path).cmp(&(Reverse(b.changed_at), &b.path))
+    });
 }
 
 /// Reads the plan and the others, asks the rules and writes. `held`: from [`locked`].
@@ -226,28 +293,19 @@ fn change_locked(
         Some(id) => Some(picked(store, folders, id)?),
         None => None,
     };
-    let mut plans = vec![Plan::of(p, row.clone(), text)];
-    for f in store.files(&p.id)? {
-        let is_plan = pf::is_plan_path(&f.path) && f.on_disk && f.conflict_of.is_none();
-        if is_plan && f.id != row.id {
-            plans.push(Plan::read(folders, p, f));
-        }
-    }
+    let mut plans = plans_beside(store, folders, p, Some(&row.id))?;
+    plans.push((row.clone(), Plan::of(p, &row.path, text)));
     // Another project's plan, or a file that is none: the rules say why it can't be.
     if let Some((project, file)) = &picked
-        && !plans.iter().any(|plan| plan.file.id == file.id)
+        && !plans.iter().any(|(f, _)| f.id == file.id)
     {
-        plans.push(Plan::read(folders, project, file.clone()));
+        plans.push((file.clone(), Plan::read(folders, project, file)));
     }
-    // As in the list of plans: of two paths that are one to a line, the first counts.
-    plans.sort_by(|a, b| {
-        let (a, b) = (&a.file, &b.file);
-        (Reverse(a.changed_at), &a.path).cmp(&(Reverse(b.changed_at), &b.path))
-    });
-    let at = |id: &str| plans.iter().position(|plan| plan.file.id == id);
+    sort_as_listed(&mut plans);
+    let at = |id: &str| plans.iter().position(|(f, _)| f.id == id);
     let this = at(&row.id).unwrap_or_default();
     let other = ask.plan().and_then(at);
-    let facts: Vec<PlanFacts<'_>> = plans.iter().map(Plan::facts).collect();
+    let facts: Vec<PlanFacts<'_>> = plans.iter().map(|(_, plan)| plan.facts()).collect();
     let before = order::plan_order(&facts, None);
 
     let answer = |text: &str, changed: bool, undo: Option<LocalFileRestore>| LocalPlanOrderAnswer {
