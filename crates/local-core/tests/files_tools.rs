@@ -747,12 +747,14 @@ fn a_plan_that_another_agent_took_is_in_progress() {
     s.a_person_writes("shop", stock, text);
     let read = |h: &str| s.ok("sync_file_read", json!({"session": h, "path": stock}));
     let seen = read(&ana)["file"]["seen"].clone();
-    assert_eq!(s.state(&ana, stock), "Can start", "to read is not to begin");
-    assert_eq!(s.state(&bo, stock), "In progress", "as the screen has it");
+    // To read is not to begin, and the other one is told who looks at it too.
+    let open = "Can start; a session has it open";
+    assert_eq!(s.state(&ana, stock), "Can start");
+    assert_eq!(s.state(&bo, stock), open);
     // Whichever of them was the last to read it, each one sees the other.
     read(&bo);
-    assert_eq!(s.state(&ana, stock), "In progress");
-    assert_eq!(s.state(&bo, stock), "In progress");
+    assert_eq!(s.state(&ana, stock), open);
+    assert_eq!(s.state(&bo, stock), open);
 
     // The first step as doing: one of them has the plan, and the other one is refused.
     let begun = text.replacen("- [ ] Count", "- [ ] (doing) Count", 1);
@@ -761,7 +763,27 @@ fn a_plan_that_another_agent_took_is_in_progress() {
     let too = json!({"session": bo, "path": stock, "text": begun, "seen": seen});
     let (status, body) = s.call("sync_file_write", too).unwrap();
     assert_eq!((status, &body["error"]["code"]), (409, &json!("stale")));
-    assert_eq!(s.state(&ana, stock), "In progress");
+    for h in [&ana, &bo] {
+        assert_eq!(s.state(h, stock), "In progress");
+    }
+}
+
+/// One agent writes three plans and begins none. The one that asks what is next may take each.
+#[test]
+fn plans_that_another_agent_only_wrote_can_start() {
+    let s = Setup::new();
+    let (ana, bo) = (s.session("shop", "c1"), s.session("shop", "c2"));
+    let plans = ["plans/mails.md", "plans/stock.md", "plans/till.md"];
+    for path in plans {
+        let text = "# A plan\n\nWaits for: nothing\n\n- [ ] Look\n";
+        let write = json!({"session": ana, "path": path, "text": text});
+        s.ok("sync_file_write", write);
+    }
+    let mut states = plans.map(|path| s.state(&bo, path));
+    states.sort();
+    // The session is on the one it worked on last.
+    let open = "Can start; a session has it open";
+    assert_eq!(states, ["Can start", "Can start", open]);
 }
 
 /// Another project's plans can't be begun from here, and some that they wait for may be hidden.

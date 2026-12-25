@@ -1728,16 +1728,20 @@ fn worked_off(plans: &[Made]) -> Vec<Made> {
     }
 }
 
-/// What an agent is told of each plan beside the group that the screen puts it in: it can start
-/// where the screen says so and nowhere else, and what somebody has begun is in progress.
+/// What an agent is told of each plan beside the group that the screen puts it in when no session is
+/// on a plan: it can start where the screen says so then and nowhere else, and what is in progress
+/// has begun by its steps. A session on it is said.
 fn check_the_list_of_an_agent(plans: &[Made]) {
-    let (order, stands) = both(plans);
+    let (order, with_sessions) = both(plans);
+    let stands = order.stands(|_| None);
     let told = listed(&facts(plans), ME, |p| plans[p].session.clone());
     for (p, (stand, told)) in stands.iter().zip(&told).enumerate() {
         let state = &told.state;
         let says = |place: Place| state.starts_with(place.label());
         let why = format!("{state}\n{}", shown_list(&order, &stands, None));
-        let part = order.placed[p].note && !stand.begun && stand.place != Place::Done;
+        let at = &order.placed[p];
+        let open = !stand.begun && stand.place != Place::Done;
+        let part = at.note && open;
         assert_eq!(
             says(Place::CanStart),
             stand.place == Place::CanStart && !part,
@@ -1749,9 +1753,14 @@ fn check_the_list_of_an_agent(plans: &[Made]) {
             stand.begun && stand.place != Place::Done,
             "{why}"
         );
-        if stand.place == Place::Waits && !stand.begun {
+        if stand.place == Place::Waits && open {
             assert!(says(Place::Waits), "{why}");
         }
+        assert_eq!(
+            state.contains("; a session has it open"),
+            open && !part && with_sessions[p].begun,
+            "{why}"
+        );
         // Nobody but the person is "you", and the state is never left out.
         assert!(!state.is_empty() && !state.contains("you"), "{why}");
     }

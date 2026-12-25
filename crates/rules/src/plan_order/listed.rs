@@ -17,6 +17,10 @@ pub struct Listed {
 /// Where each plan stands, for an agent of the person `me`: the place that the screen gives it and
 /// the sentence of its row. `on_it`: as for [`Order::stands`].
 ///
+/// On the screen a plan is in progress as soon as a session has it open, also when that one only
+/// wrote or read it. Here its steps say whether it is, and the session is told beside that, or an
+/// agent would leave a plan that nobody has begun.
+///
 /// A plan has its path in the place of its name, since an agent reads it by that, and never cut.
 pub fn listed(
     plans: &[PlanFacts<'_>],
@@ -24,7 +28,7 @@ pub fn listed(
     on_it: impl Fn(usize) -> Option<OnIt>,
 ) -> Vec<Listed> {
     let order = plan_order(plans, me);
-    let stands = order.stands(on_it);
+    let (stands, with_sessions) = (order.stands(|_| None), order.stands(on_it));
     let told = for_an_agent(plans, &order);
     let paths: HashSet<&str> = plans.iter().map(|p| p.path).collect();
     let name = |name: &str| match paths.contains(name) {
@@ -33,7 +37,7 @@ pub fn listed(
     };
     let one = |plan| Listed {
         title: cut(order.title(plan)),
-        state: state(&told, &stands, plan).quoted_by(name),
+        state: state(&told, &stands, plan, with_sessions[plan].begun).quoted_by(name),
     };
     (0..plans.len()).map(one).collect()
 }
@@ -63,7 +67,8 @@ fn for_an_agent(plans: &[PlanFacts<'_>], order: &Order) -> Order {
 }
 
 /// The place, then what the row says of it. "Waits for …" and "Part of …" are the place already.
-fn state(order: &Order, stands: &[Stand], plan: usize) -> Sentence {
+/// `open`: a session has the plan or a part of it open, or it has begun.
+fn state(order: &Order, stands: &[Stand], plan: usize, open: bool) -> Sentence {
     let (at, stand) = (&order.placed[plan], &stands[plan]);
     let plain = |text: String| Sentence::from(Piece::Plain(text));
     if stand.place == Place::Done {
@@ -71,15 +76,24 @@ fn state(order: &Order, stands: &[Stand], plan: usize) -> Sentence {
     }
     let waits = waits_for(order, stands, plan, Far::Said, None);
     let with_its_whole = at.whole.is_some() && stand.place == Place::Waits;
+    let said = waits.is_some() || with_its_whole;
+    let label = match stand.place {
+        // Its owner is not the one who reads this.
+        Place::NeedsYou => Place::Waits.label(),
+        place => place.label(),
+    };
     let place = if stand.begun {
         Some(in_progress(order, plan))
-    } else if waits.is_some() || with_its_whole || at.note {
+    } else if at.note {
         None
+    } else if open {
+        Some(fill(HAS_IT_OPEN, &[("group", label)]))
     } else {
-        Some(stand.place.label().to_owned())
+        (!said).then(|| label.to_owned())
     };
     let why = waits.or_else(|| free(order, stand, plan));
-    joined(place.map(plain).into_iter().chain(why), ". ").unwrap_or_default()
+    let all = place.map(plain).into_iter().chain(why);
+    joined(all, ". ").unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -201,21 +215,58 @@ mod tests {
         );
     }
 
+    /// Who wrote or read a plan last has begun nothing by that.
     #[test]
-    fn a_plan_that_a_session_works_on_does_not_start_again() {
-        let of = |group| {
-            let with = [None, Some(group)];
-            let till = (TILL, "Till", LEFT, "Waits for: plans/stock.md");
-            let states = told(&[till, STOCK], &with).into_iter().map(|p| p.state);
-            states.collect::<Vec<_>>()
+    fn a_plan_that_only_a_session_has_open_is_not_in_progress() {
+        let of = |steps, lines, group| {
+            let till = (TILL, "Till", steps, lines);
+            told(&[till, STOCK], &[Some(group)]).swap_remove(0).state
         };
-        let begun = ["Waits for “plans/stock.md”, in progress", "In progress"];
-        assert_eq!(of(SessionGroup::Working), begun);
-        // It stopped, so on the screen it needs the person. Its work is begun all the same.
-        assert_eq!(of(SessionGroup::NeedsYou), begun);
+        let live = [
+            SessionGroup::Working,
+            SessionGroup::YourTurn,
+            // It stopped, so on the screen it needs the person.
+            SessionGroup::NeedsYou,
+        ];
+        #[rustfmt::skip]
+        let cases = [
+            (LEFT, "Waits for: nothing", "Can start; a session has it open"),
+            (LEFT, "", "Not started; a session has it open"),
+            (LEFT, "Waits for: nothing\nPart of: plans/stock.md",
+                "Can start; a session has it open. Part of “plans/stock.md”"),
+            (LEFT, "Waits for: plans/stock.md",
+                "Waits; a session has it open. Waits for “plans/stock.md”"),
+            (LEFT, "Waits for: @sam: buy a lamp",
+                "Waits; a session has it open. Waits for its owner: “buy a lamp”"),
+            // It has no step to take, and goes with that plan.
+            (NO_STEPS, "Part of: plans/stock.md", "Part of “plans/stock.md”"),
+            ((0, 1, 1), "Waits for: nothing", "In progress"),
+            ((1, 0, 1), "Waits for: nothing", "In progress, 1 of 2 done"),
+            ((2, 0, 0), "Waits for: nothing", "Done"),
+        ];
+        for (steps, lines, says) in cases {
+            for group in live {
+                assert_eq!(of(steps, lines, group), says, "{lines}");
+            }
+        }
+        let quiet = of(LEFT, "Waits for: nothing", SessionGroup::Quiet);
+        assert_eq!(quiet, "Can start");
+    }
+
+    /// One session wrote three plans and began none. The last one is where the screen has it.
+    #[test]
+    fn plans_that_a_session_only_wrote_can_all_start() {
+        let mails = ("plans/mails.md", "Mails", LEFT, "Waits for: plans/stock.md");
+        let shop = [STOCK, (TILL, "Till", LEFT, ""), mails];
+        let states = told(&shop, &[Some(SessionGroup::Working)]).into_iter();
         assert_eq!(
-            of(SessionGroup::Quiet),
-            ["Waits for “plans/stock.md”", "Can start"]
+            states.map(|p| p.state).collect::<Vec<_>>(),
+            [
+                "Can start; a session has it open",
+                "Can start",
+                // Nor is it said here that the other one has begun.
+                "Waits for “plans/stock.md”",
+            ]
         );
     }
 

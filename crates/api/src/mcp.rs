@@ -145,9 +145,10 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "sync_files_list",
         description: "List the project files: plans, documents and scripts kept outside git for this repository's project. Also lists read-only files from other projects. Save a plan or document with sync_file_write.\n\
-Call it when you are asked what is next, or which plans can go on side by side. Each plan of this repository's project has `plan`: its title, and in `state` where it stands, as its person sees it.\n\
+Call it when you are asked what is next, or which plans can go on side by side. Each plan of this repository's project has `plan`: its title, and in `state` where it stands.\n\
 `Can start`: nothing that is written holds it. These can go on side by side, also beside those in progress, if they don't change the same files: read them to know.\n\
-`In progress`: somebody began it. Leave it, unless you are told to go on with it.\n\
+`In progress`: a step of it is done or being done, so somebody began it. Leave it, unless you are told to go on with it.\n\
+`…; a session has it open`: another session wrote it or read it last, and no step of it is begun. Read it. If it can start, take it by saving its first step as `(doing)`, as below.\n\
 `Waits for …`: that comes first. `its owner` is your person: don't do it yourself.\n\
 `Waits with …`, `Part of …`: it goes with that plan.\n\
 `Not started`: nothing is written about its order, so read it.\n\
@@ -370,7 +371,7 @@ mod tests {
     use rules::ClosedList;
     use rules::plan_lines::{PlanLines, Waited, lines, read};
     use rules::plan_order::{
-        ITS_OWNER, On, PART_OF, Place, PlanFacts, WAITS_FOR, WAITS_WITH, plan_order,
+        HAS_IT_OPEN, ITS_OWNER, On, PART_OF, Place, PlanFacts, WAITS_FOR, WAITS_WITH, plan_order,
     };
     use rules::project_file::parse_plan_steps;
 
@@ -509,7 +510,9 @@ mod tests {
             format!("`{words}…`")
         });
         let owner = format!("`{ITS_OWNER}`");
-        for says in places.iter().chain(&held).chain([&owner]) {
+        let open = HAS_IT_OPEN.replace("{group}", "…");
+        let open = format!("`{open}`");
+        for says in places.iter().chain(&held).chain([&owner, &open]) {
             assert!(here.contains(says), "{says}: {here}");
         }
         // The server's list has no state of a plan, so its agent reads the lines.

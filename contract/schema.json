@@ -2956,7 +2956,7 @@
       "description": "A plan among the others of its project, as `rules::plan_order::listed` says it to an agent.",
       "properties": {
         "state": {
-          "description": "Where it stands: \"Can start\", \"In progress, 2 of 6 done\", \"Waits for “plans/stock.md”\".",
+          "description": "Where it stands: \"Can start\", \"Can start; a session has it open\", \"In progress, 2 of 6\ndone\", \"Waits for “plans/stock.md”\".",
           "type": "string"
         },
         "title": {
@@ -22744,7 +22744,7 @@
     },
     {
       "answer": "FilesList",
-      "description": "List the project files: plans, documents and scripts kept outside git for this repository's project. Also lists read-only files from other projects. Save a plan or document with sync_file_write.\nCall it when you are asked what is next, or which plans can go on side by side. Each plan of this repository's project has `plan`: its title, and in `state` where it stands, as its person sees it.\n`Can start`: nothing that is written holds it. These can go on side by side, also beside those in progress, if they don't change the same files: read them to know.\n`In progress`: somebody began it. Leave it, unless you are told to go on with it.\n`Waits for …`: that comes first. `its owner` is your person: don't do it yourself.\n`Waits with …`, `Part of …`: it goes with that plan.\n`Not started`: nothing is written about its order, so read it.\nA plan without `state`: read it. A line `Waits for: <path of a plan>` under its title says that it can't begin before that plan is done.\nBefore you begin a plan, save its first step as `- [ ] (doing) <step>` with sync_file_write and the `seen` of your last read. If that is refused as stale, read the plan again: when somebody else began it, take another one.",
+      "description": "List the project files: plans, documents and scripts kept outside git for this repository's project. Also lists read-only files from other projects. Save a plan or document with sync_file_write.\nCall it when you are asked what is next, or which plans can go on side by side. Each plan of this repository's project has `plan`: its title, and in `state` where it stands.\n`Can start`: nothing that is written holds it. These can go on side by side, also beside those in progress, if they don't change the same files: read them to know.\n`In progress`: a step of it is done or being done, so somebody began it. Leave it, unless you are told to go on with it.\n`…; a session has it open`: another session wrote it or read it last, and no step of it is begun. Read it. If it can start, take it by saving its first step as `(doing)`, as below.\n`Waits for …`: that comes first. `its owner` is your person: don't do it yourself.\n`Waits with …`, `Part of …`: it goes with that plan.\n`Not started`: nothing is written about its order, so read it.\nA plan without `state`: read it. A line `Waits for: <path of a plan>` under its title says that it can't begin before that plan is done.\nBefore you begin a plan, save its first step as `- [ ] (doing) <step>` with sync_file_write and the `seen` of your last read. If that is refused as stale, read the plan again: when somebody else began it, take another one.",
       "input": "FilesListInput",
       "name": "sync_files_list"
     },

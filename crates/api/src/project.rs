@@ -783,7 +783,8 @@ pub struct FileEntry {
 pub struct EntryPlan {
     /// On one line, and cut when it is long.
     pub title: String,
-    /// Where it stands: "Can start", "In progress, 2 of 6 done", "Waits for “plans/stock.md”".
+    /// Where it stands: "Can start", "Can start; a session has it open", "In progress, 2 of 6
+    /// done", "Waits for “plans/stock.md”".
     pub state: String,
 }
 
