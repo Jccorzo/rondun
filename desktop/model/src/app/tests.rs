@@ -8,6 +8,7 @@ mod links;
 mod media;
 mod moves;
 mod people;
+mod plan_change;
 mod plans;
 mod resolve;
 mod sessions;

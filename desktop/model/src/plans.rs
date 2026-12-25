@@ -7,10 +7,13 @@
 use std::cmp::Reverse;
 use std::collections::HashSet;
 
+use api::ProjectFileId;
 use api::local::{LocalPlanView, PlanSummary};
 use hot_ui::HotValue;
 use rules::plan_lines::PlanLines;
-use rules::plan_order::{self, Button, OnIt, Order, Piece, Place, PlanFacts, Sentence, Stand};
+use rules::plan_order::{
+    self, Button, OnIt, Order, Piece, Place, PlanFacts, Sentence, Stand, WaitToEnd,
+};
 use rules::project_file::Visibility;
 use rules::session::Agent;
 use rules::words::fill;
@@ -20,9 +23,17 @@ use crate::app::{AppModel, WorkspaceFilter};
 use crate::clock::when;
 use crate::now::{Group, Row};
 use crate::props::{Action, EmptyProps, LookProps, PlanProgressProps, look_of, row_props};
+use crate::sessions::UndoLineProps;
 use crate::style::{StateStyle, Tone};
 
+mod change;
 mod project;
+pub use change::{
+    PickFor, PickLineProps, PickPersonProps, PickPlanProps, PickWhoProps, PlanAsk, PlanChanged,
+    PlanFile, PlanGesture, PlanGestureProps, PlanMenuLineProps, PlanMenuProps, PlanMoreProps,
+    PlanPickerBody, PlanPickerProps, PlanSent,
+};
+use change::{change_action, one_text};
 pub use project::{PlanBoxItemProps, PlanBoxRowProps, PlanOpenedProps, ProjectPlansProps};
 
 /// How the list of plans is grouped.
@@ -82,7 +93,7 @@ pub struct PlanStateProps {
     pub note: Option<String>,
 }
 
-/// The one button of a plan.
+/// The one button of a plan, or of one line in the box of an opened plan.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct PlanButtonProps {
     /// The filled one. The others are quiet, since a list can hold many.
@@ -93,6 +104,8 @@ pub struct PlanButtonProps {
     /// What a screen reader reads; it begins with `label`.
     pub spoken: String,
     pub action: Action,
+    /// `false`: a change of an order waits for its answer, or the core is away.
+    pub enabled: bool,
 }
 
 /// One line under a plan.
@@ -142,6 +155,11 @@ pub struct PlanRowProps {
     pub when: String,
     /// `None`: the arrow.
     pub button: Option<PlanButtonProps>,
+    /// "…", in the place of the time while the person points at the row or it has the focus.
+    /// `None` in a project's tab, and with a core that knows no order.
+    pub more: Option<PlanMoreProps>,
+    /// Its menu or picker is open, or its change was not saved.
+    pub marked: bool,
     /// What a press on the row does.
     pub open: Action,
     /// What a screen reader reads, with the lines under it.
@@ -149,7 +167,7 @@ pub struct PlanRowProps {
 }
 
 /// A group of plans.
-#[derive(Clone, Debug, PartialEq, HotValue)]
+#[derive(Clone, Debug, Default, PartialEq, HotValue)]
 pub struct PlanGroupProps {
     /// Empty: the rows stand without a title.
     pub title: String,
@@ -195,6 +213,10 @@ pub struct PlansProps {
     /// The file of the row that Tab leads to: the list is one stop, and the arrow keys go from
     /// plan to plan.
     pub stop: Option<String>,
+    /// The menu or the picker of one of the plans.
+    pub gesture: Option<PlanGestureProps>,
+    /// What the last change did, at the bottom.
+    pub undo: Option<UndoLineProps>,
     pub empty: Option<EmptyProps>,
     pub read_only: bool,
     pub has_projects: bool,
@@ -276,6 +298,8 @@ fn read_aloud(parts: impl IntoIterator<Item = String>) -> String {
 struct PlanList<'a> {
     /// The newest first.
     plans: Vec<&'a LocalPlanView>,
+    /// What the lines of each say.
+    lines: Vec<PlanLines>,
     order: Order,
     stands: Vec<Stand>,
     /// Every session of every board, and the place there of the one on each plan.
@@ -294,10 +318,29 @@ enum RowOf {
     Tab,
 }
 
+fn facts<'a>(plans: &'a [&LocalPlanView], lines: &'a [PlanLines]) -> Vec<PlanFacts<'a>> {
+    let facts = plans.iter().zip(lines).map(|(p, lines)| PlanFacts {
+        project: p.project.id.as_str(),
+        project_name: &p.project.name,
+        folder: p.order.as_ref().map_or("", |o| &o.folder),
+        path: &p.path,
+        title: &p.title,
+        done: p.summary.done,
+        doing: p.summary.in_progress,
+        left: p.summary.pending,
+        lines,
+    });
+    facts.collect()
+}
+
 impl PlanList<'_> {
     /// The session that works on a plan, or did last, while a board shows it.
     fn session(&self, plan: usize) -> Option<&Row> {
         self.on[plan].map(|at| &self.sessions[at])
+    }
+
+    fn facts(&self) -> Vec<PlanFacts<'_>> {
+        facts(&self.plans, &self.lines)
     }
 
     /// Whether an order is written in the project of a plan.
@@ -336,28 +379,21 @@ impl AppModel {
             .collect()
     }
 
-    /// How these plans stand to each other, with the sessions of every board.
-    fn plan_list<'a>(&self, mut plans: Vec<&'a LocalPlanView>) -> PlanList<'a> {
+    /// How these plans stand to each other, with the sessions of every board. `with`: one of
+    /// them, with these lines instead of its own.
+    fn plan_list<'a>(
+        &self,
+        mut plans: Vec<&'a LocalPlanView>,
+        with: Option<(&ProjectFileId, &[String])>,
+    ) -> PlanList<'a> {
         plans.sort_by_key(|p| Reverse(p.changed_at));
-        let lines: Vec<PlanLines> = plans
-            .iter()
-            .map(|p| rules::plan_lines::read(p.order.as_ref().map_or(&[], |o| &o.lines)))
-            .collect();
-        let facts: Vec<PlanFacts> = (plans.iter().zip(&lines))
-            .map(|(p, lines)| PlanFacts {
-                project: p.project.id.as_str(),
-                project_name: &p.project.name,
-                folder: p.order.as_ref().map_or("", |o| &o.folder),
-                path: &p.path,
-                title: &p.title,
-                done: p.summary.done,
-                doing: p.summary.in_progress,
-                left: p.summary.pending,
-                lines,
-            })
-            .collect();
-        let me = self.account.signed_in().map(|me| me.person.name.as_str());
-        let order = plan_order::plan_order(&facts, me);
+        let lines = plans.iter().map(|p| {
+            let own = p.order.as_ref().map_or(&[][..], |o| &o.lines);
+            let with = with.filter(|(file, _)| *file == &p.file);
+            rules::plan_lines::read(with.map_or(own, |(_, lines)| lines))
+        });
+        let lines: Vec<PlanLines> = lines.collect();
+        let order = plan_order::plan_order(&facts(&plans, &lines), self.my_name());
         let sessions = self.rows();
         let on: Vec<Option<usize>> = plans
             .iter()
@@ -377,6 +413,7 @@ impl AppModel {
         ordered.retain(|project| order.written(project));
         PlanList {
             plans,
+            lines,
             order,
             stands,
             sessions,
@@ -417,11 +454,14 @@ impl AppModel {
                         Action::OpenWorkHandover(id)
                     },
                     agent: tool,
+                    enabled: true,
                 });
             }
+            Button::DidIt(wait) => return Some(self.did_it(list.plans[plan], wait)),
+            Button::DoThisFirst(wait) => return Some(self.do_this_first(list, plan, wait)),
             Button::Continue => plan_order::CONTINUE,
             Button::Start => plan_order::START,
-            Button::DidIt(_) | Button::DoThisFirst(_) | Button::None => return None,
+            Button::None => return None,
         };
         // Its work went on elsewhere, or its session is in a state this version doesn't know.
         if own.is_some_and(|r| r.continued.is_some() || r.group == Group::Other) {
@@ -444,18 +484,50 @@ impl AppModel {
             label: label.to_owned(),
             agent: Some(agent.as_str().to_owned()),
             spoken,
-            action: Action::StartPlanWithProvider {
-                project: p.project.id.as_str().to_owned(),
-                file_path: p.path.clone(),
-                provider: agent.as_str().to_owned(),
-            },
+            action: self.start_action(p),
+            enabled: true,
         })
+    }
+
+    /// An agent begins or goes on with a plan, in the tool the person starts plans with.
+    fn start_action(&self, p: &LocalPlanView) -> Action {
+        Action::StartPlanWithProvider {
+            project: p.project.id.as_str().to_owned(),
+            file_path: p.path.clone(),
+            provider: self.default_plan_provider().as_str().to_owned(),
+        }
+    }
+
+    /// "I did it": ends the wait for something the reader does.
+    fn did_it(&self, p: &LocalPlanView, wait: &WaitToEnd) -> PlanButtonProps {
+        PlanButtonProps {
+            primary: false,
+            label: plan_order::I_DID_IT.to_owned(),
+            agent: None,
+            spoken: fill(plan_order::I_DID_IT_SPOKEN, &[("what", &wait.name)]),
+            action: change_action(p, PlanAsk::DidIt(one_text(wait))),
+            enabled: self.can_change_plans(),
+        }
+    }
+
+    /// "Do this first": a plan in a circle no longer waits for the one its sentence names.
+    fn do_this_first(&self, list: &PlanList, plan: usize, wait: &WaitToEnd) -> PlanButtonProps {
+        let name = list.order.name(plan);
+        let values = [("name", name.as_str()), ("other", &wait.name)];
+        PlanButtonProps {
+            primary: false,
+            label: plan_order::DO_THIS_FIRST.to_owned(),
+            agent: None,
+            spoken: fill(plan_order::DO_THIS_FIRST_SPOKEN, &values),
+            action: change_action(list.plans[plan], PlanAsk::NoWait(one_text(wait))),
+            enabled: self.can_change_plans(),
+        }
     }
 
     /// One plan of a list as its row shows it.
     fn plan_row(&self, list: &PlanList, plan: usize, of: RowOf, now: Millis) -> PlanRowProps {
         let (p, stand) = (list.plans[plan], &list.stands[plan]);
-        let row = plan_order::row(&list.order, &list.stands, plan, false);
+        let row = plan_order::row(&list.order, &list.stands, plan, list.can_change(plan));
         let own = list.session(plan);
         // The tag of an ended session says nothing here, and nothing works on a finished plan.
         let tagged = row.tag.map_or(own, |plan| list.session(plan));
@@ -546,9 +618,12 @@ impl AppModel {
             (RowOf::Plans, Some(r)) => Action::OpenWork(r.session.0.clone()),
             (RowOf::Plans, None) => Action::OpenPlanFile(project_id.clone(), file.clone()),
         };
-        let button = match of {
-            RowOf::Plans => self.plan_button(list, plan, &row.button),
-            RowOf::Tab => None,
+        let (button, more) = match of {
+            RowOf::Plans => (
+                self.plan_button(list, plan, &row.button),
+                self.plan_more(list, plan),
+            ),
+            RowOf::Tab => (None, None),
         };
         PlanRowProps {
             project_id,
@@ -570,6 +645,8 @@ impl AppModel {
             provenance,
             when: when(p.changed_at.into(), now, self.offset),
             button,
+            more,
+            marked: self.is_marked_plan(&p.file),
             open,
             spoken,
         }
@@ -684,7 +761,7 @@ impl AppModel {
     pub fn plans_props(&self, now: Millis) -> PlansProps {
         let scoped = self.filtered_plans();
         let has_plans = !scoped.is_empty();
-        let list = self.plan_list(scoped);
+        let list = self.plan_list(scoped, None);
         let query = self.plans_search.to_lowercase();
         let found: Option<Vec<usize>> = (!query.trim().is_empty()).then(|| {
             let matches = |p: &LocalPlanView| {
@@ -699,6 +776,10 @@ impl AppModel {
             PlansOrder::ByProvider => self.plan_groups_by(&list, found, true, now),
             PlansOrder::ByProject => self.plan_groups_by(&list, found, false, now),
         };
+        let groups = self.held_groups(groups, |file| {
+            let plan = list.plans.iter().position(|p| p.file.as_str() == file)?;
+            Some(self.plan_row(&list, plan, RowOf::Plans, now))
+        });
 
         let look = look_of(&self.plans, now, self.offset);
         let has_projects = self.files.views_in(&self.workspace_filter).next().is_some();
@@ -718,6 +799,8 @@ impl AppModel {
             header: plans_header(&list, found, &groups),
             stop: self.plan_stop(&list, &groups),
             groups,
+            gesture: self.plan_gesture_props(),
+            undo: self.undo_line_props(now),
             empty,
             read_only: !self.connection.may_write(),
             has_projects,
@@ -731,7 +814,7 @@ impl AppModel {
             return false;
         };
         let here = all.plans.iter().filter(|p| &p.project.id == project);
-        let list = self.plan_list(here.collect());
+        let list = self.plan_list(here.collect(), None);
         let plan = list.plans.iter().position(|p| p.path == path);
         plan.is_some_and(|plan| list.waits(plan))
     }

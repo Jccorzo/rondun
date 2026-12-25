@@ -44,7 +44,7 @@ pub(crate) fn button(
     on_action: &UiCallback<Action>,
 ) -> AnyElement {
     let cb = on_action.clone();
-    let action = b.action.clone();
+    let (action, enabled) = (b.action.clone(), b.enabled);
     let icon = b.agent.clone().map(|agent| {
         if b.primary {
             ProviderIcon::on_ink(agent, 13.)
@@ -64,7 +64,8 @@ pub(crate) fn button(
         .items_center()
         .rounded(brand::RADIUS_CONTROL)
         .text_size(px(12.))
-        .cursor_pointer()
+        .when(b.enabled, |el| el.cursor_pointer())
+        .when(!b.enabled, |el| el.opacity(0.5))
         .map(|el| {
             if b.primary {
                 el.bg(c(pal.ink))
@@ -82,7 +83,9 @@ pub(crate) fn button(
         })
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
-            cb.emit(action.clone(), window, cx);
+            if enabled {
+                cb.emit(action.clone(), window, cx);
+            }
         })
         .children(icon)
         .child(b.label.clone())

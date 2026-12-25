@@ -49,8 +49,10 @@ use crate::load::{Failure, Load};
 use crate::login::StartAtLogin;
 use crate::now::{Filter, Order, ProjectNames, Row, Whose, rows_for};
 use crate::people::MeLink;
+use crate::plans::{PickFor, PlanAsk, PlanFile};
 use crate::review::{Folder, Refused, Review, ReviewMove};
 use crate::tray::Tray;
+use crate::undo::UndoEvent;
 use crate::updates::{AppUpdate, Reach, UpdateOut};
 use crate::work::{
     Continue, ContinueMove, WorkScreen, WorkTab, continue_command, format_plan_markdown,
@@ -260,6 +262,11 @@ pub enum Target {
     LinkChoices(SessionId),
     /// What the person said about a pair of sessions (`local_link_decide`).
     LinkDecide,
+    /// One change of a plan's lines, or its Undo (`local_project_file_order`,
+    /// `local_project_file_restore`).
+    PlanOrder,
+    /// The people of a team, for the picker of a plan.
+    PlanPeople,
     /// The answer to a team's copy of a repository (`local_repository_team_copy`).
     TeamCopy(RepositoryId),
     /// The one list's move (`local_repositories_join_all`).
@@ -615,8 +622,45 @@ pub enum Msg {
     HoldMove {
         now: Millis,
     },
-    /// [Undo] on the line at the bottom of Sessions.
+    /// [Undo] on the line at the bottom of a screen.
     Undo {
+        now: Millis,
+    },
+    /// The person points at that line, or it has the focus; or no longer.
+    PointUndoLine {
+        on: bool,
+        now: Millis,
+    },
+    /// The close mark of that line.
+    CloseUndoLine {
+        now: Millis,
+    },
+    /// "…" on a plan.
+    OpenPlanMenu {
+        plan: PlanFile,
+        now: Millis,
+    },
+    /// "Add a wait…" and "Make it part of…".
+    OpenPlanPicker {
+        plan: PlanFile,
+        pick: PickFor,
+        now: Millis,
+    },
+    /// Up and Down in the menu or the picker of a plan.
+    StepPlanGesture {
+        down: bool,
+    },
+    SetPlanPickSearch(String),
+    /// "Something a person does…", and Back.
+    PickPerson {
+        open: bool,
+    },
+    PickPlanWho(Option<String>),
+    SetPlanPickWhat(String),
+    /// One change of the lines about order in a plan's file.
+    ChangePlan {
+        plan: PlanFile,
+        ask: PlanAsk,
         now: Millis,
     },
     /// A key pressed on the Sessions screen. `typing`: a text field has the focus, and the
@@ -1125,6 +1169,10 @@ pub struct AppModel {
     /// The plan that the keys are at, on Plans and in a project's tab. It stays with the plan,
     /// wherever its row goes.
     pub plan_at: Option<api::ProjectFileId>,
+    /// The menu or the picker of a plan, while one is open.
+    pub plan_gesture: Option<crate::plans::PlanGesture>,
+    /// The change of a plan's lines on its way.
+    pub plan_act: crate::files::Act<crate::plans::PlanSent>,
     pub projects_search: String,
     /// The pill filter of Sessions.
     pub sessions_filter: Filter,
@@ -1146,7 +1194,7 @@ pub struct AppModel {
     pub inspector_collapsed: bool,
     /// How the person left the menu bar's popover, as read from the app's data folder at start.
     pub menu_view: crate::menu::MenuView,
-    /// The one undo of the Sessions screen.
+    /// The one line of the app that says what an answer did, with its undo.
     pub undo: crate::undo::Undo,
     /// Answers about a team's copy sent and not answered yet.
     pub team_copy_busy: BTreeSet<RepositoryId>,
@@ -1271,6 +1319,8 @@ impl AppModel {
             history_search: String::new(),
             plans_search: String::new(),
             plan_at: None,
+            plan_gesture: None,
+            plan_act: Default::default(),
             projects_search: String::new(),
             sessions_filter: Filter::default(),
             person_filter: None,
@@ -1964,9 +2014,10 @@ impl AppModel {
         self.sessions_summary = std::mem::take(&mut self.sessions_summary).request(g, now);
     }
 
-    pub(crate) fn read_plans(&mut self, out: &mut Vec<Out>, now: Millis) {
+    pub(crate) fn read_plans(&mut self, out: &mut Vec<Out>, now: Millis) -> u64 {
         let g = self.ask(out, Target::Plans, "local_plans", &[], None);
         self.plans = std::mem::take(&mut self.plans).request(g, now);
+        g
     }
 
     pub(crate) fn read_stops(&mut self, out: &mut Vec<Out>, now: Millis) {
@@ -2558,6 +2609,7 @@ impl AppModel {
         let workspace = self.workspace_filter.clone();
         let linking_at = self.link_picker.is_some().then(|| self.place());
         let failed_at = self.link_failed.is_some().then(|| self.looks_at());
+        let place = self.place();
         let mut out = self.update_one(msg);
         if workspace != self.workspace_filter {
             self.plans_search.clear();
@@ -2571,6 +2623,12 @@ impl AppModel {
         }
         if linking_at.is_some_and(|at| at != self.place()) {
             self.link_picker = None;
+        }
+        self.keep_plan_gesture();
+        // Nobody points at a line of a screen that is gone.
+        if place != self.place() {
+            let now = self.now;
+            self.step_undo(&mut out, UndoEvent::Point(false), now);
         }
         // Why a link failed is said until the person looks at something else.
         if failed_at.is_some_and(|at| at != self.looks_at()) {
@@ -2767,7 +2825,7 @@ impl AppModel {
             Msg::Tick { now } => {
                 self.now = now;
                 self.update_out(&mut out, |u| u.tick(now));
-                self.step_undo(&mut out, crate::undo::UndoEvent::Tick, now);
+                self.step_undo(&mut out, UndoEvent::Tick, now);
                 self.notify_limit_resets(&mut out, now);
                 self.people_tick(&mut out, now);
                 // The account doesn't go through the core, so this doesn't wait for it.
@@ -3317,7 +3375,28 @@ impl AppModel {
             }
             Msg::Undo { now } => {
                 self.now = now;
-                self.step_undo(&mut out, crate::undo::UndoEvent::Undo, now);
+                self.step_undo(&mut out, UndoEvent::Undo, now);
+            }
+            Msg::PointUndoLine { on, now } => {
+                self.now = now;
+                self.step_undo(&mut out, UndoEvent::Point(on), now);
+            }
+            Msg::CloseUndoLine { now } => {
+                self.now = now;
+                self.step_undo(&mut out, UndoEvent::Close, now);
+            }
+            Msg::OpenPlanMenu { plan, now } => self.open_plan_menu(plan, now),
+            Msg::OpenPlanPicker { plan, pick, now } => {
+                self.open_plan_picker(&mut out, plan, pick, now)
+            }
+            Msg::StepPlanGesture { down } => self.step_plan_gesture(down),
+            Msg::SetPlanPickSearch(text) => self.search_plan_picker(text),
+            Msg::PickPerson { open } => self.pick_person(open),
+            Msg::PickPlanWho(who) => self.pick_who(who),
+            Msg::SetPlanPickWhat(what) => self.pick_what(what),
+            Msg::ChangePlan { plan, ask, now } => {
+                self.now = now;
+                self.change_plan(&mut out, plan, ask, now);
             }
             Msg::SessionsKey { key, typing, now } => {
                 self.now = now;
@@ -4036,6 +4115,8 @@ impl AppModel {
                 file_path,
                 provider,
             } => {
+                // "Start anyway" stands in the menu of a plan.
+                self.plan_gesture = None;
                 self.launch_plan_in_provider(&mut out, &project, &file_path, provider, true);
             }
             Msg::ReadLaunchModels(tool) => {
@@ -4079,6 +4160,8 @@ impl AppModel {
                     self.team_menu_open = false;
                 } else if self.link_picker.is_some() {
                     self.link_picker = None;
+                } else if self.plan_gesture.is_some() {
+                    self.plan_gesture = None;
                 } else if self.add_repo.open {
                     self.add_repo.open = false;
                 } else if self.new_project.open {
@@ -5221,6 +5304,15 @@ impl AppModel {
             Target::Plans => {
                 let r = parse::<api::local::LocalPlans>(result).map_err(|(f, _)| f);
                 self.plans = std::mem::take(&mut self.plans).answer(id, r, now);
+                self.plans_were_read(out, id, now);
+            }
+            Target::PlanOrder => {
+                let r = result.map_err(|(f, _)| f);
+                self.plan_order_answered(out, id, r, now);
+            }
+            Target::PlanPeople => {
+                let r = parse::<api::requests::MembersAnswer>(result).map_err(|(f, _)| f);
+                self.plan_people_answered(id, r, now);
             }
             Target::SessionsSummary => {
                 let r = parse::<LocalSessionsSummary>(result).map_err(|(f, _)| f);

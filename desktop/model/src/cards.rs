@@ -12,7 +12,7 @@ use rules::session_link::LinkState;
 
 use crate::app::{AppModel, Msg, Out, Screen, Section, Target};
 use crate::props::Action;
-use crate::sessions::{AnswerProps, CardProps, Entry, SessionsKey, UndoLineProps};
+use crate::sessions::{AnswerProps, CardProps, Entry, LineButtonProps, SessionsKey, UndoLineProps};
 use crate::undo::{Done, Held, Undo, UndoEffect, UndoEvent, undo_step};
 
 /// An aside or a bring-back sent and not answered yet.
@@ -252,9 +252,30 @@ impl AppModel {
 
     /// The line at the bottom of a screen after an answer that can be undone.
     pub fn undo_line_props(&self, now: Millis) -> Option<UndoLineProps> {
-        self.undo.line(now).map(|text| UndoLineProps {
-            text: text.to_owned(),
-            button: rules::ClosedList::label(rules::attention::AsideWord::Undo).into(),
+        let text = self.undo.line(now)?.to_owned();
+        let told = self.undo.told();
+        let button = match told {
+            None => Some(LineButtonProps {
+                label: rules::ClosedList::label(rules::attention::AsideWord::Undo).into(),
+                action: Action::Undo,
+            }),
+            Some(t) if !t.saved && self.project_has_plan(&t.plan.project, Some(&t.plan.file)) => {
+                Some(LineButtonProps {
+                    label: rules::plan_order::OPEN_PLAN.to_owned(),
+                    action: Action::OpenPlanFile(t.plan.project.0.clone(), t.plan.file.0.clone()),
+                })
+            }
+            Some(_) => None,
+        };
+        let failed = told.is_some_and(|t| !t.saved);
+        Some(UndoLineProps {
+            text,
+            button,
+            alert: failed,
+            close: failed.then(|| LineButtonProps {
+                label: "Close".to_owned(),
+                action: Action::CloseUndoLine,
+            }),
         })
     }
 
@@ -370,6 +391,9 @@ impl AppModel {
                         ..link
                     },
                 ),
+                UndoEffect::TakeBack(Done::PlanOrder(change)) => {
+                    self.take_plan_back(out, *change, now)
+                }
             }
         }
     }
@@ -401,6 +425,7 @@ impl AppModel {
             || self.team_menu_open
             || self.move_list.open
             || self.link_picker.is_some()
+            || self.plan_gesture.is_some()
     }
 
     /// The selected card as drawn, with its buttons.
@@ -447,9 +472,12 @@ impl AppModel {
         if typing || self.dialog_open() {
             return;
         }
-        // The undo line shows on Sessions and on Projects: Cmd+Z works on both.
+        // The undo line shows on Sessions, on Projects and on Plans: Cmd+Z works on each.
         if key == SessionsKey::Undo
-            && matches!(self.screen, Screen::Section(Section::Now | Section::Files))
+            && matches!(
+                self.screen,
+                Screen::Section(Section::Now | Section::Files | Section::Plans)
+            )
         {
             self.step_undo(out, UndoEvent::Undo, now);
             return;

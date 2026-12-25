@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 const REPO: &str = "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60";
 
-fn project(id: &str, name: &str, repos: &[&str], team: Option<&str>) -> Value {
+pub(super) fn project(id: &str, name: &str, repos: &[&str], team: Option<&str>) -> Value {
     let mut p = testkit::example("local.project.ok");
     p.as_object_mut().unwrap().remove("server_time");
     p["project"] = json!({"id": id, "name": name});
@@ -49,7 +49,7 @@ fn with(mut plan: Value, more: Value) -> Value {
 }
 
 /// A model whose core lists these sessions, projects and plans.
-fn listing(words: &[(&str, &str)], projects: &[Value], plans: &[Value]) -> AppModel {
+pub(super) fn listing(words: &[(&str, &str)], projects: &[Value], plans: &[Value]) -> AppModel {
     let mut m = connected(words);
     let out = m.update(Msg::FilesChanged {
         project: api::ProjectId::new("any"),
@@ -96,7 +96,7 @@ fn drawn(p: &PlansProps) -> String {
     out
 }
 
-fn text(pieces: &[crate::plans::PieceProps]) -> String {
+pub(super) fn text(pieces: &[crate::plans::PieceProps]) -> String {
     pieces.iter().map(|p| p.text.as_str()).collect()
 }
 
@@ -333,7 +333,7 @@ fn without_an_order_the_list_is_what_it_was_but_for_four_changes() {
 const FOLDER: &str = "/Users/ana/rondun/projects/shop";
 
 /// Ana, signed in, in one team.
-fn ana(alone: bool) -> api::local::AccountAnswer {
+pub(super) fn ana(alone: bool) -> api::local::AccountAnswer {
     let mut me = testkit::example("me");
     me["person"]["name"] = "Ana Ruiz".into();
     me["teams"][0]["id"] = "t1".into();
@@ -629,7 +629,7 @@ fn opened(m: &mut AppModel, file: &str) -> crate::files::OpenProjectProps {
     tab(m)
 }
 
-fn press(m: &mut AppModel, action: Action) -> Vec<Out> {
+pub(super) fn press(m: &mut AppModel, action: Action) -> Vec<Out> {
     let msg = action.msg(m.now, || "id".into()).expect("a message");
     m.update(msg)
 }

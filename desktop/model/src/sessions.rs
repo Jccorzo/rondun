@@ -233,13 +233,27 @@ pub struct AsideListProps {
     pub cards: Vec<CardProps>,
 }
 
-/// The line at the bottom of Sessions after an answer from a card: what happened, and [Undo].
-#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+/// The line at the bottom of a screen after an answer from a card or a change of a plan: what
+/// happened, and [Undo].
+#[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct UndoLineProps {
     /// "Put aside: Fix the login page", "Sharing shop with Acme".
     pub text: String,
-    /// "Undo".
-    pub button: String,
+    /// "Undo"; "Open plan" when a change of a plan was not saved.
+    pub button: Option<LineButtonProps>,
+    /// Something went wrong: a screen reader says it at once.
+    pub alert: bool,
+    /// The close mark. `None`: the line goes by itself, but not while [`Action::PointUndoLine`]
+    /// says that the person points at it or that it has the focus. Escape in the line is
+    /// [`Action::CloseUndoLine`] in both.
+    pub close: Option<LineButtonProps>,
+}
+
+/// A button of the line. `label` is also what a screen reader reads.
+#[derive(Clone, Debug, PartialEq, HotValue)]
+pub struct LineButtonProps {
+    pub label: String,
+    pub action: Action,
 }
 
 /// A compact row: a session that asks for nothing now.

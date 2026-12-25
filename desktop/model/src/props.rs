@@ -21,6 +21,7 @@ use crate::connection::Connection;
 use crate::files::{FilesViewMode, NeedKind};
 use crate::load::{Load, Look};
 use crate::now::{Group, Order, Row, history_rows, now_rows};
+use crate::plans::PlanFile;
 use crate::review::{Review, apply_label};
 use crate::style::{StateStyle, Tone};
 use crate::work::{
@@ -197,8 +198,41 @@ pub enum Action {
     },
     /// [Dismiss] on the question where a session's work went on.
     DismissLinks(String),
-    /// [Undo] on the line at the bottom of Sessions.
+    /// [Undo] on the line at the bottom of a screen.
     Undo,
+    /// The person points at that line, or it has the focus: it stays. `false`: no longer.
+    PointUndoLine(bool),
+    /// The close mark of that line.
+    CloseUndoLine,
+    /// "…" on a plan (the project's id, the file's id): opens its menu, or closes it.
+    OpenPlanMenu {
+        project: String,
+        file: String,
+    },
+    /// "Add a wait…" and "Make it part of…" in the menu of a plan.
+    OpenPlanPicker {
+        project: String,
+        file: String,
+        pick: crate::plans::PickFor,
+    },
+    /// Up and Down in the menu or the picker of a plan.
+    StepPlanGesture {
+        down: bool,
+    },
+    SetPlanPickSearch(String),
+    /// "Something a person does…" in the picker; `false`: Back.
+    PickPerson {
+        open: bool,
+    },
+    /// Who does it: the id of a person of the team, `None` for the reader.
+    PickPlanWho(Option<String>),
+    SetPlanPickWhat(String),
+    /// One change of the lines about order in a plan's file.
+    ChangePlan {
+        project: String,
+        file: String,
+        ask: crate::plans::PlanAsk,
+    },
     /// A key on Sessions; `typing`: a text field has the focus.
     SessionsKey {
         key: crate::sessions::SessionsKey,
@@ -605,6 +639,31 @@ impl Action {
             },
             Action::DismissLinks(s) => Msg::DismissLinks(api::SessionId::new(s)),
             Action::Undo => Msg::Undo { now },
+            Action::PointUndoLine(on) => Msg::PointUndoLine { on, now },
+            Action::CloseUndoLine => Msg::CloseUndoLine { now },
+            Action::OpenPlanMenu { project, file } => Msg::OpenPlanMenu {
+                plan: PlanFile::new(project, file),
+                now,
+            },
+            Action::OpenPlanPicker {
+                project,
+                file,
+                pick,
+            } => Msg::OpenPlanPicker {
+                plan: PlanFile::new(project, file),
+                pick,
+                now,
+            },
+            Action::StepPlanGesture { down } => Msg::StepPlanGesture { down },
+            Action::SetPlanPickSearch(q) => Msg::SetPlanPickSearch(q),
+            Action::PickPerson { open } => Msg::PickPerson { open },
+            Action::PickPlanWho(who) => Msg::PickPlanWho(who),
+            Action::SetPlanPickWhat(what) => Msg::SetPlanPickWhat(what),
+            Action::ChangePlan { project, file, ask } => Msg::ChangePlan {
+                plan: PlanFile::new(project, file),
+                ask,
+                now,
+            },
             Action::SessionsKey { key, typing } => Msg::SessionsKey { key, typing, now },
             Action::SetFollow(p, on) => Msg::SetFollow {
                 project: api::ProjectId::new(p),

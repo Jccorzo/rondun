@@ -1363,11 +1363,10 @@ pub(crate) fn undo_line(
     pal: &Palette,
     on_action: &UiCallback<Action>,
 ) -> AnyElement {
-    let cb = on_action.clone();
     h_flex()
         .id("undo-line")
         .test_support()
-        .role(Role::Status)
+        .role(if u.alert { Role::Alert } else { Role::Status })
         .aria_label(SharedString::from(u.text.clone()))
         .mx_6()
         .mb_4()
@@ -1387,12 +1386,13 @@ pub(crate) fn undo_line(
                 .text_color(c(pal.on_ink))
                 .child(u.text.clone()),
         )
-        .child(
+        .children(u.button.as_ref().map(|b| {
+            let (cb, action) = (on_action.clone(), b.action.clone());
             div()
                 .id("undo")
                 .test_support()
                 .role(Role::Button)
-                .aria_label(SharedString::from(u.button.clone()))
+                .aria_label(SharedString::from(b.label.clone()))
                 .flex_none()
                 .px(px(10.))
                 .py(px(4.))
@@ -1402,9 +1402,9 @@ pub(crate) fn undo_line(
                 .text_color(c(pal.on_ink))
                 .cursor_pointer()
                 .hover(|st| st.underline())
-                .on_click(move |_, window, cx| cb.emit(Action::Undo, window, cx))
-                .child(u.button.clone()),
-        )
+                .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx))
+                .child(b.label.clone())
+        }))
         .into_any_element()
 }
 

@@ -1,11 +1,12 @@
 //! The plans of the opened project: its tab, and the plan opened there with the box that says how
 //! it stands to the others.
 
+use super::change::{change_action, one_text};
 use super::*;
 use crate::app::{Screen, Section};
 use crate::files::FileOrder;
-use api::{ProjectFileId, ProjectId};
-use rules::plan_order::{BoxItem, BoxRow};
+use api::ProjectId;
+use rules::plan_order::{BoxButton, BoxItem, BoxRow, MenuLine};
 
 /// The plans of the opened project.
 #[derive(Clone, Debug, Default, PartialEq, HotValue)]
@@ -24,6 +25,8 @@ pub struct ProjectPlansProps {
     /// The file of the row that Tab leads to.
     pub stop: Option<String>,
     pub opened: Option<PlanOpenedProps>,
+    /// The menu or the picker of the opened plan.
+    pub gesture: Option<PlanGestureProps>,
     /// Said instead of the list when it is empty.
     pub message: Option<String>,
 }
@@ -40,6 +43,8 @@ pub struct PlanOpenedProps {
     pub progress: Option<PlanProgressProps>,
     /// Start or Continue, where its row on the Plans screen has it.
     pub button: Option<PlanButtonProps>,
+    /// Its own "…".
+    pub more: Option<PlanMoreProps>,
     pub path: String,
     /// How it stands to the others. Empty: no box.
     pub rows: Vec<PlanBoxRowProps>,
@@ -62,6 +67,8 @@ pub struct PlanBoxItemProps {
     pub words: Vec<PieceProps>,
     /// The lines under it, more quiet.
     pub under: Vec<Vec<PieceProps>>,
+    /// "Remove wait", "Remove", "I did it" or "Do this first".
+    pub button: Option<PlanButtonProps>,
 }
 
 impl AppModel {
@@ -77,7 +84,7 @@ impl AppModel {
             };
         };
         let here = all.plans.iter().filter(|p| &p.project.id == project);
-        let list = self.plan_list(here.collect());
+        let list = self.plan_list(here.collect(), None);
         let has_order = !list.ordered.is_empty();
         let sort = match self.files.browser.plans {
             None if has_order => None,
@@ -87,6 +94,10 @@ impl AppModel {
             None => self.plan_groups(&list, None, RowOf::Tab, now),
             Some(sort) => self.sorted_plans(&list, sort, now),
         };
+        let groups = self.held_groups(groups, |file| {
+            let plan = list.plans.iter().position(|p| p.file.as_str() == file)?;
+            Some(self.tab_row(&list, plan, sort.is_some(), now))
+        });
         let opened = self.files.history.as_ref().and_then(|h| {
             let mut plans = list.plans.iter();
             let plan = plans.position(|p| p.file == h.file && p.project.id == h.project)?;
@@ -104,6 +115,7 @@ impl AppModel {
             }),
             groups,
             opened,
+            gesture: self.plan_gesture_props(),
         }
     }
 
@@ -121,24 +133,31 @@ impl AppModel {
         if plans.is_empty() {
             return Vec::new();
         }
-        let row = |plan: &usize| PlanRowProps {
-            state: Some(state_of(list, *plan)),
-            ..self.plan_row(list, *plan, RowOf::Tab, now)
-        };
+        let rows = plans.iter().map(|p| self.tab_row(list, *p, true, now));
         vec![PlanGroupProps {
-            title: String::new(),
-            agent: None,
-            count: None,
-            words: Vec::new(),
-            spoken: String::new(),
-            rows: plans.iter().map(row).collect(),
+            rows: rows.collect(),
+            ..PlanGroupProps::default()
         }]
+    }
+
+    /// One plan of the tab. `alone`: no title of a group says where it stands, so the row does.
+    fn tab_row(&self, list: &PlanList, plan: usize, alone: bool, now: Millis) -> PlanRowProps {
+        PlanRowProps {
+            state: alone.then(|| state_of(list, plan)),
+            ..self.plan_row(list, plan, RowOf::Tab, now)
+        }
     }
 
     fn opened_plan(&self, list: &PlanList, plan: usize) -> PlanOpenedProps {
         let p = list.plans[plan];
-        let row = plan_order::row(&list.order, &list.stands, plan, false);
-        let rows = plan_order::opened(&list.order, &list.stands, plan, false);
+        let can_change = list.can_change(plan);
+        let row = plan_order::row(&list.order, &list.stands, plan, can_change);
+        let rows = plan_order::opened(&list.order, &list.stands, plan, can_change);
+        let box_row = |row: &BoxRow| PlanBoxRowProps {
+            title: row.title.map(str::to_owned),
+            items: (row.items.iter().map(|item| self.box_item(list, plan, item))).collect(),
+            says: row.says.iter().map(pieces).collect(),
+        };
         PlanOpenedProps {
             file: p.file.0.clone(),
             private: is_private(p),
@@ -146,8 +165,41 @@ impl AppModel {
             state: state_of(list, plan),
             progress: progress(&p.summary),
             button: self.plan_button(list, plan, &row.button),
+            more: self.plan_more(list, plan),
             path: p.path.clone(),
-            rows: rows.iter().map(|row| box_row(list, row)).collect(),
+            rows: rows.iter().map(box_row).collect(),
+        }
+    }
+
+    fn box_item(&self, list: &PlanList, plan: usize, item: &BoxItem) -> PlanBoxItemProps {
+        let p = list.plans[plan];
+        let quiet = |label: &str, spoken: MenuLine, ask: PlanAsk| PlanButtonProps {
+            primary: false,
+            label: label.to_owned(),
+            agent: None,
+            spoken: spoken.words(),
+            action: change_action(p, ask),
+            enabled: self.can_change_plans(),
+        };
+        let button = item.button.as_ref().map(|button| match button {
+            BoxButton::DidIt(wait) => self.did_it(p, wait),
+            BoxButton::DoThisFirst(wait) => self.do_this_first(list, plan, wait),
+            BoxButton::RemoveWait(wait) => quiet(
+                plan_order::REMOVE_WAIT,
+                MenuLine::RemoveWait(wait.clone()),
+                PlanAsk::NoWait(one_text(wait)),
+            ),
+            BoxButton::Remove => {
+                let whole = item.plan.map(|whole| list.order.name(whole));
+                let spoken = MenuLine::RemoveFrom(whole.unwrap_or_default());
+                quiet(plan_order::REMOVE, spoken, PlanAsk::NotPartOf)
+            }
+        });
+        let under = item.under.iter();
+        PlanBoxItemProps {
+            words: linked(list, &item.words, item.plan.as_slice()),
+            under: under.map(|line| linked(list, line, &item.first)).collect(),
+            button,
         }
     }
 
@@ -220,25 +272,6 @@ fn state_of(list: &PlanList, plan: usize) -> PlanStateProps {
             Place::Done => Tone::Ok,
         },
         note: bare.then(|| "No checklist".to_owned()),
-    }
-}
-
-fn box_row(list: &PlanList, row: &BoxRow) -> PlanBoxRowProps {
-    PlanBoxRowProps {
-        title: row.title.map(str::to_owned),
-        items: row.items.iter().map(|item| box_item(list, item)).collect(),
-        says: row.says.iter().map(pieces).collect(),
-    }
-}
-
-fn box_item(list: &PlanList, item: &BoxItem) -> PlanBoxItemProps {
-    PlanBoxItemProps {
-        words: linked(list, &item.words, item.plan.as_slice()),
-        under: item
-            .under
-            .iter()
-            .map(|line| linked(list, line, &item.first))
-            .collect(),
     }
 }
 

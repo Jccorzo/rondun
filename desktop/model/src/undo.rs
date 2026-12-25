@@ -8,6 +8,9 @@
 //! over. Undo within the time means nothing was sent. Answers that open a terminal or a screen
 //! run at once and have no undo.
 //!
+//! The same line says what happened to a change of a plan ([`Told`]) when there is nothing to
+//! undo: why it was not saved, until the person closes the line or does the next thing.
+//!
 //! The machine lives here, in the desktop model, and not in `rules`: it is only about this
 //! screen's timing, the server never sees it, and what it holds is the app's own request.
 //! Its words come from `rules::attention` and `rules::project_file`.
@@ -18,6 +21,8 @@ use rules::Millis;
 use rules::attention::{Card, TeamCopyAnswer};
 use rules::moves::MoveHistory;
 use rules::project_file::CopyAnswer;
+
+use crate::plans::{PlanChanged, PlanFile};
 
 /// How long the line shows and a held answer waits before it is sent.
 pub const UNDO_FOR: Millis = Millis(6_000);
@@ -59,6 +64,41 @@ pub enum Done {
     Aside { card: Card, subject: String },
     /// Two sessions linked, from the session `on`: Undo takes the link back.
     Linked { on: SessionId, link: LinkDecision },
+    /// The lines of a plan changed: Undo gives its file the old content back.
+    PlanOrder(Box<PlanChanged>),
+}
+
+/// What happened to a change of a plan, when there is nothing to undo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Told {
+    pub line: String,
+    pub plan: PlanFile,
+    /// `false`: it was not saved. That stays until it is closed.
+    pub saved: bool,
+}
+
+/// How long a line still shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shows {
+    Until(Millis),
+    /// The person points at it, or it has the focus: this much is left after that.
+    Rest(Millis),
+    /// Until it is closed, or the next thing happens.
+    Stays,
+}
+
+impl Shows {
+    fn is_over(self, now: Millis) -> bool {
+        matches!(self, Shows::Until(until) if !until.is_after(now))
+    }
+
+    fn pointed(self, on: bool, now: Millis) -> Shows {
+        match self {
+            Shows::Until(until) if on => Shows::Rest(until - now),
+            Shows::Rest(rest) if !on => Shows::Until(now + rest),
+            shows => shows,
+        }
+    }
 }
 
 /// The states of the undo.
@@ -73,13 +113,15 @@ pub enum Undo {
         line: String,
         until: Millis,
     },
-    /// An answer done; Undo can take it back until `until`.
+    /// An answer done; Undo can take it back while its line shows.
     Done {
         done: Done,
         line: String,
-        until: Millis,
+        shows: Shows,
     },
-    /// The last one is over: sent, undone, or its time ran out.
+    /// Only said.
+    Told { told: Told, shows: Shows },
+    /// The last one is over: sent, undone, closed, or its time ran out.
     Over,
 }
 
@@ -90,6 +132,13 @@ pub enum UndoEvent {
     Hold(Held, String),
     /// A new answer done, with the line that says so. It finishes the one before.
     Did(Done, String),
+    /// Something to say. It finishes the one before.
+    Tell(Told),
+    /// The person points at the line, or it has the focus; or no longer. A held answer is sent
+    /// at its time all the same.
+    Point(bool),
+    /// The line is closed, or the next thing begins. A held answer stays.
+    Close,
     /// [Undo], or Cmd+Z while the line shows.
     Undo,
     /// The clock moved.
@@ -110,11 +159,17 @@ impl Undo {
     /// can be undone.
     pub fn line(&self, now: Millis) -> Option<&str> {
         match self {
-            Undo::Held { line, until, .. } | Undo::Done { line, until, .. }
-                if until.is_after(now) =>
-            {
-                Some(line)
-            }
+            Undo::Held { line, until, .. } if until.is_after(now) => Some(line),
+            Undo::Done { line, shows, .. } if !shows.is_over(now) => Some(line),
+            Undo::Told { told, shows } if !shows.is_over(now) => Some(&told.line),
+            _ => None,
+        }
+    }
+
+    /// What is only said.
+    pub fn told(&self) -> Option<&Told> {
+        match self {
+            Undo::Told { told, .. } => Some(told),
             _ => None,
         }
     }
@@ -141,7 +196,7 @@ pub fn undo_step(state: &Undo, event: UndoEvent, now: Millis) -> (Undo, Vec<Undo
             effects.push(UndoEffect::Send(held.clone()));
             Undo::Over
         }
-        Undo::Done { until, .. } if !until.is_after(now) => Undo::Over,
+        Undo::Done { shows, .. } | Undo::Told { shows, .. } if shows.is_over(now) => Undo::Over,
         s => s.clone(),
     };
     let next = match event {
@@ -168,9 +223,33 @@ pub fn undo_step(state: &Undo, event: UndoEvent, now: Millis) -> (Undo, Vec<Undo
             Undo::Done {
                 done,
                 line,
-                until: now + UNDO_FOR,
+                shows: Shows::Until(now + UNDO_FOR),
             }
         }
+        UndoEvent::Tell(told) => {
+            finish(current, &mut effects);
+            let shows = match told.saved {
+                true => Shows::Until(now + UNDO_FOR),
+                false => Shows::Stays,
+            };
+            Undo::Told { told, shows }
+        }
+        UndoEvent::Point(on) => match current {
+            Undo::Done { done, line, shows } => Undo::Done {
+                done,
+                line,
+                shows: shows.pointed(on, now),
+            },
+            Undo::Told { told, shows } => Undo::Told {
+                told,
+                shows: shows.pointed(on, now),
+            },
+            s => s,
+        },
+        UndoEvent::Close => match current {
+            Undo::Done { .. } | Undo::Told { .. } => Undo::Over,
+            s => s,
+        },
     };
     (next, effects)
 }
@@ -245,5 +324,43 @@ mod tests {
         // An undo when the time is over takes nothing back.
         let (_, e) = undo_step(&s, UndoEvent::Undo, T + Millis(20) + UNDO_FOR);
         assert!(e.is_empty());
+    }
+
+    #[test]
+    fn a_line_stays_while_the_person_points_at_it() {
+        let (s, _) = undo_step(&Undo::Nothing, UndoEvent::Did(aside(), "x".into()), T);
+        let (s, _) = undo_step(&s, UndoEvent::Point(true), T + Millis(5_000));
+        let (s, _) = undo_step(&s, UndoEvent::Tick, T + Millis(60_000));
+        assert_eq!(s.line(T + Millis(60_000)), Some("x"));
+        // What was left of its time runs on after that.
+        let (s, _) = undo_step(&s, UndoEvent::Point(false), T + Millis(60_000));
+        assert_eq!(s.line(T + Millis(60_999)), Some("x"));
+        assert_eq!(s.line(T + Millis(61_000)), None);
+        // A held answer is sent at its time.
+        let (s, _) = undo_step(&s, UndoEvent::Hold(share(), "y".into()), T);
+        let (s, _) = undo_step(&s, UndoEvent::Point(true), T);
+        let (_, e) = undo_step(&s, UndoEvent::Tick, T + UNDO_FOR);
+        assert_eq!(e, [UndoEffect::Send(share())]);
+    }
+
+    #[test]
+    fn what_was_not_saved_stays_until_it_is_closed() {
+        let told = |saved| {
+            UndoEvent::Tell(Told {
+                line: "x".into(),
+                plan: PlanFile::new("p1".into(), "f1".into()),
+                saved,
+            })
+        };
+        let later = T + Millis(600_000);
+        let (s, _) = undo_step(&Undo::Nothing, told(false), T);
+        let (s, _) = undo_step(&s, UndoEvent::Tick, later);
+        assert_eq!(s.line(later), Some("x"));
+        assert_eq!(undo_step(&s, UndoEvent::Close, later).0, Undo::Over);
+        let (s, _) = undo_step(&Undo::Nothing, told(true), T);
+        assert_eq!(s.line(T + UNDO_FOR), None);
+        // Closing a line drops no held answer.
+        let (s, _) = undo_step(&s, UndoEvent::Hold(share(), "y".into()), T);
+        assert!(undo_step(&s, UndoEvent::Close, T).0.held().is_some());
     }
 }

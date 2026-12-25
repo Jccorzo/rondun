@@ -135,7 +135,7 @@ fn a_card_put_aside_leaves_the_list_and_every_count_and_comes_back() {
     // The undo line says what happened.
     let undo = now(&m).undo.expect("the undo line");
     assert_eq!(undo.text, format!("Put aside: {}", c.title));
-    assert_eq!(undo.button, "Undo");
+    assert_eq!(undo.button.expect("a button").label, "Undo");
 
     // The core's answer keeps it aside.
     let row = json!({"card": "your_turn", "subject": "y", "mark": body["mark"], "at": T0.0});
