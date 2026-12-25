@@ -1217,8 +1217,9 @@ PF57. **When a copy beside a checkout is read again (2026-12-24).** The core com
     memory and reads each file once, as before. What is in memory only says that there is nothing to
     do: before a file is written over or removed, both sides are read again, and the one to write
     over once more right before that (`platform::replace_file_if`). On macOS and Linux the new file
-    and the old one then swap their names, and the old one is looked at again: what somebody saved
-    in between goes back to its place. A file to remove moves aside and is looked at again there
+    and the old one then swap their names, the folder is flushed, and the old one is looked at
+    again: what somebody saved in between goes back to its place, also what a program wrote that had
+    the file open. A file to remove moves aside and is looked at again there
     (`platform::remove_file_if`). With another text there, nothing changes and the next pass
     decides. A new file never takes the place of one that came since.
     The project's own folder has the same care where a pass changes a file of up to 1 MiB: the
@@ -1255,7 +1256,9 @@ PF57. **When a copy beside a checkout is read again (2026-12-24).** The core com
     of 18,717. With a look and a removal, 21 of 849; with the second look, 9 of 2,649, all of them
     saved in place. The core makes about 8 rounds a minute, so this is rare. In the project's folder,
     with a save by rename in the moment before each change: 19 of 44 lost before, and none in 12
-    rounds of the same tests after.
+    rounds of the same tests after. Of saves in place by a program that opens the file without
+    clearing it, 5 of 21,169 were lost with the second look right after the swap, and 1 of 20,465
+    with the flush before it.
 
 PF58. **A hook after a tool still reads every project file (2026-12-25).** A hook is a new process
     and has nothing in memory, so `cmd/hook/files.rs` (`sync_checkout`) reads the project's files on

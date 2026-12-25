@@ -157,12 +157,13 @@ fn swap_in(tmp: &Path, path: &Path) -> io::Result<bool> {
 }
 
 /// Puts the new file at `tmp` where `path` is, if `still` allows it. `None`: something came or went
-/// there meanwhile, so it has to look again.
+/// there meanwhile, so it has to look again. `flush` brings the folder of a path to the disk.
 fn take_place(
     tmp: &Path,
     path: &Path,
     bytes: &[u8],
     still: &mut impl FnMut(&Path) -> io::Result<bool>,
+    flush: &mut impl FnMut(&Path) -> io::Result<()>,
 ) -> io::Result<Option<bool>> {
     // Before `still` looks: a file that comes after this is seen by it, or found in the way below.
     let there = match fs::symlink_metadata(path) {
@@ -176,7 +177,10 @@ fn take_place(
         return Ok(Some(false));
     }
     if !there {
-        return Ok(move_where_nothing_is(tmp, path)?.then_some(true));
+        if !move_where_nothing_is(tmp, path)? {
+            return Ok(None);
+        }
+        return flush(path).map(|()| Some(true));
     }
     let ours = number_at(tmp);
     match swap_in(tmp, path) {
@@ -185,7 +189,8 @@ fn take_place(
         // The disk or the system can't: what is saved between the look and this is lost.
         Ok(false) => {
             crate::sys::before_replace(path)?;
-            return fs::rename(tmp, path).map(|()| Some(true));
+            fs::rename(tmp, path)?;
+            return flush(path).map(|()| Some(true));
         }
         // Nothing is at `path` any more. Without the new file there is nothing to put there.
         Err(e) if e.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(tmp).is_ok() => {
@@ -193,13 +198,16 @@ fn take_place(
         }
         Err(e) => return Err(e),
     }
+    // Before the look: a program that had the file open writes into the old one, and is mostly done
+    // by the time this is.
+    let flushed = flush(path);
     let is_folder = fs::symlink_metadata(tmp).is_ok_and(|m| m.is_dir());
     if !is_folder && matches!(still(tmp), Ok(true)) {
         let _ = fs::remove_file(tmp);
-        return Ok(Some(true));
+        return flushed.map(|()| Some(true));
     }
     give_back(tmp, path, (ours, Some(bytes.to_vec())))?;
-    Ok(Some(false))
+    flush(path).map(|()| Some(false))
 }
 
 /// Somebody's text came out of `path` when `ours` took its place: it goes back there. They may
@@ -244,27 +252,39 @@ pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// It is asked right before the new file takes the place, after the slow part: the new bytes are
 /// written and flushed by then. On macOS and Linux the two files then swap their names, and it is
 /// asked once more, of the old file under its new name: what somebody saved since the first look
-/// goes back to its place. Where nothing is, the new file never takes the place of one that
-/// comes. On Windows, and on disks that can't swap two names, there is no second look.
+/// goes back to its place. The folder is flushed before that second look, some milliseconds in
+/// which a program that had the old file open ends its write. Where nothing is, the new file never
+/// takes the place of one that comes. On Windows, and on disks that can't swap two names, there is
+/// no second look.
 pub fn replace_file_if(
     path: &Path,
     bytes: &[u8],
+    still: impl FnMut(&Path) -> io::Result<bool>,
+) -> io::Result<bool> {
+    replace_if(path, bytes, still, sync_parent)
+}
+
+/// [`replace_file_if`], with what flushes the folder of a path.
+fn replace_if(
+    path: &Path,
+    bytes: &[u8],
     mut still: impl FnMut(&Path) -> io::Result<bool>,
+    mut flush: impl FnMut(&Path) -> io::Result<()>,
 ) -> io::Result<bool> {
     let tmp = write_beside(path, bytes, false)?;
     let ours = number_at(&tmp);
     let mut written = Ok(None);
     for _ in 0..LOOKS {
-        written = retry_busy(path, || take_place(&tmp, path, bytes, &mut still));
+        written = retry_busy(path, || {
+            take_place(&tmp, path, bytes, &mut still, &mut flush)
+        });
         if !matches!(written, Ok(None)) {
             break;
         }
     }
     // A file that came or went each time is left as it is.
     let written = written.map(|w| w.unwrap_or(false));
-    if matches!(written, Ok(true)) {
-        sync_parent(path)?;
-    } else if number_at(&tmp) == ours {
+    if !matches!(written, Ok(true)) && number_at(&tmp) == ours {
         // Never another file than the new one: a text that couldn't go back stays there.
         let _ = fs::remove_file(&tmp);
     }
@@ -887,6 +907,33 @@ mod tests {
             };
             assert_eq!(all(&dir), [format!("plan.md: {text}")], "{how}");
         }
+    }
+
+    /// A program that has the file open when the new one takes its place writes into the old one,
+    /// and may need a moment for it. Until the folder is on the disk, it has that moment.
+    #[test]
+    fn a_write_that_ends_while_the_folder_is_flushed_is_put_back() {
+        let dir = TestDir::new("replace-open");
+        if !swaps(&dir) {
+            return;
+        }
+        let file = dir.path().join("plan.md");
+        fs::write(&file, b"one").unwrap();
+        let mut open = OpenOptions::new().append(true).open(&file).unwrap();
+        let mut writes = Some(b" and theirs");
+        let written = replace_if(
+            &file,
+            b"ours",
+            |old| holds(old, Some(b"one")),
+            |path| {
+                if let Some(text) = writes.take() {
+                    open.write_all(text)?;
+                }
+                sync_parent(path)
+            },
+        );
+        assert!(!written.unwrap());
+        assert_eq!(all(&dir), ["plan.md: one and theirs"]);
     }
 
     /// The same for a writer that knows the file by the bytes it read, twice in a row.
