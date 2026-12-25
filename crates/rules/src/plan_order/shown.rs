@@ -615,7 +615,9 @@ pub fn menu(order: &Order, stands: &[Stand], plan: usize, can_change: bool) -> V
     let mut lines = Vec::new();
     if can_change {
         lines.extend((!at.done).then_some(MenuLine::AddWait));
-        lines.extend(at.parts.is_empty().then_some(MenuLine::MakePartOf));
+        let mut others = order.plans.iter().enumerate();
+        let another = others.any(|(i, o)| i != plan && o.in_plans && o.project == p.project);
+        lines.extend((another && at.parts.is_empty()).then_some(MenuLine::MakePartOf));
         lines.extend(
             order
                 .waits_to_end(plan)

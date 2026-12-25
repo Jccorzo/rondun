@@ -1093,6 +1093,12 @@ fn a_menu_has_only_lines_that_can_be_used() {
     plans[1].say(&["Done: 2026-12-24"]);
     plans[3].say(&["Part of: plans/spring.md", "Done: 2026-12-24"]);
     assert!(!shown_menu(&plans, 3, true).contains(NOT_DONE_AFTER_ALL));
+    // Alone in its project it can be part of nothing: no plan of another project counts, nor a
+    // file that no line can mean.
+    let mut few = plans.split_off(4);
+    assert!(shown_menu(&few, 0, true).contains(MAKE_PART_OF));
+    few[1].project = "brand".into();
+    assert_eq!(shown_menu(&few, 0, true), "Open plan | Not done after all");
 }
 
 #[test]
