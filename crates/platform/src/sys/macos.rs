@@ -129,8 +129,8 @@ pub(crate) fn process_info(pid: u32) -> Option<crate::process::ProcessInfo> {
     })
 }
 
-/// Swaps the names of two folders in one call (`renamex_np` with `RENAME_SWAP`). `Ok(false)`
-/// when the disk can't (not APFS): the caller renames in two steps.
+/// Swaps the names of two files or folders in one call (`renamex_np` with `RENAME_SWAP`).
+/// `Ok(false)` when the disk can't (not APFS): the caller renames in two steps.
 #[allow(unsafe_code)]
 pub(crate) fn exchange(a: &std::path::Path, b: &std::path::Path) -> io::Result<bool> {
     use std::os::unix::ffi::OsStrExt as _;

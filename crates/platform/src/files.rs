@@ -50,13 +50,17 @@ fn temporary_beside(path: &Path) -> io::Result<PathBuf> {
     Ok(path.with_file_name(tmp))
 }
 
-fn replace(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
-    let tmp = temporary_beside(path)?;
-    let written = (|| {
+/// New bytes for a file, flushed to disk in a temporary one beside it, which goes away with this
+/// unless it took the place.
+struct Beside(PathBuf);
+
+impl Beside {
+    fn write(path: &Path, bytes: &[u8], private: bool) -> io::Result<Beside> {
+        let beside = Beside(temporary_beside(path)?);
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         crate::sys::private_file_options(&mut options, private);
-        let mut file = options.open(&tmp)?;
+        let mut file = options.open(&beside.0)?;
         if !private {
             // Keep the mode of the file it replaces (a settings file stays as the person set it).
             if let Ok(meta) = fs::metadata(path) {
@@ -65,11 +69,15 @@ fn replace(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
         }
         file.write_all(bytes)?;
         file.sync_all()?;
-        drop(file);
+        Ok(beside)
+    }
+
+    /// Renames it over `path`.
+    fn take_the_place_of(&self, path: &Path) -> io::Result<()> {
         crate::sys::before_replace(path)?;
         let start = Instant::now();
         loop {
-            match fs::rename(&tmp, path) {
+            match fs::rename(&self.0, path) {
                 Ok(()) => break,
                 Err(e) if crate::sys::rename_may_succeed_later(&e) => {
                     if start.elapsed() >= BUSY_RETRY {
@@ -80,15 +88,22 @@ fn replace(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
                 Err(e) => return Err(e),
             }
         }
-        if let Some(parent) = path.parent() {
-            crate::sys::sync_dir(parent)?;
-        }
-        Ok(())
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
+        sync_folder_of(path)
     }
-    written
+}
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn sync_folder_of(path: &Path) -> io::Result<()> {
+    path.parent().map_or(Ok(()), crate::sys::sync_dir)
+}
+
+fn replace(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+    Beside::write(path, bytes, private)?.take_the_place_of(path)
 }
 
 /// Replaces `path` with `bytes`, whole: a temporary file beside it, flushed, then renamed. The
@@ -99,6 +114,65 @@ fn replace(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
 /// [`edit_file`].
 pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     replace(path, bytes, false)
+}
+
+/// [`replace_file`], but only while `path` still holds `old`; `None`: while no file is there.
+/// `false`: another program saved it since `old` was read, and what it saved is there.
+///
+/// `path` is read again once the new bytes are on the disk, right before they take the place. On
+/// macOS the two files change places in one step, so what came out is read too, and a save of that
+/// last moment is put back. Elsewhere such a save is lost.
+pub fn replace_file_if(path: &Path, bytes: &[u8], old: Option<&[u8]>) -> io::Result<bool> {
+    replace_if(path, bytes, old, || {})
+}
+
+/// [`replace_file_if`]. `last_moment` runs between the last look at `path` and the change.
+fn replace_if(
+    path: &Path,
+    bytes: &[u8],
+    old: Option<&[u8]>,
+    last_moment: impl FnOnce(),
+) -> io::Result<bool> {
+    let holds = |path: &Path, wanted: Option<&[u8]>| match fs::read(path) {
+        Ok(now) => Ok(wanted == Some(now.as_slice())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(wanted.is_none()),
+        Err(e) => Err(e),
+    };
+    let beside = Beside::write(path, bytes, false)?;
+    if !holds(path, old)? {
+        return Ok(false);
+    }
+    last_moment();
+    let swapped = match old {
+        Some(_) => crate::sys::exchange(&beside.0, path),
+        None => Ok(false),
+    };
+    match swapped {
+        Ok(true) => {}
+        Ok(false) => return beside.take_the_place_of(path).map(|()| true),
+        // It was taken away.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    // What came out is somebody's save, unless it is known to be the old file.
+    let is_old = holds(&beside.0, old).unwrap_or(false);
+    if !is_old {
+        let put_back = || -> io::Result<()> {
+            crate::sys::exchange(&beside.0, path)?;
+            // Saved once more, over the new bytes: that later save is the one that stays.
+            if !holds(&beside.0, Some(bytes))? {
+                crate::sys::exchange(&beside.0, path)?;
+            }
+            Ok(())
+        };
+        if let Err(e) = put_back() {
+            // The save is in the temporary file, and must not go away with it.
+            std::mem::forget(beside);
+            return Err(e);
+        }
+    }
+    sync_folder_of(path)?;
+    Ok(is_old)
 }
 
 /// [`replace_file`] for a file only this user may read: mode `0600` on Unix. On Windows files
@@ -567,6 +641,61 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("settings.json")]);
+    }
+
+    #[test]
+    fn a_file_that_another_program_saved_is_not_replaced() {
+        let dir = TestDir::new("replace-if");
+        let file = dir.path().join("plan.md");
+        let names = || -> Vec<std::ffi::OsString> {
+            let all = fs::read_dir(dir.path()).unwrap();
+            all.map(|e| e.unwrap().file_name()).collect()
+        };
+        assert!(replace_file_if(&file, b"one", None).unwrap());
+        assert!(
+            !replace_file_if(&file, b"two", None).unwrap(),
+            "it is there"
+        );
+        assert!(!replace_file_if(&file, b"two", Some(b"zero")).unwrap());
+        assert_eq!(fs::read(&file).unwrap(), b"one");
+        assert!(replace_file_if(&file, b"two", Some(b"one")).unwrap());
+        assert_eq!(fs::read(&file).unwrap(), b"two");
+        assert_eq!(names(), ["plan.md"]);
+
+        // It is taken away in the last moment, or before.
+        let gone = replace_if(&file, b"three", Some(b"two"), || {
+            fs::remove_file(&file).unwrap();
+        });
+        if Os::current() == Os::MacOs {
+            assert!(!gone.unwrap());
+            assert!(names().is_empty());
+        }
+        let _ = fs::remove_file(&file);
+        assert!(!replace_file_if(&file, b"three", Some(b"two")).unwrap());
+        assert!(names().is_empty());
+    }
+
+    #[test]
+    fn a_save_in_the_last_moment_is_put_back() {
+        // Only there two files change places in one step.
+        if Os::current() != Os::MacOs {
+            return;
+        }
+        let dir = TestDir::new("replace-last-moment");
+        let file = dir.path().join("plan.md");
+        let beside = dir.path().join("editor");
+        fs::write(&file, b"one").unwrap();
+        let saved = |text: &[u8]| {
+            fs::write(&beside, text).unwrap();
+            fs::rename(&beside, &file).unwrap();
+        };
+        assert!(!replace_if(&file, b"two", Some(b"one"), || saved(b"typed")).unwrap());
+        assert_eq!(fs::read(&file).unwrap(), b"typed");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        // In place, as some editors write.
+        let in_place = || fs::write(&file, b"typed more").unwrap();
+        assert!(!replace_if(&file, b"two", Some(b"typed"), in_place).unwrap());
+        assert_eq!(fs::read(&file).unwrap(), b"typed more");
     }
 
     #[test]
