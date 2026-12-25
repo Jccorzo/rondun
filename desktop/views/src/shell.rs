@@ -20,6 +20,11 @@ use crate::hot_bridge::{UiCallback, UiSlots};
 use crate::parts;
 use crate::widgets::{Logo, ProjectBadge, ProviderIcon, UiIcon};
 
+/// The width of the side of the window at first.
+pub(crate) const SIDE: Pixels = px(228.);
+/// The least width of what stands beside it: a window of 620 shows both whole.
+const LEAST: Pixels = px(390.);
+
 /// Reusable folder-input fallback when a live GPUI input slot is not supplied (e.g. headless
 /// preview renders).
 fn input_box(
@@ -2140,7 +2145,13 @@ fn move_repo_row(
 
 /// The one list: where to, the repositories that can move (all ticked), what teammates see,
 /// and one button. Sent, each repository says what happened.
-fn move_list_modal(m: &MoveListProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+fn move_list_modal(
+    m: &MoveListProps,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let close_cb = on_action.clone();
     let x_cb = on_action.clone();
     let send_cb = on_action.clone();
@@ -2266,7 +2277,7 @@ fn move_list_modal(m: &MoveListProps, pal: &Palette, on_action: &UiCallback<Acti
                 .child(match &m.undo {
                     Some(u) => div()
                         .pt_1()
-                        .child(crate::now::undo_line(u, pal, on_action))
+                        .child(crate::now::undo_line(u, pal, on_action, window, cx))
                         .into_any_element(),
                     None => h_flex()
                         .px_5()
@@ -3231,14 +3242,14 @@ pub fn render_shell(
                 h_resizable("shell-split")
                     .child(
                         resizable_panel()
-                            .size(px(228.))
+                            .size(SIDE)
                             .size_range(px(164.)..px(360.))
                             .fixed()
                             .child(sidebar(props, pal, &on_action)),
                     )
                     .child(
                         resizable_panel()
-                            .size_range(px(420.)..Pixels::MAX)
+                            .size_range(LEAST..Pixels::MAX)
                             .child(main_pane),
                     ),
             )
@@ -3298,7 +3309,7 @@ pub fn render_shell(
             el.child(new_project_modal(m, pal, slots, &on_action))
         })
         .when_some(props.move_list.as_ref(), |el, m| {
-            el.child(move_list_modal(m, pal, &on_action))
+            el.child(move_list_modal(m, pal, &on_action, window, cx))
         })
         .when_some(props.link_picker.as_ref(), |el, p| {
             el.child(crate::links::picker(p, pal, slots, &on_action, window, cx))

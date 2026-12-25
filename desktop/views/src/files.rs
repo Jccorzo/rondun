@@ -2715,7 +2715,7 @@ pub fn render_files(
                 &on_action,
             )))
             .when_some(props.undo.as_ref(), |el, u| {
-                el.child(crate::now::undo_line(u, pal, &on_action))
+                el.child(crate::now::undo_line(u, pal, &on_action, window, cx))
             })
             .into_any_element();
     }
@@ -2837,7 +2837,7 @@ pub fn render_files(
                 .child(div().flex_1())
                 .when(
                     !props.projects.is_empty() || !props.search.is_empty(),
-                    |el| el.child(parts::list_search("projects-search", slots, pal)),
+                    |el| el.child(parts::list_search("projects-search", 200., slots, pal)),
                 )
                 .children(parts::look_line(&props.look, pal))
                 .when_some(props.move_button.clone(), |el, label| {
@@ -2887,7 +2887,7 @@ pub fn render_files(
                 ),
         )
         .when_some(props.undo.as_ref(), |el, u| {
-            el.child(crate::now::undo_line(u, pal, &on_action))
+            el.child(crate::now::undo_line(u, pal, &on_action, window, cx))
         })
         .into_any_element()
 }

@@ -8,6 +8,7 @@
 //! (one line per test) and a test's name with `--exact` (run that test alone, here, on the
 //! main thread).
 
+mod plans_order;
 mod scenes;
 
 use std::cell::RefCell;
@@ -2957,6 +2958,24 @@ const TESTS: &[(&str, fn())] = &[
     ("history", history),
     ("plans", plans),
     ("plans_by_provider", plans_by_provider),
+    ("plans_order", plans_order::plans_order),
+    ("plans_order_states", plans_order::plans_order_states),
+    ("plans_order_circle", plans_order::plans_order_circle),
+    ("plans_order_done", plans_order::plans_order_done),
+    ("plans_order_keys", plans_order::plans_order_keys),
+    ("plans_order_tab", plans_order::plans_order_tab),
+    ("plans_order_menu", plans_order::plans_order_menu),
+    (
+        "plans_order_menu_pressed",
+        plans_order::plans_order_menu_pressed,
+    ),
+    ("plans_order_did_it", plans_order::plans_order_did_it),
+    ("plans_order_can_start", plans_order::plans_order_can_start),
+    ("plans_order_long", plans_order::plans_order_long),
+    ("plans_order_told", plans_order::plans_order_told),
+    ("undo_line_return", plans_order::undo_line_return),
+    ("plans_order_not_saved", plans_order::plans_order_not_saved),
+    ("plans_order_narrow", plans_order::plans_order_narrow),
     ("now_loop_warning", now_loop_warning),
     ("list_search_keys", list_search_keys),
     ("history_no_match", history_no_match),

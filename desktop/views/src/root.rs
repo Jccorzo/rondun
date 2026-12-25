@@ -18,9 +18,22 @@ use crate::{
     files, first_steps, history, now, people, plans, review, settings, shell, tools, welcome, work,
 };
 
+/// Whether a menu or a dialog of the window lies over the screen: the keys are its own.
+fn is_covered(shell: &ShellProps) -> bool {
+    shell.team_menu_open
+        || shell.add_repo.is_some()
+        || shell.create_team.is_some()
+        || shell.new_file.is_some()
+        || shell.new_plan.is_some()
+        || shell.new_project.is_some()
+        || shell.move_list.is_some()
+        || shell.link_picker.is_some()
+}
+
 /// Draws one screen's view.
 pub fn render_screen(
     screen: &ScreenProps,
+    covered: bool,
     pal: &Palette,
     slots: &mut UiSlots,
     on_action: UiCallback<Action>,
@@ -31,7 +44,7 @@ pub fn render_screen(
         ScreenProps::Welcome(p) => welcome::render_welcome(p, pal, slots, on_action, window, cx),
         ScreenProps::Now(p) => now::render_now(p, pal, slots, on_action, window, cx),
         ScreenProps::History(p) => history::render_history(p, pal, slots, on_action, window, cx),
-        ScreenProps::Plans(p) => plans::render_plans(p, pal, slots, on_action, window, cx),
+        ScreenProps::Plans(p) => plans::render_plans(p, covered, pal, slots, on_action, window, cx),
         ScreenProps::Files(p) => files::render_files(p, pal, slots, on_action, window, cx),
         ScreenProps::Tools(p) => tools::render_tools(p, pal, slots, on_action, window, cx),
         ScreenProps::Settings(p) => settings::render_settings(p, pal, slots, on_action, window, cx),
@@ -69,7 +82,16 @@ pub fn render_window(
         let picker = files::repo_picker(o, tab, &pal, &mut slots, &on_action);
         slots = slots.with("repo-picker", picker);
     }
-    let content = render_screen(screen, &pal, &mut slots, on_action.clone(), window, cx);
+    let covered = is_covered(shell_props);
+    let content = render_screen(
+        screen,
+        covered,
+        &pal,
+        &mut slots,
+        on_action.clone(),
+        window,
+        cx,
+    );
     let mut shell_slots = slots.with("screen", content);
     if let Some(fs) = fullscreen_file {
         shell_slots = shell_slots.with("fullscreen-file", fs);
@@ -891,22 +913,14 @@ impl Render for Root {
         // The keys of Sessions go nowhere else: a text field that has the focus keeps its own
         // keys (the model checks `typing`, and that no dialog is open).
         let on_sessions = matches!(self.screen, ScreenProps::Now(_));
-        // Projects draws the undo line too: Cmd+Z works there.
-        let on_projects = matches!(self.screen, ScreenProps::Files(_));
+        // Plans and Projects draw the undo line too: Cmd+Z works there.
+        let can_undo = matches!(self.screen, ScreenProps::Plans(_) | ScreenProps::Files(_));
         let shell = &self.shell;
-        let overlay = shell.team_menu_open
-            || shell.add_repo.is_some()
-            || shell.create_team.is_some()
-            || shell.new_file.is_some()
-            || shell.new_plan.is_some()
-            || shell.new_project.is_some()
-            || shell.move_list.is_some()
-            || shell.link_picker.is_some();
         let search = self.inputs.as_ref().and_then(|i| match &self.screen {
             _ if shell.link_picker.is_some() => {
                 Some((i.link_search.clone(), Action::SetLinkSearch(String::new())))
             }
-            _ if overlay => None,
+            _ if is_covered(shell) => None,
             ScreenProps::Plans(p) if !p.groups.is_empty() || !p.search.is_empty() => Some((
                 i.plans_search.clone(),
                 Action::SetPlansSearch(String::new()),
@@ -997,7 +1011,7 @@ impl Render for Root {
                         key_cb.emit(Action::SendLink, window, cx);
                     }
                 } else if let Some(key) = sessions_key(&ev.keystroke)
-                    && (on_sessions || (on_projects && key == SessionsKey::Undo))
+                    && (on_sessions || (can_undo && key == SessionsKey::Undo))
                 {
                     let typing = text_fields.iter().any(|h| h.contains_focused(window, cx));
                     key_cb.emit(Action::SessionsKey { key, typing }, window, cx);

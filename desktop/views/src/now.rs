@@ -4,16 +4,16 @@
 use desktop_model::now::{Filter, Group};
 use desktop_model::props::{Action, LiveEmptyAction, NowProps, RowProps};
 use desktop_model::sessions::{
-    AnswerProps, AsideListProps, BadgeProps, CardProps, LineProps, PillProps, SelectedProps,
-    SessionGroupProps, UndoLineProps,
+    AnswerProps, AsideListProps, BadgeProps, CardProps, LineButtonProps, LineProps, PillProps,
+    SelectedProps, SessionGroupProps, UndoLineProps,
 };
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, FontWeight, IntoElement, ParentElement as _,
-    Role, ScrollHandle, SharedString, Styled as _, TestSupportExt as _, Window, div, prelude::*,
-    px,
+    Animation, AnimationExt as _, AnyElement, App, FocusHandle, FontWeight, IntoElement,
+    KeyDownEvent, ParentElement as _, Role, ScrollHandle, SharedString, Styled as _,
+    TestSupportExt as _, Window, div, prelude::*, px,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -22,6 +22,7 @@ use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
 use crate::links;
 use crate::parts;
+use crate::plan_keys::focus_of;
 use crate::shell::person_badge;
 use crate::widgets::{PlanBar, ProviderAvatar, ProviderIcon, UiIcon};
 
@@ -1357,17 +1358,97 @@ fn aside_heading(a: &AsideListProps, pal: &Palette, on_action: &UiCallback<Actio
         .into_any_element()
 }
 
-/// What the last answer from a card did, with [Undo], at the bottom of the screen.
+/// Whether the person is at the line at the bottom, and what the model was told about it.
+struct UndoHeld {
+    focus: FocusHandle,
+    pointed: bool,
+    /// The line it was told of: that one waits.
+    told: Option<String>,
+}
+
+/// What the last answer from a card or a change of a plan did, with [Undo], at the bottom of the
+/// screen. It waits while the person points at it or has the focus in it, and Escape in it closes
+/// it.
 pub(crate) fn undo_line(
     u: &UndoLineProps,
     pal: &Palette,
     on_action: &UiCallback<Action>,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
+    let kept = window.use_keyed_state("undo-line-held", cx, |_, cx| UndoHeld {
+        focus: cx.focus_handle(),
+        pointed: false,
+        told: None,
+    });
+    let focus = kept.read(cx).focus.clone();
+    let held = kept.read(cx).pointed || focus.contains_focused(window, cx);
+    let line = held.then(|| u.text.clone());
+    if kept.read(cx).told != line {
+        kept.update(cx, |k, _| k.told = line);
+        let cb = on_action.clone();
+        window.defer(cx, move |window, cx| {
+            cb.emit(Action::PointUndoLine(held), window, cx)
+        });
+    }
+    let button = |id: &'static str, b: &LineButtonProps, window: &mut Window, cx: &mut App| {
+        let (cb, action) = (on_action.clone(), b.action.clone());
+        let focus = focus_of(id, window, cx).tab_index(0).tab_stop(true);
+        let ring = focus.is_focused(window) && window.last_input_was_keyboard();
+        div()
+            .id(id)
+            .test_support()
+            .track_focus(&focus)
+            .role(Role::Button)
+            .aria_label(SharedString::from(b.label.clone()))
+            .flex_none()
+            .rounded(brand::RADIUS_CONTROL)
+            .border_1()
+            .border_color(c(pal.on_ink).opacity(if ring { 1. } else { 0. }))
+            .cursor_pointer()
+            .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx))
+    };
+    let undo = u.button.as_ref().map(|b| {
+        button("undo", b, window, cx)
+            .px(px(9.))
+            .py(px(3.))
+            .text_size(brand::TEXT_13)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(c(pal.on_ink))
+            .hover(|st| st.underline())
+            .child(b.label.clone())
+    });
+    let close = u.close.as_ref().map(|b| {
+        button("undo-close", b, window, cx)
+            .p(px(5.))
+            .ml(px(-6.))
+            .mr(px(-3.))
+            .hover(|st| st.opacity(0.7))
+            .child(UiIcon::on_ink("close", 13.))
+    });
+    let (escape, pointed) = (on_action.clone(), kept);
     h_flex()
         .id("undo-line")
         .test_support()
+        .track_focus(&focus)
         .role(if u.alert { Role::Alert } else { Role::Status })
         .aria_label(SharedString::from(u.text.clone()))
+        .on_hover(move |on, _, cx| {
+            pointed.update(cx, |k, cx| {
+                k.pointed = *on;
+                cx.notify();
+            })
+        })
+        .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+            match ev.keystroke.key.as_str() {
+                "escape" => escape.emit(Action::CloseUndoLine, window, cx),
+                // The button's own, not the one that opens the selected session.
+                "enter" => {}
+                _ => return,
+            }
+            cx.stop_propagation();
+        })
+        .flex_none()
         .mx_6()
         .mb_4()
         .px_4()
@@ -1381,30 +1462,13 @@ pub(crate) fn undo_line(
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
                 .text_size(brand::TEXT_13)
+                .line_height(px(21.))
                 .text_color(c(pal.on_ink))
                 .child(u.text.clone()),
         )
-        .children(u.button.as_ref().map(|b| {
-            let (cb, action) = (on_action.clone(), b.action.clone());
-            div()
-                .id("undo")
-                .test_support()
-                .role(Role::Button)
-                .aria_label(SharedString::from(b.label.clone()))
-                .flex_none()
-                .px(px(10.))
-                .py(px(4.))
-                .rounded(px(6.))
-                .text_size(brand::TEXT_13)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(pal.on_ink))
-                .cursor_pointer()
-                .hover(|st| st.underline())
-                .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx))
-                .child(b.label.clone())
-        }))
+        .children(undo)
+        .children(close)
         .into_any_element()
 }
 
@@ -1589,7 +1653,7 @@ pub fn render_now(
             )
         })
         .when_some(props.undo.as_ref(), |el, u| {
-            el.child(undo_line(u, pal, &on_action))
+            el.child(undo_line(u, pal, &on_action, window, cx))
         });
     let body = h_flex()
         .flex_1()

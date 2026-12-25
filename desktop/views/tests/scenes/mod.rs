@@ -16,6 +16,9 @@ use rules::setup::ConnectionWord;
 use rules::words::SessionWord;
 use testkit::core::{ApplyFailure, FakeCore, REPO, STOPPED};
 
+mod plans;
+pub use plans::*;
+
 pub const TAKEOVER: &str = "7a4e0000-0000-4000-8000-0000000000d1";
 
 /// A model and the fake core it talks to, without a socket.
@@ -29,6 +32,17 @@ pub struct Scene {
     pub account: api::local::AccountAnswer,
     /// Drawn in a wide window, where the selected session shows beside the list.
     pub wide: bool,
+    /// The size of its window, where it is neither of the two.
+    pub window: Option<(f32, f32)>,
+}
+
+/// Who had a hand in a plan of the fake core, which knows only the file.
+#[derive(Clone)]
+pub struct Hands {
+    pub plan: String,
+    /// The tools that wrote it, the first one first.
+    pub tools: Vec<String>,
+    pub session: Option<String>,
 }
 
 /// This computer's projects and their files, as the core's socket routes answer them.
@@ -41,8 +55,13 @@ pub struct FakeFiles {
     pub repositories: Option<Vec<Value>>,
     /// Optional override for `POST /v0/local/continue/start` `(status, body)`.
     pub continue_start: Option<(u16, Value)>,
-    /// What `GET /v0/local/plans` lists.
+    /// What `GET /v0/local/plans` lists. Without any, the fake core lists its own.
     pub plans: Vec<Value>,
+    /// Whose work the fake core's own plans are.
+    pub hands: Vec<Hands>,
+    /// More sessions that work, beside those of the fake core's board: the last digit of the
+    /// id, the tool and what it works on.
+    pub more_sessions: Vec<(&'static str, &'static str, &'static str)>,
     /// Sessions on the boards that are a teammate's: `(session, the person's name)`.
     pub people: Vec<(String, String)>,
     /// Items on the boards the person may not take over (the server refuses `take_over`).
@@ -322,7 +341,7 @@ impl FakeFiles {
                 }),
             ));
         }
-        if method == api::Method::Get && path == "/v0/local/plans" {
+        if method == api::Method::Get && path == "/v0/local/plans" && !self.plans.is_empty() {
             return Some((200, json!({"server_time": now, "plans": self.plans})));
         }
         if method == api::Method::Post
@@ -542,6 +561,57 @@ impl FakeFiles {
     }
 }
 
+impl FakeFiles {
+    /// Puts into an answer of the fake core what the scene knows beside it: who wrote its plans,
+    /// and the scene's own sessions on its board.
+    fn add_hands(&self, answer: &mut Value) {
+        for plan in answer
+            .get_mut("plans")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(hands) = self.hands.iter().find(|h| plan["file"] == h.plan) {
+                plan["agents"] = json!(hands.tools);
+                plan["session"] = json!(hands.session);
+            }
+        }
+        if answer["items"].as_array().is_none_or(Vec::is_empty) {
+            return;
+        }
+        for (n, tool, title) in &self.more_sessions {
+            let add = |list: &mut Value, of: &str, change: &dyn Fn(&mut Value)| {
+                let list = list.as_array_mut().expect("a list");
+                list.retain(|v| v["id"] != id_of(of, n));
+                let mut v = list
+                    .iter()
+                    .find(|v| v["id"] == id_of(of, "4"))
+                    .expect("a working one")
+                    .clone();
+                v["id"] = id_of(of, n).into();
+                change(&mut v);
+                list.push(v);
+            };
+            add(&mut answer["sessions"], SESSION, &|v| {
+                v["agent"] = (*tool).into();
+                v["item"] = id_of(ITEM, n).into();
+            });
+            add(&mut answer["items"], ITEM, &|v| {
+                v["title"] = (*title).into();
+                v["holder"]["session"] = id_of(SESSION, n).into();
+            });
+        }
+    }
+}
+
+/// The ids of the fake core's sessions and items, without their last digit.
+const SESSION: &str = "5e55a1c0-0000-4000-8000-0000000000a";
+const ITEM: &str = "17e40000-0000-4000-8000-0000000000b";
+
+fn id_of(of: &str, n: &str) -> String {
+    format!("{of}{n}")
+}
+
 /// What the core does with a decision: a link of a stop made or taken back, and the question
 /// gone.
 fn decide_link(links: &mut Value, choices: Option<&Value>, d: &Value) {
@@ -580,6 +650,7 @@ impl Scene {
             now,
             account: api::local::AccountAnswer::SignedOut,
             wide: false,
+            window: None,
         };
         s.send(Msg::Connected {
             core_version: "0.1.0".into(),
@@ -635,6 +706,7 @@ impl Scene {
                         body,
                     })
                 });
+                self.files.lock().unwrap().add_hands(&mut body);
                 // A board's sessions that are a teammate's carry that person.
                 if let Some(sessions) = body.get_mut("sessions").and_then(Value::as_array_mut) {
                     let people = self.files.lock().unwrap().people.clone();
@@ -687,9 +759,11 @@ impl Scene {
         });
     }
 
-    /// The window's size: the app's first size, or a wide one.
+    /// The window's size: its own, the app's first size, or a wide one.
     pub fn size(&self) -> (f32, f32) {
-        if self.wide {
+        if let Some(size) = self.window {
+            size
+        } else if self.wide {
             (1320., 860.)
         } else {
             (
@@ -2471,6 +2545,20 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("history", history()),
         ("plans", plans()),
         ("plans-by-provider", plans_by_provider()),
+        ("plans-order", plans_order()),
+        ("plans-order-narrow", plans_order_narrow()),
+        ("plans-order-small", plans_order_small()),
+        ("plans-order-states", plans_order_states()),
+        ("plans-order-circle", plans_order_circle()),
+        ("plans-order-done", plans_order_done()),
+        ("plans-order-long", plans_order_long()),
+        ("plans-order-menu", plans_order_menu()),
+        ("plans-order-told", plans_order_told()),
+        ("plans-order-not-saved", plans_order_not_saved()),
+        (
+            "plans-order-not-saved-narrow",
+            plans_order_not_saved_narrow(),
+        ),
         ("files-empty", files_empty()),
         ("files-up-to-date", files_up_to_date()),
         ("files-waiting", files_waiting()),
