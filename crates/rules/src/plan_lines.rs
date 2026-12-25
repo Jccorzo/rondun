@@ -87,6 +87,20 @@ pub fn lines(text: &str) -> Vec<String> {
     lines.collect()
 }
 
+/// The lines `Waits for:` and `Part of:` of a text that count for nothing because of where they
+/// stand: below a heading, in a block of code or in front matter.
+pub fn out_of_place(text: &str) -> Vec<String> {
+    let read: HashSet<usize> = Head::of(text).lines.iter().map(|l| l.end).collect();
+    let mut end = 0;
+    let others = text.split_inclusive('\n').filter(|line| {
+        end += line.len();
+        !read.contains(&end)
+    });
+    // `Done:` with something behind it is a line of many texts.
+    let others = others.filter(|l| order_line(l).is_some_and(|(key, _)| key != Key::Done));
+    others.map(|l| l.trim().to_owned()).collect()
+}
+
 /// What such lines say.
 pub fn read(lines: &[String]) -> PlanLines {
     say(lines.iter().filter_map(|l| order_line(l)))

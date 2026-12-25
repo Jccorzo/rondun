@@ -20,9 +20,11 @@ mod cases;
 mod files;
 mod graph;
 mod shown;
+mod told;
 pub(crate) mod words;
-pub use files::{may, names_private, plan_order};
+pub use files::{may, names_private, new_private_name, plan_order};
 pub use shown::{groups, header, menu, opened, row, state, then};
+pub use told::told;
 pub use words::*;
 
 closed_list! {
@@ -451,13 +453,24 @@ impl Sentence {
             .iter()
             .map(|p| match p {
                 Piece::Plain(t) | Piece::Warning(t) => t.clone(),
-                Piece::Person(t) => crate::message::one_line(t),
-                Piece::Name(t) | Piece::WarningName(t) => {
-                    format!("“{}”", crate::message::one_line(t))
-                }
+                Piece::Person(t) => cut(t),
+                Piece::Name(t) | Piece::WarningName(t) => format!("“{}”", cut(t)),
             })
             .collect()
     }
+}
+
+/// A name on one line. An agent may write it into a file again, so one that was cut says so.
+fn cut(name: &str) -> String {
+    let mut line = crate::message::one_line(name);
+    let letters = |text: &str| {
+        let hidden = |c: &char| c.is_control() || c.is_whitespace();
+        text.chars().filter(|c| !hidden(c)).count()
+    };
+    if letters(name) > letters(&line) {
+        line.push('…');
+    }
+    line
 }
 
 /// One group of the list.
@@ -1227,8 +1240,14 @@ mod tests {
         assert!(cut.len() < 100);
         assert_eq!(
             sentence.quoted(),
-            format!("Should wait for “{cut}”, which is not there")
+            format!("Should wait for “{cut}…”, which is not there")
         );
+        // Only a name that lost letters is marked as cut.
+        let whole = "x".repeat(60);
+        let same = name(&format!("{whole}\u{3}\u{2028} "));
+        assert_eq!(same.quoted(), format!("“{whole}”"));
+        let longer = name(&format!("{whole}y"));
+        assert_eq!(longer.quoted(), format!("“{whole}…”"));
     }
 
     #[test]

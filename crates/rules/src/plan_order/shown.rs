@@ -224,7 +224,7 @@ fn free(order: &Order, stand: &Stand, plan: usize) -> Option<Sentence> {
 
 /// Whether the sentence of a wait says how far the other plan is.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Far {
+pub(super) enum Far {
     Said,
     LeftOut,
 }
@@ -257,8 +257,6 @@ fn waits_for(
     let first = first_said(at)?;
     let on = &order.plans[plan].on;
     let plans = || names(order, on, whole);
-    let name = |text: &str| Sentence::from(Piece::Name(text.to_owned()));
-    let person = |who: &str| Sentence::from(Piece::Person(who.to_owned()));
     let in_a_circle = |wait: &OpenWait| {
         let which = match wait.ring? {
             Ring::ThisOne => WHICH_WAITS_FOR_THIS,
@@ -268,7 +266,25 @@ fn waits_for(
         out.push(Piece::Warning(which.to_owned()));
         Some(out)
     };
-    let mut out = match &first.on {
+    let mut out = match (waits_for_no_plan(&first.on), in_a_circle(first)) {
+        (Some(waits), _) => waits,
+        (None, Some(name)) => return Some(Sentence::of(WAITS_FOR, &[("names", name)])),
+        (None, None) => waits_for_plans(order, stands, on, far, whole),
+    };
+    let and_plans = matches!(first.on, On::You(_) | On::Person { .. } | On::Words(_));
+    let circle = at.waits.iter().find_map(in_a_circle);
+    if let Some(names) = circle.or_else(|| (and_plans && !on.is_empty()).then(plans)) {
+        out.append(Sentence::of(AND_FOR, &[("names", names)]));
+    }
+    Some(out)
+}
+
+/// The sentence of a wait for something else than a plan that its reader sees. `None` for a plan.
+pub(super) fn waits_for_no_plan(on: &On) -> Option<Sentence> {
+    let name = |text: &str| Sentence::from(Piece::Name(text.to_owned()));
+    let person = |who: &str| Sentence::from(Piece::Person(who.to_owned()));
+    Some(match on {
+        On::Plan(_) => return None,
         On::You(what) => Sentence::of(WAITS_FOR_YOU, &[("what", name(what))]),
         On::Person { who, what } => {
             let values = [("who", person(who)), ("what", name(what))];
@@ -285,22 +301,25 @@ fn waits_for(
         }
         On::Words(words) if words.is_empty() => Sentence::of(WAITS_FOR_NOTHING_SAID, &[]),
         On::Words(words) => Sentence::of(WAITS_FOR, &[("names", name(words))]),
-        On::Plan(_) => match (in_a_circle(first), on.as_slice()) {
-            (Some(name), _) => return Some(Sentence::of(WAITS_FOR, &[("names", name)])),
-            (None, [to]) if far == Far::Said && stands[*to].begun => {
-                let far = Piece::Plain(how_far(order, *to)).into();
-                let values = [("name", called(order, *to, whole)), ("far", far)];
-                Sentence::of(WAITS_FOR_BEGUN, &values)
-            }
-            (None, _) => Sentence::of(WAITS_FOR, &[("names", plans())]),
-        },
-    };
-    let and_plans = matches!(first.on, On::You(_) | On::Person { .. } | On::Words(_));
-    let circle = at.waits.iter().find_map(in_a_circle);
-    if let Some(names) = circle.or_else(|| (and_plans && !on.is_empty()).then(plans)) {
-        out.append(Sentence::of(AND_FOR, &[("names", names)]));
+    })
+}
+
+/// The sentence of a wait for these plans: of one that has begun also how far it is.
+pub(super) fn waits_for_plans(
+    order: &Order,
+    stands: &[Stand],
+    on: &[usize],
+    far: Far,
+    whole: Option<usize>,
+) -> Sentence {
+    match on {
+        [to] if far == Far::Said && stands[*to].begun => {
+            let far = Piece::Plain(how_far(order, *to)).into();
+            let values = [("name", called(order, *to, whole)), ("far", far)];
+            Sentence::of(WAITS_FOR_BEGUN, &values)
+        }
+        on => Sentence::of(WAITS_FOR, &[("names", names(order, on, whole))]),
     }
-    Some(out)
 }
 
 /// How far a plan is that has begun: "2 of 6 done" or "in progress".
@@ -319,7 +338,7 @@ fn called(order: &Order, plan: usize, whole: Option<usize>) -> Sentence {
 }
 
 /// "A", "A and B", "A, B and 2 more"
-fn names(order: &Order, plans: &[usize], whole: Option<usize>) -> Sentence {
+pub(super) fn names(order: &Order, plans: &[usize], whole: Option<usize>) -> Sentence {
     let name = |at: usize| called(order, plans[at], whole);
     match plans.len() {
         0 => Sentence::default(),

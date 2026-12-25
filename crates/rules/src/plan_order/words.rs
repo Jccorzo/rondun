@@ -204,23 +204,30 @@ sentences! {
     ONLY_A_PERSON "plan_only_a_person" "An agent writes these lines in the plan's file.", "An agent asked for a change that only a person makes here";
 }
 
-// What the answer of sync_file_write says to an agent. No screen shows these, so the lists have none
-// of them. Names come from files that others may have written: fill with `Sentence::of`, and read with
-// `Sentence::quoted`.
+// What an agent is told of the text it saved: the answer of sync_file_write and of `rondun files
+// put` ([`super::told`]). No screen shows these, so the lists have none of them. Names come from
+// files that others may have written: fill with `Sentence::of`, and read with `Sentence::quoted`.
 constants! {
-    TOLD_WAITS "It {waits}.", "sync_file_write: a new wait; {waits} is its sentence, in small letters";
-    TOLD_OWNER "It waits for the owner of the plan: {what}. Don't do it yourself.", "sync_file_write: a new wait for the person whose plan it is";
-    TOLD_WORDS "It waits for {what}, which names no plan here.", "sync_file_write: a new wait for words";
-    TOLD_GONE "The text no longer says `Waits for: {written}`. If the plan still waits, write the line again.", "sync_file_write: a wait of the old text is gone";
-    TOLD_PERSON_GONE "The text no longer says `Waits for: {written}`. Only a person ends this wait.", "sync_file_write: a wait for a person is gone";
-    TOLD_NOT_THERE "{path} is not on this machine, so the plan does not wait for it.", "sync_file_write: the plan it names is not there";
-    TOLD_SEVERAL "{n} plans are called {file}: write the whole path.", "sync_file_write: a name that fits several plans";
-    TOLD_CIRCLE "These wait for each other: {names}. One must go first.", "sync_file_write: a circle";
-    TOLD_NOTHING_BESIDE "`Waits for: nothing` does not count beside another wait.", "sync_file_write: both stand in the text";
-    TOLD_DONE_DAY "`Done:` needs a day, such as 2026-12-24.", "sync_file_write: a line Done: without a day";
-    TOLD_DONE_STEPS "`Done:` is ignored: the steps say {done} of {total}.", "sync_file_write: a line Done: in a plan with steps";
-    TOLD_NO_WHOLE "`Part of: {written}` names no plan here.", "sync_file_write: a line Part of: that names no plan";
-    TOLD_NAME_THEM "In a shared plan, name the person: `Waits for: @name: …`.", "sync_file_write: `the owner:` in a shared plan";
-    TOLD_NAMES_PRIVATE "Everyone who gets this file can read the name of your person's private plan.", "sync_file_write: a shared plan names a private one, as it did before";
-    TOLD_PRIVATE_REFUSED "A shared plan can't name a private one. Write `Waits for: @name: a private plan`, with your person's first name.", "sync_file_write refuses a new line that names a private plan";
+    TOLD_WAITS "It {waits}.", "A new wait; {waits} is its sentence, in small letters";
+    TOLD_OWNER "It waits for the owner of the plan: {what}. Don't do it yourself.", "A new wait for the person whose plan it is";
+    TOLD_WORDS "It waits for the words {what}, not for a plan or a person. A plan is written as its path (`plans/….md`), a person as `@name: what they do`.", "A new wait for words";
+    TOLD_BEGUN "This plan has begun already, so what it waits for does not hold it back.", "A new wait in a plan with a step done or in progress";
+    TOLD_OVER "{name} is done already, so the plan does not wait for it.", "A new wait for a plan that is done";
+    TOLD_EMPTY "A line `Waits for:` is empty, so the plan waits for something that nobody knows. Write what it waits for behind the colon, one line for each thing.", "A line with nothing behind its colon, as with a list below it";
+    TOLD_NAME_THEM "Nobody knows who the owner of a shared plan is. Name the person: `Waits for: @name: …`.", "`the owner:` in a shared plan";
+    TOLD_SEVERAL "{n} plans are called {file}: write the whole path.", "A name that fits several plans";
+    TOLD_NOT_THERE "{path} is not among the plans of this project on this machine, so the plan does not wait for it until it is there.", "The plan it names is not there";
+    TOLD_CIRCLE "These wait for each other: {names}. One must go first: take its wait away.", "A circle";
+    TOLD_NOTHING_BESIDE "`Waits for: nothing` does not count beside another wait.", "Both stand in the text";
+    TOLD_PART "It is part of {name}.", "A new whole";
+    TOLD_NO_WHOLE "`Part of:` {written} is not the path of a plan here, so the line counts for nothing.", "A line Part of: that names no plan";
+    TOLD_WHOLE_IS_PART "`Part of:` {written} counts for nothing: that plan is a part of this one.", "Two plans that say they are parts of each other";
+    TOLD_DONE_DAY "A line `Done:` counts for nothing without a day. It says that the whole plan is finished, as in `Done: 2026-12-24`.", "A line Done: without a day";
+    TOLD_DONE_STEPS "`Done:` is ignored: the plan has steps, and {done} of {total} are done.", "A line Done: in a plan with steps";
+    TOLD_OUT_OF_PLACE "{line} counts for nothing there. Such a line stands under the title, before the next heading, and not in a block of code.", "A line of the order that is not read";
+    TOLD_GONE "The text no longer says `Waits for:` {written}. If the plan still waits, write the line again.", "A wait of the old text is gone";
+    TOLD_PERSON_GONE "The text no longer says `Waits for:` {written}. Only a person ends this wait: if nobody told you that it is over, write the line again.", "A wait for a person is gone";
+    TOLD_PRIVATE_GONE "The text no longer waits for a private plan. If it still does, write `Waits for: @name: a private plan`, with the first name of the person whose plan it is.", "A shared plan named a private one, and does not any more";
+    TOLD_NAMES_PRIVATE "Everyone who gets this file can read the name of your person's private plan. In its place write `Waits for: @name: a private plan`, with your person's first name.", "A shared plan names a private one, as it did before";
+    TOLD_PRIVATE_REFUSED "Not saved: a shared plan can't name a private one, and {name} is one. Leave it out. A wait for it is written `Waits for: @name: a private plan`, with the first name of the person whose plan it is.", "Refuses a new line that names a private plan";
 }

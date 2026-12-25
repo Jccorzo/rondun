@@ -254,14 +254,20 @@ pub fn may(
 /// path or by a file's name that only such a plan has. Everybody who gets the file would read it,
 /// so nobody may write it: a person here, and an agent with a tool.
 pub fn names_private(plans: &[PlanFacts<'_>], plan: usize, new: &PlanLines) -> bool {
+    new_private_name(plans, plan, new).is_some()
+}
+
+/// The first name that [`names_private`] speaks of, to say it to who wrote it.
+pub fn new_private_name(plans: &[PlanFacts<'_>], plan: usize, new: &PlanLines) -> Option<String> {
     if is_private(plans[plan].path) {
-        return false;
+        return None;
     }
     let files = Files::of(plans);
     let had = files.private_names(plan, plans[plan].lines);
     let had: HashSet<String> = had.map(|n| n.key).collect();
     let mut names = files.private_names(plan, new);
-    names.any(|n| !had.contains(&n.key))
+    let name = names.find(|n| !had.contains(&n.key))?;
+    Some(files.for_a_screen(plan, &name.path))
 }
 
 // ---- Which plan a path means ----
@@ -275,7 +281,7 @@ fn name_of(path: &str) -> &str {
 }
 
 /// What a path in a plan's lines means.
-enum Found {
+pub(super) enum Found {
     Plan(usize),
     /// So many plans have this file name.
     Several(usize),
@@ -288,13 +294,14 @@ enum Found {
 
 /// The name of a private plan in a shared one.
 struct PrivateName {
+    path: String,
     key: String,
     /// It is one of this reader's own, on this computer.
     mine: bool,
 }
 
 /// The plans of a list by their paths. Paths are compared by [`key_of`].
-struct Files<'a> {
+pub(super) struct Files<'a> {
     plans: &'a [PlanFacts<'a>],
     by_path: HashMap<(&'a str, String), usize>,
     /// By the file's name alone.
@@ -302,7 +309,7 @@ struct Files<'a> {
 }
 
 impl<'a> Files<'a> {
-    fn of(plans: &'a [PlanFacts<'a>]) -> Files<'a> {
+    pub(super) fn of(plans: &'a [PlanFacts<'a>]) -> Files<'a> {
         let mut by_path = HashMap::new();
         let mut by_name: HashMap<_, Vec<usize>> = HashMap::new();
         for (i, p) in plans
@@ -323,7 +330,7 @@ impl<'a> Files<'a> {
     }
 
     /// What `path` means in the plan `from`. A shared plan finds only shared ones.
-    fn find(&self, from: usize, path: &str) -> Found {
+    pub(super) fn find(&self, from: usize, path: &str) -> Found {
         self.look(from, path, !is_private(self.plans[from].path))
     }
 
@@ -342,7 +349,7 @@ impl<'a> Files<'a> {
 
     /// A path for a screen. Of one that leads through somebody's disk, or into another project,
     /// only the file's name.
-    fn for_a_screen(&self, from: usize, path: &str) -> String {
+    pub(super) fn for_a_screen(&self, from: usize, path: &str) -> String {
         let inside = self.inside(from, path);
         let of_a_disk = |p: &str| p.starts_with(['/', '~']) || p.as_bytes().get(1) == Some(&b':');
         let inside = inside.filter(|p| !of_a_disk(p));
@@ -393,7 +400,7 @@ impl<'a> Files<'a> {
     }
 
     /// The plan that these lines of `plan` make its whole. Not the top one yet.
-    fn whole_of(&self, plan: usize, lines: &PlanLines) -> Option<usize> {
+    pub(super) fn whole_of(&self, plan: usize, lines: &PlanLines) -> Option<usize> {
         match self.find(plan, lines.part_of.as_deref()?) {
             Found::Plan(whole) if whole != plan => Some(whole),
             _ => None,
@@ -443,6 +450,7 @@ impl<'a> Files<'a> {
             };
             named.then(|| PrivateName {
                 key: from_personal(&path),
+                path,
                 mine,
             })
         })
