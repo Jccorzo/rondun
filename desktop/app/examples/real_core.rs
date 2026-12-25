@@ -396,7 +396,7 @@ fn plans(world: &World, app: &mut App, cx: &mut HeadlessAppContext, out: &Path) 
         app.settle("the plans", all_there);
     }
     let text_of = |path: &str| std::fs::read_to_string(folder.join(path)).unwrap();
-    assert_eq!(app.stands(mail), "Can start: Now: Write the words");
+    assert_eq!(app.stands(mail), "Can start: Written by hand");
     let bought = "Needs you: Waits for you: buy the card reader";
     assert_eq!(app.stands(reader), bought);
 
@@ -413,7 +413,7 @@ fn plans(world: &World, app: &mut App, cx: &mut HeadlessAppContext, out: &Path) 
     shoot(cx, &app.model, out, "real-plans-waits");
     app.press(Action::Undo);
     assert_eq!(text_of(mail), mail_text);
-    assert_eq!(app.stands(mail), "Can start: Now: Write the words");
+    assert_eq!(app.stands(mail), "Can start: Written by hand");
     assert_eq!(app.told(), "-");
 
     // "I did it" on the row.

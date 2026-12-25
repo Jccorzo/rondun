@@ -218,7 +218,7 @@ fn menu_words(menu: &PlanMenuProps) -> String {
 #[test]
 fn a_wait_is_added_from_the_menu_and_undone() {
     let mut s = shop(&SHOP);
-    assert_eq!(s.stands("f2"), "Can start: Now: Write it");
+    assert_eq!(s.stands("f2"), "Can start: Written by hand");
     assert_eq!(
         s.row("f2").more.expect("…").spoken,
         "More for Send a mail when it is ready"
@@ -276,7 +276,7 @@ fn a_wait_is_added_from_the_menu_and_undone() {
     assert!(!s.m.can_change_plans(), "one at a time");
     s.answers(&[Out::Ask(ask)]);
     assert_eq!(s.core.plan_text("f2"), MAIL);
-    assert_eq!(s.stands("f2"), "Can start: Now: Write it");
+    assert_eq!(s.stands("f2"), "Can start: Written by hand");
     assert_eq!(s.told(), "-");
     assert!(s.m.can_change_plans());
 }
@@ -888,7 +888,7 @@ fn without_an_answer_the_plans_say_whether_it_was_saved() {
     s.m.update(Msg::Disconnected { now: T0 });
     connect(&mut s);
     assert_eq!(s.told(), "-");
-    assert_eq!(s.stands("f2"), "Can start: Now: Write it");
+    assert_eq!(s.stands("f2"), "Can start: Written by hand");
 }
 
 #[test]

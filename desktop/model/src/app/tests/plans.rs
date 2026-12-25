@@ -894,6 +894,29 @@ fn the_keys_go_from_plan_to_plan() {
 const NOT_FREE: &str =
     "This plan is not free yet. The lines under its title say what it waits for.";
 
+/// The core names the first open step of a plan that nobody has begun. Nothing goes on there.
+#[test]
+fn a_plan_that_nobody_has_begun_says_no_step_it_is_at() {
+    let mut plan = plan(1, "plans/hours.md", "Opening hours", (0, 0, 2), None);
+    plan["summary"]["current_step"] = "Ask the staff".into();
+    let row = |plan: &Value| {
+        let m = shop_with(std::slice::from_ref(plan));
+        m.plans_props(T0).groups[0].rows[0].clone()
+    };
+    let not_begun = row(&plan);
+    assert_eq!(text(&not_begun.sentence), "Written by hand");
+    assert_eq!(not_begun.narrow.as_deref(), None);
+    assert!(!not_begun.spoken.contains("Now"), "{}", not_begun.spoken);
+    plan["agents"] = json!(["codex"]);
+    assert_eq!(text(&row(&plan).sentence), "Codex");
+
+    plan["summary"]["done"] = 1.into();
+    let begun = row(&plan);
+    assert_eq!(text(&begun.sentence), "Codex · Now: Ask the staff");
+    let narrow = Some("1 of 3 done · Now: Ask the staff");
+    assert_eq!(begun.narrow.as_deref(), narrow);
+}
+
 #[test]
 fn whoever_starts_a_plan_that_waits_is_told_through_every_door() {
     let mut m = shop_with(&the_shop());

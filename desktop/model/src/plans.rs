@@ -549,7 +549,8 @@ impl AppModel {
         let provenance = tagged.and_then(|r| self.provenance(r));
 
         let progress = progress(&p.summary);
-        let step = p.summary.current_step.as_ref();
+        // Nothing goes on in a plan that nobody has begun, though the core names its first step.
+        let step = (p.summary.current_step.as_ref()).filter(|_| stand.begun);
         let bar_says_it = of == RowOf::Tab && row.sentence.is_none() && row.marked.is_none();
         let at = row.marked.or_else(|| step.map(|s| format!("Now: {s}")));
         let tools = tools_line(p);
@@ -565,7 +566,7 @@ impl AppModel {
                 if parts.is_empty() {
                     parts.push(BY_HAND.to_owned());
                 }
-                let narrow = progress.as_ref().map(|g| {
+                let narrow = progress.as_ref().filter(|_| stand.begun).map(|g| {
                     let (done, total) = (g.done.to_string(), g.total.to_string());
                     let far = fill(
                         plan_order::STEPS_DONE,
