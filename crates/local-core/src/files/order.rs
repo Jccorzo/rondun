@@ -8,7 +8,7 @@
 //! two changes at once can't close a circle that neither of them sees.
 
 use super::blobs::sha256_hex;
-use super::local::{IN_CONFLICT, READ_ONLY_HERE, check_size, write_locked};
+use super::local::{IN_CONFLICT, READ_ONLY_HERE, check_size, told_to_a_person, write_locked};
 use super::views::{read_plan_markdown, refused};
 use super::{FilesError, folder_of, locked, ready_folder};
 use api::local::{LocalPlanOrder, LocalPlanOrderAnswer, LocalPlanOrderChange};
@@ -19,7 +19,7 @@ use rules::plan_order::{
     self as order, On, Order, Piece, PlanChange, PlanFacts, Sentence, WaitToEnd,
 };
 use rules::project_file::{self as pf, FileSync, PlanCounts, VersionSource};
-use rules::{Code, Millis, Refusal};
+use rules::{Code, Millis};
 use std::cmp::Reverse;
 use std::path::Path;
 use store::{FileRow, ProjectRow, Store, StoreError};
@@ -60,9 +60,7 @@ pub fn change(
     let answer = under_lock(store, folders, project, file, &ask, now);
     let answer = answer.map_err(|e| match e {
         FilesError::Io(_) => refused(Code::LocalStore, order::CANT_BE_WRITTEN),
-        // The sentence of a write speaks to an agent that sent the whole text.
-        e if is_stale(&e) => Refusal::new(Code::Stale).into(),
-        e => e,
+        e => told_to_a_person(e),
     })?;
     if answer.changed {
         let _ = super::mirror::sync_project_mirrors(store, folders, project);
@@ -79,7 +77,13 @@ fn under_lock(
     ask: &Ask<'_>,
     now: Millis,
 ) -> Result<LocalPlanOrderAnswer, FilesError> {
-    let held = locked(store, folders, project)?;
+    // The project joined another one or was removed: the plan is not where the person saw it.
+    let held = locked(store, folders, project).map_err(|e| match e {
+        FilesError::Refused(r) if r.code == Code::NotFound => {
+            refused(Code::NotFound, order::MOVED_OR_RENAMED)
+        }
+        e => e,
+    })?;
     let mut once = || change_locked(store, folders, &held, file, ask, now);
     match once() {
         // No program of rondun writes now, but an editor did: once more, in its text.

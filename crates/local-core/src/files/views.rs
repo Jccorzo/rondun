@@ -529,7 +529,8 @@ pub fn restore(
         VersionSource::Folder,
         None,
         now,
-    )?;
+    )
+    .map_err(super::local::told_to_a_person)?;
     Ok(file_view(store, &blobs, &row))
 }
 

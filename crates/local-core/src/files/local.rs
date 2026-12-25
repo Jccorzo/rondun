@@ -17,6 +17,15 @@ pub type MadeBy = VersionSource;
 pub const STALE_WRITE: &str = "The file changed since you read it (or you didn't read it). \
 Read it again, merge your change, and write with the new `seen`.";
 
+/// Why a write that a person asked for was refused. [`STALE_WRITE`] speaks to an agent that sent
+/// the whole text, so a person gets the sentence of the code.
+pub(super) fn told_to_a_person(e: FilesError) -> FilesError {
+    match e {
+        FilesError::Refused(r) if r.code == Code::Stale => Refusal::new(Code::Stale).into(),
+        e => e,
+    }
+}
+
 /// The sentence for a change of a file that a shortcut brought here.
 pub(super) const READ_ONLY_HERE: &str = "This file is from another project: read only here.";
 

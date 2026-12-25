@@ -3,6 +3,7 @@
 
 use api::project::{ProjectRef, Projects, ShortcutView};
 use api::requests::One;
+use api::socket::SocketRequest;
 use api::{MachineId, ProjectId, RepositoryId, ShortcutId, TeamId, Time, Word};
 use local_core::files::{PassOptions, folder_of, pass};
 use local_core::local::ApiCall;
@@ -12,7 +13,7 @@ use local_core::stored::StoreLocal;
 use rules::actions::Surface;
 use rules::plan_order as words;
 use rules::project::ShortcutStatus;
-use rules::project_file::{FileSync, HeldBack, MAX_FILE_BYTES};
+use rules::project_file::{FileSync, HeldBack, MAX_FILE_BYTES, VersionSource};
 use rules::project_presence::{FETCH_UP_TO_MIN, Presence};
 use rules::session::{Agent, HookEvent};
 use rules::{Code, Millis};
@@ -21,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use store::Store;
+use testkit::core::FakeCore;
 use testkit::server::{FakeServer, TestPerson, new_id};
 
 const T0: Millis = Millis(1_800_000_000_000);
@@ -170,6 +172,23 @@ impl Place {
         let (status, body) = self.ask("local_project_file_create", &[&self.project], &body);
         assert_eq!(status, 200, "{path}: {body}");
         body["id"].as_str().unwrap().to_owned()
+    }
+
+    /// A plan in the project docs of this computer: the ids of both.
+    fn plan_of_another_project(&self, path: &str, text: &str) -> (String, String) {
+        self.with(|s| {
+            let mut event = start("d1");
+            event.root_key = "path:/work/docs".into();
+            event.repository_name = "docs".into();
+            let repository = s.apply_event(&event, T0).unwrap().session.unwrap();
+            let repository = repository.repository_id;
+            let (folders, by) = (&self.folders, VersionSource::Folder);
+            let docs = local_core::files::project_of_repository(s, folders, &repository, T0);
+            let docs = docs.unwrap().id;
+            let file =
+                local_core::files::write_text(s, folders, &docs, path, text, None, by, None, T0);
+            (docs, file.unwrap().id)
+        })
     }
 
     /// Writes as an editor does: rondun hears nothing of it.
@@ -479,19 +498,7 @@ fn a_plan_that_cant_be_chosen_is_refused_with_its_name() {
     let launch = p.plan(LAUNCH, "# Launch\n\nDone: 2026-12-24\n");
     let reader = p.plan(READER, "# Card reader\n");
     let notes = p.plan("notes.md", "# Notes\n");
-    let other = p.with(|s| {
-        let folders = &p.folders;
-        let mut event = start("d1");
-        event.root_key = "path:/work/docs".into();
-        event.repository_name = "docs".into();
-        let session = s.apply_event(&event, T0).unwrap().session.unwrap();
-        let docs = local_core::files::project_of_repository(s, folders, &session.repository_id, T0);
-        let by = rules::project_file::VersionSource::Folder;
-        let id = docs.unwrap().id;
-        local_core::files::write_text(s, folders, &id, STOCK, "# Pages\n", None, by, None, T0)
-            .unwrap()
-            .id
-    });
+    let (_, other) = p.plan_of_another_project(STOCK, "# Pages\n");
     let cases = [
         (wait_for(&stock), "Stock: already waits for this one."),
         (wait_for(&prices), "Prices: it is this plan."),
@@ -986,4 +993,279 @@ async fn a_file_in_conflict_or_not_on_this_computer_is_not_written() {
     assert_eq!(p.refused(PRICES, &wait_for(&copy.id)), gone);
     p.plan(STOCK, "# Stock\n\n- [ ] Count\n");
     assert_eq!(p.change(PRICES, &wait_for(&p.id(STOCK)))["changed"], true);
+}
+
+/// The fake core that the app's tests ask, beside the real one, with the same plans.
+struct Both {
+    p: Place,
+    fake: Arc<FakeCore>,
+}
+
+impl Both {
+    fn new(plans: &[(&str, &str)]) -> Both {
+        let both = Both {
+            p: Place::new(),
+            fake: FakeCore::demo(T0.into()),
+        };
+        for (path, text) in plans {
+            both.p.plan(path, text);
+            both.put(path, text);
+        }
+        both
+    }
+
+    /// Gives the fake core a file that the real one has.
+    fn put(&self, path: &str, text: &str) {
+        let project = (self.p.project.as_str(), "shop");
+        let file = self.p.id(path);
+        self.fake.put_plan(project, &file, path, text, T0.into());
+    }
+
+    /// An editor saves the file, in both, and rondun has seen it.
+    fn edit(&self, path: &str, text: &str) {
+        let (folders, project) = (&self.p.folders, self.p.project.as_str());
+        let seen = local_core::files::blobs::sha256_hex(self.p.text(path).as_bytes());
+        let (seen, by) = (Some(seen.as_str()), VersionSource::Folder);
+        self.p.with(|s| {
+            let written =
+                local_core::files::write_text(s, folders, project, path, text, seen, by, None, T0);
+            written.unwrap()
+        });
+        self.put(path, text);
+    }
+
+    fn fake_answer(&self, name: &str, params: &[&str], body: &Value) -> (u16, Value) {
+        let route = api::routes::route(name).unwrap();
+        self.fake.answer(&SocketRequest {
+            id: 1,
+            method: route.method,
+            path: api::routes::fill(route.path, params),
+            body: Some(body.clone()).filter(|b| !b.is_null()),
+        })
+    }
+
+    /// Asks both the same: they answer the same, and the files are the same after it.
+    fn ask(&self, name: &str, params: &[&str], body: &Value) -> (u16, Value) {
+        let (fake, mut answer) = self.fake_answer(name, params, body);
+        let (real, mut body_of_real) = self.p.ask(name, params, body);
+        // The fake core has no projects to show beside a refusal.
+        for one in [&mut answer, &mut body_of_real] {
+            one.as_object_mut().unwrap().remove("current");
+        }
+        assert_eq!((fake, &answer), (real, &body_of_real), "{name} {body}");
+        (real, answer)
+    }
+
+    /// One change, and what the list of plans says after it.
+    fn order(&self, path: &str, body: &Value) -> (u16, Value) {
+        let file = self.p.id(path);
+        let answer = self.ask("local_project_file_order", &[&self.p.project, &file], body);
+        assert_eq!(self.fake.plan_text(&file), self.p.text(path), "{body}");
+        self.list();
+        answer
+    }
+
+    /// The list of plans. The fake core knows no sessions of a plan.
+    fn list(&self) {
+        let lists = [
+            self.fake_answer("local_plans", &[], &Value::Null),
+            self.p.ask("local_plans", &[], &Value::Null),
+        ];
+        let [fake, real] = lists.map(|(status, mut list)| {
+            for plan in list["plans"].as_array_mut().unwrap() {
+                let plan = plan.as_object_mut().unwrap();
+                plan.retain(|key, _| !["session", "agents", "turns"].contains(&key.as_str()));
+            }
+            (status, list)
+        });
+        assert_eq!(fake, real);
+    }
+
+    /// Undo of a change. The answer is a view of the file, which the fake core has only in part.
+    fn undo(&self, path: &str, answer: &Value) -> u16 {
+        let file = self.p.id(path);
+        let route = "local_project_file_restore";
+        let status = self
+            .ask(route, &[&self.p.project, &file], &answer["undo"])
+            .0;
+        assert_eq!(self.fake.plan_text(&file), self.p.text(path));
+        self.list();
+        status
+    }
+}
+
+/// Every kind of request, in both cores: what is written, what changes nothing and what is
+/// refused, word for word.
+#[test]
+fn the_fake_core_of_the_apps_tests_answers_as_this_one() {
+    let both = Both::new(&[
+        (STOCK, "# Stock\n\n- [ ] Count\n"),
+        (PRICES, "# Prices\n"),
+        (LAUNCH, "# Launch\n"),
+        (READER, "# Card reader\n"),
+        ("plans/old.md", "# Old\n\nDone: 2026-12-24\n"),
+        (
+            "plans/the reader (new).md",
+            "# The new reader\n\n- [x] Buy it\n- [ ] Try it\n",
+        ),
+    ]);
+    let id = |path: &str| both.p.id(path);
+    let (stock, prices, launch) = (id(STOCK), id(PRICES), id(LAUNCH));
+    let (reader, old, new) = (
+        id(READER),
+        id("plans/old.md"),
+        id("plans/the reader (new).md"),
+    );
+    let person = |who: &str, what: &str| json!({"change": "wait_for", "who": who, "what": what});
+    let mine = |what: &str| json!({"change": "wait_for", "what": what});
+    let written = |change: &str, text: &str| json!({"change": change, "written": text});
+    let done = |day: &str| json!({"change": "done", "day": day});
+    let one = |change: &str| json!({ "change": change });
+    let (gone, long) = (new_id(), "é".repeat(201));
+
+    let waits = "# Prices\n\nWaits for: plans/stock.md, stock.md, @Luis: count\nWaits for: \
+                 plans/gone.md\nWaits for: the table\nPart of: plans/launch.md\n\n- [ ] One\n";
+    #[rustfmt::skip]
+    let cases: &[(&str, &str, Vec<Value>)] = &[
+        // What can be written, and the same once more.
+        (PRICES, "# Prices\n\nWords.\n", vec![
+            wait_for(&stock), wait_for(&new), wait_for(&launch), part_of(&launch), part_of(&stock),
+            person("@Luis", " order two scanners "), done("2026-12-24"), one("not_done"),
+            one("not_part_of"), no_wait(&launch), no_wait(&stock),
+        ]),
+        (PRICES, "\u{feff}# Prices\r\n\r\nWaits for: nothing\r\n\r\n- [ ] One", vec![
+            wait_for(&stock), no_wait(&stock),
+        ]),
+        (READER, "# Card reader\n", vec![
+            mine("buy the reader"), wait_for(&stock), written("did_it", "the owner: buy the reader"),
+            no_wait(&stock), part_of(&launch), wait_for(&prices),
+        ]),
+        // One of several waits, by its plan and by a text.
+        (PRICES, waits, vec![no_wait(&stock)]),
+        (PRICES, waits, vec![written("no_wait", "stock.md")]),
+        (PRICES, waits, vec![written("no_wait", "plans/gone.md"), written("no_wait", "the table")]),
+        (PRICES, waits, vec![written("did_it", "@Luis: count")]),
+        (PRICES, waits, vec![part_of(&new)]),
+        // A plan, a text and a day that are not there.
+        (PRICES, "# Prices\n", vec![
+            no_wait(&stock), no_wait(&prices), written("no_wait", "stock.md"),
+            written("did_it", "@Luis: count"), one("not_part_of"), one("not_done"),
+        ]),
+        // What the rules refuse.
+        (PRICES, "# Prices\n\n- [ ] One\n", vec![
+            wait_for(&prices), part_of(&prices), wait_for(&old), part_of(&old), wait_for(&reader),
+            part_of(&reader), no_wait(&reader), done("2026-12-24"), mine("buy it"),
+            person("@Ana", "end personal/plans/card-reader.md"), wait_for(&gone), no_wait(&gone),
+            part_of(&gone),
+        ]),
+        (LAUNCH, "# Launch\n\nWaits for: plans/prices.md\n", vec![wait_for(&prices)]),
+        (PRICES, "# Prices\n", vec![wait_for(&launch), part_of(&launch)]),
+        (LAUNCH, "# Launch\n\nWaits for: plans/launch.md\n", vec![no_wait(&launch), wait_for(&stock)]),
+        // What a line can't say.
+        (PRICES, "# Prices\n", vec![
+            person("@Luis", ""), person("@Luis", " \t "), person("@Luis", "one\ntwo"),
+            person("@Luis", &long), person("@Luis Mora", "count"), person("Luis", "count"),
+            person(" @Luis ", "count"), done("tomorrow"), done("2026-02-30"), done(" 2026-12-24"),
+            done(""),
+        ]),
+        // A body that doesn't fit its change.
+        (PRICES, "# Prices\n", vec![
+            json!({}), one("wait"), one("wait_for"), one("no_wait"), one("did_it"), one("part_of"),
+            one("done"), json!([]), json!({"change": "wait_for", "who": "@Luis"}),
+            json!({"change": "wait_for", "plan": stock, "who": "@Luis"}),
+            json!({"change": "wait_for", "plan": stock, "what": "count"}),
+            json!({"change": "wait_for", "plan": gone, "what": ""}),
+            json!({"change": "wait_for", "plan": stock, "day": "2026-12-24"}),
+            json!({"change": "no_wait", "plan": stock, "written": "stock.md"}),
+            json!({"change": "no_wait", "plan": stock, "who": "@Luis"}),
+            json!({"change": "did_it", "plan": stock}),
+            json!({"change": "part_of", "plan": stock, "who": "@Luis"}),
+            json!({"change": "not_part_of", "plan": stock}),
+            json!({"change": "not_part_of", "who": "@Luis"}),
+            json!({"change": "done", "day": "2026-12-24", "what": "count"}),
+            json!({"change": "not_done", "day": "2026-12-24"}),
+            json!({"change": "not_done", "more": 1}),
+        ]),
+    ];
+    for (path, text, bodies) in cases {
+        both.edit(path, text);
+        for body in bodies {
+            let (status, answer) = both.order(path, body);
+            // Both write the same bytes back, and only once.
+            if status == 200 && answer["changed"] == true {
+                assert_eq!(both.undo(path, &answer), 200);
+                assert_eq!(both.undo(path, &answer), 409);
+                both.order(path, body);
+                assert_eq!(both.order(path, body).1["changed"], false, "{body}");
+            }
+        }
+    }
+    // A file that is no plan, one that a session saves by itself, one of another project, and
+    // what is nowhere.
+    both.p.plan("notes.md", "# Notes\n");
+    both.put("notes.md", "# Notes\n");
+    let session = both.p.local.with(|s, now| s.apply_event(&start("c2"), now));
+    let session = session.unwrap().session.unwrap().id;
+    let basket = "# Basket\n\n- [ ] Keep it\n";
+    let saved = both.p.with(|s| {
+        local_core::files::save_session_plan(s, &both.p.folders, &session, basket, T0)
+            .unwrap()
+            .unwrap()
+    });
+    both.put(&saved.path, basket);
+    both.fake.session_saves_plan(&saved.file);
+    let (docs, pages) = both.p.plan_of_another_project(STOCK, "# Pages\n");
+    let project = (docs.as_str(), "docs");
+    both.fake
+        .put_plan(project, &pages, STOCK, "# Pages\n", T0.into());
+    both.edit(PRICES, "# Prices\n");
+    for (path, body) in [
+        ("notes.md", wait_for(&stock)),
+        ("notes.md", one("done")),
+        (saved.path.as_str(), wait_for(&stock)),
+        (PRICES, wait_for(&id("notes.md"))),
+        (PRICES, wait_for(&pages)),
+        (PRICES, part_of(&pages)),
+        (PRICES, no_wait(&pages)),
+        (PRICES, wait_for(&saved.file)),
+    ] {
+        both.order(path, &body);
+    }
+    let route = "local_project_file_order";
+    let shop = both.p.project.as_str();
+    for (project, file) in [(shop, &gone), (&docs, &prices), (&gone, &prices)] {
+        for body in [wait_for(&stock), one("done")] {
+            both.ask(route, &[project, file], &body);
+        }
+    }
+
+    // Somebody takes away a plan that was just changed, and one that is chosen.
+    let (_, changed) = both.order(PRICES, &wait_for(&stock));
+    std::fs::remove_file(both.p.at(PRICES)).unwrap();
+    both.fake.remove_plan(&prices);
+    let restore = "local_project_file_restore";
+    let (status, _) = both.ask(restore, &[shop, &prices], &changed["undo"]);
+    assert_eq!(status, 409);
+    for (file, body) in [(&prices, wait_for(&stock)), (&launch, wait_for(&prices))] {
+        both.ask(route, &[shop, file], &body);
+    }
+
+    // Undo of what is not there, and of a file that changed.
+    for (project, file) in [
+        (shop, &prices),
+        (shop, &gone),
+        (&docs, &prices),
+        (&gone, &prices),
+    ] {
+        for body in [
+            json!({"n": 99, "seen": null}),
+            json!({"n": 0, "seen": null}),
+            json!({"n": 1, "seen": null}),
+            json!({"n": 1, "seen": "0".repeat(64)}),
+            json!({"seen": null}),
+            json!({"n": 1}),
+        ] {
+            both.ask(route, &[project, file], &body);
+        }
+    }
 }
