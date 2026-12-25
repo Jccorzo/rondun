@@ -1037,6 +1037,21 @@ pub fn looked_up_line() -> String {
         .to_owned()
 }
 
+/// What an agent is told beside [`briefing_line`] while the project's folder waits for a person's
+/// answer ([`folder_step`]); `None` when it is in place. The answer is the person's alone, so the
+/// line asks the agent to tell them, and gives no command that answers.
+pub fn folder_waits_line(folder: FolderState) -> Option<&'static str> {
+    match folder {
+        FolderState::Ok => None,
+        FolderState::Missing => Some(
+            "The files of this project stand still: its folder isn't where it was. Nothing is sent or fetched until your person answers. Tell them now: they answer in the rondun app under Files, or in a terminal, where `rondun files status` says how. You can't answer for them.",
+        ),
+        FolderState::ManyMissing => Some(
+            "The files of this project stand still: many of them are gone from its folder at once. Nothing is sent or fetched until your person says whether that was meant. Tell them now: they answer in the rondun app under Files, or in a terminal, where `rondun files status` says how. You can't answer for them.",
+        ),
+    }
+}
+
 /// What the line names besides the folders (plan 07, 4.5): the saved plan of the session's work
 /// item, files that mention the item, and files changed lately. Paths are in the project's
 /// folder, as the tools take them. The caller finds them; [`briefing`] says them.
@@ -1885,6 +1900,19 @@ mod tests {
                  Changed lately: notes/rollout.md, scripts/deploy.sh"
             )
         );
+    }
+
+    #[test]
+    fn an_agent_is_told_that_the_folder_waits_for_its_person() {
+        for state in FolderState::ALL {
+            let line = folder_waits_line(*state);
+            assert_eq!(line.is_some(), *state != FolderState::Ok);
+            let Some(line) = line else { continue };
+            assert!(line.contains("Nothing is sent or fetched until your person"));
+            assert!(line.contains("`rondun files status`"));
+            // No command that answers: that is the person's.
+            assert!(!line.contains("rondun files folder"));
+        }
     }
 
     #[test]
