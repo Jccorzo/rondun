@@ -18,8 +18,9 @@
 //!    ones to skip as superseded, from what `Shelf::uploads` finds at the top. A session with
 //!    nothing to send ends here;
 //! 3. it waits while the repository's outbox has rows to send, so a checkpoint never reaches
-//!    the server before the session events saved before it. Asked once a pass, and only after a
-//!    session's checkpoints were listed: one saved in between isn't in that list;
+//!    the server before the session events saved before it. Asked once a pass, and only after the
+//!    checkpoints of all sessions were listed: one saved since, while another is uploaded, isn't
+//!    in that list and waits for the next pass;
 //! 4. it skips the older ones. While a hook holds the session's lock, the newest waits with them;
 //! 5. it reads the repository's setting: `off` skips it; `code` sends the facts without prompt
 //!    or answer text, the bundle, and the session's `plan.md` when it has one; `requests` adds
@@ -125,26 +126,40 @@ pub async fn pass_waiting<L: Local>(
         settle_withdrawal(shelf, &session, seq)?;
         done.withdrawn.push((session, seq));
     }
-    let mut settings: HashMap<RepositoryId, Option<CheckpointSetting>> = HashMap::new();
-    let mut busy: HashMap<RepositoryId, bool> = HashMap::new();
-    for session in shelf.sessions() {
-        let Some(repo_id) = local.session_repository(&SessionId::new(&session))? else {
-            continue;
-        };
-        let Some(repo) = repos.get(&repo_id) else {
-            continue;
+    // The repository and team of a session that may send now.
+    let may_send = |session: &str| -> Result<_, Stop> {
+        let session = SessionId::new(session);
+        let repo = local.session_repository(&session)?;
+        let Some(repo) = repo.and_then(|id| repos.get(&id)) else {
+            return Ok(None);
         };
         let Some((team, team_repo)) = repo.server_segments() else {
-            continue;
+            return Ok(None);
         };
         let team_id = api::TeamId::new(team);
-        if !waits.may_send(&team_id, now) || local.left_behind(&SessionId::new(&session))? {
+        let may = waits.may_send(&team_id, now) && !local.left_behind(&session)?;
+        Ok(may.then_some((repo, team_id, team, team_repo)))
+    };
+    // Every session is listed before the first outbox is asked, and an upload takes a while: what
+    // is saved after this is for the next pass, with its events.
+    let mut due = Vec::new();
+    for session in shelf.sessions() {
+        if may_send(&session)?.is_none() {
             continue;
         }
         let plan = upload_plan(&shelf.uploads(&session, now));
-        if plan == UploadPlan::default() {
-            continue;
+        if plan != UploadPlan::default() {
+            due.push((session, plan));
         }
+    }
+    let mut settings: HashMap<RepositoryId, Option<CheckpointSetting>> = HashMap::new();
+    let mut busy: HashMap<RepositoryId, bool> = HashMap::new();
+    for (session, plan) in due {
+        // Asked again: the uploads before this one may have said that the team's cloud ended.
+        let Some((repo, team_id, team, team_repo)) = may_send(&session)? else {
+            continue;
+        };
+        let repo_id = repo.id.clone();
         let has_rows = match busy.get(&repo_id) {
             Some(b) => *b,
             None => {

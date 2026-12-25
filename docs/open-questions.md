@@ -360,6 +360,15 @@ C11. **Uploads to the team (2026-12-13).** Each checkpoint of a team repository 
     one is sent; while a hook holds the lock, the newest waits with them. **Open:** a waiting
     checkpoint that passes its 14 days is never settled, and nothing deletes it. A session with
     only such ones has all of them opened in every pass, as before.
+    *Added 2026-12-25:* a pass lists the checkpoints of all sessions first, and asks each
+    repository's outbox after that. So one that is saved while another is uploaded waits for the
+    events saved before it. **Open:** a checkpoint waits while its repository has any row to send.
+    With ten agents at work a new one took a median of 16 to 30 s and at most 103 s to reach the
+    server (0.2.20: 13 to 36 s, at most 108 s), and 5 to 6 s with one checkpoint at a time. To wait
+    only for the rows of its own session would be wrong: another session's row can make the
+    work item that the checkpoint names. It has to wait for the rows that were there when it was
+    saved. To do: note the newest row of the repository when a pass first lists the checkpoint,
+    and send it once no row up to that one is left.
 C12. **Deleting saved work deletes it on the team server too.** `rondun checkpoint delete`
     deletes here at once and leaves `<seq>.withdraw.json` (`withdrawing`) for each checkpoint
     that was sent or may be in flight; the core's next pass sends the server's delete first,

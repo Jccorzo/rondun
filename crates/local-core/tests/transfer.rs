@@ -8,6 +8,7 @@
 //!   sends it, and a pass after that sends nothing.
 //! - `off` skips it; `conversation` sends the redacted conversation, which opens on the reader.
 
+use api::requests::ChangeBody;
 use api::{ItemId, MachineId, SessionId};
 use checkpoint::shelf::{CONVERSATION_FILE, UploadRecord};
 use checkpoint::{Shelf, Take};
@@ -19,7 +20,7 @@ use local_core::transfer;
 use rules::Millis;
 use rules::checkpoint::{CheckpointMode, CheckpointUpload};
 use rules::repository::CheckpointSetting;
-use rules::session::Agent;
+use rules::session::{Agent, HookEvent};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -125,12 +126,24 @@ impl Fixture {
         transcript: Option<&Path>,
         plan: Option<&str>,
     ) -> i64 {
+        self.save_of(&self.session, content, at, transcript, plan)
+    }
+
+    /// [`Fixture::save_with_plan`] of any session.
+    fn save_of(
+        &self,
+        session: &SessionId,
+        content: &str,
+        at: i64,
+        transcript: Option<&Path>,
+        plan: Option<&str>,
+    ) -> i64 {
         std::fs::write(self.work.join("src/login.rs"), content).unwrap();
         let redactor = checkpoint::redact::Redactor::new();
         let saved = self
             .shelf
             .take(Take {
-                session: self.session.as_str(),
+                session: session.as_str(),
                 agent: Agent::ClaudeCode,
                 item: Some(checkpoint::facts::ItemRef {
                     id: self.item.as_str().to_owned(),
@@ -154,8 +167,12 @@ impl Fixture {
     }
 
     fn upload(&self, seq: i64) -> CheckpointUpload {
+        self.upload_of(&self.session, seq)
+    }
+
+    fn upload_of(&self, session: &SessionId, seq: i64) -> CheckpointUpload {
         self.shelf
-            .upload_record(self.session.as_str(), seq)
+            .upload_record(session.as_str(), seq)
             .and_then(|r: UploadRecord| r.upload())
             .unwrap()
     }
@@ -437,6 +454,61 @@ async fn the_newest_checkpoint_waits_while_an_older_one_is_locked() {
     let done = f.pass(T + 3_000).await.unwrap();
     assert_eq!(done.skipped, [(s.clone(), first)]);
     assert_eq!(done.sent, [(s.clone(), second)]);
+}
+
+/// While one session's checkpoint is sent, another one of the repository works and saves: its
+/// event waits in the outbox, and so its checkpoint does too.
+#[tokio::test]
+async fn a_checkpoint_saved_while_another_is_sent_waits_for_its_events() {
+    let f = Fixture::new("during").await;
+    // A pass goes over the sessions in the order of their ids.
+    let mut two = [
+        f.session.clone(),
+        f.local.start_session(&f.repo, testkit::NOW.into()).0,
+    ];
+    two.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    let [first, then] = two;
+    f.round().await;
+    f.save_of(&then, "fn login() { 1 }\n", T, None, None);
+    f.pass(T + 1_000).await.unwrap();
+
+    let one = f.save_of(&first, "fn login() { 2 }\n", T + 2_000, None, None);
+    let begins = f.fake.count("checkpoint_begin");
+    let mut saved = None;
+    let pass = f.pass(T + 3_000);
+    tokio::pin!(pass);
+    let done = loop {
+        tokio::select! {
+            biased;
+            done = &mut pass => break done.unwrap(),
+            () = tokio::task::yield_now() => {
+                if saved.is_none() && f.fake.count("checkpoint_begin") > begins {
+                    let body = ChangeBody::SessionEvent {
+                        session: then.clone(),
+                        agent: api::Word(Agent::ClaudeCode),
+                        external_id: format!("conv-{then}"),
+                        generation: 1,
+                        attended: true,
+                        event: api::Word(HookEvent::Prompt),
+                        reason: None,
+                        title: None,
+                        limit_resets_at: None,
+                        child: false,
+                    };
+                    f.local.record(&f.repo, body, Millis(T + 3_000));
+                    let text = "fn login() { 3 }\n";
+                    saved = Some(f.save_of(&then, text, T + 3_000, None, None));
+                }
+            }
+        }
+    };
+    let two = saved.expect("saved during the pass");
+    assert_eq!(done.sent, [(first.as_str().to_owned(), one)]);
+    assert_eq!(f.upload_of(&then, two), CheckpointUpload::Waiting);
+    // The next round sends the event, and then the checkpoint.
+    f.round().await;
+    let done = f.pass(T + 4_000).await.unwrap();
+    assert_eq!(done.sent, [(then.as_str().to_owned(), two)]);
 }
 
 /// An older checkpoint that can never be sent, because it lost its facts, holds nothing back.
