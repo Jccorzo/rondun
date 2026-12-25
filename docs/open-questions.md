@@ -1254,7 +1254,9 @@ PF57. **When a copy beside a checkout is read again (2026-12-24).** The core com
     **Known limits.** An edit that nothing tells of reaches the other side up to an hour later. It
     is never written over:
     - Windows, and disks that don't keep the time of the last change apart from the date (exFAT,
-      some network disks), don't tell an edit that keeps the size and the date.
+      some network disks), don't tell an edit that keeps the size and the date. On Windows that can
+      also be a save within some milliseconds after rondun wrote the file: two saves that close
+      together can have the same date there.
     - macOS doesn't tell an edit through mapped memory while the program keeps the file open. It
       arrives with the next pass after the program closed the file. Tried on APFS on 2026-12-25: no
       sign of it in 40 s, there in the pass after the close. Not tried on Linux.

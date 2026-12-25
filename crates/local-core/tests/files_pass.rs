@@ -715,7 +715,9 @@ async fn a_save_right_after_the_teams_version_arrived_is_sent_at_once() {
     assert!(waits.is_empty(), "{waits:?} wait, {} are sent", sent.len());
 }
 
-/// The same right after rondun wrote a file for the app, with a text of the same length.
+/// The same right after rondun wrote a file for the app, with a text of the same length. Not on Windows:
+/// there two saves within some milliseconds can have the same date, and a text of the same length is
+/// then found by the hourly scan that reads every file (docs/open-questions.md, PF57).
 #[tokio::test]
 async fn a_save_right_after_rondun_wrote_the_file_is_sent_at_once() {
     let fake = FakeServer::start().await;
@@ -729,8 +731,13 @@ async fn a_save_right_after_rondun_wrote_the_file_is_sent_at_once() {
         std::fs::read(folder.join(&of[i])).is_ok_and(|text| text.starts_with(b"rondun "))
     });
     for name in &names {
-        let text = format!("rondun {}", &name[1..]);
-        assert_eq!(text.len(), format!("ana's {name}").len());
+        let longer = if cfg!(windows) { "." } else { "" };
+        let text = format!("rondun {}{longer}", &name[1..]);
+        assert_eq!(
+            text.len(),
+            format!("ana's {name}").len() + longer.len(),
+            "only the date tells them apart, but for Windows"
+        );
         // An error: she saved it before it was noted at all, and the app is told so.
         let _ = local_core::files::local::write_text(
             &mut m.store,
