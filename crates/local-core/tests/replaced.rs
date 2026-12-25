@@ -850,6 +850,42 @@ async fn a_sender_that_goes_on_with_the_work_itself_hears_nothing_of_its_own() {
     assert!(why.contains("yourself"), "{why}");
 }
 
+/// Its conversation was closed and opened again before that, or wrote to itself: its own words
+/// don't come back to it as another one's, also when another machine passes them on.
+#[tokio::test]
+async fn a_conversation_never_hears_its_own_words_from_a_session_it_goes_on_with() {
+    for case in ["took over", "took over from a teammate", "wrote to itself"] {
+        let w = world().await;
+        let bob = w.bob().await;
+        let mut to = w.old.clone();
+        if case == "took over from a teammate" {
+            w.ana.stops("old").await;
+            to = bob.takes_over(&w.fake, &w.old, "second").await;
+            w.ana.round().await;
+        }
+        if case == "wrote to itself" {
+            to = w.other.clone();
+        }
+        let (status, answer) = w.ana.notice(&w.other, &to.handle, "The tests moved.");
+        assert_eq!(status, 202, "{case}: {answer}");
+        w.ana.round().await;
+        w.ana.event("other", HookEvent::End);
+        let mut all = w.ana.opens_again("other").await;
+        if to.id != w.other.id {
+            if case == "took over from a teammate" {
+                bob.stops("second").await;
+            }
+            w.ana.takes_over(&w.fake, &to, "other").await;
+        }
+        for _ in 0..3 {
+            bob.round().await;
+            all += &w.ana.listens("other").await;
+            w.later(OWN_MACHINE_FIRST);
+        }
+        assert_eq!(times(&all, "The tests moved."), 0, "{case}: {all}");
+    }
+}
+
 /// The network fails while the message is passed on: it is heard once all the same.
 #[tokio::test]
 async fn a_lost_answer_passes_a_message_on_once() {

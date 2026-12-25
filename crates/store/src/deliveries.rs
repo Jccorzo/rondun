@@ -335,13 +335,14 @@ fn list(
     }
     // Its own messages aren't given back to it, nor reported: nobody else heard them because of
     // that. But they keep their places in the server's list until they are reported, and a full list
-    // leaves newer messages out. So then its notices count as given. Its questions don't: under a
-    // question's id its answer comes.
+    // leaves newer messages out. So then its notices count as given. One to a session doesn't: it
+    // would count as heard by that one. Nor do its questions: under a question's id its answer comes.
     let own = sent::Own::of(tx, session)?;
     let full = listed.len() >= LISTED_MAX;
+    let makes_room = |m: &MessageView| full && m.is_notice() && m.to_session.is_none();
     let listed: Vec<&MessageView> = listed
         .iter()
-        .filter(|m| (full && m.is_notice()) || !own.has(m))
+        .filter(|m| makes_room(m) || !own.has(m))
         .collect();
     // What an earlier session's hook has to print now may never reach the agent: it is given here.
     let before = given_before(tx, session, now)?;
@@ -721,8 +722,7 @@ fn hand_on_one(
     for session in &way.through {
         one_is_here |= lines.here(tx, session)?;
     }
-    let own_words =
-        m.answer.is_none() && m.from_session.as_ref().is_some_and(|s| s.as_str() == next);
+    let own_words = sent::Own::of(tx, &next)?.has(m);
     let answer_followed = m.answer.is_some() && followed.is_some();
     if own_words || !one_is_here || answer_followed {
         return Ok(true);
@@ -1448,14 +1448,11 @@ mod tests {
         s.save_messages(&again, &[answered], &[], now).unwrap();
         assert_eq!(pages(&mut s, &again, now).concat(), ids(&["m-004"]));
         // An id that the hook was told in error hides only what the connector could have sent.
-        let to_me = MessageView {
-            to_session: Some(api::SessionId::new(&again)),
-            ..notices(6).remove(5)
-        };
-        s.sent_through_connector(&again, &ids(&["m-005"]), now)
+        let to_me = to(&again, FIRST);
+        s.sent_through_connector(&again, &ids(&[FIRST]), now)
             .unwrap();
         s.save_messages(&again, &[to_me], &[], now).unwrap();
-        assert_eq!(pages(&mut s, &again, now).concat(), ids(&["m-005"]));
+        assert_eq!(pages(&mut s, &again, now).concat(), ids(&[FIRST]));
     }
 
     /// The session's reports never arrived. The conversation's next one makes them, after its own,

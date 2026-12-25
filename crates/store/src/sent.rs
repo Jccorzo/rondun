@@ -40,10 +40,10 @@ use api::views::MessageView;
 use api::{MessageId, SessionId, Word};
 use rules::actions::Surface;
 use rules::message::{
-    Address, Fate, Followed, Hearing, Line, MessageKind, NotArrived, Passing, Reach, SentMove,
-    SentState, Way, answer_for_successor, answer_id, fate, for_successor, heard_after_all_line,
-    heard_before, message_key, others_may_pass_on, passed_on, passed_on_id, passed_on_line, send,
-    sent_step, unlisted_is_closed, waits_line, way,
+    Fate, Followed, Hearing, Line, MessageKind, NotArrived, Passing, Reach, SentMove, SentState,
+    Way, answer_for_successor, answer_id, fate, for_successor, heard_after_all_line, heard_before,
+    message_key, others_may_pass_on, passed_on, passed_on_id, passed_on_line, send, sent_step,
+    unlisted_is_closed, waits_line, way,
 };
 use rules::session::{SessionState, SessionWord, handle};
 use rules::{ClosedList, Code, Millis, Refusal};
@@ -336,10 +336,12 @@ fn under(id: &str, first_to: &str, session: &str) -> Option<String> {
 /// What a conversation sent itself, in any of its sessions: its agent has these words. The team
 /// server lists a message for every session but the one that sent it. So it lists them for the
 /// conversation's next session, and for every session when they were sent through the connector,
-/// which names none ([`Store::sent_through_connector`]).
+/// which names none ([`Store::sent_through_connector`]). And when the conversation goes on with the
+/// work of the one it wrote to, another machine may pass its own words on to it, from nobody.
 pub(crate) struct Own {
     sessions: HashSet<String>,
-    messages: HashSet<String>,
+    /// [`message_key`] of what this machine sent for them.
+    keys: HashSet<String>,
 }
 
 impl Own {
@@ -351,12 +353,15 @@ impl Own {
                 .query_map([session], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?)
         };
+        let mut sessions = read(&format!(
+            "SELECT s.id FROM sessions n JOIN sessions s ON {same} WHERE n.id = ?1"
+        ))?;
+        // Of one of another machine only that is known.
+        sessions.insert(session.to_owned());
         Ok(Own {
-            sessions: read(&format!(
-                "SELECT s.id FROM sessions n JOIN sessions s ON {same} WHERE n.id = ?1"
-            ))?,
-            messages: read(&format!(
-                "SELECT m.id FROM sessions n JOIN sessions s ON {same}
+            sessions,
+            keys: read(&format!(
+                "SELECT m.key FROM sessions n JOIN sessions s ON {same}
                    JOIN sent_messages m ON m.from_session = s.id
                   WHERE n.id = ?1 AND m.why = '{}'",
                 Followed::Sent
@@ -364,17 +369,21 @@ impl Own {
         })
     }
 
-    /// Whether `m` is one of them. The answer to an own question isn't. A message that names no
-    /// session is one only when the connector could have sent it as this conversation's notice.
+    /// Whether `m` is one of them. The answer to an own question isn't. One that names no session
+    /// is a notice that the connector sent for this conversation, or one that passes its words on.
     pub(crate) fn has(&self, m: &MessageView) -> bool {
-        match &m.from_session {
-            _ if m.answer.is_some() => false,
-            Some(session) => self.sessions.contains(session.as_str()),
-            None => {
-                m.is_notice()
-                    && m.address() == Address::Everyone
-                    && self.messages.contains(m.id.as_str())
-            }
+        let to = m.to_session.as_ref().map_or("", SessionId::as_str);
+        let from = m.from_session.as_ref().map(SessionId::as_str);
+        m.answer.is_none()
+            && (from.is_some() || m.is_notice())
+            && self.sent(from, &message_key(m.id.as_str(), to))
+    }
+
+    /// Whether the message with `key`, which names its sender as `from`, is one of them.
+    fn sent(&self, from: Option<&str>, key: &str) -> bool {
+        match from {
+            Some(session) => self.sessions.contains(session),
+            None => self.keys.contains(key),
         }
     }
 }
