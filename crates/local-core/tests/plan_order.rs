@@ -616,16 +616,19 @@ fn a_disk_that_refuses_is_told_in_words() {
     assert_eq!(got, said(Code::LocalStore, words::CANT_BE_WRITTEN));
 }
 
-#[cfg(unix)]
 #[test]
 fn a_link_to_a_file_elsewhere_is_not_written() {
+    // On Windows a link takes a right that a test may not have.
+    if platform::Os::current() == platform::Os::Windows {
+        return;
+    }
     let p = Place::new();
     let stock = p.plan(STOCK, "# Stock\n\n- [ ] Count\n");
     p.plan(PRICES, "# Prices\n");
     let outside = p.folders.data().join("mine.md");
     std::fs::write(&outside, "# Mine\n").unwrap();
     std::fs::remove_file(p.at(PRICES)).unwrap();
-    std::os::unix::fs::symlink(&outside, p.at(PRICES)).unwrap();
+    platform::make_link(&outside, &p.at(PRICES)).unwrap();
     let (status, code, _) = p.refused(PRICES, &wait_for(&stock));
     assert_eq!((status, code.as_str()), (400, "bad_input"));
     assert!(p.at(PRICES).symlink_metadata().unwrap().is_symlink());
@@ -723,20 +726,30 @@ fn two_changes_at_once_never_close_a_circle() {
 }
 
 /// An editor saves the plan after the core read it and before it writes. The core reads the
-/// other plans in between: here they are pipes, so each read waits for the test.
-#[cfg(unix)]
+/// other plans in between: here they are pipes, so each read waits for the test. Not on Windows,
+/// whose folders hold no pipes.
 mod an_editor {
     use super::*;
     use std::fs::File;
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::sync::mpsc;
+    use std::thread::JoinHandle;
 
     const FIRST: &str = "plans/a.md";
     const SECOND: &str = "plans/b.md";
 
     struct Race {
         p: Place,
-        answer: std::thread::JoinHandle<(u16, Value)>,
+        answer: JoinHandle<(u16, Value)>,
+        /// The pipes that the core has opened, out of its way.
+        opened: Vec<PathBuf>,
+    }
+
+    fn make_pipe(at: &Path) {
+        let made = Command::new("mkfifo").arg(at).status().unwrap();
+        assert!(made.success());
     }
 
     /// A change of the plan for prices, whose core reads two pipes after it.
@@ -748,10 +761,7 @@ mod an_editor {
         }
         for path in [FIRST, SECOND] {
             std::fs::remove_file(p.at(path)).unwrap();
-            let made = std::process::Command::new("mkfifo")
-                .arg(p.at(path))
-                .status();
-            assert!(made.unwrap().success());
+            make_pipe(&p.at(path));
         }
         let (local, project, file) = (core_of(&p.folders), p.project.clone(), p.id(PRICES));
         let route = "local_project_file_order";
@@ -764,73 +774,95 @@ mod an_editor {
                 &wait_for(&stock),
             )
         });
-        Race { p, answer }
+        let opened = Vec::new();
+        Race { p, answer, opened }
     }
 
     impl Race {
         /// The core reads the plans once. `save`: what the editor saves meanwhile.
-        fn read_once(&self, save: Option<&str>) {
+        fn read_once(&mut self, save: Option<&str>) {
             // Somebody reads there, so the plan itself was read.
             let first = self.pipe(FIRST);
             if let Some(text) = save {
                 self.p.edit(PRICES, text);
             }
-            self.feed(FIRST, first);
-            self.feed(SECOND, self.pipe(SECOND));
+            feed(first);
+            feed(self.pipe(SECOND));
         }
 
-        /// Opens a pipe to write, once the core reads it.
-        fn pipe(&self, path: &str) -> File {
-            loop {
-                match open_if_read(&self.p.at(path)) {
-                    Some(pipe) => break pipe,
-                    None => assert!(!self.answer.is_finished(), "it never read {path}"),
+        /// The end to write of a pipe, once the core reads it. Its place has a new one then, for
+        /// the next time.
+        fn pipe(&mut self, path: &str) -> File {
+            let at = self.p.at(path);
+            let (tell, open) = mpsc::channel();
+            let there = at.clone();
+            // Comes back when somebody reads.
+            std::thread::spawn(move || tell.send(File::options().write(true).open(there)));
+            let pipe = loop {
+                match open.recv_timeout(Duration::from_millis(1)) {
+                    Ok(pipe) => break pipe.unwrap(),
+                    Err(_) => assert!(!self.answer.is_finished(), "it never read {path}"),
                 }
-                std::thread::sleep(Duration::from_millis(1));
+                self.wake();
+            };
+            let away = self.p.folders.data().join(format!("{}.pipe", new_id()));
+            std::fs::rename(&at, &away).unwrap();
+            self.opened.push(away);
+            make_pipe(&at);
+            pipe
+        }
+
+        /// macOS does not always wake a reader when the end to write is closed: it is closed again.
+        /// With both ends no open waits.
+        fn wake(&self) {
+            for pipe in &self.opened {
+                drop(File::options().read(true).write(true).open(pipe));
             }
         }
 
-        /// Gives the core the text of a plan, and waits until it is done with it. macOS does not
-        /// always wake a reader when the pipe is closed, so it is closed until nobody reads.
-        fn feed(&self, path: &str, mut pipe: File) {
-            pipe.write_all(b"# Any\n").unwrap();
-            drop(pipe);
-            while open_if_read(&self.p.at(path)).is_some() {
+        fn answer(self) -> (u16, Value, Place) {
+            while !self.answer.is_finished() {
+                self.wake();
                 std::thread::sleep(Duration::from_millis(1));
             }
+            let (status, body) = self.answer.join().unwrap();
+            (status, body, self.p)
         }
     }
 
-    /// `None`: nobody reads this pipe now.
-    fn open_if_read(pipe: &Path) -> Option<File> {
-        // O_NONBLOCK: don't wait for a reader.
-        let flag = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
-        let mut options = File::options();
-        options.write(true).custom_flags(flag).open(pipe).ok()
+    /// Gives the core the text of a plan, to its end.
+    fn feed(mut pipe: File) {
+        pipe.write_all(b"# Any\n").unwrap();
     }
 
     #[test]
     fn saves_once_in_between_and_the_change_is_made_in_its_text() {
-        let race = race();
+        if platform::Os::current() == platform::Os::Windows {
+            return;
+        }
+        let mut race = race();
         race.read_once(Some("# Prices\n\nTyped meanwhile.\n"));
         race.read_once(None);
-        let (status, body) = race.answer.join().unwrap();
+        let (status, body, p) = race.answer();
         assert_eq!(status, 200, "{body}");
         assert_eq!(
-            race.p.text(PRICES),
+            p.text(PRICES),
             "# Prices\n\nWaits for: plans/stock.md\n\nTyped meanwhile.\n"
         );
     }
 
     #[test]
     fn saves_again_and_again_and_nothing_is_written() {
-        let race = race();
+        if platform::Os::current() == platform::Os::Windows {
+            return;
+        }
+        let mut race = race();
         race.read_once(Some("# Prices\n\nOne.\n"));
         race.read_once(Some("# Prices\n\nTwo.\n"));
-        let (status, body) = race.answer.join().unwrap();
+        let (status, body, p) = race.answer();
         assert_eq!(status, 409, "{body}");
         assert_eq!(body["error"]["code"], "stale");
-        assert_eq!(race.p.text(PRICES), "# Prices\n\nTwo.\n");
+        assert_eq!(p.text(PRICES), "# Prices\n\nTwo.\n");
     }
 }
 
