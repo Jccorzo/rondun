@@ -2600,10 +2600,13 @@ made on several branches. What was decided where they meet:
    circle together. Two computers can, and so can an editor: a circle is shown, with a button that
    ends it.
 3. **Open: the name of a private plan that a shared file already has.** rondun lets nobody add one
-   with its tool, its app or `rondun files put`, but an editor can, and what stands in the file can
-   be read by the team, also in its history. The row warns the owner. To hide the name takes two steps today: remove the wait, then
-   add "Something a person does…". One button could do both. And a file's name alone (`stock.md`)
-   tells another person's rondun nothing: it says that the file is not there.
+   with its tool, its app or `rondun files put`, nor bring one along with a plan that is moved here
+   from another project. An editor can, and so can Undo and an older version from the history: there
+   the person asked for that very text, and the history has it anyway. What stands in the file can
+   be read by the team, also in its history. The row warns the owner. To hide the name takes two
+   steps today: remove the wait, then add "Something a person does…". One button could do both. And
+   a file's name alone (`stock.md`) tells another person's rondun nothing: it says that the file is
+   not there.
 4. **Open: is a plan with steps of its own done while one of its parts is open?** Today it is: with
    steps, only the steps say done. The open part then has a row of its own.
 5. **Open: a plan that a session saves by itself can't be given an order here.** Once somebody else

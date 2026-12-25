@@ -689,6 +689,54 @@ fn a_person_saves_no_shared_plan_with_the_name_of_a_private_one() {
     }
 }
 
+/// A plan that comes from another project is new in this one, and so are the names in it.
+#[test]
+fn a_shared_plan_with_the_name_of_a_private_one_is_not_moved() {
+    let p = Place::new();
+    p.plan(READER, "# Card reader\n");
+    let to = json!({"target_project": p.project});
+    let move_here = |path: &str, text: &str| {
+        let (docs, file) = p.plan_of_another_project(path, text);
+        let got = p.ask("local_project_file_move", &[&docs, &file], &to);
+        let docs = folder_of(&p.folders, &p.with(|s| s.project(&docs).unwrap()));
+        (got, std::fs::read_to_string(docs.join(path)).ok())
+    };
+    for (path, line) in [
+        (LAUNCH, "Waits for: personal/plans/card-reader.md"),
+        (PRICES, "Part of: card-reader.md"),
+    ] {
+        let text = format!("# Launch\n\n{line}\n");
+        let ((status, answer), stays) = move_here(path, &text);
+        let refused = (400, &json!("A shared plan can’t name a private one."));
+        assert_eq!((status, &answer["error"]["message"]), refused, "{line}");
+        // It is where it was.
+        assert_eq!(stays.as_ref(), Some(&text), "{line}");
+        assert!(!p.at(path).exists(), "{line}");
+
+        for path in [format!("personal/{path}"), path.replace("plans/", "notes/")] {
+            let ((status, answer), stays) = move_here(&path, &text);
+            assert_eq!((status, stays), (200, None), "{path}: {answer}");
+            assert_eq!(p.text(&path), text, "{path}");
+        }
+    }
+}
+
+/// The person asked for the old text, and the history has it anyway. The app warns beside the plan.
+#[test]
+fn undo_gives_a_shared_plan_the_name_of_a_private_one_back() {
+    let p = Place::new();
+    p.plan(READER, "# Card reader\n");
+    p.plan(LAUNCH, "# Launch\n");
+    let named = "# Launch\n\nWaits for: personal/plans/card-reader.md\n";
+    p.edit(LAUNCH, named);
+    let written = "personal/plans/card-reader.md";
+    let answer = p.change(LAUNCH, &json!({"change": "no_wait", "written": written}));
+    assert_ne!(p.text(LAUNCH), named);
+    let (status, body) = p.undo(LAUNCH, &answer);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(p.text(LAUNCH), named);
+}
+
 /// A name that Windows can't hold comes from an editor, and rondun reads the file. So it is
 /// changed, and the change is taken back.
 #[tokio::test]

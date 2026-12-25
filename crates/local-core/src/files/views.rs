@@ -896,7 +896,7 @@ pub fn move_file(
     };
     let dst_folder = folder_of(folders, &dst_proj);
     let dest_path = free_dest_path(store, target, &row.path, &dst_folder)?;
-    let moved = super::local::write_bytes(
+    let moved = super::local::write_of_person(
         store,
         folders,
         target,
@@ -904,7 +904,6 @@ pub fn move_file(
         &bytes,
         None,
         VersionSource::Folder,
-        None,
         now,
     )?;
     if let Some(sid) = row.plan_of_session.as_deref() {
