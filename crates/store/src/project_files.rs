@@ -108,6 +108,11 @@ impl FileRow {
     /// of its own with the number of the deleted one at its path: the team made a new file of it,
     /// whose first version says that it was written on a later one. The team's file can also be gone.
     ///
+    /// A text that is up to date with that other file is older than all that the team has. So it is
+    /// based on the version before the team's newest: it stays until that one takes its place, as any
+    /// older text does, and a delete of it is never one of the team's newest. The first version has
+    /// none before it: 0, and [`Store::count_again`] says what becomes of the text.
+    ///
     /// `None`: nothing says it. The team's server can have been put back to an earlier copy, and the
     /// text here be the only one.
     pub fn based_on(&self, its: &ProjectFileVersions) -> Option<i64> {
@@ -121,7 +126,9 @@ impl FileRow {
         let first = its.versions.iter().find(|v| v.version == 1);
         let made_anew = its.file.conflict_of.is_none() && first.is_some_and(|v| v.base_version > 0);
         let gone = its.file.status.known() == Some(FileStatus::Gone);
-        (made_anew || gone).then_some(0)
+        let up_to_date = self.on_disk && self.sync == FileSync::Synced;
+        let older = if up_to_date { its.file.version - 1 } else { 0 };
+        (made_anew || gone).then_some(older)
     }
 }
 
@@ -963,6 +970,8 @@ fn claim_write(tx: &Transaction<'_>, id: &str, new_write_id: &str) -> Result<Opt
             "AND write_id IS NULL AND disk = 'gone'",
             &[],
         )?;
+        // It was here, and nothing of the team's was: a big one comes now.
+        crate::big_files::settle_presence(tx, id, false)?;
         return Ok(None);
     }
     if is_put_back(tx, &r)? {
@@ -1106,15 +1115,20 @@ fn count_from(tx: &Transaction<'_>, id: &str, version: i64) -> Result<FileRow> {
 }
 
 /// The team has another file at the path of `r`, and `r` is that one from now on (`now`, as the
-/// server has it). When another file here has that id already, `r` stays as it is.
+/// server has it). It can have the id of `r`: a file made anew, with fewer versions than the one that
+/// `r` is based on. When another file here has that id already, `r` stays as it is.
 fn become_file(tx: &Transaction<'_>, r: FileRow, now: &ProjectFileView) -> Result<FileRow> {
     let id = now.id.as_str();
-    if id == r.id || find(tx, id)?.is_some_and(|there| !is_idle(&there)) {
+    let (head, deleted, sha) = head_of(now);
+    if id != r.id {
+        if find(tx, id)?.is_some_and(|there| !is_idle(&there)) {
+            return Ok(r);
+        }
+        rename_file(tx, &r.id, id)?;
+    } else if head >= r.base_version {
         return Ok(r);
     }
-    rename_file(tx, &r.id, id)?;
     forget_the_teams(tx, id)?;
-    let (head, deleted, sha) = head_of(now);
     tx.execute(
         "UPDATE project_files SET head_version = ?2, head_deleted = ?3, head_sha256 = ?4
          WHERE id = ?1",
@@ -1587,8 +1601,6 @@ fn count_again(
     asked: &FileRow,
     its: &ProjectFileVersions,
     sandbox: bool,
-    on_disk: Option<&DiskStat>,
-    now: Millis,
 ) -> Result<HeadSeen> {
     let id = asked.id.as_str();
     let r = get(tx, id)?;
@@ -1598,8 +1610,17 @@ fn count_again(
     let Some(version) = r.based_on(its) else {
         return Ok(HeadSeen::Current(r));
     };
-    if version == 0 && r.on_disk && r.sync == FileSync::Synced {
-        // Its text was another file's, and is not in the folder any more: nothing of this one is.
+    let project = crate::projects::get(tx, &r.project_id)?;
+    let others_text = version == 0 && r.on_disk && r.sync == FileSync::Synced;
+    let big = crate::big_files::place_of(&its.file) == Some(Place::Bucket);
+    if others_text && big {
+        let set = "base_version = 0, base_sha256 = NULL";
+        move_sync(tx, &r, SyncMove::Changed, set, "", &[])?;
+        let r = get(tx, id)?;
+        if let Some(why) = hold_for(tx, &r, project.read_only, project.bucket)? {
+            hold_row(tx, &r, why)?;
+        }
+    } else if others_text {
         tx.execute(
             "UPDATE project_files SET disk = 'gone', disk_sha256 = NULL, disk_size = NULL,
                disk_mtime_ns = NULL, base_version = 0, base_sha256 = NULL
@@ -1608,15 +1629,7 @@ fn count_again(
         )?;
     }
     count_from(tx, id, version)?;
-    let project = crate::projects::get(tx, &r.project_id)?;
-    let seen = record_known(tx, &project, &its.file, sandbox)?;
-    let Some(d) = on_disk else {
-        return Ok(seen);
-    };
-    let by = its.file.changed_by.session.as_ref().map(|s| s.as_str());
-    let sha = its.file.sha256.as_deref();
-    let r = pulled(tx, id, its.file.version, sha, Some(d), by, now)?;
-    Ok(HeadSeen::Current(r))
+    record_known(tx, &project, &its.file, sandbox)
 }
 
 fn pulled(
@@ -2186,9 +2199,11 @@ impl Store {
     /// counts as the team does from then on ([`FileRow::based_on`]), and the answer is as
     /// [`Store::record_head`]'s. When nothing says how, it stays as it is.
     ///
-    /// A clean file on disk that is based on none of them had another file's text: the caller has
-    /// put the team's newest in its place (`on_disk`), or removed it when that is a delete or in the
-    /// bucket. Changes not sent stay, and go on nothing of the team's: the server keeps both.
+    /// A clean file on disk that is based on none of them has another file's text, and the team has
+    /// one version. The row then says that nothing of it is here, so that it is fetched, and the
+    /// caller takes the text out of the folder after this. But a big file that isn't here counts as
+    /// the team's newest, and a text still found at its path would go over that one: such a text is
+    /// an edit instead. Edits stay, and go on nothing of the team's: the server keeps both.
     ///
     /// Only the row that the team was asked about moves: `stale` when it changed since, or has a
     /// write on its way.
@@ -2197,10 +2212,9 @@ impl Store {
         asked: &FileRow,
         its: &ProjectFileVersions,
         sandbox: bool,
-        on_disk: Option<&DiskStat>,
         now: Millis,
     ) -> Result<HeadSeen> {
-        self.write(now, |tx| count_again(tx, asked, its, sandbox, on_disk, now))
+        self.write(now, |tx| count_again(tx, asked, its, sandbox))
     }
 
     /// The team's `version` is now on disk (`sha256`, `on_disk`), or the file was removed
@@ -3738,12 +3752,21 @@ pub(crate) mod tests {
                 all = vec![(4, Some("nn"))];
             }
             let its = versions_of(head.clone(), &all);
-            assert_eq!(asked.based_on(&its), Some(0));
-            // The text there was the other file's: the caller put the team's in its place. An edit
-            // stays, on nothing of the team's.
-            let on_disk = stat("nn");
-            let on_disk = (!edited).then_some(&on_disk);
-            s.count_again(&asked, &its, false, on_disk, T0).unwrap();
+            // An edit goes on nothing of the team's. A text that was up to date with the other file
+            // is older than all that the team has: it stays until the team's newest takes its place.
+            // Only the first version has none before it: nothing of it is here.
+            let older = if edited { 0 } else { version - 1 };
+            assert_eq!(asked.based_on(&its), Some(older));
+            let seen = s.count_again(&asked, &its, false, T0).unwrap();
+            let r = s.file("f").unwrap();
+            assert_eq!((r.base_version, r.head_version), (older, version));
+            if !edited {
+                assert_eq!((r.sync, r.on_disk), (FileSync::Synced, older > 0));
+                assert_eq!(r.disk_sha256.as_deref(), (older > 0).then_some("aa"));
+                assert_eq!(seen, HeadSeen::Fetch(r));
+                s.pulled("f", version, Some("nn"), Some(&stat("nn")), None, T0)
+                    .unwrap();
+            }
             let r = s.file("f").unwrap();
             assert_eq!(r.head_version, version);
             assert_eq!(r.head_sha256.as_deref(), Some("nn"));
@@ -3772,8 +3795,8 @@ pub(crate) mod tests {
         gone.status = FileStatus::Gone.into();
         let made = (4, Some("nn"));
         for (its, based_on, todo) in [
-            (versions_of(deleted, &[made, (1, None)]), 0, "gone"),
-            (versions_of(gone, &[]), 0, "gone"),
+            (versions_of(deleted, &[made, (1, None)]), 1, "remove"),
+            (versions_of(gone, &[]), 1, "remove"),
             // The text here is the team's first or second version: only the numbers were wrong.
             (
                 versions_of(live(2), &[(4, Some("aa")), (1, Some("nn"))]),
@@ -3792,16 +3815,18 @@ pub(crate) mod tests {
             let asked = s.file("f").unwrap();
             let seen = s.record_head(&p, &its.file, false).unwrap();
             assert!(matches!(seen, HeadSeen::Earlier(_)), "{seen:?}");
-            let seen = s.count_again(&asked, &its, false, None, T0).unwrap();
+            let seen = s.count_again(&asked, &its, false, T0).unwrap();
             let r = s.file("f").unwrap();
             assert_eq!((r.base_version, r.head_version), (based_on, 2));
             assert_eq!(r.sync, FileSync::Synced);
-            assert_eq!(r.on_disk, todo != "gone", "{todo}");
-            assert_eq!(
-                matches!(seen, HeadSeen::Fetch(_)),
-                todo == "fetch",
-                "{seen:?}"
-            );
+            // Nothing says that it left the folder before it did.
+            assert!(r.on_disk);
+            let want = match todo {
+                "remove" => HeadSeen::Remove(r),
+                "fetch" => HeadSeen::Fetch(r),
+                _ => HeadSeen::Current(r),
+            };
+            assert_eq!(seen, want);
             assert_eq!(s.record_head(&p, &its.file, false).unwrap(), seen);
         }
     }
@@ -3871,7 +3896,7 @@ pub(crate) mod tests {
         let head = view("f", "a.md", 2, Some("nn"));
         let its = versions_of(head.clone(), &[(0, Some("n1")), (1, Some("nn"))]);
         assert_eq!(asked.based_on(&its), None);
-        let seen = s.count_again(&asked, &its, false, None, T0).unwrap();
+        let seen = s.count_again(&asked, &its, false, T0).unwrap();
         assert_eq!(seen, HeadSeen::Current(asked.clone()));
         assert_eq!(s.file("f").unwrap(), asked);
         // A conflict copy's first version says the one that its writer had seen.
@@ -3884,14 +3909,13 @@ pub(crate) mod tests {
         assert_eq!(asked.based_on(&copy), None);
 
         let its = versions_of(head, &[(4, Some("n1")), (1, Some("nn"))]);
-        assert_eq!(asked.based_on(&its), Some(0));
+        assert_eq!(asked.based_on(&its), Some(1));
         s.record_change(&change(&p, "a.md", Some("aa"), Some("ab")), T0)
             .unwrap();
         let mut late = asked;
         for _ in 0..2 {
             let before = s.file("f").unwrap();
-            let on_disk = stat("nn");
-            let err = s.count_again(&late, &its, false, Some(&on_disk), T0);
+            let err = s.count_again(&late, &its, false, T0);
             assert!(matches!(err, Err(StoreError::Refused(r)) if r.code == Code::Stale));
             assert_eq!(s.file("f").unwrap(), before);
             s.claim_write("f", "w-1").unwrap().unwrap();

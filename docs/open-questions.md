@@ -2288,7 +2288,8 @@ Left open, each with what the code does:
     When the team had deleted the file and somebody saved it there before the update, the team made
     a new file of that save, with the machine's id, whose versions count from 1 again. The machine
     then knows more versions than the team has. It asks for the file's versions, and has the
-    team's text when they say that the file was made anew.
+    team's text when they say that the file was made anew. When the new file was over 1 MiB from its
+    first version on, the text here is a copy beside it.
     **Open:** when they don't say so, the file here stays as it is until the team has more versions
     of it. The team's server may have been put back to an earlier copy, and the text here be the
     only one. And an edit made there after the update, before the first pass, is a copy as above,

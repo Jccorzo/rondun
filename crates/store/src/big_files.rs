@@ -68,21 +68,31 @@ pub(crate) fn settings(tx: &Transaction<'_>) -> Result<FilesSettingsRow> {
     )?)
 }
 
-/// Keeps what the server says the version `v` is, when it is the file's newest known version:
-/// its size, where its bytes are, its kind, media type, facts and previews. A version without
-/// `stored` is in the database (an older server); a delete has none of it.
-pub(crate) fn note_stored(tx: &Transaction<'_>, id: &str, v: &ProjectFileView) -> Result<()> {
-    let live =
-        v.status.known() == Some(FileStatus::Live) && v.kind.known() != Some(VersionKind::Delete);
-    let s = v.stored.as_ref().filter(|_| live);
-    let place = match s {
+/// Whether `v` is the file as it is now, and not a delete.
+fn is_live(v: &ProjectFileView) -> bool {
+    v.status.known() == Some(FileStatus::Live) && v.kind.known() != Some(VersionKind::Delete)
+}
+
+/// Where the bytes of the version `v` are. A version without `stored` is in the database (an older
+/// server); a delete is nowhere.
+pub(crate) fn place_of(v: &ProjectFileView) -> Option<Place> {
+    let live = is_live(v);
+    match v.stored.as_ref().filter(|_| live) {
         Some(s) => s.place.known(),
         None if live => Some(v.size.map_or(Place::Database, |z| place_for(z.max(0) as u64))),
         None => None,
     }
     // A server that says the bytes are in the bucket of a file of 1 MiB or less, or a word this
     // version doesn't know: the size decides.
-    .or_else(|| live.then(|| place_for(v.size.unwrap_or(0).max(0) as u64)));
+    .or_else(|| live.then(|| place_for(v.size.unwrap_or(0).max(0) as u64)))
+}
+
+/// Keeps what the server says the version `v` is, when it is the file's newest known version:
+/// its size, where its bytes are, its kind, media type, facts and previews. A delete has none of it.
+pub(crate) fn note_stored(tx: &Transaction<'_>, id: &str, v: &ProjectFileView) -> Result<()> {
+    let live = is_live(v);
+    let s = v.stored.as_ref().filter(|_| live);
+    let place = place_of(v);
     let facts = s
         .and_then(|s| s.facts.as_ref())
         .map(serde_json::to_string)

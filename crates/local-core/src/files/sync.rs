@@ -2075,8 +2075,11 @@ impl Pass<'_> {
     }
 
     /// The team is at an earlier version of `f` than its row, and `its` are the versions it has: the
-    /// row counts as the team does from now on. When the text here was another file's, the team's
-    /// goes in its place in the same step. Returns whether the change is recorded.
+    /// row counts as the team does from now on. Returns whether the change is recorded.
+    ///
+    /// The row moves first and the folder after it. A text that is missing while its row still has
+    /// the number of the other file reads as one that a person deleted, and the team's file can have
+    /// that number by now. One that is still there reads as an edit, and the server keeps both.
     async fn count_again(
         &mut self,
         p: &ProjectRow,
@@ -2084,41 +2087,18 @@ impl Pass<'_> {
         f: &FileRow,
         its: &ProjectFileVersions,
     ) -> Result<bool, FilesError> {
-        let head = &its.file;
-        let replaced = f.on_disk && f.sync == FileSync::Synced && f.based_on(its) == Some(0);
-        let live = head.status.known() == Some(pf::FileStatus::Live);
-        let bytes = if replaced && live && !in_bucket(head) {
-            match self.content(p, head).await {
-                Ok(bytes) => Some(bytes),
-                Err(FilesError::Refused(_)) => {
-                    self.report.left += 1;
-                    return Ok(false);
-                }
-                Err(e) => return Err(e),
-            }
-        } else {
-            None
-        };
         let _lock = lock_project(self.folders, &p.id)?;
-        let at = disk_path(folder, &f.path);
-        if self.store.file(&f.id)? != *f || (replaced && !self.disk_is_as_scanned(f, &at)?) {
+        if self.store.file(&f.id)? != *f {
             self.report.left += 1;
             return Ok(false);
         }
-        let mut on_disk = None;
-        if let Some(bytes) = &bytes {
-            if write_whole(&at, bytes, head.executable).is_err() {
-                self.report.left += 1;
-                return Ok(false);
-            }
-            on_disk = Some(stat_of(&at, head.sha256.clone(), head.executable)?);
-            self.report.fetched += 1;
-        } else if replaced && !self.taken_out(folder, &at) {
-            return Ok(false);
-        }
-        let sandbox = self.options.sandbox;
         self.store
-            .count_again(f, its, sandbox, on_disk.as_ref(), now())?;
+            .count_again(f, its, self.options.sandbox, now())?;
+        let gives_way = f.on_disk && !self.store.file(&f.id)?.on_disk;
+        let at = disk_path(folder, &f.path);
+        if gives_way && self.disk_is_as_scanned(f, &at)? {
+            self.taken_out(folder, &at);
+        }
         Ok(true)
     }
 
