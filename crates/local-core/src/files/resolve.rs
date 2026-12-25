@@ -9,7 +9,7 @@
 //! and the refusal goes back to the app as the server sent it.
 
 use super::blobs::Blobs;
-use super::sync::{as_scanned, disk_path, remove_if, stat_of, write_over};
+use super::sync::{as_scanned, disk_path, remove_if, stat_of_written, write_over};
 use super::{FilesError, folder_of, lock_project, views};
 use crate::config::SignIn;
 use crate::net::{Reply, Surface};
@@ -274,7 +274,8 @@ fn settle(
     Ok(views::file_view(s, &blobs, &row))
 }
 
-/// The file's new content, written over the one on disk while that is still what the store says.
+/// The file's new content, written over the one on disk while that is still what the store says. What
+/// somebody saves before or right after that stays, and the next pass sends it.
 fn put_in_place(
     s: &mut Store,
     folder: &Path,
@@ -288,7 +289,9 @@ fn put_in_place(
     if !write_over(&at, bytes, view.executable, |old| as_scanned(f, old))? {
         return Ok(());
     }
-    let stat = stat_of(&at, Some(sha.to_owned()), view.executable)?;
+    let Some(stat) = stat_of_written(&at, sha, view.executable)? else {
+        return Ok(());
+    };
     s.pulled(&f.id, view.version, Some(sha), Some(&stat), None, now)?;
     Ok(())
 }

@@ -306,6 +306,43 @@ async fn a_save_while_the_answer_is_put_in_place_is_kept() {
     }
 }
 
+/// She saves it right after the copy's words are in it, before the answer noted its size and date.
+/// The next pass that only looks at those sends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_save_right_after_the_answer_is_in_place_is_sent_at_once() {
+    let mut all = Vec::new();
+    for _ in 0..8 {
+        let (fake, _bob, project, mut m) = two_versions().await;
+        let copy = m.copy_row();
+        let folder = m.folder();
+        let saver = std::thread::spawn(move || {
+            let at = folder.join("a.md");
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let new = folder.join("a.new");
+            std::fs::write(&new, "ana's last").unwrap();
+            while !std::fs::read(&at).is_ok_and(|text| text == b"ana's") {
+                assert!(std::time::Instant::now() < end);
+            }
+            // On Windows it waits for whoever has the file open.
+            while std::fs::rename(&new, &at).is_err() {
+                assert!(std::time::Instant::now() < end);
+            }
+        });
+        file(m.answer(&copy.id, CopyAnswer::UseCopy, true).await);
+        saver.join().unwrap();
+        all.push((fake, project, m));
+    }
+    // Its date stays as it is: only its age lets the next pass take it.
+    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+    for (n, (fake, project, m)) in all.iter_mut().enumerate() {
+        assert_eq!(m.read("a.md").as_deref(), Some(&b"ana's last"[..]));
+        m.pass().await;
+        let there = fake.project_files(project);
+        let sent = |f: &testkit::server::ServerFile| f.content.as_deref() == Some(b"ana's last");
+        assert!(there.iter().any(sent), "try {n}: {there:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn keep_theirs_deletes_the_copy_and_leaves_the_file() {
     let (fake, _bob, project, mut m) = two_versions().await;

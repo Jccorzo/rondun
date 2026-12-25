@@ -317,6 +317,14 @@ pub(super) fn write_locked(
     }
     let mut record = || -> Result<FileRow, FilesError> {
         let meta = std::fs::symlink_metadata(&long)?;
+        // Somebody may have saved it since. With the date of their text, this one would hide theirs
+        // from the scans that go by the date.
+        let is_ours = holds(&long, Some(bytes)).unwrap_or(false);
+        let mtime_ns = if is_ours {
+            super::scan::mtime_ns(&meta)
+        } else {
+            0
+        };
         let written = store.record_change(
             &DiskChange {
                 project: project.to_owned(),
@@ -325,7 +333,7 @@ pub(super) fn write_locked(
                 content: Some(DiskStat {
                     sha256: Some(sha.clone()),
                     size: bytes.len() as i64,
-                    mtime_ns: super::scan::mtime_ns(&meta),
+                    mtime_ns,
                     executable,
                 }),
                 seen: recorded.clone(),

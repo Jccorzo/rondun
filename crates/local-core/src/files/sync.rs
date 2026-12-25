@@ -368,6 +368,22 @@ pub(crate) fn stat_of(
     })
 }
 
+/// The size and date to note for the file at `at`, which was just written and holds `sha`. `None`:
+/// somebody saved or removed it since. The size and date are theirs then, and noted with `sha` they
+/// would hide that text from every look that goes by them.
+pub(super) fn stat_of_written(
+    at: &Path,
+    sha: &str,
+    executable: bool,
+) -> std::io::Result<Option<DiskStat>> {
+    let stat = match stat_of(at, Some(sha.to_owned()), executable) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        stat => stat?,
+    };
+    // Read after they were taken: what is saved from here on has another date.
+    Ok((disk_sha(at)?.as_deref() == Some(sha)).then_some(stat))
+}
+
 /// Whether an answer to a share will never be another on a retry: every refusal (the 4xx that
 /// are not "not now") and "not a member". A share that waits (no answer, a 5xx, 401 or 426)
 /// is asked again at the next pass, as is one refused because the team's cloud ended.
@@ -2276,7 +2292,10 @@ impl Pass<'_> {
                 return Ok(());
             }
         }
-        let stat = stat_of(&at, Some(sha.clone()), executable)?;
+        let Some(stat) = stat_of_written(&at, &sha, executable)? else {
+            // The person changed it right after: as above, and the server keeps both.
+            return Ok(());
+        };
         self.store.pulled(
             &f.id,
             version,

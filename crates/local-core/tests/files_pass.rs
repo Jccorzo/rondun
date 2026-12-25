@@ -679,6 +679,84 @@ async fn a_save_while_the_teams_version_arrives_is_kept() {
     all_is_kept(&fake, &project, &mut m, &saved).await;
 }
 
+/// The same right after the team's version took its place, before the pass noted its size and date.
+/// The next pass that only looks at those sends what the person saved.
+#[tokio::test]
+async fn a_save_right_after_the_teams_version_arrived_is_sent_at_once() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    let names: Vec<String> = (10..40).map(|n| format!("a{n}.md")).collect();
+    for name in &names {
+        m.put(name, b"one");
+    }
+    m.pass().await;
+    let bob = fake.add_person("bob");
+    fake.add_member(&team, &bob, rules::people::Role::Member);
+    for name in &names {
+        fake.save_project_file(&bob, &project, name, b"bob's", 1);
+    }
+    let (of, folder) = (names.clone(), m.folder());
+    let saver = Saver::start(m.folder(), names, move |_, i| {
+        std::fs::read(folder.join(&of[i])).is_ok_and(|text| text == b"bob's")
+    });
+    m.pass().await;
+    let saved = saver.end();
+    assert!(!saved.is_empty());
+    // Their dates stay as they are: only their age lets the next pass take them.
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    m.pass().await;
+    let there = fake.project_files(&project);
+    let sent = |name: &&String| {
+        let text = format!("ana's {name}").into_bytes();
+        there.iter().any(|f| f.content.as_ref() == Some(&text))
+    };
+    let (sent, waits): (Vec<_>, Vec<_>) = saved.iter().partition(sent);
+    assert!(waits.is_empty(), "{waits:?} wait, {} are sent", sent.len());
+}
+
+/// The same right after rondun wrote a file for the app, with a text of the same length.
+#[tokio::test]
+async fn a_save_right_after_rondun_wrote_the_file_is_sent_at_once() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("first.md", b"one");
+    m.pass().await;
+    let names: Vec<String> = (10..40).map(|n| format!("a{n}.md")).collect();
+    let (of, folder) = (names.clone(), m.folder());
+    let saver = Saver::start(m.folder(), names.clone(), move |_, i| {
+        std::fs::read(folder.join(&of[i])).is_ok_and(|text| text.starts_with(b"rondun "))
+    });
+    for name in &names {
+        let text = format!("rondun {}", &name[1..]);
+        assert_eq!(text.len(), format!("ana's {name}").len());
+        // An error: she saved it before it was noted at all, and the app is told so.
+        let _ = local_core::files::local::write_text(
+            &mut m.store,
+            &m.folders,
+            &m.project,
+            name,
+            &text,
+            None,
+            rules::project_file::VersionSource::Folder,
+            None,
+            rules::Millis(1_800_000_000_000),
+        );
+    }
+    let saved = saver.end();
+    assert!(!saved.is_empty());
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    m.pass().await;
+    let there = fake.project_files(&project);
+    let waits = saved.iter().filter(|name| {
+        let text = format!("ana's {name}").into_bytes();
+        !there.iter().any(|f| f.content.as_ref() == Some(&text))
+    });
+    let waits: Vec<_> = waits.collect();
+    assert!(waits.is_empty(), "{waits:?} wait, of {}", saved.len());
+}
+
 /// While another program of rondun replaces an old file, that file has a temporary name for a moment,
 /// with its old date. A pass takes nothing of such a name away then: the other one would tell that
 /// its write failed. What a program that ended half way left goes with the next pass.

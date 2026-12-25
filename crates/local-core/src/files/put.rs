@@ -313,8 +313,11 @@ fn finish_in_place(
             }
         }
     }
-    platform::replace_file_with(&long, &platform::long_path(&planned.part))?;
-    let meta = std::fs::symlink_metadata(&long)?;
+    // A rename keeps the date. Read afterwards, it could be that of what somebody saved right then,
+    // and would hide it from the scans that go by the date.
+    let part = platform::long_path(&planned.part);
+    let mtime_ns = super::scan::mtime_ns(&std::fs::symlink_metadata(&part)?);
+    platform::replace_file_with(&long, &part)?;
     let written = store.record_change(
         &DiskChange {
             project: project.to_owned(),
@@ -323,7 +326,7 @@ fn finish_in_place(
             content: Some(DiskStat {
                 sha256: Some(copied.sha256.clone()),
                 size: copied.size as i64,
-                mtime_ns: super::scan::mtime_ns(&meta),
+                mtime_ns,
                 executable,
             }),
             seen: recorded,

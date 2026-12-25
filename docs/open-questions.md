@@ -1225,6 +1225,10 @@ PF57. **When a copy beside a checkout is read again (2026-12-24).** The core com
     For the length of a flush the old file has a temporary name and its old date, as something that a
     program left half way has. So a pass removes such files under the project's lock, which whoever
     replaces a file has too, and a change whose old file was taken away there counts as made.
+    What rondun wrote is noted with its size and date only while the file still holds it, and a big
+    file with the date of its part file: the date of what somebody saved right after would hide that
+    text for up to an hour (`files::sync::stat_of_written`). Not so yet where a person has the files
+    of a folder put back (`files::put_back`).
     The project's own folder has the same care where a pass changes a file of up to 1 MiB: the
     team's version of it comes or is deleted, or takes the place of a save that was sent too late.
     So has the answer to the two versions of a file (`files::sync::write_over`, `remove_if`), and
@@ -1237,9 +1241,6 @@ PF57. **When a copy beside a checkout is read again (2026-12-24).** The core com
     - macOS doesn't tell an edit through mapped memory while the program keeps the file open. It
       arrives with the next pass after the program closed the file. Tried on APFS on 2026-12-25: no
       sign of it in 40 s, there in the pass after the close. Not tried on Linux.
-    - A file saved in the project's folder right after the team's version took its place there, and
-      before the pass noted the size and date of that version: the pass notes those of the saved
-      file. To do: note them, then read the file once more.
 
     A file that changes all the time is left out while it does so, once a pass has tried to read it
     three times.

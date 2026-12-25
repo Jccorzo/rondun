@@ -896,6 +896,61 @@ async fn a_newer_version_moves_a_file_changed_since_the_scan_aside_before_it_rep
     );
 }
 
+/// Somebody saves the file right after the team's newer version took its place, before its size and
+/// date are noted. The next pass that only looks at those sends it.
+#[tokio::test]
+async fn a_save_right_after_a_big_version_arrived_is_sent_at_once() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let names = ["a.mp4", "b.mp4", "c.mp4", "d.mp4", "e.mp4", "f.mp4"];
+    for name in names {
+        fake.save_big_file(&bo, &project, name, &big(12), 0);
+    }
+    m.pass().await;
+    let mut newer = big(13);
+    newer.push(1);
+    let there = newer.len() as u64;
+    for name in names {
+        assert_eq!(m.row(name).presence, Some(Presence::Here));
+        fake.save_big_file(&bo, &project, name, &newer, 1);
+    }
+    let mut mine = big(14);
+    mine.push(2);
+    let (folder, text) = (m.folder(), mine.clone());
+    let saver = std::thread::spawn(move || {
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        for name in names {
+            std::fs::write(folder.join(format!("{name}.new")), &text).unwrap();
+        }
+        let mut waits = names.to_vec();
+        while !waits.is_empty() {
+            assert!(std::time::Instant::now() < end, "{waits:?}");
+            waits.retain(|name| {
+                let at = folder.join(name);
+                let came = std::fs::metadata(&at).is_ok_and(|m| m.len() == there);
+                !came || std::fs::rename(folder.join(format!("{name}.new")), &at).is_err()
+            });
+        }
+    });
+    m.pass().await;
+    saver.join().unwrap();
+    // Their dates stay as they are: only their age lets the next pass take them.
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    m.pass().await;
+    let is_there = |name: &&str| on_server(&fake, &project, name).unwrap().version == 3;
+    let waits: Vec<_> = names.iter().filter(|name| !is_there(name)).collect();
+    assert!(waits.is_empty(), "{waits:?} wait");
+    assert!(
+        names
+            .iter()
+            .all(|name| m.read(name).as_deref() == Some(mine.as_slice()))
+    );
+}
+
 #[tokio::test]
 async fn bytes_that_dont_match_their_sha256_leave_the_folder_as_it_was() {
     let fake = FakeServer::start().await;

@@ -12,7 +12,7 @@
 //! anything for the team.
 
 use super::bucket::{self, BucketError};
-use super::sync::{disk_path, remove_empty_parents, stat_of};
+use super::sync::{disk_path, remove_empty_parents};
 use super::{FilesError, lock_project};
 use crate::net::{Reply, Server};
 use api::project_media::ProjectFileLink;
@@ -23,7 +23,7 @@ use rules::project_presence::{
 };
 use rules::{Code, Millis, Refusal};
 use std::path::{Path, PathBuf};
-use store::{FileRow, ProjectRow, Store, TransferStart};
+use store::{DiskStat, FileRow, ProjectRow, Store, TransferStart};
 
 /// The part file of a fetch into `at`: beside it, so the rename that puts it in place stays on
 /// one filesystem.
@@ -248,10 +248,9 @@ pub async fn fetch_version(
         }
     }
     // The bytes are the version's, or nothing in the folder changes.
-    let mtime = std::fs::metadata(&part)?;
+    let mtime_ns = super::scan::mtime_ns(&std::fs::metadata(&part)?);
     let check = {
         let part = part.clone();
-        let mtime_ns = super::scan::mtime_ns(&mtime);
         tokio::task::spawn_blocking(move || bucket::hash_file(&part, held, mtime_ns)).await??
     };
     if held != total as u64 || check.as_deref() != Some(sha.as_str()) {
@@ -266,6 +265,14 @@ pub async fn fetch_version(
         return Ok(Fetched::Dropped);
     }
     let executable = f.executable;
+    // The size and date to note for it: a rename keeps them. Read at its place they could be those of
+    // what somebody saved there right after, and would hide it from every look that goes by them.
+    let stat = DiskStat {
+        sha256: Some(sha.clone()),
+        size: total,
+        mtime_ns,
+        executable,
+    };
     match f.presence {
         Some(Presence::Coming) => {
             if std::fs::symlink_metadata(&at).is_ok() {
@@ -275,7 +282,6 @@ pub async fn fetch_version(
             }
             platform::replace_file_with(&at, &part)?;
             platform::set_executable(&at, executable)?;
-            let stat = stat_of(&at, Some(sha.clone()), executable)?;
             store.arrived(&f.id, version, &stat, None, now())?;
         }
         _ => {
@@ -302,7 +308,6 @@ pub async fn fetch_version(
                 return Err(e.into());
             }
             platform::set_executable(&at, executable)?;
-            let stat = stat_of(&at, Some(sha.clone()), executable)?;
             // The path holds the team's version now. A file moved aside is a new file of this
             // machine's, which the scan finds at its own path: this one is not sent again.
             if moved || (as_scanned && !f.unsent()) {
