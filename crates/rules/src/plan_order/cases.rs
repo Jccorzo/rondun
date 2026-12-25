@@ -1730,7 +1730,7 @@ fn worked_off(plans: &[Made]) -> Vec<Made> {
 
 /// What an agent is told of each plan beside the group that the screen puts it in when no session is
 /// on a plan: it can start where the screen says so then and nowhere else, and what is in progress
-/// has begun by its steps. A session on it is said.
+/// has begun by its steps. A session on it is said, and nothing that it waits for is kept from it.
 fn check_the_list_of_an_agent(plans: &[Made]) {
     let (order, with_sessions) = both(plans);
     let stands = order.stands(|_| None);
@@ -1761,6 +1761,15 @@ fn check_the_list_of_an_agent(plans: &[Made]) {
             open && !part && with_sessions[p].begun,
             "{why}"
         );
+        for wait in &at.waits {
+            let named = match &wait.on {
+                On::Plan(plan) => plans[*plan].path.as_str(),
+                On::You(what) | On::Person { what, .. } | On::Words(what) => what,
+                On::Several { name, .. } => name,
+                On::Private { .. } => "a private plan",
+            };
+            assert!(state.contains(named) || state.contains(" more"), "{why}");
+        }
         // Nobody but the person is "you", and the state is never left out.
         assert!(!state.is_empty() && !state.contains("you"), "{why}");
     }

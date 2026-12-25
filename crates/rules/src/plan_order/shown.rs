@@ -243,10 +243,15 @@ pub(super) enum Far {
     LeftOut,
 }
 
-/// The wait that the sentence of a plan names first: something the reader does, then another
-/// person, a private plan, a name that fits several, words, a circle, and only then the plans.
+/// The wait that the sentence of a plan names first.
 pub(super) fn first_said(at: &Placed) -> Option<&OpenWait> {
-    at.waits.iter().min_by_key(|w| match (&w.on, w.ring) {
+    at.waits.iter().min_by_key(|w| said_in_turn(w))
+}
+
+/// The order in which waits are said: something the reader does, then another person, a private
+/// plan, a name that fits several, words, a circle, and only then the plans.
+pub(super) fn said_in_turn(wait: &OpenWait) -> u8 {
+    match (&wait.on, wait.ring) {
         (_, Some(_)) => 5,
         (On::You(_), None) => 0,
         (On::Person { .. }, None) => 1,
@@ -254,13 +259,13 @@ pub(super) fn first_said(at: &Placed) -> Option<&OpenWait> {
         (On::Several { .. }, None) => 3,
         (On::Words(_), None) => 4,
         (On::Plan(_), None) => 6,
-    })
+    }
 }
 
 /// "Waits for Order online, 2 of 6 done", from the lines of the plan's own file. `None` when
 /// nothing in it is open. `whole`: the sentence stands under this plan, whose name its parts lose.
 /// A circle is always said: a person must choose, whatever else the plan waits for.
-pub(super) fn waits_for(
+fn waits_for(
     order: &Order,
     stands: &[Stand],
     plan: usize,
@@ -271,18 +276,7 @@ pub(super) fn waits_for(
     let first = first_said(at)?;
     let on = &order.plans[plan].on;
     let plans = || names(order, on, whole);
-    let in_a_circle = |wait: &OpenWait| {
-        let which = match wait.ring? {
-            Ring::ThisOne => WHICH_WAITS_FOR_THIS,
-            Ring::APartOfIt => WHICH_WAITS_FOR_PART,
-        };
-        let mut out = match wait.plan() {
-            Some(to) => called(order, to, whole),
-            None => Piece::Plain(order.wait_to_end(plan, |w| w == wait)?.name).into(),
-        };
-        out.push(Piece::Warning(which.to_owned()));
-        Some(out)
-    };
+    let in_a_circle = |wait: &OpenWait| in_a_circle(order, plan, wait, whole);
     let mut out = match (in_a_circle(first), waits_for_no_plan(&first.on)) {
         (Some(name), _) => return Some(Sentence::of(WAITS_FOR, &[("names", name)])),
         (None, Some(waits)) => waits,
@@ -293,6 +287,26 @@ pub(super) fn waits_for(
     if let Some(names) = circle.or_else(|| (and_plans && !on.is_empty()).then(plans)) {
         out.append(Sentence::of(AND_FOR, &[("names", names)]));
     }
+    Some(out)
+}
+
+/// "Order online, which waits for this one": what a wait of `plan` that closes a circle is for.
+/// `None` for one that closes none.
+pub(super) fn in_a_circle(
+    order: &Order,
+    plan: usize,
+    wait: &OpenWait,
+    whole: Option<usize>,
+) -> Option<Sentence> {
+    let which = match wait.ring? {
+        Ring::ThisOne => WHICH_WAITS_FOR_THIS,
+        Ring::APartOfIt => WHICH_WAITS_FOR_PART,
+    };
+    let mut out = match wait.plan() {
+        Some(to) => called(order, to, whole),
+        None => Piece::Plain(order.wait_to_end(plan, |w| w == wait)?.name).into(),
+    };
+    out.push(Piece::Warning(which.to_owned()));
     Some(out)
 }
 

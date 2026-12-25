@@ -111,7 +111,7 @@ sentences! {
     BOX_SEVERAL "plan_box_several" "{n} plans have this name.", "Under a name that fits several plans";
     BOX_EMPTY "plan_box_empty" "The line is empty.", "In the place of a wait with nothing behind the colon";
     BOX_NOT_THERE "plan_box_not_there" "It is not there.", "Under the path of a plan that is not there; a warning";
-    AND_MORE "plan_and_more" "and {n} more", "Behind three names of plan_box_beside, or behind two in an answer of a tool";
+    AND_MORE "plan_and_more" "and {n} more", "Behind three names of plan_box_beside, or behind what an answer of a tool names";
     SAME_FILES "plan_same_files" "rondun can’t tell whether they change the same files.", "Under the names of plan_box_beside";
     GOES_WITH_IT "plan_goes_with_it" "It goes with that plan and has no start of its own.", "Under the whole of a part without steps";
     WAITS_WITH_IT "plan_waits_with_it" "It waits with that plan.", "Under the whole of a part that waits only because the whole does";

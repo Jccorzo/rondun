@@ -2,7 +2,9 @@
 
 use std::collections::HashSet;
 
-use super::shown::{Far, free, in_progress, joined, waits_for};
+use super::shown::{
+    Far, free, in_a_circle, in_progress, joined, said_in_turn, waits_for_no_plan, waits_for_plans,
+};
 use super::*;
 
 /// One plan in the list of files.
@@ -74,7 +76,7 @@ fn state(order: &Order, stands: &[Stand], plan: usize, open: bool) -> Sentence {
     if stand.place == Place::Done {
         return plain(stand.place.label().to_owned());
     }
-    let waits = waits_for(order, stands, plan, Far::Said, None);
+    let waits = waits(order, stands, plan);
     let with_its_whole = at.whole.is_some() && stand.place == Place::Waits;
     let said = waits.is_some() || with_its_whole;
     let label = match stand.place {
@@ -94,6 +96,39 @@ fn state(order: &Order, stands: &[Stand], plan: usize, open: bool) -> Sentence {
     let why = waits.or_else(|| free(order, stand, plan));
     let all = place.map(plain).into_iter().chain(why);
     joined(all, ". ").unwrap_or_default()
+}
+
+/// All that a plan waits for, where a row of the screen has room for the first thing only: up to
+/// three that are no plan, each by itself, then a circle, then the plans. What is not named is
+/// counted.
+fn waits(order: &Order, stands: &[Stand], plan: usize) -> Option<Sentence> {
+    const MOST: usize = 3;
+    let waits = &order.placed[plan].waits;
+    let circle = waits.iter().find(|w| w.ring.is_some());
+    let mut others: Vec<&OpenWait> = waits.iter().filter(|w| Some(*w) != circle).collect();
+    others.sort_by_key(|w| said_in_turn(w));
+    let others = others.into_iter().filter_map(|w| waits_for_no_plan(&w.on));
+    let (mut named, mut more) = (Vec::new(), 0);
+    for says in others {
+        // Two private plans read the same, since neither has a name here.
+        if named.len() < MOST && !named.contains(&says) {
+            named.push(says);
+        } else {
+            more += 1;
+        }
+    }
+    if let Some(last) = named.last_mut().filter(|_| more > 0) {
+        last.push(Piece::Plain(", ".to_owned()));
+        let more = Piece::Plain(more.to_string()).into();
+        last.append(Sentence::of(AND_MORE, &[("n", more)]));
+    }
+    let in_it = circle.and_then(OpenWait::plan);
+    let circle = circle.and_then(|w| in_a_circle(order, plan, w, None));
+    let circle = circle.map(|name| Sentence::of(WAITS_FOR, &[("names", name)]));
+    let on = order.plans[plan].on.iter().copied();
+    let on: Vec<usize> = on.filter(|p| Some(*p) != in_it).collect();
+    let on = (!on.is_empty()).then(|| waits_for_plans(order, stands, &on, Far::Said, None));
+    joined(named.into_iter().chain(circle).chain(on), ". ")
 }
 
 #[cfg(test)]
@@ -178,9 +213,10 @@ mod tests {
     fn the_person_is_the_owner_of_the_plan() {
         let lines = "Waits for: @ana: send the font\nWaits for: the owner: buy a lamp";
         let owner = "Waits for its owner: “buy a lamp”";
-        assert_eq!(state(READER, LEFT, lines), owner, "its own person first");
+        let and = format!("{owner}. Waits for @ana: “send the font”");
+        assert_eq!(state(READER, LEFT, lines), and, "its own person first");
         let lines = "Waits for: plans/stock.md\nWaits for: @sam: buy a lamp";
-        let and = format!("{owner}, and for “plans/stock.md”");
+        let and = format!("{owner}. Waits for “plans/stock.md”");
         assert_eq!(state(TILL, LEFT, lines), and);
         let begun = format!("In progress, 1 of 2 done. {owner}");
         let lines = "Waits for: the owner: buy a lamp";
@@ -267,6 +303,42 @@ mod tests {
                 // Nor is it said here that the other one has begun.
                 "Waits for “plans/stock.md”",
             ]
+        );
+    }
+
+    #[test]
+    fn all_that_a_plan_waits_for_is_named_or_counted() {
+        let more = [1, 2, 3, 4, 5].map(|n| format!("Waits for: @ana: lamp {n}"));
+        #[rustfmt::skip]
+        let cases = [
+            ("Waits for: the permit\nWaits for: @ana: send the font\nWaits for: @sam: buy a lamp",
+                "Waits for its owner: “buy a lamp”. Waits for @ana: “send the font”. Waits for “the \
+                 permit”"),
+            ("Waits for: @ana: a private plan\nWaits for: plans/order-online.md, plans/stock.md",
+                "Waits for @ana: a private plan. Waits for “plans/order-online.md” and \
+                 “plans/stock.md”"),
+            ("Waits for: personal/plans/paid.md\nWaits for: plans/order-online.md",
+                "Waits for a private plan. Waits for “plans/order-online.md”, 2 of 6 done"),
+            // Two that nobody may name.
+            ("Waits for: personal/plans/paid.md, personal/plans/lent.md",
+                "Waits for a private plan, and 1 more"),
+            (&more[..3].join("\n"),
+                "Waits for @ana: “lamp 1”. Waits for @ana: “lamp 2”. Waits for @ana: “lamp 3”"),
+            (&more.join("\n"),
+                "Waits for @ana: “lamp 1”. Waits for @ana: “lamp 2”. Waits for @ana: “lamp 3”, and \
+                 2 more"),
+        ];
+        for (lines, says) in cases {
+            assert_eq!(state(TILL, LEFT, lines), says, "{lines}");
+        }
+        // One of them waits for this one, and the other ones are said all the same.
+        let lines = "Waits for: plans/stock.md, plans/mails.md\nWaits for: the permit";
+        let mails = ("plans/mails.md", "Mails", LEFT, "Waits for: plans/till.md");
+        let all = told(&[(TILL, "Till", LEFT, lines), mails, STOCK], &[]);
+        assert_eq!(
+            all[0].state,
+            "Waits for “the permit”. Waits for “plans/mails.md”, which waits for this one. Waits \
+             for “plans/stock.md”"
         );
     }
 
