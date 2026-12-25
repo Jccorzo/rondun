@@ -2422,6 +2422,15 @@ Left open, each with what the code does:
     machine is told that it didn't arrive, and one from the web app is heard by nobody. A question
     that was passed on and heard here isn't given to the linked session too. A message to the
     session that has the link, also one that another machine passes on to it, follows the link.
+11. **A hook that is stopped, and work that goes on within ten seconds.** On a person's machine a
+    notice by name that a hook has taken counts as heard, also when the hook is stopped before it
+    prints (`store::deliveries::was_given`). When the conversation is opened again, or taken over,
+    in those ten seconds (`rules::message::GIVING_FOR`), nobody gets the notice, and it reads
+    "Shown". To do: wait until the hook noted it or its time is over.
+12. **An open question that comes back with the work is heard twice.** A conversation hears a
+    question, another one takes the work over, and the first takes it back and is closed and opened
+    again before its next prompt. The notice that passes the question on isn't compared with what
+    the conversation was given before. To do: `hand_on_one` asks `question_goes_on` for a notice too.
 
 ## Links between sessions (2026-12-24)
 
