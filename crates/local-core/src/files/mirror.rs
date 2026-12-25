@@ -9,12 +9,12 @@
 //! while `~/rondun/projects/<project>/` stays the canonical store for Desktop UI, local history,
 //! and team sync.
 
-use super::blobs::sha256_hex;
 use super::cloud;
 use super::hidden::{self, Hidden};
 use super::known;
 use super::marker::Marker;
 use super::scan;
+use super::seen::{Folder, Now, Read, Seen};
 use super::sync::write_whole;
 use super::{
     FilesError, LOCK_WAIT, folder_of, is_gone, locked, locked_within, named_project, ready_folder,
@@ -25,6 +25,7 @@ use rules::project::{FolderState, Follow, ProjectLink};
 use rules::project_file as pf;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use store::{ProjectRow, Store};
 
@@ -55,11 +56,14 @@ struct MirrorState {
     files: BTreeMap<String, String>,
 }
 
+/// What the files held when this process last read them.
+static SEEN: LazyLock<Seen> = LazyLock::new(Seen::default);
+
+/// A file as a pass found it. Its bytes are read when they are needed ([`TwoWay::look`]).
 struct DiskFile {
     sha256: String,
-    mtime_ns: i64,
-    executable: bool,
-    bytes: Vec<u8>,
+    /// Its path on disk, below the folder: the names as the disk has them.
+    disk: PathBuf,
 }
 
 /// The repo-local mirror directory for `project_folder` inside `checkout`.
@@ -110,37 +114,52 @@ enum Held {
     Kept,
 }
 
-fn read_tree(root: &Path) -> Result<BTreeMap<String, Held>, FilesError> {
-    let mut out = BTreeMap::new();
+/// The files of one side, by their path in the project.
+type Tree = BTreeMap<String, Held>;
+
+fn read_tree(root: &Path, seen: &Seen, now: Millis) -> Result<Tree, FilesError> {
+    let mut out = Tree::new();
     if !root.is_dir() {
         return Ok(out);
     }
     let walked = scan::walk(root, &pf::ignored)?;
+    let mut before = seen.take(root);
+    let mut known = Folder::new();
     for f in walked.files {
         if f.size as usize > pf::MAX_FILE_BYTES || pf::check_path(&f.path).is_err() {
             out.insert(f.path, Held::Kept);
             continue;
         }
-        let full = platform::long_path(&root.join(&f.disk));
-        let held = match std::fs::read(&full) {
-            Ok(bytes) if bytes.len() <= pf::MAX_FILE_BYTES => Held::File(DiskFile {
-                sha256: sha256_hex(&bytes),
-                mtime_ns: f.mtime_ns,
-                executable: f.executable.unwrap_or(false),
-                bytes,
-            }),
-            // Removed since the walk.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            _ => Held::Kept,
+        let was = before.remove(&f.disk);
+        let (sha256, was) = match was.and_then(|was| seen.still(was, f.stamp(), now)) {
+            Some(was) => (was.sha256().to_owned(), Some(was)),
+            None => match seen.read(&root.join(&f.disk)) {
+                Now::File(read) => {
+                    let was = seen.was(&read, now);
+                    (read.sha256, was)
+                }
+                // Removed since the walk.
+                Now::Nothing => continue,
+                Now::Unread => {
+                    out.insert(f.path, Held::Kept);
+                    continue;
+                }
+            },
         };
-        out.insert(f.path, held);
+        if let Some(was) = was {
+            known.insert(f.disk.clone(), was);
+        }
+        let disk = f.disk;
+        out.insert(f.path, Held::File(DiskFile { sha256, disk }));
     }
+    seen.put(root, known, now);
     Ok(out)
 }
 
-fn remove_file_and_empty_parents(root: &Path, rel: &str) {
+/// Removes the file at `rel` and the folders above it that are empty then, up to `root`.
+fn remove_file_and_empty_parents(root: &Path, rel: &Path) -> std::io::Result<()> {
     let full = platform::long_path(&root.join(rel));
-    let _ = std::fs::remove_file(&full);
+    std::fs::remove_file(&full)?;
     let mut dir = full.parent();
     let root_long = platform::long_path(root);
     while let Some(d) = dir {
@@ -152,6 +171,7 @@ fn remove_file_and_empty_parents(root: &Path, rel: &str) {
         }
         dir = d.parent();
     }
+    Ok(())
 }
 
 fn make_writable_if_exists(path: &Path) {
@@ -194,12 +214,19 @@ impl Until {
 
 /// Told before a pass puts files into the canonical folder ([`Store::wait_along`]): the name of the
 /// file they are at or beside, what the two sides last agreed on for it, and what the files hold.
-type Along<'a> = dyn FnMut(&str, Option<&str>, &[&DiskFile]) -> Result<(), FilesError> + 'a;
+type Along<'a> = dyn FnMut(&str, Option<&str>, &[&Read]) -> Result<(), FilesError> + 'a;
+
+#[derive(Clone, Copy)]
+enum Side {
+    Canonical,
+    Mirror,
+}
 
 struct TwoWay<'a> {
     along: &'a mut Along<'a>,
     canonical: &'a Path,
     mirror: &'a Path,
+    seen: &'a Seen,
     now: Millis,
     until: Until,
     next: MirrorState,
@@ -207,18 +234,74 @@ struct TwoWay<'a> {
 }
 
 impl TwoWay<'_> {
-    fn put_canonical(&mut self, rel: &str, f: &DiskFile) -> Result<(), FilesError> {
-        let dst = platform::long_path(&self.canonical.join(rel));
-        write_whole(&dst, &f.bytes, f.executable)?;
-        self.report.canonical_changed += 1;
-        Ok(())
+    fn root(&self, side: Side) -> &Path {
+        match side {
+            Side::Canonical => self.canonical,
+            Side::Mirror => self.mirror,
+        }
     }
 
-    fn put_mirror(&mut self, rel: &str, f: &DiskFile) -> Result<(), FilesError> {
-        let dst = platform::long_path(&self.mirror.join(rel));
-        write_whole(&dst, &f.bytes, f.executable)?;
-        self.report.mirror_changed += 1;
-        Ok(())
+    fn changed(&mut self, side: Side) {
+        match side {
+            Side::Canonical => self.report.canonical_changed += 1,
+            Side::Mirror => self.report.mirror_changed += 1,
+        }
+    }
+
+    /// What `side` has at `rel` now, read again because one of the two sides is about to change.
+    /// `found`: the file the pass found for it.
+    fn look(&self, side: Side, rel: &str, found: Option<(&str, &DiskFile)>) -> Now {
+        let root = self.root(side);
+        let disk = match found {
+            Some((name, f)) if name == rel => f.disk.as_path(),
+            _ => Path::new(rel),
+        };
+        self.seen.forget(root, disk);
+        match self.seen.read(&root.join(disk)) {
+            // It went away since the pass found it, or its whole folder did. An editor may be in
+            // the middle of a save: only a later pass takes it for deleted.
+            Now::Nothing if found.is_some() || !root.is_dir() => Now::Unread,
+            now => now,
+        }
+    }
+
+    /// Writes `file` at `rel` on one side. Only `over`, the text that this pass has decided to
+    /// write over, may be there by then: with another one somebody saved it since. Then nothing
+    /// changes and the answer is `false`.
+    fn put(
+        &mut self,
+        side: Side,
+        rel: &str,
+        file: &Read,
+        over: Option<&str>,
+    ) -> Result<bool, FilesError> {
+        let at = platform::long_path(&self.root(side).join(rel));
+        if let Some(dir) = at.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let written = platform::replace_file_if(&at, &file.bytes, || {
+            Ok(match self.seen.read(&at) {
+                Now::File(there) => {
+                    over == Some(there.sha256.as_str()) || there.sha256 == file.sha256
+                }
+                Now::Nothing => true,
+                Now::Unread => false,
+            })
+        })?;
+        if written {
+            platform::set_executable(&at, file.executable)?;
+            self.changed(side);
+        }
+        Ok(written)
+    }
+
+    /// Removes a file that the other side no longer has. `false`: it couldn't be removed now.
+    fn remove(&mut self, side: Side, file: &DiskFile) -> bool {
+        let removed = remove_file_and_empty_parents(self.root(side), &file.disk).is_ok();
+        if removed {
+            self.changed(side);
+        }
+        removed
     }
 
     fn agree(&mut self, rel: &str, sha256: &str) {
@@ -242,7 +325,16 @@ impl TwoWay<'_> {
         }
         self.until.go_on()?;
         let rename = |root: &Path, from: &str, to: &str| {
-            platform::rename_letter_case(&root.join(from), &root.join(to))
+            let (from, to) = (root.join(from), root.join(to));
+            let number = |p: &Path| {
+                let meta = platform::long_path(p).symlink_metadata();
+                meta.map(|m| platform::file_number(&m)).ok()
+            };
+            // Where the two names are two files, another one may have come there since.
+            if number(&to).is_some_and(|there| Some(there) != number(&from)) {
+                return Err(std::io::ErrorKind::ResourceBusy.into());
+            }
+            platform::rename_letter_case(&from, &to)
         };
         // A busy file keeps its name until a later pass.
         let busy = |r: std::io::Result<()>| match r {
@@ -271,13 +363,24 @@ impl TwoWay<'_> {
         agreed: Option<(&str, &str)>,
     ) -> Result<(), FilesError> {
         let kept = |side: Sided<'_>| matches!(side, Some((_, Held::Kept)));
-        if kept(c) || kept(m) {
+        let done = !kept(c) && !kept(m) && self.bring_together(c, m, agreed)?;
+        if !done && let Some((rel, sha256)) = agreed {
             // Both sides stay as they are, and so does what they last agreed on.
-            if let Some((rel, sha256)) = agreed {
-                self.agree(rel, sha256);
-            }
-            return Ok(());
+            self.agree(rel, sha256);
         }
+        Ok(())
+    }
+
+    /// Makes one file the same on both sides. `false`: not in this pass.
+    ///
+    /// What the pass found on the disk decides only that there is nothing to do. Before a file is
+    /// written over or removed, both sides are read again, and that decides what becomes of them.
+    fn bring_together(
+        &mut self,
+        c: Sided<'_>,
+        m: Sided<'_>,
+        agreed: Option<(&str, &str)>,
+    ) -> Result<bool, FilesError> {
         fn file<'a>(side: Sided<'a>) -> Option<(&'a str, &'a DiskFile)> {
             match side {
                 Some((rel, Held::File(f))) => Some((rel, f)),
@@ -285,76 +388,108 @@ impl TwoWay<'_> {
             }
         }
         let (c, m) = (file(c), file(m));
-        let agreed_sha = agreed.map(|(_, sha256)| sha256);
-        match (c, m) {
+        let (c_rel, m_rel) = match (c, m) {
             (Some((c_rel, cf)), Some((m_rel, mf))) => {
-                let (c_rel, m_rel) = self.one_name(c_rel, m_rel, agreed.map(|(rel, _)| rel))?;
+                let names = self.one_name(c_rel, m_rel, agreed.map(|(rel, _)| rel))?;
                 if cf.sha256 == mf.sha256 {
-                    self.agree(c_rel, &cf.sha256);
-                    return Ok(());
+                    self.agree(names.0, &cf.sha256);
+                    return Ok(true);
                 }
-                // Once, before all of it: the files of a conflict belong together.
-                self.until.go_on()?;
-                if agreed_sha == Some(cf.sha256.as_str()) {
-                    // Canonical unchanged, mirror edited → copy mirror → canonical.
-                    (self.along)(c_rel, agreed_sha, &[mf])?;
-                    self.put_canonical(c_rel, mf)?;
-                    self.agree(c_rel, &mf.sha256);
-                } else if agreed_sha == Some(mf.sha256.as_str()) {
-                    // Mirror unchanged, canonical edited → copy canonical → mirror.
-                    self.put_mirror(m_rel, cf)?;
-                    self.agree(c_rel, &cf.sha256);
-                } else {
-                    // Both changed since they agreed. The newer one keeps the name (the
-                    // canonical one on a tie), and the other is kept beside it as a conflict
-                    // copy on both sides: no content is lost.
-                    (self.along)(c_rel, agreed_sha, &[cf, mf])?;
-                    let mirror_wins = mf.mtime_ns > cf.mtime_ns;
-                    let (winner, loser) = if mirror_wins { (mf, cf) } else { (cf, mf) };
-                    let taken = |rel: &str| {
-                        self.canonical.join(rel).symlink_metadata().is_ok()
-                            || self.mirror.join(rel).symlink_metadata().is_ok()
-                    };
-                    let copy = pf::conflict_path(c_rel, "this machine", self.now, taken);
-                    self.put_canonical(&copy, loser)?;
-                    self.put_mirror(&copy, loser)?;
-                    self.agree(&copy, &loser.sha256);
-                    if mirror_wins {
-                        self.put_canonical(c_rel, winner)?;
-                    } else {
-                        self.put_mirror(m_rel, winner)?;
-                    }
-                    self.agree(c_rel, &winner.sha256);
-                }
+                names
             }
-            (Some((rel, cf)), None) => {
-                self.until.go_on()?;
-                if agreed_sha == Some(cf.sha256.as_str()) {
+            (Some((rel, _)), None) | (None, Some((rel, _))) => (rel, rel),
+            (None, None) => return Ok(true),
+        };
+        // Once, before all of it: the files of a conflict belong together.
+        self.until.go_on()?;
+        let c_now = self.look(Side::Canonical, c_rel, c);
+        let m_now = self.look(Side::Mirror, m_rel, m);
+        let agreed_sha = agreed.map(|(_, sha256)| sha256);
+        match (&c_now, &m_now) {
+            (Now::File(cf), Now::File(mf)) => self.both(c_rel, m_rel, cf, mf, agreed_sha),
+            (Now::File(cf), Now::Nothing) => {
+                if let Some((_, found)) = c
+                    && agreed_sha == Some(cf.sha256.as_str())
+                {
                     // Previously synced, now removed from mirror while canonical untouched.
-                    remove_file_and_empty_parents(self.canonical, rel);
-                    self.report.canonical_changed += 1;
-                } else {
-                    // New or updated in canonical (or `.rondun/` was freshly created/wiped).
-                    self.put_mirror(rel, cf)?;
-                    self.agree(rel, &cf.sha256);
+                    return Ok(self.remove(Side::Canonical, found));
                 }
+                // New or updated in canonical (or `.rondun/` was freshly created/wiped).
+                let written = self.put(Side::Mirror, m_rel, cf, None)?;
+                if written {
+                    self.agree(c_rel, &cf.sha256);
+                }
+                Ok(written)
             }
-            (None, Some((rel, mf))) => {
-                self.until.go_on()?;
-                if agreed_sha == Some(mf.sha256.as_str()) {
+            (Now::Nothing, Now::File(mf)) => {
+                if let Some((_, found)) = m
+                    && agreed_sha == Some(mf.sha256.as_str())
+                {
                     // Previously synced, now removed from canonical while mirror untouched.
-                    remove_file_and_empty_parents(self.mirror, rel);
-                    self.report.mirror_changed += 1;
-                } else {
-                    // New or updated in mirror (e.g. plan written by agent in repo workspace).
-                    (self.along)(rel, agreed_sha, &[mf])?;
-                    self.put_canonical(rel, mf)?;
-                    self.agree(rel, &mf.sha256);
+                    return Ok(self.remove(Side::Mirror, found));
                 }
+                // New or updated in mirror (e.g. plan written by agent in repo workspace).
+                (self.along)(c_rel, agreed_sha, &[mf])?;
+                let written = self.put(Side::Canonical, c_rel, mf, None)?;
+                if written {
+                    self.agree(c_rel, &mf.sha256);
+                }
+                Ok(written)
             }
-            (None, None) => {}
+            (Now::Unread, _) | (_, Now::Unread) | (Now::Nothing, Now::Nothing) => Ok(false),
         }
-        Ok(())
+    }
+
+    /// [`TwoWay::bring_together`] for a file that is on both sides.
+    fn both(
+        &mut self,
+        c_rel: &str,
+        m_rel: &str,
+        c: &Read,
+        m: &Read,
+        agreed: Option<&str>,
+    ) -> Result<bool, FilesError> {
+        if c.sha256 == m.sha256 {
+            self.agree(c_rel, &c.sha256);
+            return Ok(true);
+        }
+        let to_canonical = if agreed == Some(c.sha256.as_str()) {
+            // Canonical unchanged, mirror edited → copy mirror → canonical.
+            (self.along)(c_rel, agreed, &[m])?;
+            true
+        } else if agreed == Some(m.sha256.as_str()) {
+            // Mirror unchanged, canonical edited → copy canonical → mirror.
+            false
+        } else {
+            // Both changed since they agreed. The newer one keeps the name (the canonical one on a
+            // tie), and the other is kept beside it as a conflict copy on both sides: no content
+            // is lost.
+            (self.along)(c_rel, agreed, &[c, m])?;
+            let mirror_wins = m.mtime_ns() > c.mtime_ns();
+            let loser = if mirror_wins { c } else { m };
+            let taken = |rel: &str| {
+                self.canonical.join(rel).symlink_metadata().is_ok()
+                    || self.mirror.join(rel).symlink_metadata().is_ok()
+            };
+            let copy = pf::conflict_path(c_rel, "this machine", self.now, taken);
+            if !self.put(Side::Canonical, &copy, loser, None)?
+                || !self.put(Side::Mirror, &copy, loser, None)?
+            {
+                return Ok(false);
+            }
+            self.agree(&copy, &loser.sha256);
+            mirror_wins
+        };
+        let (side, rel, file, over) = if to_canonical {
+            (Side::Canonical, c_rel, m, c)
+        } else {
+            (Side::Mirror, m_rel, c, m)
+        };
+        let written = self.put(side, rel, file, Some(&over.sha256))?;
+        if written {
+            self.agree(c_rel, &file.sha256);
+        }
+        Ok(written)
     }
 
     /// One file, under each name it has.
@@ -404,6 +539,27 @@ impl TwoWay<'_> {
     }
 }
 
+/// What the passes over the checkouts of one project share.
+struct AllCheckouts<'a> {
+    seen: &'a Seen,
+    now: Millis,
+    until: Until,
+    /// The project's own folder as it was read: once for all its checkouts, and again after one of
+    /// them changed something.
+    canonical: Option<Tree>,
+}
+
+impl AllCheckouts<'static> {
+    fn new(now: Millis, until: Option<Instant>) -> AllCheckouts<'static> {
+        AllCheckouts {
+            seen: &SEEN,
+            now,
+            until: Until(until),
+            canonical: None,
+        }
+    }
+}
+
 /// Runs a two-way mirror pass between `canonical` and `mirror_dir`, tracking the last agreed
 /// SHA-256 per relative path in `state_file`.
 ///
@@ -411,16 +567,17 @@ impl TwoWay<'_> {
 /// it. A file that is there but can't be mirrored ([`Held::Kept`]) is not a delete, and neither
 /// is a side whose whole folder is gone: that side gets the other's files again.
 ///
-/// After `until`, and after a file that failed, no other file is changed. The state is saved all
+/// After `all.until`, and after a file that failed, no other file is changed. The state is saved all
 /// the same, and the next pass goes on from there.
-fn sync_two_way<'a>(
+fn sync_two_way<'a, 's: 'a>(
     canonical: &'a Path,
     mirror_dir: &'a Path,
     state_file: &Path,
-    until: Option<Instant>,
+    all: &mut AllCheckouts<'s>,
     along: &'a mut Along<'a>,
 ) -> Result<MirrorReport, FilesError> {
-    let side_gone = !canonical.is_dir() || !mirror_dir.is_dir();
+    let canonical_gone = !canonical.is_dir();
+    let side_gone = canonical_gone || !mirror_dir.is_dir();
     std::fs::create_dir_all(platform::long_path(canonical))?;
     std::fs::create_dir_all(platform::long_path(mirror_dir))?;
 
@@ -429,8 +586,11 @@ fn sync_two_way<'a>(
     } else {
         load_state(state_file)
     };
-    let c_files = read_tree(canonical)?;
-    let m_files = read_tree(mirror_dir)?;
+    let c_files = match all.canonical.take() {
+        Some(files) if !canonical_gone => files,
+        _ => read_tree(canonical, all.seen, all.now)?,
+    };
+    let m_files = read_tree(mirror_dir, all.seen, all.now)?;
 
     // Names that differ only by letter case are one file, as everywhere in a project.
     let mut files: BTreeMap<String, Names<'_>> = BTreeMap::new();
@@ -451,8 +611,9 @@ fn sync_two_way<'a>(
         along,
         canonical,
         mirror: mirror_dir,
-        now: crate::daemon::system_now(),
-        until: Until(until),
+        seen: all.seen,
+        now: all.now,
+        until: all.until,
         next: MirrorState::default(),
         report: MirrorReport::default(),
     };
@@ -471,7 +632,11 @@ fn sync_two_way<'a>(
         Ok(())
     };
     ended.and(saved)?;
-    Ok(pass.report)
+    let report = pass.report;
+    if report == MirrorReport::default() {
+        all.canonical = Some(c_files);
+    }
+    Ok(report)
 }
 
 /// [`sync_two_way`] between the folder of `p` and its copy in `checkout`. The caller holds the
@@ -481,18 +646,18 @@ fn sync_with_checkout(
     p: &ProjectRow,
     canonical: &Path,
     checkout: &Path,
-    until: Option<Instant>,
+    all: &mut AllCheckouts<'_>,
 ) -> Result<MirrorReport, FilesError> {
     let mirror_dir = workspace_project_dir(checkout, &p.folder);
     let state_file = state_file_path(checkout, &p.folder);
-    let mut along = |path: &str, was: Option<&str>, files: &[&DiskFile]| {
+    let mut along = |path: &str, was: Option<&str>, files: &[&Read]| {
         let contents: Vec<_> = files
             .iter()
             .map(|f| (f.bytes.len() as i64, Some(f.sha256.as_str())))
             .collect();
         Ok(store.wait_along(&p.id, path, was, &contents)?)
     };
-    sync_two_way(canonical, &mirror_dir, &state_file, until, &mut along)
+    sync_two_way(canonical, &mirror_dir, &state_file, all, &mut along)
 }
 
 /// One-way mirror of a read-only shortcut (`canonical_root/<prefix>` → `mirror_root/<prefix>`).
@@ -500,8 +665,11 @@ fn sync_read_only_shortcut(
     canonical_root: &Path,
     prefix: &str,
     mirror_root: &Path,
-    until: Until,
+    all: &AllCheckouts<'_>,
 ) -> Result<usize, FilesError> {
+    let AllCheckouts {
+        seen, now, until, ..
+    } = *all;
     let trimmed = prefix.trim_matches('/');
     let src_base = if trimmed.is_empty() {
         canonical_root.to_path_buf()
@@ -545,8 +713,8 @@ fn sync_read_only_shortcut(
     }
 
     std::fs::create_dir_all(platform::long_path(&dst_base))?;
-    let src_files = read_tree(&src_base)?;
-    let dst_files = read_tree(&dst_base)?;
+    let src_files = read_tree(&src_base, seen, now)?;
+    let dst_files = read_tree(&dst_base, seen, now)?;
 
     for (rel, sf) in &src_files {
         // A source file that isn't mirrored: its copy stays as it is.
@@ -555,6 +723,10 @@ fn sync_read_only_shortcut(
             !matches!(dst_files.get(rel), Some(Held::File(df)) if df.sha256 == sf.sha256);
         if needs_write {
             until.go_on()?;
+            // Gone or not to be read by now: the next pass sees what became of it.
+            let Now::File(sf) = seen.read(&src_base.join(&sf.disk)) else {
+                continue;
+            };
             let target = dst_base.join(rel);
             make_writable_if_exists(&target);
             write_whole(&platform::long_path(&target), &sf.bytes, sf.executable)?;
@@ -571,7 +743,7 @@ fn sync_read_only_shortcut(
             until.go_on()?;
             let target = dst_base.join(rel);
             make_writable_if_exists(&target);
-            remove_file_and_empty_parents(&dst_base, rel);
+            let _ = remove_file_and_empty_parents(&dst_base, Path::new(rel));
             changed += 1;
         }
     }
@@ -681,13 +853,14 @@ pub fn sync_checkout_within(
         Err(_) => return None,
     };
     let canonical = folder_of(folders, &project);
+    let mut all = AllCheckouts::new(now, until);
     let report = {
         let _lock = lock;
         ready_folder(store, &project, &canonical).ok()?;
         if !may_write(folders, checkout) {
             return None;
         }
-        sync_with_checkout(store, &project, &canonical, checkout, until).ok()?
+        sync_with_checkout(store, &project, &canonical, checkout, &mut all).ok()?
     };
 
     let mut read_only = Vec::new();
@@ -699,8 +872,7 @@ pub fn sync_checkout_within(
             let src_canonical = folder_of(folders, &src);
             if is_local_named_project(&src) && may_write(folders, checkout) {
                 let dst_root = workspace_project_dir(checkout, &src.folder);
-                let copied =
-                    sync_read_only_shortcut(&src_canonical, &prefix, &dst_root, Until(until));
+                let copied = sync_read_only_shortcut(&src_canonical, &prefix, &dst_root, &all);
                 if copied.is_ok() {
                     read_only.push(below(dst_root, &prefix));
                     continue;
@@ -749,11 +921,12 @@ pub fn sync_project_mirrors(
     }
 
     let mut total = MirrorReport::default();
+    let mut all = AllCheckouts::new(now, None);
     for checkout in checkouts {
         if !may_write(folders, &checkout) {
             continue;
         }
-        if let Ok(r) = sync_with_checkout(store, &p, &canonical, &checkout, None) {
+        if let Ok(r) = sync_with_checkout(store, &p, &canonical, &checkout, &mut all) {
             total.canonical_changed += r.canonical_changed;
             total.mirror_changed += r.mirror_changed;
         }
@@ -1025,6 +1198,7 @@ pub(super) mod tests {
     use super::*;
     use rules::project_file::HeldBack;
     use std::process::Command;
+    use std::time::SystemTime;
 
     fn git(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git")
@@ -1132,7 +1306,13 @@ pub(super) mod tests {
         state: &Path,
         until: Option<Instant>,
     ) -> Result<MirrorReport, FilesError> {
-        super::sync_two_way(canonical, mirror, state, until, &mut |_, _, _| Ok(()))
+        let mut all = AllCheckouts {
+            seen: &Seen::default(),
+            now: crate::daemon::system_now(),
+            until: Until(until),
+            canonical: None,
+        };
+        super::sync_two_way(canonical, mirror, state, &mut all, &mut |_, _, _| Ok(()))
     }
 
     /// Two folders for `sync_two_way`, without a project around them.
@@ -1141,6 +1321,7 @@ pub(super) mod tests {
         canonical: PathBuf,
         mirror: PathBuf,
         state: PathBuf,
+        seen: Seen,
     }
 
     impl Sides {
@@ -1154,7 +1335,84 @@ pub(super) mod tests {
                 root,
                 canonical,
                 mirror,
+                seen: Seen::default(),
             }
+        }
+
+        /// One text in `plan.md` on both sides, an hour old, which the next pass knows.
+        fn with_a_plan(as_on_windows: bool, text: &str) -> Sides {
+            let mut s = Sides::new();
+            s.seen.as_on_windows = as_on_windows;
+            std::fs::write(s.canonical.join("plan.md"), text).unwrap();
+            s.pass_at(later());
+            for (dir, _) in s.both_ways() {
+                let file = dir.join("plan.md");
+                set_date(&file, date_of(&file) - Duration::from_secs(3_600));
+            }
+            s.pass_at(later());
+            assert_eq!(s.all(), [plans(&[text]), plans(&[text])]);
+            s
+        }
+
+        /// The two sides, as `edited` and the other one.
+        fn both_ways(&self) -> [(&Path, &Path); 2] {
+            [
+                (&self.canonical, &self.mirror),
+                (&self.mirror, &self.canonical),
+            ]
+        }
+
+        fn all_checkouts(&self, now: Millis) -> AllCheckouts<'_> {
+            AllCheckouts {
+                seen: &self.seen,
+                now,
+                until: Until(None),
+                canonical: None,
+            }
+        }
+
+        /// For a pass over a second checkout, long after the project's folder was read.
+        fn with_the_folder_read(&self) -> AllCheckouts<'_> {
+            let mut all = self.all_checkouts(later());
+            all.canonical = Some(read_tree(&self.canonical, &self.seen, all.now).unwrap());
+            all
+        }
+
+        /// A pass at `now`. `meanwhile` runs after the pass has decided to change the project's
+        /// folder, and before it does.
+        fn pass_while(&self, mut all: AllCheckouts<'_>, meanwhile: &dyn Fn()) -> MirrorReport {
+            let mut along = |_: &str, _: Option<&str>, _: &[&Read]| {
+                meanwhile();
+                Ok(())
+            };
+            super::sync_two_way(
+                &self.canonical,
+                &self.mirror,
+                &self.state,
+                &mut all,
+                &mut along,
+            )
+            .unwrap()
+        }
+
+        fn pass_at(&self, now: Millis) -> MirrorReport {
+            self.pass_while(self.all_checkouts(now), &|| ())
+        }
+
+        /// How many files a pass at `now` reads.
+        fn read_at(&self, now: Millis) -> u64 {
+            let before = self.seen.files_read();
+            self.pass_at(now);
+            self.seen.files_read() - before
+        }
+
+        /// The texts on both sides, which are the same there: under whatever name.
+        fn texts(&self) -> Vec<String> {
+            let [canonical, mirror] = self.all();
+            assert_eq!(canonical, mirror);
+            let mut texts: Vec<_> = canonical.into_iter().map(|(_, text)| text).collect();
+            texts.sort();
+            texts
         }
 
         fn pass(&self, until: Option<Instant>) -> Result<MirrorReport, FilesError> {
@@ -1181,6 +1439,421 @@ pub(super) mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    /// `plan.md` with each of these texts, as [`Sides::all`] gives it.
+    fn plans(texts: &[&str]) -> Vec<(String, String)> {
+        let one = |text: &&str| ("plan.md".to_owned(), (*text).to_owned());
+        texts.iter().map(one).collect()
+    }
+
+    /// A pass that comes a while after everything here was written.
+    fn later() -> Millis {
+        crate::daemon::system_now() + Millis(10_000)
+    }
+
+    fn date_of(file: &Path) -> SystemTime {
+        file.metadata().unwrap().modified().unwrap()
+    }
+
+    fn changed_at(file: &Path) -> Option<i64> {
+        platform::changed_at_ns(&file.metadata().unwrap())
+    }
+
+    fn set_date(file: &Path, date: SystemTime) {
+        let file = std::fs::File::options().write(true).open(file).unwrap();
+        file.set_modified(date).unwrap();
+    }
+
+    /// Saves a file with the date it had, in another moment than its last change: some disks give
+    /// that time in whole seconds. On one that doesn't have it, this ends all the same.
+    fn with_its_date(file: &Path, save: impl Fn(&Path)) {
+        let (date, was) = (date_of(file), changed_at(file));
+        for _ in 0..if was.is_some() { 300 } else { 1 } {
+            save(file);
+            set_date(file, date);
+            if changed_at(file) != was {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Saves `text` in place and puts the date of the file back.
+    fn save_with_its_date(file: &Path, text: &str) {
+        with_its_date(file, |file| std::fs::write(file, text).unwrap());
+    }
+
+    /// Saves `text` as a new file that takes the place of the old one, with the date of that one.
+    fn replace_with_its_date(file: &Path, text: &str) {
+        with_its_date(file, |file| {
+            let new = file.with_extension("tmp");
+            std::fs::write(&new, text).unwrap();
+            std::fs::rename(&new, file).unwrap();
+        });
+    }
+
+    fn a_day_old(file: &Path, text: &str) {
+        std::fs::write(file, text).unwrap();
+        set_date(file, date_of(file) - Duration::from_secs(86_400));
+    }
+
+    /// The core goes over every copy of a project's files every few seconds. With nothing new, it
+    /// reads none of them.
+    #[test]
+    fn a_pass_with_nothing_new_reads_no_file() {
+        let s = Sides::new();
+        for name in ["a.md", "b.md", "c.md"] {
+            std::fs::write(s.canonical.join(name), name).unwrap();
+        }
+        s.pass_at(later());
+        // What a pass has copied is read once more, on both sides.
+        assert_eq!(s.read_at(later()), 2 * 3);
+        for _ in 0..3 {
+            assert_eq!(s.read_at(later()), 0);
+        }
+        // One edit: the file as the pass finds it, both sides before anything is decided, and the
+        // one to write over once more right before that.
+        std::fs::write(s.mirror.join("b.md"), "B").unwrap();
+        assert_eq!(s.read_at(later()), 1 + 2 + 1);
+        assert_eq!(s.read_at(later()), 2);
+        assert_eq!(s.read_at(later()), 0);
+        assert_eq!(s.texts(), ["B", "a.md", "c.md"]);
+    }
+
+    /// The files of the project itself are read once for all its checkouts, also while they are
+    /// too new for the next pass to know them.
+    #[test]
+    fn the_projects_own_folder_is_read_once_for_all_checkouts() {
+        let s = Sides::new();
+        let mirrors = ["1", "2", "3"].map(|m| (s.root.join(m), s.root.join(format!("{m}.json"))));
+        for name in ["a.md", "b.md"] {
+            std::fs::write(s.canonical.join(name), name).unwrap();
+        }
+        let pass = || {
+            let mut all = s.all_checkouts(crate::daemon::system_now());
+            let before = s.seen.files_read();
+            for (mirror, state) in &mirrors {
+                let mut along = |_: &str, _: Option<&str>, _: &[&Read]| Ok(());
+                super::sync_two_way(&s.canonical, mirror, state, &mut all, &mut along).unwrap();
+            }
+            s.seen.files_read() - before
+        };
+        pass();
+        assert_eq!(pass(), 2 + 3 * 2);
+    }
+
+    /// Two checkouts of one project. What is new in the first is in the second after the same
+    /// pass. When both change a file in the same second, nobody's text goes.
+    #[test]
+    fn two_checkouts_changed_in_the_same_second_keep_both_texts() {
+        for as_on_windows in [false, true] {
+            let mut s = Sides::with_a_plan(as_on_windows, "one");
+            let second = (s.root.join("second"), s.root.join("second.json"));
+            std::fs::create_dir_all(&second.0).unwrap();
+            s.seen.as_on_windows = as_on_windows;
+            let pass = || {
+                let mut all = s.all_checkouts(later());
+                for (mirror, state) in [(&s.mirror, &s.state), (&second.0, &second.1)] {
+                    let mut along = |_: &str, _: Option<&str>, _: &[&Read]| Ok(());
+                    super::sync_two_way(&s.canonical, mirror, state, &mut all, &mut along).unwrap();
+                }
+            };
+            pass();
+            pass();
+            std::fs::write(s.mirror.join("new.md"), "new").unwrap();
+            pass();
+            assert_eq!(
+                std::fs::read_to_string(second.0.join("new.md")).unwrap(),
+                "new"
+            );
+            let date = date_of(&s.canonical.join("plan.md")) + Duration::from_secs(5);
+            for (dir, text) in [(&s.mirror, "two"), (&second.0, "six")] {
+                std::fs::write(dir.join("plan.md"), text).unwrap();
+                set_date(&dir.join("plan.md"), date);
+            }
+            pass();
+            pass();
+            assert_eq!(s.texts(), ["new", "six", "two"]);
+            assert_eq!(names(&second.0), names(&s.canonical));
+        }
+    }
+
+    /// Every way to save a file that keeps its size, on either side. The next pass brings it to
+    /// the other one.
+    #[test]
+    fn a_save_of_the_same_size_is_found() {
+        type Save = fn(&Path, &str);
+        let in_place: Save = |file, text| std::fs::write(file, text).unwrap();
+        let by_rename: Save = |file, text| {
+            std::fs::write(file.with_extension("tmp"), text).unwrap();
+            std::fs::rename(file.with_extension("tmp"), file).unwrap();
+        };
+        // The last two keep the date. Without a number and the time of the last change they are
+        // found an hour later.
+        let saves: [(&str, Save, bool); 5] = [
+            ("in place", in_place, true),
+            ("by rename", by_rename, true),
+            ("from an old backup", a_day_old, true),
+            ("in place with its date", save_with_its_date, false),
+            ("by rename with its date", replace_with_its_date, false),
+        ];
+        for (how, save, everywhere) in saves {
+            for (as_on_windows, side) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+                let s = Sides::with_a_plan(as_on_windows, "one");
+                let edited = s.both_ways()[side].0.join("plan.md");
+                let was = changed_at(&edited);
+                save(&edited, "two");
+                if !everywhere && (as_on_windows || changed_at(&edited) == was) {
+                    continue;
+                }
+                s.pass_at(later());
+                assert_eq!(s.all(), [plans(&["two"]), plans(&["two"])], "{how}, {side}");
+            }
+        }
+    }
+
+    /// A pass that comes in the middle of a save takes the half for an edit, or the file for a
+    /// deleted one. The whole text comes after it, and no conflict copy is made.
+    #[test]
+    fn a_save_that_a_pass_sees_half_way_arrives_whole() {
+        for as_on_windows in [false, true] {
+            for side in [0, 1] {
+                let s = Sides::with_a_plan(as_on_windows, "one");
+                let file = s.both_ways()[side].0.join("plan.md");
+                // In place: emptied, begun, whole.
+                for text in ["", "tw", "two"] {
+                    std::fs::write(&file, text).unwrap();
+                    s.pass_at(later());
+                }
+                assert_eq!(s.all(), [plans(&["two"]), plans(&["two"])]);
+                // By rename: the old file goes aside first.
+                std::fs::rename(&file, file.with_extension("md~")).unwrap();
+                s.pass_at(later());
+                std::fs::write(&file, "six").unwrap();
+                std::fs::remove_file(file.with_extension("md~")).unwrap();
+                s.pass_at(later());
+                assert_eq!(s.all(), [plans(&["six"]), plans(&["six"])]);
+            }
+        }
+    }
+
+    /// On a disk that has dates of whole seconds, a second edit in the same second keeps the date
+    /// of the first. On one with two seconds (FAT) it does for two.
+    #[test]
+    fn an_edit_in_the_same_second_as_the_one_before_is_found() {
+        for (first, second) in [(500, 1_000), (100, 1_900)] {
+            for side in [0, 1] {
+                let s = Sides::with_a_plan(true, "one");
+                let file = s.both_ways()[side].0.join("plan.md");
+                let date = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+                let at = |ms: i64| Millis(1_800_000_000_000 + ms);
+                for (text, now) in [("two", first), ("six", second)] {
+                    std::fs::write(&file, text).unwrap();
+                    set_date(&file, date);
+                    s.pass_at(at(now));
+                    assert_eq!(s.all(), [plans(&[text]), plans(&[text])], "{now} ms");
+                    // One that finds nothing new, and reads the file again all the same.
+                    s.pass_at(at(now));
+                }
+            }
+        }
+    }
+
+    /// The time of the last change has whole seconds there too: an edit whose date was put back is
+    /// new for a while, however old its date is.
+    #[test]
+    fn a_file_with_an_old_date_that_just_changed_is_read_again() {
+        let s = Sides::with_a_plan(false, "one");
+        let file = s.canonical.join("plan.md");
+        a_day_old(&file, "two");
+        let date = date_of(&file).duration_since(SystemTime::UNIX_EPOCH);
+        if changed_at(&file).is_none_or(|at| at == date.unwrap().as_nanos() as i64) {
+            // Not on a disk without that time.
+            return;
+        }
+        let now = crate::daemon::system_now();
+        s.pass_at(now);
+        s.pass_at(now);
+        assert_eq!(s.read_at(now), 2);
+        s.pass_at(later());
+        assert_eq!(s.read_at(later()), 0);
+    }
+
+    /// An edit that keeps everything Windows says of a file isn't seen at once. It is never written
+    /// over for that, and its file is never removed: also when the other side changed.
+    #[test]
+    fn an_edit_that_no_date_tells_is_never_lost() {
+        for (hidden, other) in [(0, 1), (1, 0)] {
+            for others in [Some("six"), None] {
+                let s = Sides::with_a_plan(true, "one");
+                let sides = [&s.canonical, &s.mirror].map(|dir| dir.join("plan.md"));
+                save_with_its_date(&sides[hidden], "two");
+                match others {
+                    Some(text) => std::fs::write(&sides[other], text).unwrap(),
+                    None => std::fs::remove_file(&sides[other]).unwrap(),
+                }
+                s.pass_at(later());
+                s.pass_at(later());
+                let want: &[&str] = if others.is_some() {
+                    &["six", "two"]
+                } else {
+                    &["two"]
+                };
+                assert_eq!(s.texts(), want, "{hidden}");
+            }
+        }
+    }
+
+    /// The same edit with nothing on the other side: an hour after the file was last read it is
+    /// read again. After the clock was set back, nobody knows how long ago that was.
+    #[test]
+    fn every_file_is_read_again_after_an_hour_and_when_the_clock_was_set_back() {
+        let read_at = later();
+        for (then, found) in [
+            (Millis::minutes(59), false),
+            (Millis::HOUR, true),
+            (Millis(-1), true),
+            (Millis::days(-1), true),
+        ] {
+            for side in [0, 1] {
+                let s = Sides::with_a_plan(true, "one");
+                s.seen.forget(&s.canonical, Path::new("plan.md"));
+                s.seen.forget(&s.mirror, Path::new("plan.md"));
+                s.pass_at(read_at + Millis(5_000));
+                save_with_its_date(&s.both_ways()[side].0.join("plan.md"), "two");
+                s.pass_at(read_at + Millis(5_000) + then);
+                let text = if found { "two" } else { "one" };
+                let other = s.both_ways()[side].1.join("plan.md");
+                assert_eq!(std::fs::read_to_string(other).unwrap(), text, "{then:?}");
+            }
+        }
+    }
+
+    /// The clock is set back to before the file was read, and then the file gets the very date it
+    /// had. What was known of it is older than that edit.
+    #[test]
+    fn an_edit_after_the_clock_was_set_back_is_found() {
+        let s = Sides::with_a_plan(true, "one");
+        let file = s.canonical.join("plan.md");
+        let date = date_of(&file).duration_since(SystemTime::UNIX_EPOCH);
+        let edited = Millis(date.unwrap().as_millis() as i64);
+        // Two passes with the clock set back, the second one after the edit.
+        s.pass_at(edited - Millis(5_000));
+        save_with_its_date(&file, "two");
+        s.pass_at(edited + Millis(1));
+        assert_eq!(s.all(), [plans(&["two"]), plans(&["two"])]);
+    }
+
+    /// Somebody saves a file after the pass has decided to write there, and before it does: their
+    /// text stays, and the next pass finds two that changed.
+    #[test]
+    fn a_text_saved_while_a_pass_writes_is_not_written_over() {
+        // What the project's folder and the copy have before the pass; `None`: no such file.
+        for (canonical, mirror) in [
+            (Some("one"), "two"), // edited in the copy
+            (Some("old"), "two"), // edited on both sides, last in the copy
+            (None, "two"),        // new in the copy
+        ] {
+            let s = Sides::with_a_plan(false, "one");
+            let (file, copy) = (s.canonical.join("plan.md"), s.mirror.join("plan.md"));
+            match canonical {
+                Some("one") => {}
+                Some(text) => a_day_old(&file, text),
+                None => std::fs::remove_file(&file).unwrap(),
+            }
+            std::fs::write(&copy, mirror).unwrap();
+            s.pass_while(s.all_checkouts(later()), &|| {
+                std::fs::write(&file, "a person's").unwrap();
+            });
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "a person's");
+            s.pass_at(later());
+            let texts = s.texts();
+            assert!(texts.contains(&"a person's".to_owned()), "{texts:?}");
+            assert!(texts.contains(&"two".to_owned()), "{texts:?}");
+        }
+    }
+
+    /// A program writes a log in place, line by line, while passes come and go. No line is missing
+    /// in the end, and there is one file.
+    #[test]
+    fn a_file_that_grows_while_it_is_read_arrives_whole() {
+        use std::io::Write;
+        for side in [0, 1] {
+            let s = Sides::with_a_plan(false, "one\n");
+            let file = s.both_ways()[side].0.join("plan.md");
+            let mut whole = String::from("one\n");
+            whole.extend((0..2_000).map(|n| format!("line {n}\n")));
+            let lines: Vec<String> = whole.lines().skip(1).map(|l| format!("{l}\n")).collect();
+            std::thread::scope(|scope| {
+                let writer = scope.spawn(move || {
+                    let mut log = std::fs::File::options().append(true).open(file).unwrap();
+                    for (n, line) in lines.iter().enumerate() {
+                        log.write_all(line.as_bytes()).unwrap();
+                        if n % 50 == 0 {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                    }
+                });
+                while !writer.is_finished() {
+                    s.pass_at(crate::daemon::system_now());
+                }
+            });
+            s.pass_at(later());
+            assert_eq!(s.all(), [plans(&[&whole]), plans(&[&whole])]);
+        }
+    }
+
+    /// Between the time a pass read the project's folder and the time it comes to a file, the
+    /// file came back, or the folder went away whole. Neither is a file that was deleted.
+    #[test]
+    fn what_changed_since_the_folder_was_read_is_not_taken_for_deleted() {
+        let s = Sides::with_a_plan(false, "one");
+        let file = s.canonical.join("plan.md");
+        std::fs::remove_file(&file).unwrap();
+        let all = s.with_the_folder_read();
+        std::fs::write(&file, "two").unwrap();
+        s.pass_while(all, &|| ());
+        assert_eq!(s.all(), [plans(&["two"]), plans(&["two"])]);
+        // The folder is gone, and the copy was edited or not.
+        for text in ["two", "six"] {
+            std::fs::write(s.mirror.join("plan.md"), text).unwrap();
+            let all = s.with_the_folder_read();
+            std::fs::remove_dir_all(&s.canonical).unwrap();
+            s.pass_while(all, &|| ());
+            s.pass_at(later());
+            assert_eq!(s.all(), [plans(&[text]), plans(&[text])]);
+        }
+        // An edit that is gone again by then: the text from before it stays.
+        std::fs::write(&file, "two").unwrap();
+        let all = s.with_the_folder_read();
+        std::fs::remove_file(&file).unwrap();
+        s.pass_while(all, &|| ());
+        assert_eq!(
+            std::fs::read_to_string(s.mirror.join("plan.md")).unwrap(),
+            "six"
+        );
+    }
+
+    /// Two names that differ by letter case are two files on some disks. One of them came after
+    /// the folder was read: the other isn't renamed over it.
+    #[test]
+    fn a_new_letter_case_is_not_renamed_over_another_file() {
+        let s = Sides::new();
+        std::fs::write(s.canonical.join("Plan.md"), "one").unwrap();
+        s.pass_at(later());
+        std::fs::rename(s.mirror.join("Plan.md"), s.mirror.join("plan.md")).unwrap();
+        let all = s.with_the_folder_read();
+        std::fs::write(s.canonical.join("plan.md"), "two").unwrap();
+        let two = names(&s.canonical).len() == 2;
+        s.pass_while(all, &|| ());
+        s.pass_at(later());
+        let texts = s.all()[0]
+            .iter()
+            .map(|(_, t)| t.clone())
+            .collect::<Vec<_>>();
+        let want: &[&str] = if two { &["one", "two"] } else { &["two"] };
+        assert_eq!(texts, want);
     }
 
     /// Once its time is over, a pass begins no file, and leaves nothing half done.

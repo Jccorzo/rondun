@@ -1190,6 +1190,22 @@ PF56. **What `sync_files_search` reads (files-findable).** The content the store
     secrets. A file edited in the folder in the last few seconds is found by its old text
     until the next scan. It searches text only, not file names.
 
+PF57. **When a copy beside a checkout is read again (2026-12-24).** The core compares a project's
+    folder with its copies in the checkouts every few seconds (`mirror::sync_two_way`). It keeps in
+    memory what each file held (`files::seen`), and reads a file again when its size, date, number
+    or the time of its last change moved, and once an hour in any case. A hook has nothing in
+    memory and reads each file once, as before. What is in memory only says that there is nothing to
+    do: before a file is written over or removed, both sides are read again, and the one to write
+    over once more right before the rename (`platform::replace_file_if`). With another text there by
+    then, nothing changes and the next pass decides.
+    **Known limit:** Windows, and disks that don't keep the time of the last change apart from the
+    date (exFAT, some network disks), don't tell an edit that keeps the size and the date. It reaches
+    the other side up to an hour later. It is never written over. A file that changes all the time
+    is left out while it does so, once a pass has tried to read it three times.
+    **Open:** a program that opened the file before the rename and writes into it after that writes
+    into the old file, and that text is gone. The time for it is what a rename takes. To do, where it
+    matters: exchange the two files (`RENAME_SWAP`, `RENAME_EXCHANGE`) and look at what came out.
+
 ## Fence (2026-12)
 
 F1. What ran inside Seatbelt on macOS 27.2.1 on 2026-12-15? Each run used a new home,

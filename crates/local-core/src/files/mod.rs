@@ -20,7 +20,8 @@
 //! - [`links`]: the links between sessions, and which plan went along with one;
 //! - `joined`, `left`, `identity`: a repository's one project here, when it joins its team's, when
 //!   its team has it in another, and when the repository gets an address;
-//! - [`mirror`]: two-way repo-local mirror (`.rondun/files/<project>/`) hidden via git exclude.
+//! - [`mirror`]: two-way repo-local mirror (`.rondun/files/<project>/`) hidden via git exclude, and
+//!   `seen`, what its files held when they were last read.
 
 pub mod blobs;
 pub mod bucket;
@@ -41,6 +42,7 @@ pub mod push;
 pub mod put;
 pub mod resolve;
 pub mod scan;
+mod seen;
 pub mod stored;
 pub mod sync;
 pub mod tools;
