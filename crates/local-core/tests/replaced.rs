@@ -23,17 +23,21 @@ use rules::session::{Agent, HookEvent, PauseReason};
 use rules::session_link::LinkState;
 use rules::takeover::TakeoverReason;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use store::{Event, RepositorySpec, SessionRow, Store, TakenMessages};
 use testkit::server::{FakeServer, TestPerson, new_id};
 
-/// The machines' clock. Each test runs in a process of its own.
-static CLOCK: AtomicI64 = AtomicI64::new(0);
+thread_local! {
+    /// The machines' clock. A test and all that it starts run on a thread of its own, so each test
+    /// has its own clock, also when several run in one process.
+    static CLOCK: Cell<i64> = const { Cell::new(0) };
+}
 static SEQ: AtomicI64 = AtomicI64::new(1);
 
 fn now() -> Millis {
-    Millis(CLOCK.load(Ordering::SeqCst))
+    Millis(CLOCK.get())
 }
 
 struct Machine {
@@ -332,7 +336,7 @@ impl Machine {
 
 async fn world() -> World {
     let fake = FakeServer::start().await;
-    CLOCK.store(fake.clock.now().0, Ordering::SeqCst);
+    CLOCK.set(fake.clock.now().0);
     let person = fake.add_person("Ana");
     let team = fake.add_team(&person);
     let ana = Machine::joined(&fake, &person, &team, "ana-mac").await;
@@ -371,7 +375,7 @@ impl World {
     /// Time passes for the server and the machines.
     fn later(&self, by: Millis) {
         self.fake.clock.advance(by);
-        CLOCK.store(self.fake.clock.now().0, Ordering::SeqCst);
+        CLOCK.set(self.fake.clock.now().0);
     }
 }
 
