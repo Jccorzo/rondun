@@ -2165,6 +2165,7 @@ fn project_docs(
     };
     let list = div()
         .id("tree-scroll")
+        .test_support()
         .size_full()
         .overflow_y_scroll()
         .when(o.add.enabled && !deleted, |el| {
@@ -2692,19 +2693,34 @@ pub fn render_files(
         return v_flex()
             .id("files")
             .size_full()
-            .when(!props.needs.is_empty(), |el| {
-                el.child(
-                    v_flex()
-                        .w_full()
-                        .gap_2()
-                        .px_5()
-                        .pt_3()
-                        .children(props.needs.iter().map(|n| need(n, pal, &on_action))),
-                )
-            })
-            .when_some(crate::media::transfers(&props.transfers, pal), |el, t| {
-                el.child(div().w_full().px_5().pt_3().child(t))
-            })
+            // Above the project and never in its place: past this height they scroll on their own.
+            .when(
+                !props.needs.is_empty() || !props.transfers.is_empty(),
+                |el| {
+                    el.child(
+                        div()
+                            .id("project-notices")
+                            .test_support()
+                            .flex_none()
+                            .w_full()
+                            .max_h(window.viewport_size().height * 0.35)
+                            .overflow_y_scroll()
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .gap_3()
+                                    .px_5()
+                                    .pt_3()
+                                    .when(!props.needs.is_empty(), |el| {
+                                        el.child(v_flex().w_full().gap_2().children(
+                                            props.needs.iter().map(|n| need(n, pal, &on_action)),
+                                        ))
+                                    })
+                                    .children(crate::media::transfers(&props.transfers, pal)),
+                            ),
+                    )
+                },
+            )
             .child(div().flex_1().min_h_0().child(opened(
                 inspector_width,
                 window.viewport_size().width < px(860.),
