@@ -1,7 +1,7 @@
 //! One pass over a project folder against the test team server (plan 07, 5 and 11.3): what the
 //! scan finds is sent, what a teammate saves is fetched, and the guards hold.
 
-use api::project::Projects;
+use api::project::{ProjectChanges, Projects};
 use api::requests::One;
 use api::{MachineId, ProjectId, TeamId};
 use local_core::files::blobs::sha256_hex;
@@ -1018,6 +1018,94 @@ async fn such_a_file_that_the_team_deleted_again_goes_too() {
         let files = fake.project_files(&project);
         let live = files.iter().filter(|f| f.state == FileState::Live);
         assert_eq!(live.count(), 1);
+    }
+}
+
+/// A team server that has `changes` in its list, and says of anything else that it isn't there. Its
+/// address.
+async fn lists_only(changes: One<ProjectChanges>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let none = rules::Refusal::new(rules::Code::NotFound);
+    let none = api::error::ErrorBody::from_refusal(&none, None);
+    let list = serde_json::to_string(&changes).unwrap();
+    let none = serde_json::to_string(&none).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut to, _)) = listener.accept().await {
+            let mut asked = Vec::new();
+            while !asked.ends_with(b"\r\n\r\n") {
+                match to.read_u8().await {
+                    Ok(byte) => asked.push(byte),
+                    Err(_) => break,
+                }
+            }
+            let asked = String::from_utf8_lossy(&asked).into_owned();
+            let (status, body) = match asked.contains("/changes?") {
+                true => ("200 OK", &list),
+                false => ("404 Not Found", &none),
+            };
+            let answer = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = to.write_all(answer.as_bytes()).await;
+        }
+    });
+    format!("http://{address}")
+}
+
+/// A person was out of the team for longer than it keeps their personal files, and is invited again.
+/// The team lists what they wrote as gone, and nobody deleted it. The text on their machine can be
+/// the only one, so it stays when the list is read again: also when the team had a newer one, and in
+/// a file left behind under an id of its own.
+#[tokio::test]
+async fn a_personal_file_that_the_team_cleared_stays_here() {
+    for (newer, own_id) in [(0, false), (1, false), (1, true)] {
+        let why = format!("{newer} newer versions, own id {own_id}");
+        let fake = FakeServer::start().await;
+        let (_, team, project) = team(&fake).await;
+        let ben = fake.add_person("ben");
+        fake.add_member(&team, &ben, rules::people::Role::Member);
+        let mut m = Machine::of(&fake, &ben, &team, &project).await;
+        m.put("personal/notes.md", b"what Ben wrote");
+        m.pass().await;
+        let reply = m
+            .server
+            .route::<(), One<ProjectChanges>>(
+                "project_changes",
+                &[team.as_str(), &m.project],
+                Some("after=0&limit=100"),
+                None,
+            )
+            .await;
+        let Reply::Done { mut answer, .. } = reply else {
+            panic!("listed")
+        };
+        let [file] = &mut answer.view.files[..] else {
+            panic!("one file")
+        };
+        file.status = rules::project_file::FileStatus::Gone.into();
+        file.version += newer;
+        if own_id {
+            file.id = api::common::ProjectFileId::new(new_id());
+        }
+        let url = lists_only(answer).await;
+        m.server = Server::new(
+            http_client(&NetConfig::default()).unwrap(),
+            &url,
+            Some("token".into()),
+        );
+        m.store.reset_cursor(&m.project).unwrap();
+        let before = m.row("personal/notes.md");
+        for _ in 0..2 {
+            let r = m.pass().await;
+            assert_eq!((r.sent, r.fetched, r.left), (0, 0, 0), "{why}: {r:?}");
+            let text = m.read("personal/notes.md");
+            assert_eq!(text.as_deref(), Some(&b"what Ben wrote"[..]), "{why}");
+            assert_eq!(m.row("personal/notes.md"), before, "{why}");
+        }
     }
 }
 

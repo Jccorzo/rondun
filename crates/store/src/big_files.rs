@@ -173,7 +173,7 @@ pub(crate) fn settle_presence(tx: &Transaction<'_>, id: &str, sandbox: bool) -> 
 /// A file whose newest version is not in the bucket (in the database, or a delete) has no
 /// presence. One that was not in the folder is then a file that never was here (to fetch as
 /// any), or one deleted; a fetch of it stops.
-fn leave_bucket(tx: &Transaction<'_>, r: &FileRow) -> Result<()> {
+pub(crate) fn leave_bucket(tx: &Transaction<'_>, r: &FileRow) -> Result<()> {
     if r.presence.is_none() {
         return Ok(());
     }
@@ -663,6 +663,25 @@ mod tests {
             assert_eq!((r.base_version, r.head_version), (2, 2));
             assert_eq!(r.sync, FileSync::Synced);
         }
+    }
+
+    /// The team cleared a big file that nobody deleted, because its person was out of the team. The
+    /// one here stays. It isn't freed: that leaves the bytes to the team, which has none.
+    #[test]
+    fn a_big_file_that_the_team_cleared_stays_and_is_not_freed() {
+        let mut s = store();
+        let p = team_project(&mut s);
+        let mut v = big_view("f", "personal/a.mp4", 1, 2 * MIB, "aa");
+        s.record_head(&p, &v, false).unwrap();
+        s.arrived("f", 1, &stat("aa", 2 * MIB), None, T0).unwrap();
+        v.status = FileStatus::Gone.into();
+        for _ in 0..2 {
+            s.record_head(&p, &v, false).unwrap();
+            let r = s.file("f").unwrap();
+            assert_eq!((r.on_disk, r.presence), (true, None));
+            assert_eq!((r.sync, r.head_deleted), (FileSync::Synced, false));
+        }
+        assert!(s.free_asked("f").is_err());
     }
 
     #[test]

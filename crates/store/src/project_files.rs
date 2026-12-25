@@ -1018,6 +1018,13 @@ fn head_of(v: &ProjectFileView) -> (i64, bool, Option<String>) {
     )
 }
 
+/// Whether the team cleared this file though nobody deleted it: its person was out of the team for
+/// longer than the team keeps their personal files. The text on a machine of theirs can be the only
+/// one by now, so this takes nothing away here.
+fn is_cleared(v: &ProjectFileView) -> bool {
+    v.status.known() == Some(FileStatus::Gone) && v.kind.known() != Some(VersionKind::Delete)
+}
+
 /// Whether nothing of this file is here: not in the folder, and nothing of it to send.
 fn is_idle(r: &FileRow) -> bool {
     !r.on_disk && clean(r) && r.write_id.is_none()
@@ -1447,6 +1454,7 @@ fn is_older_one_of(local: &FileRow, v: &ProjectFileView) -> bool {
     let (version, _, sha) = head_of(v);
     (local.on_disk || local.away())
         && !local.head_deleted
+        && !is_cleared(v)
         && local.write_id.is_none()
         && local.base_version > 0
         && (local.base_version < version
@@ -1540,6 +1548,11 @@ fn record_known(
     let (version, deleted, sha) = head_of(v);
     let conflict_of = v.conflict_of.as_ref().map(|c| c.file.as_str());
     let r = get(tx, id)?;
+    if is_cleared(v) && r.on_disk && r.write_id.is_none() {
+        // The team has no bytes of it to free this machine's for, and nothing newer comes.
+        crate::big_files::leave_bucket(tx, &r)?;
+        return Ok(todo_for(count_from(tx, id, r.base_version)?));
+    }
     if r.head_version > version || (r.head_version == version && r.head_sha256 != sha) {
         return Ok(HeadSeen::Earlier(r));
     }
@@ -3791,6 +3804,59 @@ pub(crate) mod tests {
             );
             assert_eq!(s.record_head(&p, &its.file, false).unwrap(), seen);
         }
+    }
+
+    /// The team cleared a file that nobody deleted: its person was out of the team. What is here
+    /// stays as it is, and nothing newer comes any more.
+    #[test]
+    fn what_the_team_cleared_and_nobody_deleted_stays_here() {
+        let path = "personal/a.md";
+        let cleared = |id: &str, version| {
+            let mut v = view(id, path, version, Some("nn"));
+            v.status = FileStatus::Gone.into();
+            v
+        };
+        for (id, version) in [("f", 2), ("f", 1), ("f", 3), ("f-team", 3)] {
+            for edited in [false, true] {
+                let mut s = store();
+                let p = team_project(&mut s);
+                s.record_head(&p, &view("f", path, 2, Some("aa")), false)
+                    .unwrap();
+                s.pulled("f", 2, Some("aa"), Some(&stat("aa")), None, T0)
+                    .unwrap();
+                if edited {
+                    s.record_change(&change(&p, path, Some("aa"), Some("ab")), T0)
+                        .unwrap();
+                }
+                let was = s.file("f").unwrap();
+                let v = cleared(id, version);
+                let seen = s.record_head(&p, &v, false).unwrap();
+                let why = format!("{id} at {version}, edited: {edited}: {seen:?}");
+                let nothing_to_do = match seen {
+                    HeadSeen::Current(ref r) => !edited && *r == was,
+                    HeadSeen::Later(ref r) => edited && *r == was,
+                    HeadSeen::PathTaken(ref r) => id != "f" && *r == was,
+                    _ => false,
+                };
+                assert!(nothing_to_do, "{why}");
+                assert_eq!(s.file("f").unwrap(), was, "{why}");
+            }
+        }
+        // One whose newer version had not come yet: it doesn't come now.
+        let mut s = store();
+        let p = team_project(&mut s);
+        s.record_head(&p, &view("f", path, 2, Some("aa")), false)
+            .unwrap();
+        s.pulled("f", 2, Some("aa"), Some(&stat("aa")), None, T0)
+            .unwrap();
+        let newer = view("f", path, 3, Some("nn"));
+        let seen = s.record_head(&p, &newer, false).unwrap();
+        assert!(matches!(seen, HeadSeen::Fetch(_)), "{seen:?}");
+        let seen = s.record_head(&p, &cleared("f", 3), false).unwrap();
+        assert!(matches!(seen, HeadSeen::Current(_)), "{seen:?}");
+        let r = s.file("f").unwrap();
+        assert_eq!((r.base_version, r.head_version, r.on_disk), (2, 2, true));
+        assert_eq!(r.word, FileWord::Synced);
     }
 
     /// The team's server was put back to an earlier copy: nothing says that the file there is another

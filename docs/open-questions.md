@@ -2303,6 +2303,14 @@ Left open, each with what the code does:
     a program on Windows has the file open). The conflict ends with the newest that the team has at
     the path by then, or with nothing there when the team deleted it. Before 0.2.21, it ended with
     the text of the first answer and read as up to date.
+27. **A person is out of the team for longer than it keeps their personal files**, and is invited
+    again. The team then lists those files as gone, though nobody deleted them. What is on a machine
+    of that person can be the only copy, so it stays there. What is saved in such a file next goes to
+    the team as a new file. **Open:** until then the file reads as up to date, although the team has
+    no text of it. And when the person has two machines and saves the file on one, the other one
+    keeps its text, and gets the new one only when that has more versions than the old one had there.
+    This was so before 0.2.21. The store doesn't keep that a file was cleared. To do: keep it, say
+    it, and let the new file take the place.
 
 ## A message to a session that is over (2026-12-24)
 
