@@ -15,7 +15,7 @@ use super::known;
 use super::marker::Marker;
 use super::scan;
 use super::seen::{Folder, Now, Read, Seen};
-use super::sync::write_whole;
+use super::sync::{remove_empty_parents, write_whole};
 use super::{
     FilesError, LOCK_WAIT, folder_of, is_gone, locked, locked_within, named_project, ready_folder,
 };
@@ -160,17 +160,7 @@ fn read_tree(root: &Path, seen: &Seen, now: Millis) -> Result<Tree, FilesError> 
 fn remove_file_and_empty_parents(root: &Path, rel: &Path) -> std::io::Result<()> {
     let full = platform::long_path(&root.join(rel));
     std::fs::remove_file(&full)?;
-    let mut dir = full.parent();
-    let root_long = platform::long_path(root);
-    while let Some(d) = dir {
-        if d == root_long || !d.starts_with(&root_long) {
-            break;
-        }
-        if std::fs::remove_dir(d).is_err() {
-            break;
-        }
-        dir = d.parent();
-    }
+    remove_empty_parents(&platform::long_path(root), &full);
     Ok(())
 }
 
@@ -267,7 +257,8 @@ impl TwoWay<'_> {
 
     /// Writes `file` at `rel` on one side. Only `over`, the text that this pass has decided to
     /// write over, may be there by then: with another one somebody saved it since. Then nothing
-    /// changes and the answer is `false`.
+    /// changes and the answer is `false`. Where the system can swap two files, it is looked at once
+    /// more after that ([`platform::replace_file_if`]).
     fn put(
         &mut self,
         side: Side,
@@ -279,8 +270,8 @@ impl TwoWay<'_> {
         if let Some(dir) = at.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let written = platform::replace_file_if(&at, &file.bytes, || {
-            Ok(match self.seen.read(&at) {
+        let written = platform::replace_file_if(&at, &file.bytes, |old| {
+            Ok(match self.seen.read(old) {
                 Now::File(there) => {
                     over == Some(there.sha256.as_str()) || there.sha256 == file.sha256
                 }
@@ -295,10 +286,17 @@ impl TwoWay<'_> {
         Ok(written)
     }
 
-    /// Removes a file that the other side no longer has. `false`: it couldn't be removed now.
-    fn remove(&mut self, side: Side, file: &DiskFile) -> bool {
-        let removed = remove_file_and_empty_parents(self.root(side), &file.disk).is_ok();
+    /// Removes a file that the other side no longer has, while it holds `known`, what the two sides
+    /// last agreed on. `false`: somebody saved it since, or it couldn't be removed now.
+    fn remove(&mut self, side: Side, file: &DiskFile, known: &str) -> bool {
+        let root = platform::long_path(self.root(side));
+        let at = platform::long_path(&self.root(side).join(&file.disk));
+        let removed = platform::remove_file_if(&at, |old| {
+            Ok(matches!(self.seen.read(old), Now::File(there) if there.sha256 == known))
+        });
+        let removed = removed.unwrap_or(false);
         if removed {
+            remove_empty_parents(&root, &at);
             self.changed(side);
         }
         removed
@@ -412,7 +410,7 @@ impl TwoWay<'_> {
                     && agreed_sha == Some(cf.sha256.as_str())
                 {
                     // Previously synced, now removed from mirror while canonical untouched.
-                    return Ok(self.remove(Side::Canonical, found));
+                    return Ok(self.remove(Side::Canonical, found, &cf.sha256));
                 }
                 // New or updated in canonical (or `.rondun/` was freshly created/wiped).
                 let written = self.put(Side::Mirror, m_rel, cf, None)?;
@@ -426,7 +424,7 @@ impl TwoWay<'_> {
                     && agreed_sha == Some(mf.sha256.as_str())
                 {
                     // Previously synced, now removed from canonical while mirror untouched.
-                    return Ok(self.remove(Side::Mirror, found));
+                    return Ok(self.remove(Side::Mirror, found, &mf.sha256));
                 }
                 // New or updated in mirror (e.g. plan written by agent in repo workspace).
                 (self.along)(c_rel, agreed_sha, &[mf])?;
@@ -1513,9 +1511,10 @@ pub(super) mod tests {
             assert_eq!(s.read_at(later()), 0);
         }
         // One edit: the file as the pass finds it, both sides before anything is decided, and the
-        // one to write over once more right before that.
+        // one to write over right before that, and after it where two files can swap their names.
         std::fs::write(s.mirror.join("b.md"), "B").unwrap();
-        assert_eq!(s.read_at(later()), 1 + 2 + 1);
+        let read = s.read_at(later());
+        assert!([1 + 2 + 1, 1 + 2 + 2].contains(&read), "{read}");
         assert_eq!(s.read_at(later()), 2);
         assert_eq!(s.read_at(later()), 0);
         assert_eq!(s.texts(), ["B", "a.md", "c.md"]);

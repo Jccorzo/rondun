@@ -982,7 +982,7 @@ pub(crate) fn system_session_of(_pid: u32) -> Option<u32> {
     None
 }
 
-/// Only macOS swaps two names in one call.
+/// Windows doesn't swap two names in one call.
 pub(crate) fn exchange(_a: &Path, _b: &Path) -> io::Result<bool> {
     Ok(false)
 }
