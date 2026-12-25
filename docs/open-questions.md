@@ -2627,8 +2627,11 @@ made on several branches. What was decided where they meet:
 10. **Decided: a plan that nobody has begun shows its tool,** and no "Now:" with its first step, as
     the drawings have it. The opened plan has that step under "Next step".
 11. **Open: time with very many plans.** Why a plan can't be chosen is worked out for all plans at
-    once (`plan_order::may_each`: 4 ms with 220 plans, 50 ms with 1,000). But the list and the
-    picker still draw every row, also those out of sight.
+    once (`plan_order::may_each`). With small groups of plans that wait for each other that takes 4
+    ms with 220 plans and 50 ms with 1,000. Each answer looks at the whole group, so one long chain,
+    in which every plan waits for the one before, takes much more: 91 to 115 ms with 220 plans, and
+    0.45 to 0.85 s with 500, so there the picker opens late. And the list and the picker still draw
+    every row, also those out of sight.
 12. **Not tried: a screen reader.** Names, roles and the order of reading are checked in tests.
     Whether VoiceOver or NVDA speaks the line at the bottom by itself is not known.
 13. **Open: the time in "The plan was changed at …"** is the last change that rondun recorded. When
