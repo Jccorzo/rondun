@@ -44,9 +44,10 @@ pub mod instructions {
 `Waits for: @ana: send the chosen font`: anybody else by first name; in a shared plan also your person.
 `Waits for: @ana: a private plan`: all a shared plan may say of anybody's plan under personal/.
 `Waits for: the permit`: if no plan fits. Never guess a path.
-`Part of: plans/shop.md`: it belongs to that plan.
+`Part of: plans/shop.md`: it belongs to that plan and waits with it.
 `Done: 2026-12-24`: the day you finished a plan without a checklist.
-Write no wait if some of the plan can begin now. When a wait is over, delete its line; if none is left, write `Waits for: nothing`. A wait for a person ends when a person says so. Keep these lines when you rewrite a plan."
+Write no wait if some of the plan can begin now. When a wait is over, delete its line; if none is left, write `Waits for: nothing`. A wait for a person ends when a person says so. Keep these lines when you rewrite a plan.
+Before you begin a plan, save its first step as `- [ ] (doing) <step>`. If that write is refused as stale, read the plan again: when somebody else began it, take another one."
         };
     }
 
@@ -360,6 +361,7 @@ mod tests {
     use super::*;
     use rules::plan_lines::{PlanLines, Waited, lines, read};
     use rules::plan_order::{On, PlanFacts, plan_order};
+    use rules::project_file::parse_plan_steps;
 
     #[test]
     fn both_instructions_say_when_where_and_how_to_save() {
@@ -472,6 +474,9 @@ mod tests {
         let over = "Waits for: nothing";
         assert!(instructions::ORDER.contains(&format!("write `{over}`")));
         assert!(said(&[over]).nothing.is_some());
+        let begun = "- [ ] (doing) <step>";
+        assert!(instructions::ORDER.contains(&format!("save its first step as `{begun}`")));
+        assert_eq!(parse_plan_steps(begun).counts().in_progress, 1);
         let write = TOOLS.iter().find(|t| t.name == "sync_file_write").unwrap();
         assert!(write.description.contains("`Waits for: <path of a plan>`"));
     }
