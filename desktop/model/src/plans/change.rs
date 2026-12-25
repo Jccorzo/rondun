@@ -566,7 +566,7 @@ impl AppModel {
     }
 
     /// The plans of one project. `with`: one of them, with these lines instead of its own.
-    fn project_list(
+    pub(super) fn project_list(
         &self,
         project: &ProjectId,
         with: Option<(&ProjectFileId, &[String])>,

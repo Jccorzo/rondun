@@ -2602,8 +2602,8 @@ impl AppModel {
             open.web_enabled = self.web_scope(&p).map(|_| self.web_plans.contains_key(&p));
             if let Some(h) = open.history.as_mut() {
                 let path = crate::files::full_path(&open.project.folder, &h.path);
-                let waits = self.plan_waits(&p, &h.path);
-                h.start_prompt = crate::work::plan_start_prompt_for(&path, true, waits);
+                let (work, waits) = (self.plan_work(&p, &h.path), self.plan_waits(&p, &h.path));
+                h.start_prompt = crate::work::plan_start_prompt_for(&path, work, waits);
             }
             open.back = self.project_back();
             open.start_options = open

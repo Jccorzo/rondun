@@ -199,7 +199,7 @@ impl AppModel {
             provider,
             &folder,
             &path,
-            true,
+            self.plan_work(project, &file.path),
             self.plan_waits(project, &file.path),
             &self.launch_args(provider),
         )?;

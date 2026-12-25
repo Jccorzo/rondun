@@ -55,7 +55,7 @@ use crate::tray::Tray;
 use crate::undo::UndoEvent;
 use crate::updates::{AppUpdate, Reach, UpdateOut};
 use crate::work::{
-    Continue, ContinueMove, WorkScreen, WorkTab, continue_command, format_plan_markdown,
+    Continue, ContinueMove, PlanWork, WorkScreen, WorkTab, continue_command, format_plan_markdown,
     launch_script_command, plan_file_path, plan_start_command_for, plan_start_prompt_for,
 };
 
@@ -215,7 +215,7 @@ pub enum Target {
     ProjectPlanCreate {
         project: ProjectId,
         launch_provider: Option<Agent>,
-        has_steps: bool,
+        work: PlanWork,
     },
     /// Move a plan or file from one project into another.
     ProjectFileMove {
@@ -2508,7 +2508,7 @@ impl AppModel {
         project: &ProjectId,
         rel_path: &str,
         provider: Agent,
-        has_steps: bool,
+        work: PlanWork,
     ) {
         let Some(v) = self.files.project(project) else {
             return;
@@ -2541,14 +2541,8 @@ impl AppModel {
         };
         let chosen = self.launch_args(provider);
         let waits = self.plan_waits(project, rel_path);
-        let command = plan_start_command_for(
-            provider,
-            &work_folder,
-            &plan_full,
-            has_steps,
-            waits,
-            &chosen,
-        );
+        let command =
+            plan_start_command_for(provider, &work_folder, &plan_full, work, waits, &chosen);
         match command {
             Some(command) => {
                 out.push(Out::OpenTerminal {
@@ -2557,7 +2551,7 @@ impl AppModel {
                 });
             }
             None => {
-                let prompt = plan_start_prompt_for(&plan_full, has_steps, waits);
+                let prompt = plan_start_prompt_for(&plan_full, work, waits);
                 out.push(Out::Copy(prompt));
                 if !work_folder.is_empty() {
                     out.push(Out::OpenPath(work_folder));
@@ -4093,7 +4087,10 @@ impl AppModel {
                     };
                     let shared = is_team && self.new_plan.shared;
                     let path = plan_file_path(&date, &title, shared);
-                    let has_steps = !self.new_plan.steps.trim().is_empty();
+                    let work = match self.new_plan.steps.trim().is_empty() {
+                        true => PlanWork::Draft,
+                        false => PlanWork::Steps,
+                    };
                     let content = format_plan_markdown(&title, &self.new_plan.steps);
                     let launch_provider = launch.then_some(self.new_plan.provider);
                     let body = LocalFileCreate { path, content };
@@ -4102,7 +4099,7 @@ impl AppModel {
                         Target::ProjectPlanCreate {
                             project: project.clone(),
                             launch_provider,
-                            has_steps,
+                            work,
                         },
                         "local_project_file_create",
                         &[project.as_str()],
@@ -4117,7 +4114,8 @@ impl AppModel {
             } => {
                 // "Start anyway" stands in the menu of a plan.
                 self.plan_gesture = None;
-                self.launch_plan_in_provider(&mut out, &project, &file_path, provider, true);
+                let work = self.plan_work(&project, &file_path);
+                self.launch_plan_in_provider(&mut out, &project, &file_path, provider, work);
             }
             Msg::ReadLaunchModels(tool) => {
                 if rules::launch::models(tool).is_empty()
@@ -5405,7 +5403,7 @@ impl AppModel {
             Target::ProjectPlanCreate {
                 project,
                 launch_provider,
-                has_steps,
+                work,
             } => {
                 self.new_plan.busy = false;
                 match parse::<One<api::project::LocalFileView>>(result) {
@@ -5434,9 +5432,7 @@ impl AppModel {
                         self.read_versions(out, now);
                         self.read_content(out, now);
                         if let Some(provider) = launch_provider {
-                            self.launch_plan_in_provider(
-                                out, &project, &rel_path, provider, has_steps,
-                            );
+                            self.launch_plan_in_provider(out, &project, &rel_path, provider, work);
                         }
                     }
                     Err((f, _)) => {

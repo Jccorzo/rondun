@@ -957,7 +957,38 @@ fn whoever_starts_a_plan_that_waits_is_told_through_every_door() {
         assert!(start(&mut m, path, Agent::ClaudeCode).contains(NOT_FREE));
     }
     // The prompt that the panel of the file gives to copy.
-    let prompt = |m: &mut AppModel, file: &str| opened(m, file).history.unwrap().start_prompt;
-    assert!(prompt(&mut m, "f1").starts_with("Read and implement the plan at"));
-    assert!(!prompt(&mut m, "f1").contains(NOT_FREE));
+    let prompt = |m: &mut AppModel, file: &str, path: &str| {
+        let out = press(m, Action::OpenPlanFile("p1".into(), file.into()));
+        let mut versions = testkit::example("local.file_versions");
+        versions["file"]["path"] = path.into();
+        answer(m, &ask_for(&out, &format!("/{file}/versions")), versions);
+        tab(m).history.unwrap().start_prompt
+    };
+    assert!(prompt(&mut m, "f2", "plans/mail.md").contains(NOT_FREE));
+    // A plan with parts and no steps: its work is in the parts.
+    let mut plans = the_shop();
+    read(&mut m, &plans);
+    let in_parts = "The work of this plan is in its parts";
+    let whole = start(&mut m, "plans/launch.md", Agent::ClaudeCode);
+    assert!(whole.contains(in_parts), "{whole}");
+    // No title from a file, and nothing that Windows Terminal splits at.
+    let titles = !whole.contains("home page") && !whole.contains("Spring");
+    assert!(titles && !whole.contains(';'), "{whole}");
+    assert!(prompt(&mut m, "f4", "plans/launch.md").contains(in_parts));
+    // With a step of its own it is worked on as any plan.
+    plans[3]["summary"]["pending"] = 1.into();
+    read(&mut m, &plans);
+    assert!(!start(&mut m, "plans/launch.md", Agent::ClaudeCode).contains(in_parts));
+    // One that waits is told so, and gets no checklist: it would then be the whole's only work.
+    plans[3]["summary"]["pending"] = 0.into();
+    plans[3] = says(plans[3].clone(), &["Waits for: plans/order-online.md"]);
+    read(&mut m, &plans);
+    let whole = start(&mut m, "plans/launch.md", Agent::ClaudeCode);
+    assert!(
+        whole.contains(NOT_FREE) && !whole.contains("add one"),
+        "{whole}"
+    );
+    let free = prompt(&mut m, "f1", "plans/order-online.md");
+    assert!(free.starts_with("Read and implement the plan at"));
+    assert!(!free.contains(NOT_FREE));
 }

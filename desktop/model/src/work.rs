@@ -515,23 +515,41 @@ pub fn count_user_plan_steps(title: &str, body_raw: &str) -> u32 {
 /// Behind the Start prompt of a plan that waits. It names no other plan: titles come from files
 /// that others may have written, and a team may read a prompt later. No semicolon: Windows
 /// Terminal splits at one.
-const NOT_FREE_YET: &str = "This plan is not free yet. The lines under its title say what it waits for. Begin only with what does not need it. If the plan has no checklist, add one and tick what you finish.";
+const NOT_FREE_YET: &str = " This plan is not free yet. The lines under its title say what it waits for. Begin only with what does not need it.";
 
-/// The prompt that starts an agent on a saved plan, for every way to start it. `has_steps`: the
-/// person wrote steps, and not a blank draft to flesh out. `waits`: it waits for something.
-pub fn plan_start_prompt_for(plan_full_path: &str, has_steps: bool, waits: bool) -> String {
-    let mut prompt = if has_steps {
-        format!(
+/// Behind [`NOT_FREE_YET`], where the plan has no parts.
+const ADD_A_CHECKLIST: &str = " If the plan has no checklist, add one and tick what you finish.";
+
+/// Where the work of a plan stands, for the agent that starts on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanWork {
+    /// In its own text: steps, or the words that a person wrote.
+    Steps,
+    /// Nowhere yet: a blank draft to flesh out.
+    Draft,
+    /// In the plans that are its parts. It has no steps of its own.
+    Parts,
+}
+
+/// The prompt that starts an agent on a saved plan, for every way to start it. `waits`: it waits
+/// for something.
+pub fn plan_start_prompt_for(plan_full_path: &str, work: PlanWork, waits: bool) -> String {
+    let mut prompt = match work {
+        PlanWork::Steps => format!(
             "Read and implement the plan at {plan_full_path}. Work through each unchecked step and mark steps [x] in that plan file as you finish them."
-        )
-    } else {
-        format!(
+        ),
+        PlanWork::Draft => format!(
             "Read the plan draft at {plan_full_path}, inspect the codebase, write concrete checklist steps (- [ ]) into that file, and mark each step [x] as you complete it."
-        )
+        ),
+        PlanWork::Parts => format!(
+            "Read the plan at {plan_full_path}. The work of this plan is in its parts: the plans of the same project whose line Part of: names this file. Take one that waits for nothing and that nobody has begun, work through each unchecked step and mark steps [x] in the file of that part as you finish them."
+        ),
     };
     if waits {
-        prompt.push(' ');
         prompt.push_str(NOT_FREE_YET);
+        if work != PlanWork::Parts {
+            prompt.push_str(ADD_A_CHECKLIST);
+        }
     }
     prompt
 }
@@ -551,7 +569,7 @@ fn shell_quote(s: &str) -> String {
 /// Returns `None` for Antigravity with nothing chosen: copying the prompt and opening the
 /// project folder is the cleanest flow for its app.
 pub fn plan_start_command(tool: Agent, folder: &str, plan_full_path: &str) -> Option<String> {
-    plan_start_command_for(tool, folder, plan_full_path, true, false, &[])
+    plan_start_command_for(tool, folder, plan_full_path, PlanWork::Steps, false, &[])
 }
 
 /// `chosen` is what `rules::launch::choice_args` gave for the model and the effort the person
@@ -561,11 +579,11 @@ pub fn plan_start_command_for(
     tool: Agent,
     folder: &str,
     plan_full_path: &str,
-    has_steps: bool,
+    work: PlanWork,
     waits: bool,
     chosen: &[String],
 ) -> Option<String> {
-    let prompt = plan_start_prompt_for(plan_full_path, has_steps, waits);
+    let prompt = plan_start_prompt_for(plan_full_path, work, waits);
     let chosen: String = chosen
         .iter()
         .map(|word| format!("{} ", shell_quote(word)))
@@ -764,7 +782,8 @@ mod tests {
             1
         );
         assert!(
-            plan_start_prompt_for("/p.md", false, false).contains("write concrete checklist steps")
+            plan_start_prompt_for("/p.md", PlanWork::Draft, false)
+                .contains("write concrete checklist steps")
         );
 
         let claude = plan_start_command(

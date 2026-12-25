@@ -25,6 +25,7 @@ use crate::now::{Group, Row};
 use crate::props::{Action, EmptyProps, LookProps, PlanProgressProps, look_of, row_props};
 use crate::sessions::UndoLineProps;
 use crate::style::{StateStyle, Tone};
+use crate::work::PlanWork;
 
 mod change;
 mod project;
@@ -353,6 +354,10 @@ impl PlanList<'_> {
             let plan = self.plans.iter().position(|p| &p.file == plan)?;
             row(&self.plans[self.order.placed[plan].whole?].file)
         })
+    }
+
+    fn at_path(&self, path: &str) -> Option<usize> {
+        self.plans.iter().position(|p| p.path == path)
     }
 
     /// Whether an order is written in the project of a plan.
@@ -817,13 +822,21 @@ impl AppModel {
     /// Whether an agent that starts on this plan now must be told that it waits. `path`: from the
     /// project's top.
     pub(crate) fn plan_waits(&self, project: &api::ProjectId, path: &str) -> bool {
-        let Some(all) = self.plans.data() else {
-            return false;
-        };
-        let here = all.plans.iter().filter(|p| &p.project.id == project);
-        let list = self.plan_list(here.collect(), None);
-        let plan = list.plans.iter().position(|p| p.path == path);
-        plan.is_some_and(|plan| list.waits(plan))
+        let list = self.project_list(project, None);
+        list.at_path(path).is_some_and(|plan| list.waits(plan))
+    }
+
+    /// Where the work of a saved plan stands, for the agent that starts on it.
+    pub(crate) fn plan_work(&self, project: &api::ProjectId, path: &str) -> PlanWork {
+        let list = self.project_list(project, None);
+        let is_whole = list.at_path(path).is_some_and(|plan| {
+            progress(&list.plans[plan].summary).is_none()
+                && !list.order.placed[plan].parts.is_empty()
+        });
+        match is_whole {
+            true => PlanWork::Parts,
+            false => PlanWork::Steps,
+        }
     }
 }
 

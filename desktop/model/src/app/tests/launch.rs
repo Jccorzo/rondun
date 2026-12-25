@@ -271,7 +271,7 @@ fn continue_with_nothing_picked_sends_neither() {
 
 #[test]
 fn a_plans_start_command_carries_the_pick_before_the_prompt() {
-    use crate::work::plan_start_command_for;
+    use crate::work::{PlanWork, plan_start_command_for};
     let m = {
         let mut m = connected(&[]);
         pick(
@@ -287,7 +287,7 @@ fn a_plans_start_command_carries_the_pick_before_the_prompt() {
         Agent::ClaudeCode,
         "/w",
         "/w/p.md",
-        true,
+        PlanWork::Steps,
         false,
         &m.launch_args(Agent::ClaudeCode),
     )
@@ -300,7 +300,7 @@ fn a_plans_start_command_carries_the_pick_before_the_prompt() {
         Agent::Codex,
         "/w",
         "/w/p.md",
-        true,
+        PlanWork::Steps,
         false,
         &m.launch_args(Agent::Codex),
     )
@@ -316,7 +316,7 @@ fn a_plans_start_command_carries_the_pick_before_the_prompt() {
         Agent::Cursor,
         "/w",
         "/w/p.md",
-        true,
+        PlanWork::Steps,
         false,
         &[
             "--model".into(),
@@ -333,14 +333,21 @@ fn a_plans_start_command_carries_the_pick_before_the_prompt() {
     // Antigravity's app can't be told a model: a pick starts its command in the terminal,
     // with the pick before the flag that carries the prompt.
     assert_eq!(
-        plan_start_command_for(Agent::Antigravity, "/w", "/w/p.md", true, false, &[]),
+        plan_start_command_for(
+            Agent::Antigravity,
+            "/w",
+            "/w/p.md",
+            PlanWork::Steps,
+            false,
+            &[]
+        ),
         None
     );
     let agy = plan_start_command_for(
         Agent::Antigravity,
         "/w",
         "/w/p.md",
-        true,
+        PlanWork::Steps,
         false,
         &[
             "--model".into(),
@@ -357,8 +364,15 @@ fn a_plans_start_command_carries_the_pick_before_the_prompt() {
         "{agy}"
     );
     // Nothing picked: the command is as it was.
-    let plain =
-        plan_start_command_for(Agent::ClaudeCode, "/w", "/w/p.md", true, false, &[]).unwrap();
+    let plain = plan_start_command_for(
+        Agent::ClaudeCode,
+        "/w",
+        "/w/p.md",
+        PlanWork::Steps,
+        false,
+        &[],
+    )
+    .unwrap();
     assert!(plain.starts_with("claude 'Read and implement"), "{plain}");
 }
 
