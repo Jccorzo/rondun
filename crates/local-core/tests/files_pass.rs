@@ -731,7 +731,11 @@ async fn a_save_right_after_rondun_wrote_the_file_is_sent_at_once() {
         std::fs::read(folder.join(&of[i])).is_ok_and(|text| text.starts_with(b"rondun "))
     });
     for name in &names {
-        let longer = if cfg!(windows) { "." } else { "" };
+        let longer = if std::env::consts::OS == "windows" {
+            "."
+        } else {
+            ""
+        };
         let text = format!("rondun {}{longer}", &name[1..]);
         assert_eq!(
             text.len(),
