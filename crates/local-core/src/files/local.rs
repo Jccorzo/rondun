@@ -132,7 +132,11 @@ fn write_after<T>(
     now: Millis,
     first: impl FnOnce(&mut Store, &ProjectRow) -> Result<T, FilesError>,
 ) -> Result<(FileRow, T), FilesError> {
-    pf::check_path(path)?;
+    // A file that a scan found has the name its person gave it, also one that Windows can't hold.
+    let there = store.file_at(project, path)?.is_some_and(|f| f.on_disk);
+    if !there {
+        pf::check_path(path)?;
+    }
     if pf::ignored(path) {
         return Err(bad(format!(
             "{path} is a name rondun never keeps (an editor's or a system's file)."
@@ -199,6 +203,7 @@ pub(super) fn write_locked(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
+    let meta_is_there = meta.is_some();
     // A big file in the folder is never read whole: it is hashed as a stream, and replaced
     // only when the team has its bytes (I1). A file not on this machine is seen by its
     // version's SHA-256.
@@ -276,25 +281,48 @@ pub(super) fn write_locked(
     if let Some(parent) = long.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    platform::replace_file(&long, bytes)?;
-    let meta = std::fs::symlink_metadata(&long)?;
-    let written = store.record_change(
-        &DiskChange {
-            project: project.to_owned(),
-            path: path.clone(),
-            new_id: uuid::Uuid::new_v4().to_string(),
-            content: Some(DiskStat {
-                sha256: Some(sha),
-                size: bytes.len() as i64,
-                mtime_ns: super::scan::mtime_ns(&meta),
-                executable,
-            }),
-            seen: recorded,
-            made_by,
-            session: session.map(str::to_owned),
-        },
-        now,
-    )?;
+    let old = on_disk.as_ref().map(|(bytes, _)| bytes.as_slice());
+    // A big file was read as a stream, and the team has its bytes.
+    let is_big = old.is_none() && meta_is_there;
+    if is_big {
+        platform::replace_file(&long, bytes)?;
+    } else if !platform::replace_file_if(&long, bytes, old)? {
+        // An editor or a tool that takes no lock of rondun saved it since it was read above.
+        return Err(FilesError::Refused(Refusal::with_message(
+            Code::Stale,
+            STALE_WRITE,
+        )));
+    }
+    let mut record = || -> Result<FileRow, FilesError> {
+        let meta = std::fs::symlink_metadata(&long)?;
+        let written = store.record_change(
+            &DiskChange {
+                project: project.to_owned(),
+                path: path.clone(),
+                new_id: uuid::Uuid::new_v4().to_string(),
+                content: Some(DiskStat {
+                    sha256: Some(sha.clone()),
+                    size: bytes.len() as i64,
+                    mtime_ns: super::scan::mtime_ns(&meta),
+                    executable,
+                }),
+                seen: recorded.clone(),
+                made_by,
+                session: session.map(str::to_owned),
+            },
+            now,
+        )?;
+        Ok(written)
+    };
+    let written = match record() {
+        Ok(written) => written,
+        // Whoever asked is told that nothing was saved, so nothing is.
+        Err(e) if !is_big => {
+            let _ = put_back(&long, old, bytes);
+            return Err(e);
+        }
+        Err(e) => return Err(e),
+    };
     let row = hold_secret(store, written, &path, bytes)?;
     if let Some(session_id) = session {
         let source = match made_by {
@@ -306,6 +334,16 @@ pub(super) fn write_locked(
         let _ = store.record_session_access(session_id, project, &row.path, "write", source, now);
     }
     Ok(row)
+}
+
+/// Gives a file its `old` bytes again, or takes it away when there were none, while it still holds
+/// the `new` ones.
+fn put_back(at: &std::path::Path, old: Option<&[u8]>, new: &[u8]) -> std::io::Result<()> {
+    match old {
+        Some(old) => platform::replace_file_if(at, old, Some(new)).map(|_| ()),
+        None if std::fs::read(at)? == new => std::fs::remove_file(at),
+        None => Ok(()),
+    }
 }
 
 /// Holds a pending file back when its name or its bytes hold a secret (plan 07, 9.2), so the

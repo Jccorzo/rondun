@@ -616,6 +616,104 @@ fn a_disk_that_refuses_is_told_in_words() {
     assert_eq!(got, said(Code::LocalStore, words::CANT_BE_WRITTEN));
 }
 
+/// The store can't record what was written, as on a disk with no room left: the plan is as it was,
+/// and nobody is told otherwise.
+#[test]
+fn a_change_that_can_not_be_recorded_is_not_in_the_file() {
+    let p = Place::new();
+    let stock = p.plan(STOCK, "# Stock\n\n- [ ] Count\n");
+    p.plan(PRICES, "# Prices\n");
+    let data = rusqlite::Connection::open(p.folders.data().join(store::FILE_NAME)).unwrap();
+    let refuse = "CREATE TRIGGER no_room BEFORE INSERT ON project_file_versions \
+                  BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END";
+    data.execute_batch(refuse).unwrap();
+    let not_written = said(Code::LocalStore, words::CANT_BE_WRITTEN);
+    assert_eq!(p.refused(PRICES, &wait_for(&stock)), not_written);
+    // Nor is what an editor typed there gone.
+    p.edit(PRICES, "# Prices\n\nTyped.\n");
+    assert_eq!(p.refused(PRICES, &wait_for(&stock)), not_written);
+    let new = json!({"path": LAUNCH, "content": "# Launch\n"});
+    let (status, body) = p.ask("local_project_file_create", &[&p.project], &new);
+    assert_eq!(status, 500, "{body}");
+    assert!(!p.at(LAUNCH).exists());
+
+    data.execute_batch("DROP TRIGGER no_room").unwrap();
+    let answer = p.change(PRICES, &wait_for(&stock));
+    assert_eq!(p.undo(PRICES, &answer).0, 200);
+    assert_eq!(p.text(PRICES), "# Prices\n\nTyped.\n");
+}
+
+/// A name that Windows can't hold comes from an editor, and rondun reads the file. So it is
+/// changed, and the change is taken back.
+#[tokio::test]
+async fn a_plan_with_an_odd_name_is_changed_and_undone_as_any_other() {
+    // Windows makes no such file.
+    if platform::Os::current() == platform::Os::Windows {
+        return;
+    }
+    let p = Place::new();
+    let stock = p.plan(STOCK, "# Stock\n\n- [ ] Count\n");
+    let paths = [
+        "plans/What next?.md",
+        "plans/Shop: phase 2.md",
+        "plans/say \"hi\".md",
+        "plans/aux.md",
+        "plans/ first.md",
+    ];
+    let text = "# Any\n\n- [ ] One\n";
+    for path in paths {
+        p.edit(path, text);
+        settle(&p.at(path));
+    }
+    let mut store = open_store(&p.folders);
+    let options = PassOptions::core(Duration::from_secs(30));
+    pass(&mut store, &p.folders, &p.project, None, &options).await;
+    for path in paths {
+        let answer = p.change(path, &wait_for(&stock));
+        assert_ne!(p.text(path), text, "{path}");
+        let (status, body) = p.undo(path, &answer);
+        assert_eq!(status, 200, "{path}: {body}");
+        assert_eq!(p.text(path), text, "{path}");
+    }
+    // A new file still gets a name that every computer of the team can hold.
+    let new = json!({"path": "plans/Why?.md", "content": text});
+    let (status, _) = p.ask("local_project_file_create", &[&p.project], &new);
+    assert_eq!(status, 400);
+}
+
+/// An editor saves at any moment while a line is written. What it saved is in the file at the end,
+/// whoever was first.
+#[test]
+fn a_save_at_the_same_moment_is_never_lost() {
+    // Only there two files change places in one step. Elsewhere a moment is left, too short for
+    // a test to meet it each time and too long to say never.
+    if platform::Os::current() != platform::Os::MacOs {
+        return;
+    }
+    let p = Place::new();
+    let stock = p.plan(STOCK, "# Stock\n\n- [ ] Count\n");
+    p.plan(PRICES, "# Prices\n");
+    for round in 0..100_u32 {
+        p.edit(PRICES, "# Prices\n");
+        let typed = format!("Typed {round}.");
+        let (at, text) = (p.at(PRICES), format!("# Prices\n\n{typed}\n"));
+        let beside = p.folders.data().join("editor.md");
+        let editor = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_micros(u64::from(round) * 150));
+            std::fs::write(&beside, text).unwrap();
+            std::fs::rename(&beside, &at).unwrap();
+        });
+        let (status, _) = p.order(PRICES, &wait_for(&stock));
+        editor.join().unwrap();
+        assert!([200, 409].contains(&status), "{round}: {status}");
+        assert!(
+            p.text(PRICES).contains(&typed),
+            "{round}: {}",
+            p.text(PRICES)
+        );
+    }
+}
+
 #[test]
 fn a_link_to_a_file_elsewhere_is_not_written() {
     // On Windows a link takes a right that a test may not have.

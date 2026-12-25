@@ -59,7 +59,9 @@ pub fn change(
     let ask = Ask::of(body)?;
     let answer = under_lock(store, folders, project, file, &ask, now);
     let answer = answer.map_err(|e| match e {
-        FilesError::Io(_) => refused(Code::LocalStore, order::CANT_BE_WRITTEN),
+        FilesError::Io(_) | FilesError::Store(StoreError::Sql(_) | StoreError::Io(_)) => {
+            refused(Code::LocalStore, order::CANT_BE_WRITTEN)
+        }
         e => told_to_a_person(e),
     })?;
     if answer.changed {
