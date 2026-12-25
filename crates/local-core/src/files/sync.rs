@@ -1644,10 +1644,8 @@ impl Pass<'_> {
         if in_bucket(head) {
             return self.place_over_big_head(p, folder, f, &copy, &sent);
         }
-        let head_bytes = match &head.sha256 {
-            Some(sha) if !self.blobs.has(sha) => Some(self.content(p, head).await?),
-            Some(sha) => Some(self.blobs.get(sha)?),
-            None => None,
+        let Some(head_bytes) = self.text_for_conflict(p, f, head).await? else {
+            return Ok(());
         };
         let _lock = lock_project(self.folders, &p.id)?;
         if !self.ends_the_same(f) {
@@ -1862,11 +1860,13 @@ impl Pass<'_> {
             .as_ref()
             .and_then(|s| s.place.known())
             .is_some_and(|pl| pl == Place::Bucket);
-        let head_bytes = match &head.sha256 {
-            Some(_) if head_big => None,
-            Some(sha) if self.blobs.has(sha) => Some(self.blobs.get(sha)?),
-            Some(_) => Some(self.content(p, head).await?),
-            None => None,
+        let head_bytes = if head_big {
+            None
+        } else {
+            let Some(text) = self.text_for_conflict(p, f, head).await? else {
+                return Ok(());
+            };
+            text
         };
         let _lock = lock_project(self.folders, &p.id)?;
         if !self.ends_the_same(f) {
@@ -2250,6 +2250,9 @@ impl Pass<'_> {
         }
         let bytes = match self.content_of(p, f).await {
             Ok(Some(b)) => b,
+            Err(e) if is_not_found(&e) && self.has_no_file(p, &f.id).await => {
+                return self.team_has_none(p, f);
+            }
             // No answer, or bytes that don't match: tried again next pass.
             Ok(None) | Err(_) => {
                 self.report.left += 1;
@@ -2384,10 +2387,11 @@ impl Pass<'_> {
         let reply: Reply<One<ProjectFileContent>> = server
             .route::<(), _>("project_file", &[&team, &p.id, &f.id], Some(&query), None)
             .await;
-        let Reply::Done { answer, .. } = reply else {
-            return Ok(None);
+        let c = match reply {
+            Reply::Done { answer, .. } => answer.view,
+            Reply::Refused { body, .. } => return Err(FilesError::Refused(refusal_of(&body))),
+            _ => return Ok(None),
         };
-        let c = answer.view;
         let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&c.content) else {
             return Ok(None);
         };
@@ -2400,6 +2404,49 @@ impl Pass<'_> {
             executable: c.version.executable,
             session: c.version.by.session.map(|s| s.as_str().to_owned()),
         }))
+    }
+
+    /// Whether the team says that it has no file with this id. Asked after its content wasn't found:
+    /// that can also be so for a version that the team lost.
+    async fn has_no_file(&mut self, p: &ProjectRow, id: &str) -> bool {
+        matches!(self.file_of_the_team(p, id).await, Some(None))
+    }
+
+    /// Nothing more comes for `f` ([`Store::team_has_none`]).
+    fn team_has_none(&mut self, p: &ProjectRow, f: &FileRow) -> Result<(), FilesError> {
+        let _lock = lock_project(self.folders, &p.id)?;
+        match self.store.team_has_none(f) {
+            // It changed meanwhile: the next pass asks again if it has to.
+            Err(store::StoreError::Refused(r)) if r.code == Code::Stale => {
+                self.report.left += 1;
+                Ok(())
+            }
+            done => Ok(done?),
+        }
+    }
+
+    /// The text of the team's file `head`, which the conflict `f` ends with; `Some(None)`: it is
+    /// deleted. `None`: the team has it no more, and the next pass ends the conflict with that.
+    async fn text_for_conflict(
+        &mut self,
+        p: &ProjectRow,
+        f: &FileRow,
+        head: &ProjectFileView,
+    ) -> Result<Option<Option<Vec<u8>>>, FilesError> {
+        let Some(sha) = &head.sha256 else {
+            return Ok(Some(None));
+        };
+        if self.blobs.has(sha) {
+            return Ok(Some(Some(self.blobs.get(sha)?)));
+        }
+        match self.content(p, head).await {
+            Err(e) if is_not_found(&e) && self.has_no_file(p, head.id.as_str()).await => {
+                self.team_has_none(p, f)?;
+                self.report.left += 1;
+                Ok(None)
+            }
+            text => Ok(Some(Some(text?))),
+        }
     }
 
     /// The content of a team file's newest version, for a conflict's original.
@@ -2442,6 +2489,11 @@ impl Pass<'_> {
         self.blobs.put(&bytes)?;
         Ok(bytes)
     }
+}
+
+/// Whether the team answered that what was asked for isn't there.
+fn is_not_found(e: &FilesError) -> bool {
+    matches!(e, FilesError::Refused(r) if r.code == Code::NotFound)
 }
 
 /// Whether the file on disk is over what is kept in the blob folder and read whole.

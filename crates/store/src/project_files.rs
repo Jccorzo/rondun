@@ -1197,7 +1197,18 @@ fn settle_write(
                 r = forget_the_teams(tx, &r.id)?;
             }
             stored = Some(view);
-            let (head, head_deleted, head_sha) = head_of(view);
+            let (head, head_deleted, head_sha) = if is_cleared(view) && r.write_sha256.is_some() {
+                // The team took it and cleared the file before its answer came. What was sent is the
+                // newest that this machine hears of, and it stays here as any cleared file does.
+                let sent_on = r.write_base.unwrap_or(r.base_version);
+                (
+                    (sent_on + 1).min(view.version),
+                    false,
+                    r.write_sha256.clone(),
+                )
+            } else {
+                head_of(view)
+            };
             // A write sent again is answered with the file as it is now. When that isn't what
             // this write made (a teammate wrote or deleted it since), the base is what was
             // sent, one version after the base it was sent on, and the head is still to fetch.
@@ -1639,6 +1650,38 @@ fn count_again(
     }
     count_from(tx, id, version)?;
     record_known(tx, &project, &its.file, sandbox)
+}
+
+/// The team has no file any more of the row `asked`, which is still as it was: neither its newest
+/// version nor a list of changes comes any more. What is here stays as it is, and the row knows of
+/// nothing newer ([`is_cleared`]). `stale` when it changed since.
+fn head_is_gone(tx: &Transaction<'_>, asked: &FileRow) -> Result<FileRow> {
+    let r = get(tx, &asked.id)?;
+    if r != *asked || r.write_id.is_some() {
+        return Err(stale("This file changed meanwhile."));
+    }
+    crate::big_files::leave_bucket(tx, &r)?;
+    let base = get(tx, &r.id)?.base_version;
+    count_from(tx, &r.id, base)
+}
+
+/// The same for the file that the conflict `asked` ends with: it ends as if the team had deleted that
+/// one.
+fn conflict_is_gone(tx: &Transaction<'_>, asked: &FileRow) -> Result<()> {
+    let mut body: ErrorBody = serde_json::from_str(asked.answer.as_deref().unwrap_or("null"))?;
+    let Some(Current::ProjectFile(now)) = &mut body.current else {
+        return Err(bad("The conflict's answer names no file."));
+    };
+    now.file.status = FileStatus::Gone.into();
+    (now.file.sha256, now.file.size, now.file.stored) = (None, None, None);
+    let n = tx.execute(
+        "UPDATE project_files SET answer = ?2 WHERE id = ?1 AND sync = 'conflict' AND answer = ?3",
+        params![asked.id, serde_json::to_string(&body)?, asked.answer],
+    )?;
+    if n == 0 {
+        return Err(stale("This conflict changed meanwhile."));
+    }
+    Ok(())
 }
 
 fn pulled(
@@ -2224,6 +2267,18 @@ impl Store {
         now: Millis,
     ) -> Result<HeadSeen> {
         self.write(now, |tx| count_again(tx, asked, its, sandbox))
+    }
+
+    /// The team answered that it has no file of the row `asked`, though no list said that it was
+    /// deleted: its person was out of the team for longer than it keeps their files, or the row was
+    /// made by a rondun before 0.2.21 under an id that the team never had. What is here stays as it
+    /// is, and nothing newer is waited for. A conflict (`sync`) ends as with a file that the team
+    /// deleted. `stale` when the row changed since it was read.
+    pub fn team_has_none(&mut self, asked: &FileRow) -> Result<()> {
+        self.write(Millis::ZERO, |tx| match asked.sync {
+            FileSync::Conflict => conflict_is_gone(tx, asked),
+            _ => head_is_gone(tx, asked).map(|_| ()),
+        })
     }
 
     /// The team's `version` is now on disk (`sha256`, `on_disk`), or the file was removed
@@ -3958,6 +4013,103 @@ pub(crate) mod tests {
         assert_eq!((r.base_version, r.head_version), (0, 1));
         assert_eq!(seen, HeadSeen::Fetch(r));
     }
+
+    /// The team took a write and cleared the file before the answer came: the row is as if the answer
+    /// had come first, on whatever version the write went, also when a version was heard of meanwhile.
+    #[test]
+    fn a_write_of_a_file_that_the_team_cleared_since_is_settled() {
+        let path = "personal/a.md";
+        for (had, heard, held) in [
+            (0, false, false),
+            (2, false, false),
+            (2, true, false),
+            (0, false, true),
+        ] {
+            let mut s = store();
+            let p = team_project(&mut s);
+            if had > 0 {
+                s.record_head(&p, &view("f", path, had, Some("aa")), false)
+                    .unwrap();
+                s.pulled("f", had, Some("aa"), Some(&stat("aa")), None, T0)
+                    .unwrap();
+            }
+            let seen = (had > 0).then_some("aa");
+            let id = s
+                .record_change(&change(&p, path, seen, Some("ab")), T0)
+                .unwrap()
+                .id;
+            s.claim_write(&id, "w-1").unwrap().unwrap();
+            if held {
+                let mut too_big = change(&p, path, Some("ab"), Some("ac"));
+                too_big.content = Some(DiskStat {
+                    sha256: None,
+                    size: TOP_FILE_BYTES + 1,
+                    ..stat("ac")
+                });
+                s.record_change(&too_big, T0).unwrap();
+            }
+            if heard {
+                s.record_head(&p, &view(&id, path, had + 1, Some("ab")), false)
+                    .unwrap();
+            }
+            let mut its = view(&id, path, had + 1, Some("ab"));
+            its.status = FileStatus::Gone.into();
+            let r = accepted(&mut s, "w-1", &its).unwrap();
+            let why = format!("{had} {heard} {held}: {r:?}");
+            assert_eq!(
+                (r.base_version, r.head_version),
+                (had + 1, had + 1),
+                "{why}"
+            );
+            assert_eq!(r.base_sha256.as_deref(), Some("ab"), "{why}");
+            assert!(
+                r.on_disk && !r.head_deleted && r.write_id.is_none(),
+                "{why}"
+            );
+            let want = match held {
+                true => FileSync::HeldBack,
+                false => FileSync::Synced,
+            };
+            assert_eq!(r.sync, want, "{why}");
+            // The list names it as before: nothing to do.
+            let seen = s.record_head(&p, &its, false).unwrap();
+            let nothing = matches!(seen, HeadSeen::Current(_) | HeadSeen::Later(_));
+            assert!(nothing, "{why}: {seen:?}");
+            assert!(s.file(&id).unwrap().on_disk);
+        }
+    }
+
+    /// The team says that it has no file of the row: nothing is waited for, and what is here stays. A
+    /// row that changed since it was read, or whose write is on its way, says something else by now.
+    #[test]
+    fn a_row_whose_file_the_team_has_no_more_waits_for_nothing() {
+        for had in [false, true] {
+            let mut s = store();
+            let p = team_project(&mut s);
+            if had {
+                pulled_at(&mut s, &p, "f", 2, "aa");
+            }
+            s.record_head(&p, &view("f", "a.md", 3, Some("bb")), false)
+                .unwrap();
+            let asked = s.file("f").unwrap();
+            s.team_has_none(&asked).unwrap();
+            let r = s.file("f").unwrap();
+            let base = if had { 2 } else { 0 };
+            assert_eq!((r.base_version, r.head_version), (base, base));
+            assert_eq!((r.sync, r.on_disk), (FileSync::Synced, had));
+            let is_stale = |done: Result<()>| matches!(done, Err(StoreError::Refused(r)) if r.code == Code::Stale);
+            assert!(is_stale(s.team_has_none(&asked)));
+            assert_eq!(s.file("f").unwrap(), r);
+            if had {
+                s.record_change(&change(&p, "a.md", Some("aa"), Some("ab")), T0)
+                    .unwrap();
+                s.claim_write("f", "w-1").unwrap().unwrap();
+                let sending = s.file("f").unwrap();
+                assert!(is_stale(s.team_has_none(&sending)));
+            }
+        }
+    }
+
     /// The answer to a write can come after another process of this machine heard of a later version:
     /// that one is still to fetch.
     #[test]
