@@ -186,6 +186,32 @@ pub fn delivery_now(
     }
 }
 
+/// Whether an agent heard a message. Of several deliveries of one message the greatest counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Hearing {
+    /// It didn't.
+    #[default]
+    No,
+    /// A hook is giving it now. Whether the agent gets it is known once the hook noted that it
+    /// printed it, or its time ran out ([`GIVING_FOR`]). Until then the message goes nowhere else,
+    /// and nobody is told that it was heard.
+    Now,
+    /// It did.
+    Yes,
+}
+
+impl DeliveryState {
+    /// Whether the session's agent heard the message, by this state at this moment
+    /// ([`delivery_now`]).
+    pub fn heard(self) -> Hearing {
+        match self {
+            DeliveryState::Waiting => Hearing::No,
+            DeliveryState::Giving => Hearing::Now,
+            DeliveryState::Given | DeliveryState::Reported => Hearing::Yes,
+        }
+    }
+}
+
 /// A move of a delivery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeliveryMove {
@@ -402,6 +428,19 @@ pub const OWN_MACHINE_FIRST: Millis = Millis(10_000);
 /// session was replaced, by a clock that may be ahead of `now`.
 pub fn others_may_pass_on(known_since: Millis, now: Millis) -> bool {
     now.0.saturating_sub(known_since.0).saturating_abs() >= OWN_MACHINE_FIRST.0
+}
+
+/// Whether a message was heard, for the next session on its way. It goes on to that one when it
+/// wasn't, and waits while that isn't known yet ([`Hearing::Now`]). A notice that one of them heard
+/// was heard. An open question goes to every other conversation that goes on with the work, and
+/// never twice to the same one. `by_any`: whether one of the sessions heard it. `by_conversation`:
+/// whether one of those of the next one's own conversation did, before it was closed and opened
+/// again.
+pub fn heard_before(kind: MessageKind, by_any: Hearing, by_conversation: Hearing) -> Hearing {
+    match kind {
+        MessageKind::Notice => by_any.max(by_conversation),
+        MessageKind::Question => by_conversation,
+    }
 }
 
 /// Whether a message goes on to the next session although one before it on its way has it already.
@@ -1181,10 +1220,21 @@ mod tests {
     /// gets it, but no conversation gets it again because it was closed and opened.
     #[test]
     fn a_question_goes_on_to_every_other_conversation() {
+        use Hearing::*;
         use MessageKind::*;
         assert!(goes_on(Notice, false, false) && goes_on(Question, false, false));
         assert!(!goes_on(Notice, true, false) && !goes_on(Notice, true, true));
         assert!(goes_on(Question, true, false) && !goes_on(Question, true, true));
+        for by_any in [No, Now, Yes] {
+            assert_eq!(heard_before(Notice, by_any, No), by_any);
+            assert_eq!(heard_before(Question, by_any, No), No);
+            for by_conversation in [Now, Yes] {
+                let of_question = heard_before(Question, by_any, by_conversation);
+                assert_eq!(of_question, by_conversation);
+                let of_notice = heard_before(Notice, by_any, by_conversation);
+                assert_eq!(of_notice, by_any.max(by_conversation));
+            }
+        }
     }
 
     /// A board lists so many open questions and no more: one that isn't on a full one may be open.
@@ -1413,6 +1463,15 @@ mod tests {
         assert_eq!(delivery_now(Giving, until, Millis(99)), Giving);
         assert_eq!(delivery_now(Giving, until, Millis(100)), Waiting);
         assert_eq!(delivery_now(Given, None, Millis(100)), Given);
+        // While the hook has it, nobody knows whether the agent hears it. Of two deliveries the one
+        // that was heard counts, then the one that may be.
+        assert_eq!(Giving.heard(), Hearing::Now);
+        assert_eq!(
+            delivery_now(Giving, until, Millis(100)).heard(),
+            Hearing::No
+        );
+        assert!(Given.heard() == Hearing::Yes && Reported.heard() == Hearing::Yes);
+        assert!(Hearing::Yes > Hearing::Now && Hearing::Now > Hearing::No);
         // Printed just past its time: the agent has it all the same.
         assert_eq!(
             delivery_step(Some(Waiting), DeliveryMove::Printed),
