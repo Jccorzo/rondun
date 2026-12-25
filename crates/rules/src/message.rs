@@ -443,18 +443,6 @@ pub fn heard_before(kind: MessageKind, by_any: Hearing, by_conversation: Hearing
     }
 }
 
-/// Whether a message goes on to the next session although one before it on its way has it already.
-/// A notice that one of them heard was heard. An open question goes to every other conversation
-/// that goes on with the work, and never twice to the same one. `by_any`: one of the sessions heard
-/// it. `by_conversation`: one of those of the next one's own conversation did, before it was closed
-/// and opened again.
-pub fn goes_on(kind: MessageKind, by_any: bool, by_conversation: bool) -> bool {
-    match kind {
-        MessageKind::Notice => !by_any,
-        MessageKind::Question => !by_conversation,
-    }
-}
-
 /// What is known here of a message's way past the session it was sent to, by what was done and not
 /// by who could get it: that a session goes on with the work passes nothing on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1222,9 +1210,6 @@ mod tests {
     fn a_question_goes_on_to_every_other_conversation() {
         use Hearing::*;
         use MessageKind::*;
-        assert!(goes_on(Notice, false, false) && goes_on(Question, false, false));
-        assert!(!goes_on(Notice, true, false) && !goes_on(Notice, true, true));
-        assert!(goes_on(Question, true, false) && !goes_on(Question, true, true));
         for by_any in [No, Now, Yes] {
             assert_eq!(heard_before(Notice, by_any, No), by_any);
             assert_eq!(heard_before(Question, by_any, No), No);
