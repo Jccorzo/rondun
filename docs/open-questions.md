@@ -380,6 +380,13 @@ C11. **Uploads to the team (2026-12-13).** Each checkpoint of a team repository 
     events. To do, one of the two: hold a session's end back until its waiting checkpoint is
     settled; or let the server take one checkpoint of a closed session for a short time after its
     last event, when it has no newer one. The second changes `crates/rules` and the server.
+    *Looked at again 2026-12-25:* it should be the second. Holding the end back is no small change
+    and makes worse what happens more often. The end frees the session's work item. A row that
+    another session queued after it, such as its claim of that item, would have to wait too, or the
+    server refuses it. The team would see the session open for as long as the upload takes, or the
+    network is away. A checkpoint is sent only when its repository has no row left to send, so the
+    two would wait for each other. And with an end 300 ms after the turn the checkpoint often isn't
+    on the shelf yet when the end is queued: nothing would say that there is something to wait for.
 C12. **Deleting saved work deletes it on the team server too.** `rondun checkpoint delete`
     deletes here at once and leaves `<seq>.withdraw.json` (`withdrawing`) for each checkpoint
     that was sent or may be in flight; the core's next pass sends the server's delete first,
