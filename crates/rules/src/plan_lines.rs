@@ -107,6 +107,11 @@ pub fn says_nothing(text: &str) -> bool {
     lines(text).is_empty() && out_of_place(text).is_empty() && in_other_words(text).is_empty()
 }
 
+/// Whether a line reads as one of the order, wherever it stands.
+pub(crate) fn is_order_line(line: &str) -> bool {
+    order_line(line).is_some()
+}
+
 /// The lines of a text, wherever they stand, that say in other words what a line of the order says
 /// and that nobody reads: `Depends on: plans/a.md`. Of each the words, those that are read, and
 /// the path. Without a path of a Markdown file it is a line of many texts.

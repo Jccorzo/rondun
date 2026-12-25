@@ -8,6 +8,7 @@
 
 use crate::actions::{Action, Actor, Allowed, NOT_FOR_AGENTS, NOT_MEMBER, Surface, no, yes};
 use crate::people::Role;
+use crate::plan_lines::is_order_line;
 use crate::refusal::{Code, Refusal, check_version, refuse};
 use crate::repository::Home;
 use crate::{Millis, closed_list};
@@ -703,7 +704,7 @@ pub fn plan_item_of(path: &str, start: Option<&str>) -> Option<String> {
     if name.contains('/') {
         return None;
     }
-    if let Some(line) = start.and_then(|t| t.lines().take(5).find(|l| l.starts_with("Session "))) {
+    if let Some(line) = start.and_then(session_line) {
         return item_in_header(line);
     }
     // `<date>-<number>-<title>.md`: the number right after the date.
@@ -723,6 +724,13 @@ pub fn plan_item_of(path: &str, start: Option<&str>) -> Option<String> {
         return None;
     }
     Some(format!("#{}", digits.parse::<i64>().ok()?))
+}
+
+/// `plan.md`'s line under its heading, which says whose session saved it: one of the first five of
+/// the text. The lines of the order that somebody wrote above it are not counted.
+fn session_line(text: &str) -> Option<&str> {
+    let lines = text.lines().filter(|l| !is_order_line(l));
+    lines.take(5).find(|l| l.starts_with("Session "))
 }
 
 /// The item named by `plan.md`'s line under its heading: ` Item #42 "Title".` or ` Item
@@ -976,7 +984,7 @@ pub fn save_nudge(paths: &[String]) -> String {
 /// "Plan".
 pub fn plan_title(path: &str, start: Option<&str>) -> String {
     if let Some(text) = start {
-        let header = text.lines().take(5).find(|l| l.starts_with("Session "));
+        let header = session_line(text);
         if let Some(title) = header.and_then(title_in_header) {
             return title.to_owned();
         }
@@ -2842,6 +2850,22 @@ mod tests {
             plan_title("personal/plans/2026-12-13-s-ab12cd.md", Some(no_item)),
             "S ab12cd"
         );
+        // However many lines of the order stand above its own line, that one is found.
+        let order: String = (1..=6)
+            .map(|n| format!("Waits for: plans/{n}.md\n"))
+            .collect();
+        for (text, item, title) in [
+            (saved, "#42", "Add CSV export"),
+            (no_number, "fix-the-flaky-test", "Fix the \"flaky\" test"),
+        ] {
+            let waits = text.replacen("\n\n", &format!("\n\n{order}Part of: a.md\n\n"), 1);
+            let path = "personal/plans/x.md";
+            assert_eq!(plan_title(path, Some(&waits)), title);
+            assert_eq!(plan_item_of(path, Some(&waits)).as_deref(), Some(item));
+        }
+        // Somebody's own words further down are not it.
+        let words = "# Plan\n\nOne.\n\nTwo.\n\nSession s_x, Codex. Item #7 \"Other\". More.\n";
+        assert_eq!(plan_title("plans/a.md", Some(words)), "A");
         assert_eq!(
             plan_title(
                 "plans/rollout.md",
