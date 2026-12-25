@@ -21,7 +21,8 @@ pub enum MachineCheck {
 /// the hardware id.
 pub(crate) fn id(tx: &Transaction<'_>) -> Result<String> {
     if let Some(id) = tx
-        .query_row("SELECT id FROM machine WHERE one = 1", [], |r| r.get(0))
+        .prepare_cached("SELECT id FROM machine WHERE one = 1")?
+        .query_row([], |r| r.get(0))
         .optional()?
     {
         return Ok(id);

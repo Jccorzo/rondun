@@ -275,10 +275,9 @@ impl Store {
     /// never read is read by the next scan.
     pub fn set_project_bucket(&mut self, project: &str, bucket: bool) -> Result<bool> {
         self.write(Millis::ZERO, |tx| {
-            let n = tx.execute(
-                "UPDATE projects SET bucket = ?2 WHERE id = ?1 AND bucket <> ?2",
-                params![project, i64::from(bucket)],
-            )?;
+            let n = tx
+                .prepare_cached("UPDATE projects SET bucket = ?2 WHERE id = ?1 AND bucket <> ?2")?
+                .execute(params![project, i64::from(bucket)])?;
             if n > 0 && bucket {
                 tx.execute(
                     "UPDATE project_files SET sync = 'pending', held = NULL

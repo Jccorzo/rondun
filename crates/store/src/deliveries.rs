@@ -806,25 +806,22 @@ impl Store {
     ) -> Result<Option<DeliveriesDue>> {
         self.read(now, |tx| {
             let copy: Option<(i64, i64)> = tx
-                .query_row(
+                .prepare_cached(
                     "SELECT last_seq, messages_seq FROM team_copies WHERE repository_id = ?1",
-                    [repository],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
+                )?
+                .query_row([repository], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?;
             let Some((feed_seq, read_at)) = copy else {
                 return Ok(None);
             };
             let given: Vec<(String, String)> = tx
-                .prepare_cached(
+                .prepare_cached(&format!(
                     "SELECT coalesce(d.for_session, d.session_id) AS reader, d.message_id
                        FROM message_deliveries d JOIN sessions s ON s.id = d.session_id
                       WHERE s.repository_id = ?1 AND d.state = 'given'
-                      ORDER BY reader, d.given_at, d.message_id LIMIT ?2",
-                )?
-                .query_map(params![repository, SHOWN_MAX as i64], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })?
+                      ORDER BY reader, d.given_at, d.message_id LIMIT {SHOWN_MAX}"
+                ))?
+                .query_map([repository], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?;
             if given.is_empty() {
                 // Only an open session hears anything.

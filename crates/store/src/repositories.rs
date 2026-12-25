@@ -234,7 +234,7 @@ impl Store {
 
     pub fn repositories(&mut self, now: Millis) -> Result<Vec<RepositoryRow>> {
         self.read(now, |tx| {
-            let mut stmt = tx.prepare(&format!(
+            let mut stmt = tx.prepare_cached(&format!(
                 "SELECT {COLUMNS} FROM repositories ORDER BY name, id"
             ))?;
             let mut rows = stmt.query([])?;

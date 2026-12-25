@@ -19,6 +19,8 @@ pub mod copies;
 mod deliveries;
 mod error;
 mod items;
+#[cfg(test)]
+mod kept_tests;
 mod launches;
 pub mod loops;
 mod machine;
@@ -88,6 +90,12 @@ pub const FILE_NAME: &str = "local.db";
 
 /// How long a write waits for the lock before the event goes to the spool (plan 01, section 2).
 pub const LOCK_WAIT: Duration = Duration::from_millis(500);
+
+/// How many prepared statements a connection keeps: more than the core's rounds and the desktop
+/// app's questions use on one (85). One that was dropped is prepared again, and that costs more
+/// than most reads. So does one with a bound `LIMIT ?`: SQLite prepares it again at each use. A
+/// limit is part of the text.
+const KEPT_STATEMENTS: usize = 128;
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
@@ -176,6 +184,7 @@ impl Store {
             .map_err(StoreError::from)?;
         let _ = mode; // `memory` for an in-memory store.
         conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")?;
+        conn.set_prepared_statement_cache_capacity(KEPT_STATEMENTS);
         let mut store = Store { conn };
         store.migrate(steps, target)?;
         store.conn.execute_batch(&schema::views())?;
@@ -236,7 +245,8 @@ impl Store {
 
     /// Sets the clock the views read. Every read and write calls it first.
     fn set_now(conn: &Connection, now: Millis) -> Result<()> {
-        conn.execute("UPDATE temp.clock SET now = ?1", [now.0])?;
+        conn.prepare_cached("UPDATE temp.clock SET now = ?1")?
+            .execute([now.0])?;
         Ok(())
     }
 

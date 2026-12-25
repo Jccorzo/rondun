@@ -111,12 +111,11 @@ fn move_row(tx: &Transaction<'_>, id: &str) -> Result<Option<MoveRow>> {
 /// The pending move that takes this repository, if any.
 pub(crate) fn pending_move_of(tx: &Transaction<'_>, repository: &str) -> Result<Option<String>> {
     Ok(tx
-        .query_row(
+        .prepare_cached(
             "SELECT m.id FROM moves m JOIN move_repositories r ON r.move_id = m.id
              WHERE r.repository_id = ?1 AND m.upload = 'pending' ORDER BY m.at LIMIT 1",
-            [repository],
-            |r| r.get(0),
-        )
+        )?
+        .query_row([repository], |r| r.get(0))
         .optional()?)
 }
 
@@ -214,7 +213,7 @@ impl Store {
     /// The repositories rondun saw for the first time and the core has not placed yet.
     pub fn repositories_to_place(&mut self, now: Millis) -> Result<Vec<RepositoryRow>> {
         self.read(now, |tx| {
-            let mut stmt = tx.prepare(&format!(
+            let mut stmt = tx.prepare_cached(&format!(
                 "SELECT {} FROM repositories WHERE placing = 1 ORDER BY name, id",
                 repositories::COLUMNS
             ))?;
@@ -395,7 +394,7 @@ impl Store {
     pub fn pending_moves(&mut self, now: Millis) -> Result<Vec<MoveRow>> {
         self.read(now, |tx| {
             let ids: Vec<String> = tx
-                .prepare("SELECT id FROM moves WHERE upload = 'pending' ORDER BY at, id")?
+                .prepare_cached("SELECT id FROM moves WHERE upload = 'pending' ORDER BY at, id")?
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             let mut out = Vec::new();
@@ -421,12 +420,11 @@ impl Store {
     pub fn move_refusal(&mut self, repository: &str, now: Millis) -> Result<Option<ErrorBody>> {
         self.read(now, |tx| {
             let newest: Option<String> = tx
-                .query_row(
+                .prepare_cached(
                     "SELECT m.id FROM moves m JOIN move_repositories r ON r.move_id = m.id
                      WHERE r.repository_id = ?1 ORDER BY m.at DESC, m.rowid DESC LIMIT 1",
-                    [repository],
-                    |r| r.get(0),
-                )
+                )?
+                .query_row([repository], |r| r.get(0))
                 .optional()?;
             let Some(row) = newest.map(|id| move_row(tx, &id)).transpose()?.flatten() else {
                 return Ok(None);
@@ -523,11 +521,8 @@ impl Store {
     pub fn left_behind(&mut self, session: &str, now: Millis) -> Result<bool> {
         self.read(now, |tx| {
             Ok(tx
-                .query_row(
-                    "SELECT carried FROM join_sessions WHERE session_id = ?1",
-                    [session],
-                    |r| r.get::<_, i64>(0),
-                )
+                .prepare_cached("SELECT carried FROM join_sessions WHERE session_id = ?1")?
+                .query_row([session], |r| r.get::<_, i64>(0))
                 .optional()?
                 == Some(0))
         })

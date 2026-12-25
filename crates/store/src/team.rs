@@ -356,7 +356,7 @@ impl Store {
     /// Every repository whose home is not `machine`: those the core talks to the server for.
     pub fn team_repositories(&mut self, now: Millis) -> Result<Vec<RepositoryRow>> {
         self.read(now, |tx| {
-            let mut stmt = tx.prepare(&format!(
+            let mut stmt = tx.prepare_cached(&format!(
                 "SELECT {COLUMNS} FROM repositories WHERE home <> 'machine' ORDER BY name, id"
             ))?;
             let mut rows = stmt.query([])?;
@@ -496,12 +496,11 @@ impl Store {
                 return Ok(None);
             }
             let last: Option<(String, Option<String>)> = tx
-                .query_row(
+                .prepare_cached(
                     "SELECT upload, answer FROM outbox WHERE repository_id = ?1 AND kind = 'join'
                      ORDER BY seq DESC LIMIT 1",
-                    [repository],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
+                )?
+                .query_row([repository], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?;
             Ok(match last {
                 Some((upload, answer)) if upload == UploadState::Refused.as_str() => answer,
@@ -514,11 +513,8 @@ impl Store {
     pub fn feed_position(&mut self, repository: &str, now: Millis) -> Result<i64> {
         self.read(now, |tx| {
             Ok(tx
-                .query_row(
-                    "SELECT last_seq FROM team_copies WHERE repository_id = ?1",
-                    [repository],
-                    |r| r.get(0),
-                )
+                .prepare_cached("SELECT last_seq FROM team_copies WHERE repository_id = ?1")?
+                .query_row([repository], |r| r.get(0))
                 .optional()?
                 .unwrap_or(0))
         })
@@ -564,11 +560,10 @@ impl Store {
     pub fn team_copy(&mut self, repository: &str, now: Millis) -> Result<Option<TeamCopy>> {
         self.read(now, |tx| {
             let row: Option<(i64, i64, String)> = tx
-                .query_row(
+                .prepare_cached(
                     "SELECT last_seq, as_of, board FROM team_copies WHERE repository_id = ?1",
-                    [repository],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
+                )?
+                .query_row([repository], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                 .optional()?;
             row.map(|(last_seq, as_of, board)| {
                 Ok(TeamCopy {

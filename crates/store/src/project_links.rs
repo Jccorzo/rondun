@@ -294,34 +294,29 @@ pub(crate) fn comes_back(tx: &Transaction<'_>, repository: &str) -> Result<()> {
 
 fn link_of(tx: &Transaction<'_>, repository: &str, now: Millis) -> Result<ProjectLink> {
     let repo = crate::repositories::get(tx, repository)?;
-    let has_teams = tx.query_row("SELECT EXISTS (SELECT 1 FROM teams)", [], |r| r.get(0))?;
+    let has_teams = tx
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM teams)")?
+        .query_row([], |r| r.get(0))?;
     let (placed_at, elsewhere): (Option<i64>, bool) = tx
-        .query_row(
+        .prepare_cached(
             "SELECT placed_at, EXISTS (SELECT 1 FROM left_projects l
                               WHERE l.repository_id = pr.repository_id
                                 AND l.project_id = pr.project_id)
                FROM project_repositories pr WHERE repository_id = ?1",
-            [repository],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        )?
+        .query_row([repository], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?
         .unwrap_or_default();
     let project = of_repository(tx, repository)?.map(|p| p.home);
     // Without a time it is from before anybody could ask: not looked up.
     let since: Option<i64> = if repo.placing {
-        tx.query_row(
-            "SELECT min(first_seen_at) FROM checkouts WHERE repository_id = ?1",
-            [repository],
-            |r| r.get(0),
-        )?
+        tx.prepare_cached("SELECT min(first_seen_at) FROM checkouts WHERE repository_id = ?1")?
+            .query_row([repository], |r| r.get(0))?
     } else if project.is_some() {
         placed_at
     } else {
-        tx.query_row(
-            "SELECT max(at) FROM outbox WHERE repository_id = ?1 AND kind = 'join'",
-            [repository],
-            |r| r.get(0),
-        )?
+        tx.prepare_cached("SELECT max(at) FROM outbox WHERE repository_id = ?1 AND kind = 'join'")?
+            .query_row([repository], |r| r.get(0))?
     };
     let facts = LinkFacts {
         has_teams,
@@ -725,7 +720,7 @@ impl Store {
     pub fn now_in(&mut self, project: &str) -> Result<Option<ProjectRow>> {
         self.read(Millis::ZERO, |tx| {
             let there: Option<String> = tx
-                .query_row(
+                .prepare_cached(
                     "SELECT coalesce(l.now_in, now.project_id)
                        FROM left_projects l
                        JOIN projects p ON p.id = l.project_id AND p.home IN ('machine', 'joining')
@@ -740,9 +735,8 @@ impl Store {
                                               WHERE told.repository_id = own.repository_id
                                                 AND told.project_id = ?1))
                       ORDER BY l.repository_id LIMIT 1",
-                    [project],
-                    |r| r.get(0),
-                )
+                )?
+                .query_row([project], |r| r.get(0))
                 .optional()?;
             there.map(|id| get(tx, &id)).transpose()
         })
@@ -777,11 +771,11 @@ impl Store {
     /// Whether a repository left `project` and nothing is left in it.
     pub fn is_left_empty(&mut self, project: &str) -> Result<bool> {
         self.read(Millis::ZERO, |tx| {
-            Ok(tx.query_row(
-                &format!("SELECT EXISTS (SELECT 1 FROM projects WHERE {LEFT_EMPTY})"),
-                [project],
-                |r| r.get(0),
-            )?)
+            Ok(tx
+                .prepare_cached(&format!(
+                    "SELECT EXISTS (SELECT 1 FROM projects WHERE {LEFT_EMPTY})"
+                ))?
+                .query_row([project], |r| r.get(0))?)
         })
     }
 

@@ -131,7 +131,7 @@ impl Store {
     /// their word.
     pub fn open_stops(&mut self, now: Millis) -> Result<Vec<api::views::StopView>> {
         self.read(now,|tx|{
-            let mut q=tx.prepare("SELECT s.id,s.session_id,a.repository_id,a.agent,s.kind,s.state,s.stopped_at,s.notified_at
+            let mut q=tx.prepare_cached("SELECT s.id,s.session_id,a.repository_id,a.agent,s.kind,s.state,s.stopped_at,s.notified_at
                 FROM stops s JOIN sessions a ON a.id=s.session_id WHERE s.state='open'
                 ORDER BY s.stopped_at DESC,s.id")?;
             let continued=crate::session_links::continued(tx)?;

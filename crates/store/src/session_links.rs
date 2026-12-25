@@ -271,10 +271,10 @@ fn linked(tx: &Transaction<'_>, from: Option<&SessionRow>) -> Result<Vec<LinkRow
         "SELECT from_session, to_session, from_at, to_mark, plan_file, back_at FROM session_links
          WHERE state = 'linked' AND (?1 IS NULL OR from_session IN (
            SELECT f.id FROM sessions s JOIN sessions f ON {} WHERE s.id = ?1))
-         ORDER BY from_at DESC, from_session LIMIT ?2",
+         ORDER BY from_at DESC, from_session LIMIT {LINKS_LIMIT}",
         same("f", "s")
     ))?;
-    let mut rows = stmt.query(params![from.map(|s| &s.id), LINKS_LIMIT])?;
+    let mut rows = stmt.query([from.map(|s| &s.id)])?;
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
         let from = newest(tx, &r.get::<_, String>(0)?)?;
@@ -811,10 +811,10 @@ impl Store {
                  JOIN sessions t ON {}
                  JOIN session_links l ON l.to_session = t.id
                  WHERE s.id = ?1 AND l.state = 'linked' AND l.plan_file IS NOT NULL
-                 ORDER BY l.from_at DESC, l.from_session LIMIT ?2",
+                 ORDER BY l.from_at DESC, l.from_session LIMIT {LINKS_LIMIT}",
                 since_continued("t", "s")
             ))?;
-            let rows = stmt.query_map(params![to, LINKS_LIMIT], |r| {
+            let rows = stmt.query_map([to], |r| {
                 Ok(LinkedPlan {
                     file: r.get(0)?,
                     from_at: Millis(r.get(1)?),

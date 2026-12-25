@@ -132,11 +132,8 @@ pub(crate) fn find(tx: &Transaction<'_>, id: &str) -> Result<Option<ProjectRow>>
 
 pub(crate) fn of_repository(tx: &Transaction<'_>, repository: &str) -> Result<Option<ProjectRow>> {
     let id: Option<String> = tx
-        .query_row(
-            "SELECT project_id FROM project_repositories WHERE repository_id = ?1",
-            [repository],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT project_id FROM project_repositories WHERE repository_id = ?1")?
+        .query_row([repository], |r| r.get(0))
         .optional()?;
     match id {
         Some(id) => Ok(Some(get(tx, &id)?)),
@@ -578,12 +575,12 @@ impl Store {
         rules::project::check_name(&view.name)?;
         let id = view.id.as_str();
         self.write(now, |tx| {
-            let known: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?1)
+            let known: bool = tx
+                .prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?1)
                      OR EXISTS (SELECT 1 FROM removed_projects WHERE id = ?1)",
-                [id],
-                |r| r.get(0),
-            )?;
+                )?
+                .query_row([id], |r| r.get(0))?;
             if known || crate::project_links::comes_with_a_join(tx, view, now)? {
                 return Ok(false);
             }

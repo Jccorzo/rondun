@@ -1272,10 +1272,8 @@ impl Store {
                 deliveries::hand_on(tx, repository, board, *seq, false, now)?;
             }
             queued |= tell_elsewhere(tx, &lines, now)?;
-            tx.execute(
-                "DELETE FROM sent_messages WHERE done_at < ?1",
-                [now.0.saturating_sub(KEEP.0)],
-            )?;
+            tx.prepare_cached("DELETE FROM sent_messages WHERE done_at < ?1")?
+                .execute([now.0.saturating_sub(KEEP.0)])?;
             Ok(queued)
         })
     }

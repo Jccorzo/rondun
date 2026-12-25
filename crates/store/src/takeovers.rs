@@ -543,14 +543,11 @@ impl Store {
         now: Millis,
     ) -> Result<Option<TakeoverRow>> {
         self.read(now, |tx| {
-            tx.query_row(
-                &format!(
-                    "SELECT {COLUMNS} FROM takeovers WHERE to_session = ?1
+            tx.prepare_cached(&format!(
+                "SELECT {COLUMNS} FROM takeovers WHERE to_session = ?1
                      ORDER BY offered_at DESC LIMIT 1"
-                ),
-                [session],
-                |r| Ok(from_row(r)),
-            )
+            ))?
+            .query_row([session], |r| Ok(from_row(r)))
             .optional()?
             .transpose()
         })

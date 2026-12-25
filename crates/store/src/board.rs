@@ -175,23 +175,24 @@ impl Store {
         self.read(now, |tx| {
             let repo = repositories::get(tx, repository)?;
             let machine_name: String = tx
-                .query_row("SELECT name FROM machine WHERE one = 1", [], |r| r.get(0))
+                .prepare_cached("SELECT name FROM machine WHERE one = 1")?
+                .query_row([], |r| r.get(0))
                 .unwrap_or_default();
             let open: Vec<String> = SessionState::ALL
                 .iter()
                 .filter(|s| s.is_open())
                 .map(|s| format!("'{}'", s.as_str()))
                 .collect();
-            let mut stmt = tx.prepare(&format!(
+            let mut stmt = tx.prepare_cached(&format!(
                 "SELECT {} FROM temp.session_now
                  WHERE repository_id = ?1
                    AND (state IN ({}) OR (ended_at IS NOT NULL AND ended_at >= ?2))
                  ORDER BY last_event_at DESC, id
-                 LIMIT ?3",
+                 LIMIT {HISTORY_LIMIT}",
                 sessions::COLUMNS,
                 open.join(",")
             ))?;
-            let mut rows = stmt.query(params![repository, since.0, HISTORY_LIMIT])?;
+            let mut rows = stmt.query(params![repository, since.0])?;
             let mut session_rows = Vec::new();
             while let Some(r) = rows.next()? {
                 session_rows.push(sessions::from_row(r)?);
