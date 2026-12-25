@@ -113,6 +113,11 @@ pub(crate) fn same_message(
     rows_of(tx, "session_id = ?1", session, key, now)
 }
 
+/// SQL: a delivery `d` of session `s` that this one's own agent was given. One from after the
+/// session's end was heard by another agent ([`heard_later`]).
+const BY_ITS_AGENT: &str =
+    "d.state IN ('given', 'reported') AND (s.ended_at IS NULL OR d.given_at <= s.ended_at)";
+
 /// The messages, by `rules::message::message_key`, that the agent of `session` was given in an
 /// earlier session of the same conversation: closed and opened again, the agent still has them.
 /// Only what a hook printed counts. What one took and hadn't printed when the conversation was
@@ -124,8 +129,7 @@ pub(crate) fn given_before(tx: &Transaction<'_>, session: &str) -> Result<HashSe
             "SELECT d.session_id, d.message_id, d.for_session FROM sessions n
                JOIN sessions s ON {} AND s.generation < n.generation
                JOIN message_deliveries d ON d.session_id = s.id
-              WHERE n.id = ?1 AND d.state IN ('given', 'reported')
-                AND (s.ended_at IS NULL OR d.given_at <= s.ended_at)",
+              WHERE n.id = ?1 AND {BY_ITS_AGENT}",
             crate::session_links::same("s", "n")
         ))?
         .query_map([session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -515,8 +519,7 @@ fn questions_passed_on(
         .prepare_cached(&format!(
             "SELECT DISTINCT d.message_id, coalesce(d.for_session, d.session_id)
                FROM message_deliveries d JOIN sessions s ON s.id = d.session_id
-              WHERE s.repository_id = ?1 AND s.state NOT IN ({})
-                AND d.state IN ('given', 'reported')",
+              WHERE s.repository_id = ?1 AND s.state NOT IN ({}) AND {BY_ITS_AGENT}",
             open_states()
         ))?
         .query_map([repository], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -1346,7 +1349,19 @@ mod tests {
             .unwrap();
     }
 
-    /// The next copy of the board, with these on it.
+    /// A copy of the board with these notices and questions on it.
+    fn board((notices, questions): (Vec<MessageView>, Vec<MessageView>)) -> Board {
+        let example = api::examples::all().into_iter().find(|e| e.name == "board");
+        let board: Board = serde_json::from_value(example.expect("an example").json).unwrap();
+        Board {
+            notices,
+            questions,
+            sessions: vec![],
+            ..board
+        }
+    }
+
+    /// The next copy of the board, looked at for what waits.
     fn board_comes(
         s: &mut Store,
         old: &str,
@@ -1355,10 +1370,21 @@ mod tests {
         now: Millis,
     ) {
         let repository = s.session(old, now).unwrap().repository_id;
-        let example = api::examples::all().into_iter().find(|e| e.name == "board");
-        let mut board: Board = serde_json::from_value(example.expect("an example").json).unwrap();
-        (board.notices, board.questions) = (notices, questions);
+        let board = board((notices, questions));
         s.write(now, |tx| hand_on(tx, &repository, &board, 1, true, now))
+            .unwrap();
+    }
+
+    /// The next copy of the board, kept as the core does.
+    fn copy_comes(
+        s: &mut Store,
+        old: &str,
+        messages: (Vec<MessageView>, Vec<MessageView>),
+        seq: i64,
+        now: Millis,
+    ) {
+        let repository = s.session(old, now).unwrap().repository_id;
+        s.save_copy(&repository, &board(messages), seq, now, now)
             .unwrap();
     }
 
@@ -1424,6 +1450,59 @@ mod tests {
         s.save_messages(&again, &[on(&again)], &[], after(2))
             .unwrap();
         assert_eq!(pages(&mut s, &again, after(2)).concat().len(), 1);
+    }
+
+    /// The same, when this machine is the one that passes the question on: it is sent once,
+    /// although two sessions on the way have a row for it.
+    #[test]
+    fn a_question_another_agent_heard_is_passed_on_once() {
+        let mut s = store();
+        let first = "00000000-0000-4000-8000-00000000abcd";
+        let one = session(&mut s, "conv-1", 1);
+        let two = session(&mut s, "conv-2", 2);
+        let repository = s.session(&one, T0).unwrap().repository_id;
+        let on = |session: &str| {
+            let id = rules::message::passed_on_id(FIRST, first, session).unwrap();
+            to(session, &id)
+        };
+        let ends = |s: &mut Store, conversation: &str, seq: i64| {
+            let mut end = event(HookEvent::End, seq);
+            end.external_id = conversation.into();
+            s.apply_event(&end, T0).unwrap();
+        };
+        let follows = |s: &mut Store, old: &str, new: &str| {
+            let pair = (api::SessionId::new(old), api::SessionId::new(new));
+            s.save_successors(&repository, &[pair], T0).unwrap();
+        };
+        ends(&mut s, "conv-1", 5);
+        follows(&mut s, first, &two);
+        follows(&mut s, &one, &two);
+        s.save_messages(&two, &[on(&two)], &[], T0).unwrap();
+        assert_eq!(pages(&mut s, &two, T0).concat().len(), 1);
+        let question = MessageView {
+            kind: rules::message::MessageKind::Question.into(),
+            word: MessageWord::Waiting.into(),
+            ..to(first, FIRST)
+        };
+        let asked = vec![question];
+        copy_comes(&mut s, &one, (vec![on(&one)], asked.clone()), 1, after(1));
+        ends(&mut s, "conv-2", 6);
+        let again = session(&mut s, "conv-1", 20);
+        follows(&mut s, &two, &again);
+        for minute in 1..4 {
+            let now = after(minute * 60_000);
+            copy_comes(&mut s, &one, (vec![], asked.clone()), 1 + minute, now);
+            s.follow_sent(&repository, &[], now).unwrap();
+        }
+        let queued: i64 = s
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM outbox WHERE body LIKE '%' || ?1 || '%'",
+                [&again],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(queued, 1);
     }
 
     /// The team server lost the report of what a session was given, and says so when it is over. The
