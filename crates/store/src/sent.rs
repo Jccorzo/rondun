@@ -40,14 +40,15 @@ use api::views::MessageView;
 use api::{MessageId, SessionId, Word};
 use rules::actions::Surface;
 use rules::message::{
-    DeliveryState, Fate, Followed, Line, MessageKind, NotArrived, Passing, Reach, SentMove,
-    SentState, Way, answer_for_successor, answer_id, fate, for_successor, goes_on,
+    Address, DeliveryState, Fate, Followed, Line, MessageKind, NotArrived, Passing, Reach,
+    SentMove, SentState, Way, answer_for_successor, answer_id, fate, for_successor, goes_on,
     heard_after_all_line, message_key, others_may_pass_on, passed_on, passed_on_id, passed_on_line,
     send, sent_step, unlisted_is_closed, waits_line, way,
 };
 use rules::session::{SessionState, SessionWord, handle};
 use rules::{ClosedList, Code, Millis, Refusal};
 use rusqlite::{OptionalExtension, Transaction, params};
+use std::collections::HashSet;
 
 /// How long a message is remembered after it was heard, refused or given up, and how long what its
 /// sender is to be told waits for that one's conversation to be opened again.
@@ -295,24 +296,9 @@ pub(crate) fn heard(
 
 /// Whether an open question goes on to `next` ([`goes_on`]): not when another session of `next`'s own
 /// conversation was given it. Only that one's machine knows that.
-pub(crate) fn question_goes_on(
-    tx: &Transaction<'_>,
-    next: &str,
-    key: &str,
-    now: Millis,
-) -> Result<bool> {
+pub(crate) fn question_goes_on(tx: &Transaction<'_>, next: &str, key: &str) -> Result<bool> {
     // A link leads to the newest session of a conversation, so the ones before aren't on the way.
-    let others: Vec<String> = tx
-        .prepare_cached(&format!(
-            "SELECT s.id FROM sessions n JOIN sessions s ON {} AND s.id <> n.id WHERE n.id = ?1",
-            session_links::same("n", "s")
-        ))?
-        .query_map([next], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut by_conversation = false;
-    for session in others {
-        by_conversation |= deliveries::has_it(tx, &session, key, now)?;
-    }
+    let by_conversation = deliveries::given_before(tx, next)?.contains(key);
     Ok(goes_on(
         MessageKind::Question,
         by_conversation,
@@ -326,6 +312,52 @@ fn under(id: &str, first_to: &str, session: &str) -> Option<String> {
         return Some(id.to_owned());
     }
     passed_on_id(id, first_to, session)
+}
+
+/// What a conversation sent itself, in any of its sessions: its agent has these words. The team
+/// server lists a message for every session but the one that sent it. So it lists them for the
+/// conversation's next session, and for every session when they were sent through the connector,
+/// which names none ([`Store::sent_through_connector`]).
+pub(crate) struct Own {
+    sessions: HashSet<String>,
+    messages: HashSet<String>,
+}
+
+impl Own {
+    pub(crate) fn of(tx: &Transaction<'_>, session: &str) -> Result<Own> {
+        let same = session_links::same("s", "n");
+        let read = |sql: &str| -> Result<HashSet<String>> {
+            Ok(tx
+                .prepare_cached(sql)?
+                .query_map([session], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        Ok(Own {
+            sessions: read(&format!(
+                "SELECT s.id FROM sessions n JOIN sessions s ON {same} WHERE n.id = ?1"
+            ))?,
+            messages: read(&format!(
+                "SELECT m.id FROM sessions n JOIN sessions s ON {same}
+                   JOIN sent_messages m ON m.from_session = s.id
+                  WHERE n.id = ?1 AND m.why = '{}'",
+                Followed::Sent
+            ))?,
+        })
+    }
+
+    /// Whether `m` is one of them. The answer to an own question isn't. A message that names no
+    /// session is one only when the connector could have sent it as this conversation's notice.
+    pub(crate) fn has(&self, m: &MessageView) -> bool {
+        match &m.from_session {
+            _ if m.answer.is_some() => false,
+            Some(session) => self.sessions.contains(session.as_str()),
+            None => {
+                m.is_notice()
+                    && m.address() == Address::Everyone
+                    && self.messages.contains(m.id.as_str())
+            }
+        }
+    }
 }
 
 /// Where the message with `key` is, when this machine follows it.
@@ -550,7 +582,7 @@ impl SentRow {
         }
         if let Fate::PassOn(next) = &fate {
             let key = message_key(&self.id, &to.first);
-            if self.kind == MessageKind::Question && !question_goes_on(tx, next, &key, now)? {
+            if self.kind == MessageKind::Question && !question_goes_on(tx, next, &key)? {
                 return Ok(Next::Waits);
             }
         }
@@ -1132,6 +1164,42 @@ impl Store {
                 .follow(tx)?;
             }
             Ok(QueuedMessage { seq, instead })
+        })
+    }
+
+    /// The agent of `session` sent these notices to everyone through the connector, as its hook saw.
+    /// The team server took them, so nothing more is to be done ([`SentState::Heard`]). It says that
+    /// they are from the person alone, so only this row knows whose they are ([`Own`]).
+    pub fn sent_through_connector(
+        &mut self,
+        session: &str,
+        notices: &[MessageId],
+        now: Millis,
+    ) -> Result<()> {
+        self.write(now, |tx| {
+            for m in notices {
+                tx.execute(
+                    "INSERT INTO sent_messages
+                       (id, key, repository_id, why, kind, from_session, from_whom, state,
+                        under_id, done_at)
+                     SELECT ?2, ?3, repository_id, ?4, ?5, id, ?6, ?7, ?2, ?8
+                       FROM sessions WHERE id = ?1
+                     ON CONFLICT DO NOTHING",
+                    params![
+                        session,
+                        m.as_str(),
+                        message_key(m.as_str(), ""),
+                        Followed::Sent.as_str(),
+                        MessageKind::Notice.as_str(),
+                        handle(session),
+                        SentState::Heard.as_str(),
+                        now.0,
+                    ],
+                )?;
+                // Listed before the hook saw who sent it.
+                deliveries::forget_waiting(tx, session, m.as_str())?;
+            }
+            Ok(())
         })
     }
 

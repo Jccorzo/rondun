@@ -86,6 +86,9 @@ pub struct Event {
     /// The tool invocations reported in `after_tools`, in order. Empty for non-tool heartbeats
     /// such as Antigravity's `PreInvocation` or `Stop(fullyIdle=false)`.
     pub tool_actions: Vec<ToolAction>,
+    /// The notices to everyone that the tools sent through rondun's connector (after tools): the
+    /// session's own words. The connector doesn't know the session, so only its hook sees this.
+    pub sent_to_everyone: Vec<api::MessageId>,
     /// The tool call's id, the first of a batch.
     pub tool_call: Option<String>,
     /// The turn's id, when the tool gives one.

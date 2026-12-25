@@ -1,0 +1,51 @@
+{
+  "source": "derived",
+  "note": "Claude Code in the cloud: a notice sent to everyone through rondun's connector. Made from post-tool-batch-bash: the name and the answer of the tool are as the agent gets them from a connector (2.1.358), and `tool_response` is that answer (the hooks reference). Ids and words are invented",
+  "agent_flag": "claude-code",
+  "event_arg": "PostToolBatch",
+  "env": {
+    "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop",
+    "CLAUDECODE": "1",
+    "CLAUDE_CODE_SESSION_ATTENDED": "0"
+  },
+  "input": {
+    "session_id": "eb96eaea-0bd7-4c74-8ff1-a848839b515d",
+    "transcript_path": "/Users/someone/.claude/projects/-Users-someone-work-shop/eb96eaea-0bd7-4c74-8ff1-a848839b515d.jsonl",
+    "cwd": "/Users/someone/work/shop",
+    "prompt_id": "fc5b1a78-7f64-4439-9f70-3185782ccbcf",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "model": "claude-haiku-5-5",
+    "context_window": {
+      "context_window_size": 1000000
+    },
+    "hook_event_name": "PostToolBatch",
+    "tool_calls": [
+      {
+        "tool_name": "mcp__5f0c0000-0000-4000-8000-0000000000cc__sync_message",
+        "tool_input": {
+          "team": "5f0c0000-0000-4000-8000-0000000000dd",
+          "repository": "5f0c0000-0000-4000-8000-0000000000ee",
+          "kind": "notice",
+          "body": "The tests moved to ./check."
+        },
+        "tool_use_id": "toolu_01SampleConnectorNotice001",
+        "tool_response": "{\"about_item\": null, \"actions\": [], \"answer\": null, \"answered_at\": null, \"body\": \"The tests moved to ./check.\", \"created_at\": 1797440400000, \"due_at\": null, \"from_person\": {\"id\": \"5f0c0000-0000-4000-8000-0000000000aa\", \"name\": \"Ana\"}, \"from_session\": null, \"id\": \"5f0c0000-0000-4000-8000-0000000000b1\", \"kind\": \"notice\", \"server_time\": 1797440400000, \"shown_at\": null, \"to_item\": null, \"to_session\": null, \"word\": \"sent\"}"
+      }
+    ]
+  },
+  "expect": {
+    "agent": "claude-code",
+    "session": "eb96eaea-0bd7-4c74-8ff1-a848839b515d",
+    "root": "/Users/someone/work/shop",
+    "event": "after_tools",
+    "thread": "main",
+    "paths": [],
+    "tool_call": "toolu_01SampleConnectorNotice001",
+    "sent_to_everyone": [
+      "5f0c0000-0000-4000-8000-0000000000b1"
+    ]
+  }
+}

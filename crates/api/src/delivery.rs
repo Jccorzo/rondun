@@ -11,6 +11,7 @@ use crate::common::*;
 use crate::views::MessageView;
 use rules::message::{
     MessageKind, MessageState, MessageWord, Passing, Reach, TOLD_FIRST, Told, fate, message_word,
+    older_wait_line, sent_ago,
 };
 use rules::{ClosedList, Millis};
 use schemars::JsonSchema;
@@ -29,6 +30,11 @@ pub struct DeliveriesRequest {
 
 /// The most messages one request reports.
 pub const SHOWN_MAX: usize = 500;
+
+/// The most messages the team server lists for one session at once: the oldest of those it hasn't
+/// been shown. With so many there may be newer ones, which it lists once enough of these are
+/// reported.
+pub const LISTED_MAX: usize = 50;
 
 /// The messages one session's hook gave to its agent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -52,35 +58,40 @@ pub struct SessionMessages {
     pub messages: Vec<MessageView>,
 }
 
-/// The text that gives `messages` to an agent, in at most `room` characters, and how many of
-/// them are in it: whole messages from the first on. The others wait for the next time. `None`
-/// when there is none, or the first one doesn't fit.
-pub fn for_agent(messages: &[MessageView], room: usize) -> Option<(String, usize)> {
-    told_in(messages.iter().map(|m| m.told(None)), room)
-}
-
-/// [`for_agent`], of messages as [`MessageView::told`] says them.
-pub fn told_in(told: impl IntoIterator<Item = String>, room: usize) -> Option<(String, usize)> {
-    let mut text = TOLD_FIRST.to_owned();
-    let mut chars = text.chars().count();
+/// The text that gives messages to an agent, in at most `room` characters, and how many of them
+/// are in it. `told`: each message as [`MessageView::told`] says it, the newest first. As many as
+/// fit whole go in, from the newest on, so a new message never waits behind old ones; the text has
+/// them in the order they were sent. The others wait for the next time, and a last line says how
+/// many, when it fits. `None` when there is none, or the newest one doesn't fit.
+pub fn told_in(told: &[String], room: usize) -> Option<(String, usize)> {
+    /// The empty line before each part.
+    const BETWEEN: usize = 2;
+    let mut chars = TOLD_FIRST.chars().count();
     let mut n = 0;
     for one in told {
-        let more = one.chars().count() + 2;
+        let more = BETWEEN + one.chars().count();
         if chars + more > room {
             break;
         }
-        text.push_str("\n\n");
-        text.push_str(&one);
         chars += more;
         n += 1;
     }
-    (n > 0).then_some((text, n))
+    if n == 0 {
+        return None;
+    }
+    let mut parts = vec![TOLD_FIRST];
+    parts.extend(told[..n].iter().rev().map(String::as_str));
+    let waits = older_wait_line(told.len() - n);
+    if n < told.len() && chars + BETWEEN + waits.chars().count() <= room {
+        parts.push(&waits);
+    }
+    Some((parts.join("\n\n"), n))
 }
 
 impl MessageView {
-    /// This message in the text an agent gets, marked as the words of others. `for_session`: the
-    /// session it was for, when the agent's goes on with that one's work.
-    pub fn told(&self, for_session: Option<&SessionId>) -> String {
+    /// This message in the text an agent gets at `now`, marked as the words of others.
+    /// `for_session`: the session it was for, when the agent's goes on with that one's work.
+    pub fn told(&self, for_session: Option<&SessionId>, now: Millis) -> String {
         let for_session = for_session.map(|s| rules::session::handle(s.as_str()));
         let session = self
             .from_session
@@ -90,6 +101,7 @@ impl MessageView {
             id: self.id.as_str(),
             kind: self.kind.as_str(),
             word: self.word.as_str(),
+            ago: &sent_ago(self.created_at.into(), now),
             from_person: self.from_person.as_ref().map(|p| p.name.as_str()),
             from_session: session.as_deref(),
             body: &self.body,
@@ -220,18 +232,31 @@ mod tests {
     }
 
     #[test]
-    fn whole_messages_go_in_as_far_as_they_fit() {
-        let all = messages(3);
-        assert_eq!(for_agent(&[], 10_000), None);
-        let (text, n) = for_agent(&all, 10_000).unwrap();
+    fn the_newest_messages_go_in_first_and_are_told_in_the_order_they_were_sent() {
+        let now = Millis::from(messages(1)[0].created_at);
+        let newest_first: Vec<String> = messages(3)
+            .iter()
+            .rev()
+            .map(|m| m.told(None, now))
+            .collect();
+        assert_eq!(told_in(&[], 10_000), None);
+        let (text, n) = told_in(&newest_first, 10_000).unwrap();
         assert_eq!(n, 3);
         assert!(text.starts_with(TOLD_FIRST));
-        assert!(text.contains("> Body 0") && text.contains("> Body 2"));
-        // One character less than it needs: the last message waits, whole.
-        let (cut, n) = for_agent(&all, text.chars().count() - 1).unwrap();
+        let at = |body: &str| text.find(body).unwrap_or_else(|| panic!("{body}: {text}"));
+        assert!(at("> Body 0") < at("> Body 1") && at("> Body 1") < at("> Body 2"));
+        assert!(!text.contains("wait"), "nothing waits: {text}");
+        // One character less than it needs: the oldest message waits, whole.
+        let (cut, n) = told_in(&newest_first, text.chars().count() - 1).unwrap();
         assert_eq!(n, 2);
-        assert!(cut.contains("> Body 1") && !cut.contains("Body 2"));
-        assert_eq!(for_agent(&all, TOLD_FIRST.chars().count() + 5), None);
+        assert!(cut.contains("> Body 1") && cut.contains("> Body 2") && !cut.contains("Body 0"));
+        assert!(cut.ends_with(&older_wait_line(1)), "{cut}");
+        // Room for the newest alone, and none to say that others wait.
+        let alone = TOLD_FIRST.chars().count() + 2 + newest_first[0].chars().count();
+        let (one, n) = told_in(&newest_first, alone).unwrap();
+        assert_eq!((n, one.chars().count()), (1, alone));
+        assert!(one.ends_with("> Body 2"), "{one}");
+        assert_eq!(told_in(&newest_first, alone - 1), None);
     }
 
     #[test]

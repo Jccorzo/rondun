@@ -2086,6 +2086,8 @@ its edit gave the warning at the next step.
    has those (someone ran `connect` in it), the tool can stop the hook after it printed a message:
    the message is lost and counts as given. Nothing in rondun tells people to do that. To do: the
    cloud's script says that it calls the hook, and without that the hook keeps to the short times.
+   *Changed 2026-12-24:* the message is no longer lost: it waits, and a later event gives it
+   ("Messages in a cloud session", 3). The hook is still stopped, so the rest stays to do.
 8. **A join leaves the copy in the checkout behind.** The copy's folder is named after the
    project's (`mirror::workspace_project_dir`). When a project joins one with another folder, the
    hooks and the core go on with the new name, and a session that was told the old path goes on
@@ -2397,6 +2399,9 @@ Left open, each with what the code does:
    that sees a takeover but not whether anybody passed the message on says "Sent" or "Waiting for an
    answer": of a question it may go on saying that, also after it was passed on, because the server
    doesn't list there the notice that did it.
+   And a notice by name to a session that is over, from the web app or the connector, is heard by
+   nobody when 50 newer notices come before its conversation is opened again: the board lists the 50
+   newest. To do: the machine keeps it for the old session as soon as it is on the board.
 4. **A sender that no machine follows isn't told.** In the web app and the connector nobody reads
    that a message didn't arrive. To do: the server's word, by `fate`.
 5. **Takeovers from before this version, or older than the team's feed.** Which session took over
@@ -2421,6 +2426,15 @@ Left open, each with what the code does:
     machine is told that it didn't arrive, and one from the web app is heard by nobody. A question
     that was passed on and heard here isn't given to the linked session too. A message to the
     session that has the link, also one that another machine passes on to it, follows the link.
+11. **A hook that is stopped, and work that goes on within ten seconds.** On a person's machine a
+    notice by name that a hook has taken counts as heard, also when the hook is stopped before it
+    prints (`store::deliveries::was_given`). When the conversation is opened again, or taken over,
+    in those ten seconds (`rules::message::GIVING_FOR`), nobody gets the notice, and it reads
+    "Shown". To do: wait until the hook noted it or its time is over.
+12. **An open question that comes back with the work is heard twice.** A conversation hears a
+    question, another one takes the work over, and the first takes it back and is closed and opened
+    again before its next prompt. The notice that passes the question on isn't compared with what
+    the conversation was given before. To do: `hand_on_one` asks `question_goes_on` for a notice too.
 
 ## Links between sessions (2026-12-24)
 
@@ -2581,3 +2595,75 @@ made on several branches. What was decided where they meet:
    from its own sessions, nor in one that another repository's session has to one of its. The
    person's word stays here, and is told once both are in a team again. That a link the team has was
    taken back is told all the same.
+
+## Messages in a cloud session (2026-12-24)
+
+A Claude Code cloud session has no core: its hook asks the team server for the session's messages
+itself (`local_core::cloud_pair`). Five things made them come late or twice.
+
+1. **Settled: a conversation that opens again gets only what it wasn't given.** When a sandbox
+   sleeps, Claude Code ends the session, and the next message opens the conversation again. That is a
+   new session with a new id. What was given was remembered for each session, and the server lists
+   for a new session everything of the last day, so it all came again. Now the store looks at the
+   conversation's earlier sessions (`store::deliveries::given_before`), and the server is told that
+   the new session has those messages. It is the same on a person's machine. Only what a hook
+   printed counts. **Open:** a sandbox that is made anew has an empty store, so there everything of
+   the last day comes once more. Only the server can close that ("A message to a session that is
+   over", 8). **Also open:** a message sent to the session by its name that waited when the sandbox
+   went to sleep isn't given to the new session, and one sent to it while it sleeps isn't either (the
+   same section, 3). A message to everyone is. One to an item reaches no cloud session at all: on the
+   server a cloud session holds no item.
+2. **Settled: the newest message is given first.** An answer holds about 10,000 characters. Messages
+   were given from the oldest on, so a new one waited behind every old one. Now the newest that fit
+   go in, in the order they were sent, each with how long ago that was, and a last line says how
+   many older ones wait (`api::delivery::told_in`). An answer counts from when it was given.
+   **Open, server:** it lists the 50 oldest that a session hasn't been shown
+   (`api::delivery::LISTED_MAX`). With more than 50, the newest are listed only once enough old ones
+   were given. To do: the server lists the 50 newest, still from the oldest to the newest. A client
+   of any version can read that.
+3. **Settled: a message is noted as given when the hook has ended.** Claude Code drops what a hook
+   printed when it stops the hook: at its time limit, or when the person stops the turn. In a sandbox
+   the hook goes on for some seconds after its answer, and the message counted as given by then. Now
+   the note is the hook's last step, and the server is told with the next event. A hook that is
+   stopped leaves the message waiting for `rules::message::GIVING_FOR`; then a later event gives it.
+   A stop at the very last moment, while the note is written to the disk, can still lose it.
+   On a person's machine the note is made at once as before, because another machine may take the
+   work over. The hook then still copies project files and wakes the core, 0.8 seconds at most, and
+   a stop in that time loses the message. To do: those before the answer, or in a process of their
+   own. **Open, on every machine:** when another `UserPromptSubmit` hook refuses the prompt, or the
+   person stops the turn while that hook still runs, Claude Code drops the text of every prompt
+   hook, also of those that had ended (tried with 2.1.358). A message in it counts as given and is
+   lost. To do: look in the conversation's file at the next event whether the message is there,
+   before it is reported.
+4. **Settled: a session doesn't get its own notice to everyone back.** The connector doesn't know
+   which session calls it, so the server has the notice as the person's alone and lists it for that
+   session too. The hook after the tool sees the call and its answer, and the store keeps the id as
+   the session's own (`store::Store::sent_through_connector`). It isn't reported as shown, unless the
+   server's list is full (2): own notices would keep their places there, and nothing newer would come.
+   A message through the connector to the session itself, or on a person's machine to the item it
+   holds, still comes back once. **Open, server:** for
+   everybody else such a notice still names no session, and the answer to a question asked through
+   the connector reaches only the board. To do: the hook names the session of a message to the
+   server, which keeps it as the sender. **Also open:** a tool that Claude Code moves to the
+   background, or an answer that comes after the hook, isn't seen, and the notice comes back once.
+5. **Settled in 0.2.20: messages come inside a turn.** Until 0.2.19 only a start and a prompt gave
+   them. Since 0.2.20 every step with tools does, on the session's main thread. The request that
+   follows one step brings a message, and the next step gives it. In 0.2.19 the start that Claude
+   Code sends when a subagent compacts gave it to the subagent, and it counted as the session's.
+
+**Open: nothing wakes an idle cloud session.** A message that comes then waits for the next prompt.
+Claude Code has one way that needs no sign-in: a hook that runs in the background (`async` with
+`asyncRewake`) wakes the session when it ends with code 2. A hook at a turn's end could wait there
+for a message. Its reference doesn't say whether that works in a cloud session, and a sandbox that
+sleeps runs no hook. It would also begin turns that nobody asked for. So it is for the owner to
+decide, after a try in a real cloud session.
+
+**A sandbox keeps the version it was made with.** The hook's script installs rondun only when none is
+there (`.rondun/cloud/hook.sh`), and the version is the one that `rondun connect --cloud` wrote into
+the repository. It is the newest one when that command found no release to write down, or when the
+server no longer accepts the one that is written down. After a release, a repository with a version
+written down gets the new one when somebody runs that command again with it and commits the files,
+and only in sandboxes that are made after that. In a sandbox that is open,
+`sh .rondun/cloud/install.sh` puts the new version over the old one (tried from 0.2.19 to 0.2.20).
+**Open:** nobody is told. A sandbox can stay open for days on an old version. To do: the hook says at
+a start that a newer release is out, and which command to run.
