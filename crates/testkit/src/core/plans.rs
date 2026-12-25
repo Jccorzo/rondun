@@ -39,6 +39,8 @@ pub(super) struct PlanFile {
     path: String,
     /// Every content it had, the first one first: the number of a version is its place, from 1.
     versions: Vec<String>,
+    /// Else somebody took the file away. Its versions stay.
+    on_disk: bool,
     saved_by_session: bool,
     changed_at: Time,
 }
@@ -67,7 +69,11 @@ impl FakeCore {
         let mut s = self.state();
         if let Some(plan) = s.plans.iter_mut().find(|p| p.id.as_str() == file) {
             path.clone_into(&mut plan.path);
-            plan.versions.push(text.to_owned());
+            // The same bytes again are no new version.
+            if plan.text() != text {
+                plan.versions.push(text.to_owned());
+            }
+            plan.on_disk = true;
             plan.changed_at = changed_at;
             return;
         }
@@ -79,6 +85,7 @@ impl FakeCore {
             },
             path: path.to_owned(),
             versions: vec![text.to_owned()],
+            on_disk: true,
             saved_by_session: false,
             changed_at,
         });
@@ -86,7 +93,9 @@ impl FakeCore {
 
     /// Takes a plan's file away.
     pub fn remove_plan(&self, file: &str) {
-        self.state().plans.retain(|p| p.id.as_str() != file);
+        let mut s = self.state();
+        let plan = s.plans.iter_mut().find(|p| p.id.as_str() == file);
+        plan.expect("a plan of this fake core").on_disk = false;
     }
 
     /// From now on a session saves this plan by itself.
@@ -114,8 +123,10 @@ impl PlanFile {
         self.versions.last().map_or("", String::as_str)
     }
 
-    fn sha256(&self) -> String {
-        crate::server::sha_hex(self.text().as_bytes())
+    /// The hash of what is on the disk. `None`: no file.
+    fn sha256(&self) -> Option<String> {
+        let sha = || crate::server::sha_hex(self.text().as_bytes());
+        self.on_disk.then(sha)
     }
 
     fn read(&self) -> Read {
@@ -173,12 +184,14 @@ impl PlanFile {
     }
 }
 
-/// `local_plans`: the plan changed last first.
+/// `local_plans`: the plan changed last first. A file that is no plan is left out: the real core
+/// lists one only while a session works from it.
 pub(super) fn list(s: &State) -> (u16, Value) {
+    let plans = newest_first(&s.plans).into_iter();
     ok(&LocalPlans {
         server_time: s.now,
-        plans: newest_first(&s.plans)
-            .into_iter()
+        plans: plans
+            .filter(|p| p.saved_by_session || pf::is_plan_path(&p.path))
             .map(PlanFile::view)
             .collect(),
     })
@@ -207,12 +220,43 @@ pub(super) fn restore(s: &mut State, project: &str, file: &str, body: Value) -> 
 }
 
 fn parsed<T: DeserializeOwned>(body: Value) -> Result<T, Refused> {
-    serde_json::from_value(body).map_err(|e| (Code::BadInput, e.to_string()))
+    serde_json::from_value(body).map_err(|e| {
+        let why = format!("The request's body doesn't fit: {e}");
+        (Code::BadInput, why)
+    })
 }
 
+/// Whether a request says what its change needs, and no more.
+fn fits(body: &LocalPlanOrderChange) -> bool {
+    let has = [
+        body.plan.is_some(),
+        body.written.is_some(),
+        body.who.is_some(),
+        body.what.is_some(),
+        body.day.is_some(),
+    ];
+    let plan = [true, false, false, false, false];
+    let written = [false, true, false, false, false];
+    match body.change.0 {
+        PlanChange::WaitFor => has == plan || matches!(has, [false, false, _, true, false]),
+        PlanChange::NoWait => has == plan || has == written,
+        PlanChange::DidIt => has == written,
+        PlanChange::PartOf => has == plan,
+        PlanChange::Done => has == [false, false, false, false, true],
+        PlanChange::NotPartOf | PlanChange::NotDone => has == [false; 5],
+    }
+}
+
+/// The plans that are on the disk.
 fn newest_first(plans: &[PlanFile]) -> Vec<&PlanFile> {
-    let mut plans: Vec<&PlanFile> = plans.iter().collect();
-    plans.sort_by_key(|p| (Reverse(p.changed_at), p.path.clone()));
+    let mut plans: Vec<&PlanFile> = plans.iter().filter(|p| p.on_disk).collect();
+    plans.sort_by_key(|p| {
+        (
+            Reverse(p.changed_at),
+            p.project.name.clone(),
+            p.path.clone(),
+        )
+    });
     plans
 }
 
@@ -223,6 +267,15 @@ fn changed(
     body: &LocalPlanOrderChange,
 ) -> Result<LocalPlanOrderAnswer, Refused> {
     let refused = |code, why: &str| (code, why.to_owned());
+    if !fits(body) {
+        let change = body.change.0;
+        let why = format!("The request's body doesn't fit the change {change}.");
+        return Err((Code::BadInput, why));
+    }
+    let does = match &body.what {
+        Some(what) => Some(does(body.who.as_deref(), what)?),
+        None => None,
+    };
     let plans = newest_first(&s.plans);
     let at = |id: &str| plans.iter().position(|p| p.id.as_str() == id);
     let this = at(file).filter(|this| plans[*this].project.id.as_str() == project);
@@ -252,41 +305,29 @@ fn changed(
     let texts_with = |written: &str| texts_of(&|w| w.written.iter().any(|x| x == written));
     let to = |change: LineChange<'_>| plan_lines::change(plan.text(), change);
     let (written, day) = (body.written.as_deref(), body.day.as_deref());
-    let does = match &body.what {
-        Some(what) => Some(does(body.who.as_deref(), what)?),
-        None => None,
-    };
     let new = match (body.change.0, other, written, &does, day) {
-        (PlanChange::WaitFor, Some(other), None, None, None) => {
+        (PlanChange::WaitFor, Some(other), ..) => {
             let mut waits = before.placed[this].waits.iter();
             match waits.any(|w| w.on == On::Plan(other)) {
                 true => None,
                 false => to(LineChange::Wait(&Waited::Path(plans[other].path.clone()))),
             }
         }
-        (PlanChange::WaitFor, None, None, Some(does), None) => to(LineChange::Wait(does)),
-        (PlanChange::NoWait, Some(other), None, None, None) => {
+        (PlanChange::WaitFor, _, _, Some(does), _) => to(LineChange::Wait(does)),
+        (PlanChange::NoWait, Some(other), ..) => {
             to(LineChange::NoWait(&texts_of(&|w| w.plan == Some(other))))
         }
-        (PlanChange::NoWait, None, Some(written), None, None) => {
-            to(LineChange::NoWait(&texts_with(written)))
-        }
-        (PlanChange::DidIt, None, Some(written), None, None) => {
-            to(LineChange::DidIt(&texts_with(written)))
-        }
-        (PlanChange::PartOf, Some(other), None, None, None) => {
-            match before.placed[this].whole == Some(other) {
-                true => None,
-                false => to(LineChange::PartOf(&plans[other].path)),
-            }
-        }
-        (PlanChange::NotPartOf, None, None, None, None) => to(LineChange::NotPartOf),
-        (PlanChange::Done, None, None, None, Some(day)) => to(LineChange::Done(day)),
-        (PlanChange::NotDone, None, None, None, None) => to(LineChange::NotDone),
-        (change, ..) => {
-            let why = format!("The request's body doesn't fit the change {change}.");
-            return Err((Code::BadInput, why));
-        }
+        (PlanChange::NoWait, _, Some(written), ..) => to(LineChange::NoWait(&texts_with(written))),
+        (PlanChange::DidIt, _, Some(written), ..) => to(LineChange::DidIt(&texts_with(written))),
+        (PlanChange::PartOf, Some(other), ..) => match before.placed[this].whole == Some(other) {
+            true => None,
+            false => to(LineChange::PartOf(&plans[other].path)),
+        },
+        (PlanChange::NotPartOf, ..) => to(LineChange::NotPartOf),
+        (PlanChange::Done, _, _, _, Some(day)) => to(LineChange::Done(day)),
+        (PlanChange::NotDone, ..) => to(LineChange::NotDone),
+        // The body fits its change.
+        _ => None,
     };
     let now = s.now;
     let Some(new) = new else {
@@ -337,7 +378,7 @@ fn changed(
         changed: true,
         undo: Some(LocalFileRestore {
             n,
-            seen: Some(plan.sha256()),
+            seen: plan.sha256(),
         }),
     })
 }
@@ -364,17 +405,20 @@ fn restored(
     body: &LocalFileRestore,
 ) -> Result<LocalFileView, Refused> {
     let now = s.now;
-    let mut plans = s.plans.iter_mut();
-    let plan = plans.find(|p| p.id.as_str() == file && p.project.id.as_str() == project);
-    let gone = |what: &str| (Code::NotFound, format!("No such {what}."));
-    let plan = plan.ok_or_else(|| gone("file"))?;
+    let gone = |why: &str| (Code::NotFound, why.to_owned());
+    let plan = s.plans.iter_mut().find(|p| p.id.as_str() == file);
+    let plan = plan.ok_or_else(|| gone(Code::NotFound.label()))?;
+    if plan.project.id.as_str() != project {
+        return Err(gone("No such file in this project."));
+    }
     let old = usize::try_from(body.n - 1).ok();
     let old = old.and_then(|at| plan.versions.get(at)).cloned();
-    let old = old.ok_or_else(|| gone("version"))?;
-    if body.seen != Some(plan.sha256()) {
+    let old = old.ok_or_else(|| gone(&format!("No version {} of {}.", body.n, plan.path)))?;
+    if body.seen != plan.sha256() {
         return Err((Code::Stale, Code::Stale.label().to_owned()));
     }
     plan.versions.push(old);
+    plan.on_disk = true;
     plan.changed_at = now;
     let example = crate::example("local.project_files")["files"][0].clone();
     let example: LocalFileView = serde_json::from_value(example).expect("a file");
@@ -384,7 +428,7 @@ fn restored(
         visibility: pf::visibility(&plan.path).into(),
         size: Some(plan.text().len() as i64),
         changed_at: now,
-        seen: Some(plan.sha256()),
+        seen: plan.sha256(),
         plan_of: None,
         ..example
     })
