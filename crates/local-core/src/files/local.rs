@@ -8,7 +8,7 @@ use super::{FilesError, folder_of, locked, ready_folder};
 use rules::project_file::{self as pf, HeldBack, VersionSource};
 use rules::{Code, Millis, Refusal};
 use std::path::PathBuf;
-use store::{DiskChange, DiskStat, FileRow, Store};
+use store::{DiskChange, DiskStat, FileRow, ProjectRow, Store};
 
 /// Who made a write: a tool (`tool`), a saved plan (`plan`) or the folder (`folder`).
 pub type MadeBy = VersionSource;
@@ -16,6 +16,13 @@ pub type MadeBy = VersionSource;
 /// The sentence for a write that a person's edit raced: nothing was written.
 pub const STALE_WRITE: &str = "The file changed since you read it (or you didn't read it). \
 Read it again, merge your change, and write with the new `seen`.";
+
+/// The sentence for a change of a file that a shortcut brought here.
+pub(super) const READ_ONLY_HERE: &str = "This file is from another project: read only here.";
+
+/// The sentence for a change of a file with [`pf::FileSync::Conflict`].
+pub(super) const IN_CONFLICT: &str =
+    "This file's two versions are being put in place. Try again in a moment.";
 
 /// Where a session's plan was saved.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,146 +86,171 @@ pub(crate) fn write_bytes(
             "{path} is a name rondun never keeps (an editor's or a system's file)."
         )));
     }
-    if bytes.len() > pf::MAX_FILE_BYTES {
+    check_size(bytes.len())?;
+    let row = {
+        let held = locked(store, folders, project)?;
+        write_locked(
+            store, folders, &held, path, bytes, seen, made_by, session, now,
+        )?
+    };
+    let _ = super::mirror::sync_project_mirrors(store, folders, project);
+    Ok(row)
+}
+
+/// The size of a whole file that is read and written here.
+pub(super) fn check_size(bytes: usize) -> Result<(), FilesError> {
+    if bytes > pf::MAX_FILE_BYTES {
         return Err(bad(
             "The text is over 1 MiB: project files are at most 1 MiB.",
         ));
     }
-    let row = {
-        let (_lock, p) = locked(store, folders, project)?;
-        if p.read_only {
-            return Err(FilesError::Refused(Refusal::with_message(
-                Code::NotAllowed,
-                "A shortcut is read only. Write in this repository's project.",
-            )));
+    Ok(())
+}
+
+/// [`write_bytes`] for a caller that has the project's lock, from [`locked`], and has checked the
+/// path and the size. The caller brings the mirrors up to date once it has let go of the lock.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn write_locked(
+    store: &mut Store,
+    folders: &platform::Folders,
+    (_lock, p): &(platform::FileLock, ProjectRow),
+    path: &str,
+    bytes: &[u8],
+    seen: Option<&str>,
+    made_by: MadeBy,
+    session: Option<&str>,
+    now: Millis,
+) -> Result<FileRow, FilesError> {
+    let project = p.id.as_str();
+    if p.read_only {
+        return Err(FilesError::Refused(Refusal::with_message(
+            Code::NotAllowed,
+            "A shortcut is read only. Write in this repository's project.",
+        )));
+    }
+    let folder = folder_of(folders, p);
+    ready_folder(store, p, &folder)?;
+    let row = store.file_at(project, path)?;
+    // On a disk that ignores case, the file keeps the name it has.
+    let path = match &row {
+        Some(r) if r.on_disk && pf::path_key(&r.path) == pf::path_key(path) => r.path.clone(),
+        _ => path.to_owned(),
+    };
+    let disk = folder.join(&path);
+    let long = platform::long_path(&disk);
+    let blobs = Blobs::new(folders);
+    let meta = match std::fs::symlink_metadata(&long) {
+        Ok(m) if m.is_file() => Some(m),
+        Ok(_) => return Err(bad(format!("{path} isn't a plain file."))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    // A big file in the folder is never read whole: it is hashed as a stream, and replaced
+    // only when the team has its bytes (I1). A file not on this machine is seen by its
+    // version's SHA-256.
+    let (now_sha, on_disk) = match meta {
+        None => {
+            let away = row
+                .as_ref()
+                .filter(|r| !r.on_disk && r.presence.is_some() && !r.head_deleted);
+            (away.and_then(|r| r.head_sha256.clone()), None)
         }
-        let folder = folder_of(folders, &p);
-        ready_folder(store, &p, &folder)?;
-        let row = store.file_at(project, path)?;
-        // On a disk that ignores case, the file keeps the name it has.
-        let path = match &row {
-            Some(r) if r.on_disk && pf::path_key(&r.path) == pf::path_key(path) => r.path.clone(),
-            _ => path.to_owned(),
-        };
-        let disk = folder.join(&path);
-        let long = platform::long_path(&disk);
-        let blobs = Blobs::new(folders);
-        let meta = match std::fs::symlink_metadata(&long) {
-            Ok(m) if m.is_file() => Some(m),
-            Ok(_) => return Err(bad(format!("{path} isn't a plain file."))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.into()),
-        };
-        // A big file in the folder is never read whole: it is hashed as a stream, and replaced
-        // only when the team has its bytes (I1). A file not on this machine is seen by its
-        // version's SHA-256.
-        let (now_sha, on_disk) = match meta {
-            None => {
-                let away = row
-                    .as_ref()
-                    .filter(|r| !r.on_disk && r.presence.is_some() && !r.head_deleted);
-                (away.and_then(|r| r.head_sha256.clone()), None)
+        Some(m) if m.len() as usize <= pf::MAX_FILE_BYTES => {
+            let bytes = std::fs::read(&long)?;
+            (Some(sha256_hex(&bytes)), Some((bytes, m)))
+        }
+        Some(m) => {
+            let (size, mtime) = (m.len() as i64, super::scan::mtime_ns(&m));
+            let as_recorded = row.as_ref().is_some_and(|r| {
+                r.on_disk
+                    && r.disk_sha256.is_some()
+                    && r.disk_size == Some(size)
+                    && r.disk_mtime_ns == Some(mtime)
+            });
+            let now_sha = if as_recorded {
+                row.as_ref().and_then(|r| r.disk_sha256.clone())
+            } else {
+                super::bucket::hash_file(&disk, size as u64, mtime)?
+            };
+            if now_sha.is_some()
+                && now_sha.as_deref() == seen
+                && (!as_recorded || row.as_ref().is_some_and(FileRow::unsent))
+            {
+                return Err(FilesError::Refused(Refusal::with_message(
+                    Code::WrongState,
+                    super::put::BIG_UNSENT,
+                )));
             }
-            Some(m) if m.len() as usize <= pf::MAX_FILE_BYTES => {
-                let bytes = std::fs::read(&long)?;
-                (Some(sha256_hex(&bytes)), Some((bytes, m)))
-            }
-            Some(m) => {
-                let (size, mtime) = (m.len() as i64, super::scan::mtime_ns(&m));
-                let as_recorded = row.as_ref().is_some_and(|r| {
-                    r.on_disk
-                        && r.disk_sha256.is_some()
-                        && r.disk_size == Some(size)
-                        && r.disk_mtime_ns == Some(mtime)
-                });
-                let now_sha = if as_recorded {
-                    row.as_ref().and_then(|r| r.disk_sha256.clone())
-                } else {
-                    super::bucket::hash_file(&disk, size as u64, mtime)?
-                };
-                if now_sha.is_some()
-                    && now_sha.as_deref() == seen
-                    && (!as_recorded || row.as_ref().is_some_and(FileRow::unsent))
-                {
-                    return Err(FilesError::Refused(Refusal::with_message(
-                        Code::WrongState,
-                        super::put::BIG_UNSENT,
-                    )));
-                }
-                (now_sha, None)
-            }
-        };
-        if now_sha.as_deref() != seen {
-            return Err(FilesError::Refused(Refusal::with_message(
-                Code::Stale,
-                STALE_WRITE,
-            )));
+            (now_sha, None)
         }
-        let executable = row.as_ref().is_some_and(|r| r.executable);
-        // What is on disk now, if the scan hasn't seen it yet: recorded first, so it is in the
-        // history and the blob folder before it is replaced (I1).
-        let mut recorded = row.as_ref().and_then(|r| r.disk_sha256.clone());
-        if let Some((bytes, meta)) = &on_disk
-            && recorded != now_sha
-            && bytes.len() <= pf::MAX_FILE_BYTES
-        {
-            blobs.put(bytes)?;
-            store.record_change(
-                &DiskChange {
-                    project: project.to_owned(),
-                    path: path.clone(),
-                    new_id: uuid::Uuid::new_v4().to_string(),
-                    content: Some(DiskStat {
-                        sha256: now_sha.clone(),
-                        size: bytes.len() as i64,
-                        mtime_ns: super::scan::mtime_ns(meta),
-                        executable: platform::is_executable(meta).unwrap_or(executable),
-                    }),
-                    seen: recorded.clone(),
-                    made_by: VersionSource::Folder,
-                    session: None,
-                },
-                now,
-            )?;
-            recorded = now_sha.clone();
-        }
-        let sha = blobs.put(bytes)?;
-        if let Some(parent) = long.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        platform::replace_file(&long, bytes)?;
-        let meta = std::fs::symlink_metadata(&long)?;
-        let written = store.record_change(
+    };
+    if now_sha.as_deref() != seen {
+        return Err(FilesError::Refused(Refusal::with_message(
+            Code::Stale,
+            STALE_WRITE,
+        )));
+    }
+    let executable = row.as_ref().is_some_and(|r| r.executable);
+    // What is on disk now, if the scan hasn't seen it yet: recorded first, so it is in the
+    // history and the blob folder before it is replaced (I1).
+    let mut recorded = row.as_ref().and_then(|r| r.disk_sha256.clone());
+    if let Some((bytes, meta)) = &on_disk
+        && recorded != now_sha
+        && bytes.len() <= pf::MAX_FILE_BYTES
+    {
+        blobs.put(bytes)?;
+        store.record_change(
             &DiskChange {
                 project: project.to_owned(),
                 path: path.clone(),
                 new_id: uuid::Uuid::new_v4().to_string(),
                 content: Some(DiskStat {
-                    sha256: Some(sha),
+                    sha256: now_sha.clone(),
                     size: bytes.len() as i64,
-                    mtime_ns: super::scan::mtime_ns(&meta),
-                    executable,
+                    mtime_ns: super::scan::mtime_ns(meta),
+                    executable: platform::is_executable(meta).unwrap_or(executable),
                 }),
-                seen: recorded,
-                made_by,
-                session: session.map(str::to_owned),
+                seen: recorded.clone(),
+                made_by: VersionSource::Folder,
+                session: None,
             },
             now,
         )?;
-        let row = hold_secret(store, written, &path, bytes)?;
-        if let Some(session_id) = session {
-            let source = match made_by {
-                VersionSource::Plan => "Saved plan",
-                VersionSource::Tool => "MCP write",
-                VersionSource::Folder => "File write",
-                VersionSource::Team => "Team sync",
-            };
-            let _ =
-                store.record_session_access(session_id, project, &row.path, "write", source, now);
-        }
-        row
-    };
-    let _ = super::mirror::sync_project_mirrors(store, folders, project);
+        recorded = now_sha.clone();
+    }
+    let sha = blobs.put(bytes)?;
+    if let Some(parent) = long.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    platform::replace_file(&long, bytes)?;
+    let meta = std::fs::symlink_metadata(&long)?;
+    let written = store.record_change(
+        &DiskChange {
+            project: project.to_owned(),
+            path: path.clone(),
+            new_id: uuid::Uuid::new_v4().to_string(),
+            content: Some(DiskStat {
+                sha256: Some(sha),
+                size: bytes.len() as i64,
+                mtime_ns: super::scan::mtime_ns(&meta),
+                executable,
+            }),
+            seen: recorded,
+            made_by,
+            session: session.map(str::to_owned),
+        },
+        now,
+    )?;
+    let row = hold_secret(store, written, &path, bytes)?;
+    if let Some(session_id) = session {
+        let source = match made_by {
+            VersionSource::Plan => "Saved plan",
+            VersionSource::Tool => "MCP write",
+            VersionSource::Folder => "File write",
+            VersionSource::Team => "Team sync",
+        };
+        let _ = store.record_session_access(session_id, project, &row.path, "write", source, now);
+    }
     Ok(row)
 }
 
@@ -490,16 +522,10 @@ fn delete_one(
         .filter(|r| r.project_id == project)
         .ok_or_else(|| refused(Code::NotFound, "No such file in this project."))?;
     if row.held == Some(HeldBack::ReadOnly) {
-        return Err(refused(
-            Code::NotAllowed,
-            "This file is from another project: read only here.",
-        ));
+        return Err(refused(Code::NotAllowed, READ_ONLY_HERE));
     }
     if row.sync == rules::project_file::FileSync::Conflict {
-        return Err(refused(
-            Code::WrongState,
-            "This file's two versions are being put in place. Try again in a moment.",
-        ));
+        return Err(refused(Code::WrongState, IN_CONFLICT));
     }
     let disk = folder.join(&row.path);
     let long = platform::long_path(&disk);

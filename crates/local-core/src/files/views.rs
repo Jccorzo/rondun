@@ -30,7 +30,7 @@ use store::{FileRow, ProjectRow, Store};
 /// How many missing paths a project's view names.
 const MISSING_SHOWN: usize = 20;
 
-fn refused(code: Code, message: impl Into<String>) -> FilesError {
+pub(super) fn refused(code: Code, message: impl Into<String>) -> FilesError {
     FilesError::Refused(Refusal::with_message(code, message))
 }
 
@@ -1049,16 +1049,15 @@ impl NamedIn {
     /// Whether `prompt`, its slashes normalized, names the project's file at `path`. `is_own`:
     /// it is the project of the session's own repository, whose plans may be named from its top.
     pub(super) fn names(&self, prompt: &str, path: &str, is_own: bool) -> bool {
-        let path = normalize_slashes(path);
         // Every way to name it ends in its path.
-        if !prompt.contains(&path) {
+        if !prompt.contains(path) {
             return false;
         }
         [Some(&self.folder), Some(&self.copy), self.tilde.as_ref()]
             .into_iter()
             .flatten()
             .any(|top| prompt_mentions_path(prompt, &format!("{top}/{path}")))
-            || (is_own && pf::is_plan_path(&path) && prompt_mentions_path(prompt, &path))
+            || (is_own && pf::is_plan_path(path) && prompt_mentions_path(prompt, path))
     }
 }
 
@@ -2148,6 +2147,8 @@ pub fn plans(
                 .map(pf::parse_plan_steps)
                 .unwrap_or_default();
             plan.title = pf::plan_title(&file.path, text.as_deref());
+            let text = text.as_deref().unwrap_or_default();
+            plan.order = Some(super::order::of_file(&project, &file, text));
             plan.approved = parsed.approved;
             plan.summary = plan_summary_of(&parsed);
             plans.push(plan);

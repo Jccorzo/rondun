@@ -10,6 +10,7 @@
 //! - [`sync`]: one pass over a project: repair, the folder, scan, send, fetch;
 //! - [`local`]: a tool's write and a session's saved plan, made without the core;
 //! - [`tools`]: the MCP tools that list, read, write and show history;
+//! - [`order`]: what a plan's file says about its order, and one change of it;
 //! - [`find`]: what the line at a session's start names, and the search tool;
 //! - [`views`]: the local socket's project routes, for the desktop app;
 //! - [`resolve`]: a person's answer to the two versions of a file, asked of the team server;
@@ -35,6 +36,7 @@ pub mod links;
 pub mod local;
 pub mod marker;
 pub mod mirror;
+pub mod order;
 pub mod presence;
 pub mod previews;
 pub mod push;

@@ -50,8 +50,9 @@ pub trait MachineFacts: Send + Sync {
     /// The newest hook event of a tool on this machine.
     fn last_event_of(&self, agent: Agent) -> Result<Option<Millis>, String>;
 
-    /// One of the project files routes (`api::routes::LOCAL_PROJECT_ROUTES` or
-    /// `local_project_file_create`). `None`: this store keeps no project files.
+    /// One of the project files routes (`api::routes::LOCAL_PROJECT_ROUTES`,
+    /// `local_project_file_create` or `local_project_file_order`). `None`: this store keeps no
+    /// project files.
     fn project_route(&self, _call: &ApiCall<'_>) -> Option<ApiAnswer> {
         None
     }
@@ -1034,7 +1035,7 @@ fn project_answer(
     call: &ApiCall<'_>,
     now: Millis,
 ) -> ApiAnswer {
-    use crate::files::{FilesError, views};
+    use crate::files::{FilesError, order, views};
     let Some(matched) = api::routes::find(call.method, call.path) else {
         return refuse(Code::NotFound, "No such route.", None);
     };
@@ -1064,6 +1065,17 @@ fn project_answer(
             .and_then(|b| view(views::create_file(s, folders, &project, &b, surface, now))),
         "local_project_file_move" => input(call).and_then(|b| {
             view(views::move_file(
+                s,
+                folders,
+                &project,
+                &param("file"),
+                &b,
+                surface,
+                now,
+            ))
+        }),
+        "local_project_file_order" => input(call).and_then(|b| {
+            view(order::change(
                 s,
                 folders,
                 &project,
@@ -1477,6 +1489,7 @@ impl LocalRoutes {
             }
             "local_project_file_create"
             | "local_project_file_move"
+            | "local_project_file_order"
             | "local_project_file_content"
             | "local_project_delete" => self.facts.project_route(call).unwrap_or_else(|| {
                 refuse(Code::Unavailable, "This core keeps no project files.", None)

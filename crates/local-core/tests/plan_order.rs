@@ -1,0 +1,989 @@
+//! The order between plans through the local socket's routes: the list of plans sends what each
+//! file says, and one route changes a line of it, in real files.
+
+use api::project::{ProjectRef, Projects, ShortcutView};
+use api::requests::One;
+use api::{MachineId, ProjectId, RepositoryId, ShortcutId, TeamId, Time, Word};
+use local_core::files::{PassOptions, folder_of, pass};
+use local_core::local::ApiCall;
+use local_core::local_routes::LocalRoutes;
+use local_core::net::{NetConfig, Reply, Server, http_client};
+use local_core::stored::StoreLocal;
+use rules::actions::Surface;
+use rules::plan_order as words;
+use rules::project::ShortcutStatus;
+use rules::project_file::{FileSync, HeldBack, MAX_FILE_BYTES};
+use rules::project_presence::{FETCH_UP_TO_MIN, Presence};
+use rules::session::{Agent, HookEvent};
+use rules::{Code, Millis};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use store::Store;
+use testkit::server::{FakeServer, TestPerson, new_id};
+
+const T0: Millis = Millis(1_800_000_000_000);
+
+const STOCK: &str = "plans/stock.md";
+const PRICES: &str = "plans/prices.md";
+const LAUNCH: &str = "plans/launch.md";
+const READER: &str = "personal/plans/card-reader.md";
+
+fn now() -> Millis {
+    T0
+}
+
+struct Temp(PathBuf);
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A computer with the project shop, as the app sees it.
+struct Place {
+    _home: Temp,
+    folders: platform::Folders,
+    local: Arc<StoreLocal>,
+    project: String,
+}
+
+fn home() -> (Temp, platform::Folders) {
+    let root = std::env::temp_dir().join(format!("as-plan-order-{}", new_id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let vars = platform::Vars {
+        rondun_home: Some(root.clone()),
+        user_id: Some("test".into()),
+        ..platform::Vars::default()
+    };
+    let folders = platform::Folders::resolve(platform::Os::current(), &vars).unwrap();
+    std::fs::create_dir_all(folders.data()).unwrap();
+    (Temp(root), folders)
+}
+
+fn open_store(folders: &platform::Folders) -> Store {
+    Store::open(&folders.data().join(store::FILE_NAME)).unwrap()
+}
+
+/// The core's answers on this data. A second one is another program with its own turn.
+fn core_of(folders: &platform::Folders) -> Arc<StoreLocal> {
+    let local = Arc::new(StoreLocal::new(open_store(folders), now));
+    local.keep_files_in(folders.clone());
+    local
+}
+
+fn ask(
+    local: &Arc<StoreLocal>,
+    surface: Surface,
+    name: &str,
+    params: &[&str],
+    body: &Value,
+) -> (u16, Value) {
+    let routes = LocalRoutes {
+        setup: Err("no settings files in this test".into()),
+        facts: local.clone(),
+        now,
+    };
+    let route = api::routes::route(name).unwrap();
+    let path = api::routes::fill(route.path, params);
+    let answer = routes
+        .answer(&ApiCall {
+            method: route.method,
+            path: &path,
+            body: Some(body).filter(|b| !b.is_null()),
+            surface,
+        })
+        .unwrap_or_else(|| panic!("{name} is no route of this core"));
+    (answer.status, answer.body)
+}
+
+fn start(id: &str) -> store::Event {
+    store::Event {
+        root_key: "path:/work/shop".into(),
+        repository_name: "shop".into(),
+        agent: Word(Agent::ClaudeCode),
+        external_id: id.into(),
+        parent_id: None,
+        event: Word(HookEvent::Start),
+        reason: None,
+        attended: None,
+        at: T0.0,
+        seq: 1,
+        paths: vec![],
+        tool_digests: vec![],
+        title: None,
+        repeat_key: None,
+        ran_shell: false,
+        carries_context: true,
+        takes_waiting: true,
+        transcript_path: None,
+        prompt: None,
+        folder: Some("/work/shop".into()),
+        limit_resets_at: None,
+        tool: None,
+    }
+}
+
+impl Place {
+    /// A project of this computer alone.
+    fn new() -> Place {
+        let (home, folders) = home();
+        Place::of(home, folders, &start("c1"))
+    }
+
+    /// The project of the repository where a session starts.
+    fn of(home: Temp, folders: platform::Folders, event: &store::Event) -> Place {
+        let local = core_of(&folders);
+        let session = local.with(|s, now| s.apply_event(event, now));
+        let repository = session.unwrap().session.unwrap().repository_id;
+        let project = local.try_with(|s, now| {
+            local_core::files::project_of_repository(s, &folders, &repository, now).unwrap()
+        });
+        Place {
+            _home: home,
+            folders,
+            local,
+            project: project.unwrap().id,
+        }
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut Store) -> T) -> T {
+        self.local.try_with(|s, _| f(s)).unwrap()
+    }
+
+    fn folder(&self) -> PathBuf {
+        folder_of(
+            &self.folders,
+            &self.with(|s| s.project(&self.project).unwrap()),
+        )
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.folder().join(path)
+    }
+
+    /// A file that is there and that the store knows.
+    fn plan(&self, path: &str, text: &str) -> String {
+        let body = json!({"path": path, "content": text});
+        let (status, body) = self.ask("local_project_file_create", &[&self.project], &body);
+        assert_eq!(status, 200, "{path}: {body}");
+        body["id"].as_str().unwrap().to_owned()
+    }
+
+    /// Writes as an editor does: rondun hears nothing of it.
+    fn edit(&self, path: &str, bytes: impl AsRef<[u8]>) {
+        std::fs::write(self.at(path), bytes).unwrap();
+    }
+
+    fn text(&self, path: &str) -> String {
+        std::fs::read_to_string(self.at(path)).unwrap()
+    }
+
+    fn id(&self, path: &str) -> String {
+        let row = self.with(|s| s.file_at(&self.project, path).unwrap());
+        row.unwrap_or_else(|| panic!("no file {path}")).id
+    }
+
+    fn ask(&self, name: &str, params: &[&str], body: &Value) -> (u16, Value) {
+        ask(&self.local, Surface::App, name, params, body)
+    }
+
+    fn order(&self, path: &str, body: &Value) -> (u16, Value) {
+        let (project, file) = (self.project.as_str(), self.id(path));
+        self.ask("local_project_file_order", &[project, &file], body)
+    }
+
+    fn change(&self, path: &str, body: &Value) -> Value {
+        let (status, answer) = self.order(path, body);
+        assert_eq!(status, 200, "{path} {body}: {answer}");
+        answer
+    }
+
+    /// The refusal of a change, which leaves the file as it is.
+    fn refused(&self, path: &str, body: &Value) -> (u16, String, String) {
+        let before = std::fs::read(self.at(path)).ok();
+        let (status, answer) = self.order(path, body);
+        assert_ne!(status, 200, "{path} {body}: {answer}");
+        assert_eq!(std::fs::read(self.at(path)).ok(), before, "{path} {body}");
+        let of = |key: &str| answer["error"][key].as_str().unwrap().to_owned();
+        (status, of("code"), of("message"))
+    }
+
+    fn undo(&self, path: &str, answer: &Value) -> (u16, Value) {
+        let (project, file) = (self.project.as_str(), self.id(path));
+        self.ask(
+            "local_project_file_restore",
+            &[project, &file],
+            &answer["undo"],
+        )
+    }
+
+    /// What the list of plans says about the order of one.
+    fn listed(&self, path: &str) -> Value {
+        let (status, body) = self.ask("local_plans", &[], &Value::Null);
+        assert_eq!(status, 200, "{body}");
+        let plans = body["plans"].as_array().unwrap();
+        let plan = plans.iter().find(|p| p["path"] == path);
+        plan.unwrap_or_else(|| panic!("{path} in {body}"))["order"].clone()
+    }
+}
+
+fn wait_for(plan: &str) -> Value {
+    json!({"change": "wait_for", "plan": plan})
+}
+
+fn no_wait(plan: &str) -> Value {
+    json!({"change": "no_wait", "plan": plan})
+}
+
+fn part_of(plan: &str) -> Value {
+    json!({"change": "part_of", "plan": plan})
+}
+
+/// The refusal for a reason of the rules.
+fn wrong(message: &str) -> (u16, String, String) {
+    said(Code::WrongState, message)
+}
+
+fn said(code: Code, message: &str) -> (u16, String, String) {
+    let word = rules::ClosedList::as_str(code).to_owned();
+    (code.http_status(), word, message.to_owned())
+}
+
+#[test]
+fn the_list_of_plans_sends_the_lines_as_they_stand() {
+    let p = Place::new();
+    p.plan(STOCK, "# Stock\n\n- [ ] Count\n");
+    let head = "Waits for: plans\\stock.md, `the owner: buy (two)`\nDone: soon\n";
+    p.plan(
+        PRICES,
+        &format!("# Prices\n\n{head}\nWords.\n\n## Later\n\nPart of: plans/no.md\n"),
+    );
+    let folder = p.folder();
+    let folder = folder.file_name().unwrap().to_str().unwrap();
+    assert_eq!(
+        p.listed(PRICES),
+        json!({
+            "lines": ["Waits for: plans\\stock.md, `the owner: buy (two)`", "Done: soon"],
+            "folder": folder,
+            "saved_by_session": false,
+        })
+    );
+    assert_eq!(p.listed(STOCK)["lines"], json!([]));
+
+    // The one that a session saves by itself, from its text on the disk.
+    let session = p.local.with(|s, now| s.apply_event(&start("c2"), now));
+    let session = session.unwrap().session.unwrap().id;
+    let saved = p.with(|s| {
+        local_core::files::save_session_plan(
+            s,
+            &p.folders,
+            &session,
+            "# Basket\n\n- [ ] Keep it\n",
+            T0,
+        )
+        .unwrap()
+        .unwrap()
+    });
+    assert_eq!(p.listed(&saved.path)["saved_by_session"], true);
+    p.edit(&saved.path, "# Basket\n\nWaits for: plans/stock.md\n");
+    assert_eq!(
+        p.listed(&saved.path)["lines"],
+        json!(["Waits for: plans/stock.md"])
+    );
+}
+
+/// Each change writes its line, says what it left, does nothing the second time, and Undo gives
+/// the very bytes back.
+#[test]
+fn each_change_writes_one_line_and_undo_gives_the_first_bytes() {
+    let p = Place::new();
+    let stock = p.plan(STOCK, "# Stock\n\n- [ ] Count\n");
+    let launch = p.plan(LAUNCH, "# Launch\n");
+    p.plan(PRICES, "# Prices\n");
+    p.plan(READER, "# Card reader\n");
+    let owner = "the owner: buy the reader";
+    #[rustfmt::skip]
+    let cases = [
+        (PRICES, "# Prices\n\n- [ ] One\n", wait_for(&stock),
+            "# Prices\n\nWaits for: plans/stock.md\n\n- [ ] One\n"),
+        (PRICES, "\u{feff}# Prices\r\n\r\nWaits for: nothing\r\n\r\n- [x] One\r\n- [ ] Two", wait_for(&stock),
+            "\u{feff}# Prices\r\n\r\nWaits for: plans/stock.md\r\n\r\n- [x] One\r\n- [ ] Two"),
+        (PRICES, "# Prices\n", json!({"change": "wait_for", "who": "@Luis", "what": " order two scanners "}),
+            "# Prices\n\nWaits for: @Luis: order two scanners\n"),
+        (READER, "# Card reader\n", json!({"change": "wait_for", "what": "buy the reader"}),
+            "# Card reader\n\nWaits for: the owner: buy the reader\n"),
+        (PRICES, "# Prices\n\nWaits for: plans/stock.md, @Luis: count\n", no_wait(&stock),
+            "# Prices\n\nWaits for: @Luis: count\n"),
+        (PRICES, "# Prices\n\nWaits for: plans/gone.md\n", json!({"change": "no_wait", "written": "plans/gone.md"}),
+            "# Prices\n\nWaits for: nothing\n"),
+        (READER, "# Card reader\n\nWaits for: the owner: buy the reader\n", json!({"change": "did_it", "written": owner}),
+            "# Card reader\n\nWaits for: nothing (done: buy the reader)\n"),
+        (PRICES, "# Prices\n", part_of(&launch),
+            "# Prices\n\nPart of: plans/launch.md\n"),
+        (PRICES, "# Prices\n\nPart of: plans/launch.md\n\nWords.\n", json!({"change": "not_part_of"}),
+            "# Prices\n\n\nWords.\n"),
+        (PRICES, "# Prices\n", json!({"change": "done", "day": "2026-12-24"}),
+            "# Prices\n\nDone: 2026-12-24\n"),
+        (PRICES, "# Prices\n\nDone: 2026-12-24\n\nWords.\n", json!({"change": "not_done"}),
+            "# Prices\n\n\nWords.\n"),
+    ];
+    for (path, before, body, after) in cases {
+        p.edit(path, before);
+        let first = p.change(path, &body);
+        assert_eq!(p.text(path), after, "{body}");
+        assert_eq!(first["changed"], true, "{body}");
+        assert_eq!(first["order"], p.listed(path), "{body}");
+        let lines = rules::plan_lines::lines(after);
+        assert_eq!(first["order"]["lines"], json!(lines), "{body}");
+
+        let again = p.change(path, &body);
+        assert_eq!(p.text(path), after, "{body}");
+        assert_eq!(
+            (&again["changed"], &again["undo"]),
+            (&json!(false), &Value::Null),
+            "{body}"
+        );
+        assert_eq!(again["order"], first["order"], "{body}");
+
+        let (status, view) = p.undo(path, &first);
+        assert_eq!(status, 200, "{body}: {view}");
+        assert_eq!(p.text(path), before, "{body}");
+    }
+}
+
+/// One plan written in several ways is one wait: by its path, its name, a link, with `\` and by
+/// its full path, on any system.
+#[test]
+fn every_text_of_a_wait_goes_with_one_change() {
+    let p = Place::new();
+    let stock = p.plan(STOCK, "# Stock\n\n- [ ] Count\n");
+    let folder = p.folder();
+    let folder = folder.file_name().unwrap().to_str().unwrap();
+    let full = format!(r"C:\Users\Ana\rondun\projects\{folder}\plans\stock.md");
+    let head = format!(
+        "# Prices\n\nWaits for: plans/stock.md, @Luis: count\nWaits for: stock.md\n\
+         Waits for: plans\\stock.md\nWaits for: `{full}`\nWaits for: [Stock](plans/stock.md)\n"
+    );
+    p.plan(PRICES, &head);
+    let ways = [
+        no_wait(&stock),
+        json!({"change": "no_wait", "written": "stock.md"}),
+        json!({"change": "no_wait", "written": "plans\\stock.md"}),
+        json!({"change": "no_wait", "written": format!("`{full}`")}),
+    ];
+    for body in ways {
+        p.edit(PRICES, &head);
+        let answer = p.change(PRICES, &body);
+        assert_eq!(
+            p.text(PRICES),
+            "# Prices\n\nWaits for: @Luis: count\n",
+            "{body}"
+        );
+        // It waits for it already, in whatever words.
+        assert_eq!(p.undo(PRICES, &answer).0, 200);
+        assert_eq!(p.change(PRICES, &wait_for(&stock))["changed"], false);
+    }
+}
+
+#[test]
+fn a_name_with_a_space_or_a_bracket_is_written_so_that_it_is_read_back() {
+    let p = Place::new();
+    p.plan(PRICES, "# Prices\n");
+    for path in [
+        "plans/the stock.md",
+        "plans/stock (spring), new.md",
+        "Our notes/plans/año.md",
+    ] {
+        let id = p.plan(path, "# Any\n\n- [ ] One\n");
+        let answer = p.change(PRICES, &wait_for(&id));
+        assert_eq!(p.text(PRICES), format!("# Prices\n\nWaits for: `{path}`\n"));
+        assert_eq!(answer["changed"], true);
+        assert_eq!(p.change(PRICES, &no_wait(&id))["changed"], true);
+        p.edit(PRICES, "# Prices\n");
+    }
+}
+
+#[test]
+fn only_a_person_changes_the_order_here() {
+    let p = Place::new();
+    let stock = p.plan(STOCK, "# Stock\n\n- [ ] Count\n");
+    p.plan(PRICES, "# Prices\n");
+    let (project, file) = (p.project.as_str(), p.id(PRICES));
+    let route = "local_project_file_order";
+    let (status, body) = ask(
+        &p.local,
+        Surface::Agent,
+        route,
+        &[project, &file],
+        &wait_for(&stock),
+    );
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["error"]["code"], "not_allowed");
+    assert_eq!(body["error"]["message"], words::ONLY_A_PERSON);
+    assert_eq!(p.text(PRICES), "# Prices\n");
+}
+
+#[test]
+fn a_request_says_what_its_change_needs_and_no_more() {
+    let p = Place::new();
+    let stock = p.plan(STOCK, "# Stock\n\n- [ ] Count\n");
+    p.plan(PRICES, "# Prices\n");
+    let bodies = [
+        json!({}),
+        json!({"change": "wait"}),
+        json!({"change": "wait_for"}),
+        json!({"change": "wait_for", "who": "@Luis"}),
+        json!({"change": "wait_for", "plan": stock, "what": "count"}),
+        json!({"change": "no_wait"}),
+        json!({"change": "no_wait", "plan": stock, "written": "stock.md"}),
+        json!({"change": "did_it", "plan": stock}),
+        json!({"change": "part_of"}),
+        json!({"change": "not_part_of", "plan": stock}),
+        json!({"change": "done"}),
+        json!({"change": "not_done", "day": "2026-12-24"}),
+        json!({"change": "not_done", "more": 1}),
+    ];
+    for body in bodies {
+        let (status, code, _) = p.refused(PRICES, &body);
+        assert_eq!((status, code.as_str()), (400, "bad_input"), "{body}");
+    }
+    let does = |what: &str| json!({"change": "wait_for", "who": "@Luis", "what": what});
+    let long = "é".repeat(201);
+    for what in ["", " \t ", "one\ntwo", "one\u{0}two", &long] {
+        let got = p.refused(PRICES, &does(what));
+        assert_eq!(got, said(Code::BadInput, words::ONE_LINE_ONLY), "{what:?}");
+    }
+    // Words that the line would say as something else.
+    let read_wrong = [
+        json!({"change": "wait_for", "who": "@Luis Mora", "what": "count"}),
+        json!({"change": "wait_for", "who": "Luis", "what": "count"}),
+        json!({"change": "done", "day": "tomorrow"}),
+        json!({"change": "done", "day": "2026-02-30"}),
+    ];
+    for body in read_wrong {
+        let got = p.refused(PRICES, &body);
+        assert_eq!(got, said(Code::BadInput, words::NOT_READ_BACK), "{body}");
+    }
+    assert_eq!(p.change(PRICES, &does(&"é".repeat(200)))["changed"], true);
+}
+
+/// The rules say no for a plan that can't be waited for, with its name.
+#[test]
+fn a_plan_that_cant_be_chosen_is_refused_with_its_name() {
+    let p = Place::new();
+    let prices = p.plan(PRICES, "# Prices\n\n- [ ] One\n");
+    let stock = p.plan(STOCK, "# Stock\n\nWaits for: prices.md\n\n- [ ] Count\n");
+    let launch = p.plan(LAUNCH, "# Launch\n\nDone: 2026-12-24\n");
+    let reader = p.plan(READER, "# Card reader\n");
+    let notes = p.plan("notes.md", "# Notes\n");
+    let other = p.with(|s| {
+        let folders = &p.folders;
+        let mut event = start("d1");
+        event.root_key = "path:/work/docs".into();
+        event.repository_name = "docs".into();
+        let session = s.apply_event(&event, T0).unwrap().session.unwrap();
+        let docs = local_core::files::project_of_repository(s, folders, &session.repository_id, T0);
+        let by = rules::project_file::VersionSource::Folder;
+        let id = docs.unwrap().id;
+        local_core::files::write_text(s, folders, &id, STOCK, "# Pages\n", None, by, None, T0)
+            .unwrap()
+            .id
+    });
+    let cases = [
+        (wait_for(&stock), "Stock: already waits for this one."),
+        (wait_for(&prices), "Prices: it is this plan."),
+        (wait_for(&launch), "Launch: it is done already."),
+        (wait_for(&reader), "Card reader: only you can see it."),
+        (part_of(&reader), "Card reader: only you can see it."),
+        (wait_for(&other), "Pages: it is in another project."),
+        (wait_for(&notes), "Notes: it is not in a folder plans."),
+        (
+            json!({"change": "done", "day": "2026-12-24"}),
+            "This plan has steps: they say when it is done.",
+        ),
+        (
+            json!({"change": "wait_for", "what": "buy it"}),
+            "A shared plan needs the name of the person who does it.",
+        ),
+        (
+            json!({"change": "wait_for", "who": "@Ana", "what": "end personal/plans/card-reader.md"}),
+            "A shared plan can’t name a private one.",
+        ),
+    ];
+    for (body, message) in cases {
+        assert_eq!(p.refused(PRICES, &body), wrong(message), "{body}");
+    }
+    let gone = said(Code::NotFound, words::PICKED_IS_GONE);
+    assert_eq!(p.refused(PRICES, &wait_for(&new_id())), gone);
+    std::fs::remove_file(p.at(LAUNCH)).unwrap();
+    assert_eq!(p.refused(PRICES, &wait_for(&launch)), gone);
+}
+
+/// Who takes a line back may do so, also when that leaves a circle or a done plan.
+#[test]
+fn a_circle_can_always_be_opened_again() {
+    let p = Place::new();
+    let prices = p.plan(
+        PRICES,
+        "# Prices\n\nWaits for: plans/stock.md\n\n- [ ] One\n",
+    );
+    let stock = p.plan(
+        STOCK,
+        "# Stock\n\nWaits for: plans/prices.md\n\n- [ ] Count\n",
+    );
+    assert_eq!(p.change(PRICES, &wait_for(&stock))["changed"], false);
+    assert_eq!(p.change(STOCK, &no_wait(&prices))["changed"], true);
+    assert_eq!(
+        p.text(STOCK),
+        "# Stock\n\nWaits for: nothing\n\n- [ ] Count\n"
+    );
+}
+
+#[test]
+fn a_file_that_cant_take_the_line_says_why() {
+    let p = Place::new();
+    let stock = p.plan(STOCK, "# Stock\n\n- [ ] Count\n");
+    let body = wait_for(&stock);
+    let missing = said(Code::NotFound, words::MOVED_OR_RENAMED);
+
+    p.plan("notes.md", "# Notes\n");
+    assert_eq!(p.refused("notes.md", &body), wrong(words::NOT_A_PLAN));
+
+    p.plan(PRICES, "# Prices\n");
+    p.edit(PRICES, b"# Prices \xff\n");
+    assert_eq!(p.refused(PRICES, &body), wrong(words::NOT_TEXT));
+    p.edit(PRICES, vec![b'a'; MAX_FILE_BYTES + 1]);
+    assert_eq!(p.refused(PRICES, &body).1, "bad_input");
+
+    // An editor renamed it: gone here, before and after rondun knows.
+    let (project, prices) = (p.project.as_str(), p.id(PRICES));
+    std::fs::rename(p.at(PRICES), p.at("plans/new-prices.md")).unwrap();
+    assert_eq!(p.refused(PRICES, &body), missing);
+    let (status, _) = p.ask(
+        "local_project_files_delete",
+        &[project],
+        &json!({"files": [{"file": prices, "seen": null}]}),
+    );
+    assert_eq!(status, 200);
+    p.with(|s| s.file(&prices).unwrap());
+    assert_eq!(p.refused(PRICES, &body), missing);
+    let (status, answer) = p.ask("local_project_file_order", &[project, &new_id()], &body);
+    assert_eq!(
+        (status, &answer["error"]["message"]),
+        (404, &json!(words::MOVED_OR_RENAMED))
+    );
+
+    // The whole folder is away: nobody renamed the plan.
+    std::fs::rename(p.folder(), p.folder().with_extension("away")).unwrap();
+    let (status, code, why) = p.refused(STOCK, &body);
+    assert_eq!((status, code.as_str()), (409, "wrong_state"), "{why}");
+    std::fs::rename(p.folder().with_extension("away"), p.folder()).unwrap();
+
+    // One that a session saves by itself.
+    let session = p.local.with(|s, now| s.apply_event(&start("c2"), now));
+    let session = session.unwrap().session.unwrap().id;
+    let saved = p.with(|s| {
+        local_core::files::save_session_plan(s, &p.folders, &session, "# Basket\n", T0)
+            .unwrap()
+            .unwrap()
+    });
+    assert_eq!(
+        p.refused(&saved.path, &body),
+        wrong(words::SAVED_BY_SESSION)
+    );
+}
+
+/// The sentence of the disk is the system's; the person reads what it means for the plan.
+#[test]
+fn a_disk_that_refuses_is_told_in_words() {
+    let p = Place::new();
+    let stock = p.plan(STOCK, "# Stock\n\n- [ ] Count\n");
+    p.plan(PRICES, "# Prices\n");
+    let lock = p.folders.locks().join(format!("files-{}.lock", p.project));
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    let got = p.refused(PRICES, &wait_for(&stock));
+    assert_eq!(got, said(Code::LocalStore, words::CANT_BE_WRITTEN));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_file_elsewhere_is_not_written() {
+    let p = Place::new();
+    let stock = p.plan(STOCK, "# Stock\n\n- [ ] Count\n");
+    p.plan(PRICES, "# Prices\n");
+    let outside = p.folders.data().join("mine.md");
+    std::fs::write(&outside, "# Mine\n").unwrap();
+    std::fs::remove_file(p.at(PRICES)).unwrap();
+    std::os::unix::fs::symlink(&outside, p.at(PRICES)).unwrap();
+    let (status, code, _) = p.refused(PRICES, &wait_for(&stock));
+    assert_eq!((status, code.as_str()), (400, "bad_input"));
+    assert!(p.at(PRICES).symlink_metadata().unwrap().is_symlink());
+    assert_eq!(std::fs::read_to_string(outside).unwrap(), "# Mine\n");
+}
+
+/// What the person typed in an editor, which rondun has not seen yet, stays: in the file, and in
+/// what Undo gives back.
+#[test]
+fn an_edit_that_rondun_has_not_seen_stays_and_undo_never_takes_a_later_one() {
+    let p = Place::new();
+    let stock = p.plan(STOCK, "# Stock\n\n- [ ] Count\n");
+    p.plan(PRICES, "# Prices\n");
+    let typed = "# Prices\n\nTyped a second ago.\n";
+    p.edit(PRICES, typed);
+    let answer = p.change(PRICES, &wait_for(&stock));
+    let changed = "# Prices\n\nWaits for: plans/stock.md\n\nTyped a second ago.\n";
+    assert_eq!(p.text(PRICES), changed);
+
+    let ticked = format!("{changed}\n- [x] One\n");
+    p.edit(PRICES, &ticked);
+    let (status, body) = p.undo(PRICES, &answer);
+    assert_eq!(
+        (status, &body["error"]["code"]),
+        (409, &json!("stale")),
+        "{body}"
+    );
+    assert_eq!(p.text(PRICES), ticked);
+
+    p.edit(PRICES, changed);
+    assert_eq!(p.undo(PRICES, &answer).0, 200);
+    assert_eq!(p.text(PRICES), typed);
+}
+
+/// Agents read the copies in their checkout, so those say it at once, also after Undo.
+#[test]
+fn the_copy_in_a_checkout_follows() {
+    let (home, folders) = home();
+    let checkout = home.0.join("shop");
+    std::fs::create_dir_all(&checkout).unwrap();
+    let made = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&checkout)
+        .status();
+    assert!(made.unwrap().success());
+    let mut event = start("c1");
+    let top = checkout.to_str().unwrap();
+    event.root_key = format!("path:{top}");
+    event.folder = Some(top.to_owned());
+    let p = Place::of(home, folders, &event);
+    let stock = p.plan(STOCK, "# Stock\n\n- [ ] Count\n");
+    p.plan(PRICES, "# Prices\n");
+    let copy =
+        || std::fs::read_to_string(checkout.join(".rondun/files/shop").join(PRICES)).unwrap();
+    assert_eq!(copy(), "# Prices\n");
+    let answer = p.change(PRICES, &wait_for(&stock));
+    assert_eq!(copy(), "# Prices\n\nWaits for: plans/stock.md\n");
+    assert_eq!(p.undo(PRICES, &answer).0, 200);
+    assert_eq!(copy(), "# Prices\n");
+}
+
+/// Two programs ask at once, and both look at the plans before either has written, if they may.
+/// Together they would close a circle: one is refused.
+#[test]
+fn two_changes_at_once_never_close_a_circle() {
+    let p = Place::new();
+    let stock = p.plan(STOCK, "# Stock\n\n- [ ] Count\n");
+    let prices = p.plan(PRICES, "# Prices\n\n- [ ] One\n");
+    let lock = p.folders.locks().join(format!("files-{}.lock", p.project));
+    let held = platform::FileLock::acquire(&lock, Duration::from_secs(5)).unwrap();
+    let ask_for = |file: &str, body: Value| {
+        let (local, project, file) = (core_of(&p.folders), p.project.clone(), file.to_owned());
+        let route = "local_project_file_order";
+        std::thread::spawn(move || ask(&local, Surface::App, route, &[&project, &file], &body))
+    };
+    let both = [
+        ask_for(&prices, wait_for(&stock)),
+        ask_for(&stock, wait_for(&prices)),
+    ];
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        both.iter().all(|one| !one.is_finished()),
+        "both wait for the lock"
+    );
+    drop(held);
+    let answers = both.map(|one| one.join().unwrap());
+    let mut status = answers.clone().map(|(status, _)| status);
+    status.sort_unstable();
+    assert_eq!(status, [200, 409], "{answers:?}");
+    let refused = answers.iter().find(|(status, _)| *status == 409).unwrap();
+    let why = refused.1["error"]["message"].as_str().unwrap();
+    assert!(why.ends_with(": already waits for this one."), "{why}");
+    let waits = [STOCK, PRICES].map(|path| p.text(path).contains("Waits for:"));
+    assert_ne!(waits[0], waits[1]);
+}
+
+/// An editor saves the plan after the core read it and before it writes. The core reads the
+/// other plans in between: here they are pipes, so each read waits for the test.
+#[cfg(unix)]
+mod an_editor {
+    use super::*;
+    use std::fs::File;
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    const FIRST: &str = "plans/a.md";
+    const SECOND: &str = "plans/b.md";
+
+    struct Race {
+        p: Place,
+        answer: std::thread::JoinHandle<(u16, Value)>,
+    }
+
+    /// A change of the plan for prices, whose core reads two pipes after it.
+    fn race() -> Race {
+        let p = Place::new();
+        let stock = p.plan(STOCK, "# Stock\n\n- [ ] Count\n");
+        for path in [FIRST, SECOND, PRICES] {
+            p.plan(path, "# Any\n");
+        }
+        for path in [FIRST, SECOND] {
+            std::fs::remove_file(p.at(path)).unwrap();
+            let made = std::process::Command::new("mkfifo")
+                .arg(p.at(path))
+                .status();
+            assert!(made.unwrap().success());
+        }
+        let (local, project, file) = (core_of(&p.folders), p.project.clone(), p.id(PRICES));
+        let route = "local_project_file_order";
+        let answer = std::thread::spawn(move || {
+            ask(
+                &local,
+                Surface::App,
+                route,
+                &[&project, &file],
+                &wait_for(&stock),
+            )
+        });
+        Race { p, answer }
+    }
+
+    impl Race {
+        /// The core reads the plans once. `save`: what the editor saves meanwhile.
+        fn read_once(&self, save: Option<&str>) {
+            // Somebody reads there, so the plan itself was read.
+            let first = self.pipe(FIRST);
+            if let Some(text) = save {
+                self.p.edit(PRICES, text);
+            }
+            self.feed(FIRST, first);
+            self.feed(SECOND, self.pipe(SECOND));
+        }
+
+        /// Opens a pipe to write, once the core reads it.
+        fn pipe(&self, path: &str) -> File {
+            loop {
+                match open_if_read(&self.p.at(path)) {
+                    Some(pipe) => break pipe,
+                    None => assert!(!self.answer.is_finished(), "it never read {path}"),
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// Gives the core the text of a plan, and waits until it is done with it. macOS does not
+        /// always wake a reader when the pipe is closed, so it is closed until nobody reads.
+        fn feed(&self, path: &str, mut pipe: File) {
+            pipe.write_all(b"# Any\n").unwrap();
+            drop(pipe);
+            while open_if_read(&self.p.at(path)).is_some() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    /// `None`: nobody reads this pipe now.
+    fn open_if_read(pipe: &Path) -> Option<File> {
+        // O_NONBLOCK: don't wait for a reader.
+        let flag = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
+        let mut options = File::options();
+        options.write(true).custom_flags(flag).open(pipe).ok()
+    }
+
+    #[test]
+    fn saves_once_in_between_and_the_change_is_made_in_its_text() {
+        let race = race();
+        race.read_once(Some("# Prices\n\nTyped meanwhile.\n"));
+        race.read_once(None);
+        let (status, body) = race.answer.join().unwrap();
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            race.p.text(PRICES),
+            "# Prices\n\nWaits for: plans/stock.md\n\nTyped meanwhile.\n"
+        );
+    }
+
+    #[test]
+    fn saves_again_and_again_and_nothing_is_written() {
+        let race = race();
+        race.read_once(Some("# Prices\n\nOne.\n"));
+        race.read_once(Some("# Prices\n\nTwo.\n"));
+        let (status, body) = race.answer.join().unwrap();
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(body["error"]["code"], "stale");
+        assert_eq!(race.p.text(PRICES), "# Prices\n\nTwo.\n");
+    }
+}
+
+/// The projects of a cloud key: a sandbox keeps the full path of each folder, and what a shortcut
+/// leads to is read only.
+#[tokio::test]
+async fn a_shortcuts_plans_are_read_only_and_a_full_folder_path_is_one_name() {
+    let (home, folders) = home();
+    let mut store = open_store(&folders);
+    let session = store
+        .apply_event(&start("c1"), T0)
+        .unwrap()
+        .session
+        .unwrap();
+    let project = |name: &str| ProjectRef {
+        id: ProjectId::new(new_id()),
+        name: name.to_owned(),
+    };
+    let (own, brand) = (project("shop"), project("brand"));
+    let root = home.0.join("my checkout/.rondun/files");
+    store
+        .keep_cloud_projects(
+            &store::CloudProjects {
+                repository: &session.repository_id,
+                team: "t1",
+                project: &own,
+                shortcuts: &[ShortcutView {
+                    id: ShortcutId::new(new_id()),
+                    repository: RepositoryId::new(&session.repository_id),
+                    source: brand.clone(),
+                    prefix: String::new(),
+                    status: ShortcutStatus::Active.into(),
+                    created_by: None,
+                    created_at: Time::from(T0),
+                    actions: vec![],
+                }],
+                folder: &|name| root.join(name).to_str().unwrap().to_owned(),
+            },
+            T0,
+        )
+        .unwrap();
+    let place = |project: &ProjectRef| Place {
+        _home: Temp(home.0.clone()),
+        folders: folders.clone(),
+        local: core_of(&folders),
+        project: project.id.as_str().to_owned(),
+    };
+    let (shop, brand) = (place(&own), place(&brand));
+    let stock = shop.plan(STOCK, "# Stock\n\n- [ ] Count\n");
+    shop.plan(PRICES, "# Prices\n");
+    assert_eq!(shop.listed(PRICES)["folder"], "shop");
+    shop.change(PRICES, &wait_for(&stock));
+    shop.edit(
+        PRICES,
+        format!("# Prices\n\nWaits for: `{}`\n", shop.at(STOCK).display()),
+    );
+    assert_eq!(shop.change(PRICES, &wait_for(&stock))["changed"], false);
+
+    // The team's plan, which a pass finds in the folder.
+    let mut one_pass = async || {
+        let options = PassOptions::core(Duration::from_secs(30));
+        pass(&mut store, &folders, &brand.project, None, &options).await
+    };
+    one_pass().await;
+    std::fs::create_dir_all(brand.at("plans")).unwrap();
+    brand.edit(STOCK, "# Colours\n");
+    settle(&brand.at(STOCK));
+    one_pass().await;
+    let row = brand.with(|s| s.file_at(&brand.project, STOCK).unwrap().unwrap());
+    assert_eq!((row.on_disk, row.held), (true, Some(HeldBack::ReadOnly)));
+    let (status, code, _) = brand.refused(STOCK, &json!({"change": "done", "day": "2026-12-24"}));
+    assert_eq!((status, code.as_str()), (403, "not_allowed"));
+}
+
+/// Dates a file 10 seconds back: a scan leaves one that has just changed.
+fn settle(at: &Path) {
+    let file = std::fs::File::options().write(true).open(at).unwrap();
+    let past = SystemTime::now() - Duration::from_secs(10);
+    file.set_modified(past).unwrap();
+}
+
+/// The computer of a person of a team, and the connection for its passes.
+async fn in_a_team(
+    fake: &FakeServer,
+    person: &TestPerson,
+    team: &TeamId,
+    project: &ProjectId,
+) -> (Place, Store, Server) {
+    let (home, folders) = home();
+    let mut store = open_store(&folders);
+    let token = fake.add_machine(person, &MachineId::new(new_id()), "anas-mac");
+    let http = http_client(&NetConfig::default()).unwrap();
+    let server = Server::new(http, &fake.url, Some(token));
+    let listed = server
+        .route::<(), One<Projects>>("projects", &[team.as_str()], None, None)
+        .await;
+    let Reply::Done { answer, .. } = listed else {
+        panic!("the team's projects are listed");
+    };
+    let mut projects = answer.view.projects.into_iter();
+    let view = projects.find(|p| p.id == *project).unwrap();
+    let project = store.seen_project(&view, &|_: &str| false).unwrap().id;
+    let place = Place {
+        _home: home,
+        local: core_of(&folders),
+        folders,
+        project,
+    };
+    (place, store, server)
+}
+
+#[tokio::test]
+async fn a_file_in_conflict_or_not_on_this_computer_is_not_written() {
+    let fake = FakeServer::start().await;
+    fake.use_bucket(true);
+    let ana = fake.add_person("ana");
+    let team = fake.add_team(&ana);
+    let project = fake.add_project(&team, "shop");
+    let (p, mut store, server) = in_a_team(&fake, &ana, &team, &project).await;
+    let settings = store.files_settings().unwrap();
+    store
+        .change_files_settings(settings.version, FETCH_UP_TO_MIN)
+        .unwrap();
+    let mut one_pass = async || {
+        let options = PassOptions::core(Duration::from_secs(30));
+        pass(&mut store, &p.folders, &p.project, Some(&server), &options).await
+    };
+    let done = json!({"change": "done", "day": "2026-12-24"});
+
+    // The team has it, and it is too big to come by itself.
+    let big = vec![b'a'; MAX_FILE_BYTES + 1];
+    fake.save_big_file(&ana, &project, LAUNCH, &big, 0);
+    one_pass().await;
+    let row = p.with(|s| s.file_at(&p.project, LAUNCH).unwrap().unwrap());
+    assert_eq!(
+        (row.on_disk, row.presence),
+        (false, Some(Presence::NotHere))
+    );
+    assert_eq!(p.refused(LAUNCH, &done), wrong(words::NOT_ON_THIS_COMPUTER));
+
+    // Two versions, and the team's has not arrived.
+    fake.save_project_file(&ana, &project, PRICES, b"# Prices of the team\n", 0);
+    std::fs::create_dir_all(p.at("plans")).unwrap();
+    p.edit(PRICES, "# Prices\n");
+    settle(&p.at(PRICES));
+    fake.lose_answer_once("project_file");
+    one_pass().await;
+    let row = p.with(|s| s.file_at(&p.project, PRICES).unwrap().unwrap());
+    assert_eq!(row.sync, FileSync::Conflict);
+    let (status, code, _) = p.refused(PRICES, &done);
+    assert_eq!((status, code.as_str()), (409, "wrong_state"));
+
+    // Both are in place: the file takes the line, the copy beside it is no plan of its own.
+    one_pass().await;
+    let copy = p.with(|s| s.files(&p.project).unwrap());
+    let copy = copy.into_iter().find(|f| f.conflict_of.is_some()).unwrap();
+    assert_eq!(p.refused(&copy.path, &done), wrong(words::NOT_A_PLAN));
+    p.edit(PRICES, "# Prices of the team\n\n- [ ] One\n");
+    let gone = said(Code::NotFound, words::PICKED_IS_GONE);
+    assert_eq!(p.refused(PRICES, &wait_for(&copy.id)), gone);
+    p.plan(STOCK, "# Stock\n\n- [ ] Count\n");
+    assert_eq!(p.change(PRICES, &wait_for(&p.id(STOCK)))["changed"], true);
+}
