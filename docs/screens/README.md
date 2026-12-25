@@ -118,4 +118,8 @@ copy with the same `rules` functions the core uses (`item_plan_name`, `plan_path
 Against the real core, `real_core.rs` makes the repository's project (`rondun files project
 shop`), puts a file in its folder (`real-files-project`: the project is only on this machine, so
 it has no switch), removes the folder by hand (`real-files-folder-missing`) and presses Put the
-files back (`real-files-put-back`): the folder and the file are back on disk.
+files back (`real-files-put-back`): the folder and the file are back on disk. Then it puts five
+plans in that folder and uses the Plans screen on them: a wait from the menu (`real-plans-waits`)
+and its Undo, "I did it", a wait that an agent's edit made impossible meanwhile
+(`real-plans-not-saved`), an Undo that comes too late, and a plan that was renamed. It compares the
+files and the sentences with what they should be, and stops at the first difference.

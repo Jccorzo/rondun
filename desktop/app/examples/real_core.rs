@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use desktop::wire;
 use desktop_link::{Core, Link, LinkEvent};
 use desktop_model::app::{Screen, Section};
+use desktop_model::plans::{PlanGestureProps, PlanMenuProps, PlanPickerBody, PlanRowProps};
 use desktop_model::review::Review;
 use desktop_model::{AppModel, Msg};
 use desktop_views::{Action, Root, UiCallback, brand};
@@ -351,7 +352,197 @@ fn files(world: &World, app: &mut App, cx: &mut HeadlessAppContext, out: &Path) 
     shoot(cx, &app.model, out, "real-files-put-back");
 }
 
+/// The order of plans, with real files in the project's folder. A person says what a plan waits
+/// for, sees its row move, undoes it, and does what a plan waits for. Then an editor or an agent
+/// was faster, and the app says why nothing was saved. Anything else than expected ends the trial.
+fn plans(world: &World, app: &mut App, cx: &mut HeadlessAppContext, out: &Path) {
+    let (online, mail) = ("plans/order-online.md", "plans/mail.md");
+    let (hours, reader) = ("plans/opening-hours.md", "personal/plans/card-reader.md");
+    let mail_text =
+        "# Send a mail when the order is ready\r\n\r\n- [ ] Write the words\r\n- [ ] Send it\r\n";
+    let texts = [
+        (online, "# Order online\n\n- [x] Basket\n- [ ] Pay\n"),
+        (mail, mail_text),
+        (
+            hours,
+            "# Opening hours on holidays\n\n- [ ] Ask the shops\n",
+        ),
+        (
+            reader,
+            "# Pay with a card\n\nWaits for: the owner: buy the card reader\n\n- [ ] Connect it\n",
+        ),
+        (
+            "plans/ask.md",
+            "# Ask how it tasted\n\nWaits for: plans/mail.md\n\n- [ ] Ask\n",
+        ),
+    ];
+    let view = app.model.files.views().first().cloned();
+    let folder = PathBuf::from(&view.expect("the repository's project").folder);
+    for (path, text) in texts {
+        let at = folder.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, text).unwrap();
+    }
+    app.send(Msg::Show {
+        section: Section::Plans,
+        now: desktop::now(),
+    });
+    let all_there = |m: &AppModel| texts.iter().all(|(path, _)| plan_row(m, path).is_some());
+    for _ in 0..4 {
+        if all_there(&app.model) {
+            break;
+        }
+        world.cli(&["files", "sync"]);
+        app.settle("the plans", all_there);
+    }
+    let text_of = |path: &str| std::fs::read_to_string(folder.join(path)).unwrap();
+    assert_eq!(app.stands(mail), "Can start: Now: Write the words");
+    let bought = "Needs you: Waits for you: buy the card reader";
+    assert_eq!(app.stands(reader), bought);
+
+    // A wait from the menu, and its Undo.
+    app.choose(mail, "Add a wait…");
+    app.pick("Order online");
+    let told = "Send a mail when the order is ready now waits for Order online. [Undo]";
+    assert_eq!(app.told(), told);
+    let waits = "Waits: Waits for Order online, 1 of 2 done";
+    assert_eq!(app.stands(mail), waits);
+    let written = "# Send a mail when the order is ready\r\n\r\nWaits for: \
+                   plans/order-online.md\r\n\r\n- [ ] Write the words\r\n- [ ] Send it\r\n";
+    assert_eq!(text_of(mail), written);
+    shoot(cx, &app.model, out, "real-plans-waits");
+    app.press(Action::Undo);
+    assert_eq!(text_of(mail), mail_text);
+    assert_eq!(app.stands(mail), "Can start: Now: Write the words");
+    assert_eq!(app.told(), "-");
+
+    // "I did it" on the row.
+    let button = plan_row(&app.model, reader).and_then(|(_, row)| row.button);
+    app.press(button.expect("a button").action);
+    let told = "Done: buy the card reader. Pay with a card can start. [Undo]";
+    assert_eq!(app.told(), told);
+    assert_eq!(app.stands(reader), "Can start: Done: buy the card reader");
+    let line = "\nWaits for: nothing (done: buy the card reader)\n";
+    assert!(text_of(reader).contains(line), "{}", text_of(reader));
+
+    // While the picker is open, an agent writes the opposite wait into the other plan.
+    app.choose(mail, "Add a wait…");
+    let circle = "# Opening hours on holidays\n\nWaits for: plans/mail.md\n\n- [ ] Ask\n";
+    std::fs::write(folder.join(hours), circle).unwrap();
+    app.pick("Opening hours on holidays");
+    let not = "Not saved: Send a mail when the order is ready waits for Opening hours on holidays.";
+    let why = "Opening hours on holidays: already waits for this one.";
+    assert_eq!(app.told(), format!("{not} {why} [Open plan] x"));
+    assert_eq!(text_of(mail), mail_text);
+    let now_waits = "Waits: Waits for Send a mail when the order is ready";
+    assert!(
+        app.stands(hours).starts_with(now_waits),
+        "{}",
+        app.stands(hours)
+    );
+    shoot(cx, &app.model, out, "real-plans-not-saved");
+
+    // A step is ticked in the seconds in which Undo is there: nobody's text is lost.
+    app.choose(mail, "Add a wait…");
+    app.pick("Order online");
+    let ticked = written.replace("[ ] Write", "[x] Write");
+    std::fs::write(folder.join(mail), &ticked).unwrap();
+    app.press(Action::Undo);
+    let not = "Not saved: Send a mail when the order is ready no longer waits for Order online.";
+    let told = app.told();
+    assert!(
+        told.starts_with(&format!("{not} The plan was changed at ")),
+        "{told}"
+    );
+    println!("{told}");
+    assert_eq!(text_of(mail), ticked);
+
+    // An editor renames the plan while its menu is open.
+    app.press(Action::CloseUndoLine);
+    let menu = app.menu(hours);
+    std::fs::rename(folder.join(hours), folder.join("plans/holidays.md")).unwrap();
+    app.press(line_of(
+        &menu,
+        "Remove wait for Send a mail when the order is ready",
+    ));
+    let not = "Not saved: Opening hours on holidays no longer waits for Send a mail when the \
+               order is ready.";
+    let told = app.told();
+    assert_eq!(told, format!("{not} This plan was moved or renamed. x"));
+    println!("plans: each step as expected");
+}
+
+/// A plan's row on the Plans screen, with the title of its group.
+fn plan_row(m: &AppModel, path: &str) -> Option<(String, PlanRowProps)> {
+    let mut groups = m.plans_props(desktop::now()).groups.into_iter();
+    groups.find_map(|g| {
+        let row = g.rows.into_iter().find(|r| r.path == path)?;
+        Some((g.title, row))
+    })
+}
+
+fn line_of(menu: &PlanMenuProps, words: &str) -> Action {
+    let line = menu.lines.iter().find(|l| l.words == words);
+    line.unwrap_or_else(|| panic!("{words} in {menu:?}"))
+        .action
+        .clone()
+}
+
+/// The Plans screen, as a person uses it.
 impl App {
+    /// A press, until the core has answered and the plans are read again.
+    fn press(&mut self, action: Action) {
+        let id = || "id".to_owned();
+        let msg = action.msg(desktop::now(), id).expect("a message");
+        self.send(msg);
+        self.settle("a press on Plans", |_| true);
+    }
+
+    /// The group and the sentence of a plan.
+    fn stands(&self, path: &str) -> String {
+        let (group, row) = plan_row(&self.model, path).expect("a row");
+        let words: String = row.sentence.iter().map(|p| p.text.as_str()).collect();
+        format!("{group}: {words}")
+    }
+
+    /// The line at the bottom with its button, and a cross for its close mark.
+    fn told(&self) -> String {
+        let Some(line) = self.model.plans_props(desktop::now()).undo else {
+            return "-".into();
+        };
+        let button = line.button.map(|b| format!(" [{}]", b.label));
+        let close = if line.close.is_some() { " x" } else { "" };
+        format!("{}{}{close}", line.text, button.unwrap_or_default())
+    }
+
+    fn menu(&mut self, path: &str) -> PlanMenuProps {
+        let (_, row) = plan_row(&self.model, path).expect("a row");
+        self.press(row.more.expect("…").action);
+        match self.model.plans_props(desktop::now()).gesture {
+            Some(PlanGestureProps::Menu(menu)) => menu,
+            other => panic!("a menu: {other:?}"),
+        }
+    }
+
+    fn choose(&mut self, path: &str, words: &str) {
+        let menu = self.menu(path);
+        self.press(line_of(&menu, words));
+    }
+
+    /// Presses a plan in the open picker.
+    fn pick(&mut self, name: &str) {
+        let gesture = self.model.plans_props(desktop::now()).gesture;
+        let Some(PlanGestureProps::Picker(picker)) = gesture else {
+            panic!("a picker: {gesture:?}");
+        };
+        let PlanPickerBody::Plans(plans) = picker.body else {
+            panic!("the list of plans");
+        };
+        let line = plans.lines.into_iter().find(|l| l.name == name);
+        let action = line.and_then(|l| l.action);
+        self.press(action.unwrap_or_else(|| panic!("{name} can be chosen")));
+    }
+
     /// What the Files screen says beside its buttons, if anything.
     fn files_said(&self) -> Vec<String> {
         self.model
@@ -478,6 +669,7 @@ fn main() {
     app.settle("history", |_| true);
     shoot(&mut cx, &app.model, &out, "real-history");
     files(&world, &mut app, &mut cx, &out);
+    plans(&world, &mut app, &mut cx, &out);
     println!(
         "core log:\n{}",
         std::fs::read_to_string(world.dir.join("core.log")).unwrap_or_default()
