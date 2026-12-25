@@ -124,6 +124,13 @@ fn number_at(path: &Path) -> Option<u64> {
         .and_then(|m| file_number(&m))
 }
 
+/// Whether nothing is at `aside`, the name that a file had to make room under. Another program can
+/// take it away there: it looks like something that a program left behind. The change is made by
+/// then, and there is nothing to look at any more, and nothing to give back.
+fn is_gone(aside: &Path) -> bool {
+    fs::symlink_metadata(aside).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
 /// A file as [`give_back`] knows it again: its number and its bytes. The number alone doesn't
 /// tell that somebody wrote into it.
 type Held = (Option<u64>, Option<Vec<u8>>);
@@ -202,7 +209,8 @@ fn take_place(
     // by the time this is.
     let flushed = flush(path);
     let is_folder = fs::symlink_metadata(tmp).is_ok_and(|m| m.is_dir());
-    if !is_folder && matches!(still(tmp), Ok(true)) {
+    let may_go = !is_folder && matches!(still(tmp), Ok(true));
+    if may_go || is_gone(tmp) {
         let _ = fs::remove_file(tmp);
         return flushed.map(|()| Some(true));
     }
@@ -311,7 +319,11 @@ pub fn remove_file_if(
         return fs::remove_file(path).map(|()| true);
     }
     fs::rename(path, &aside)?;
-    if matches!(still(&aside), Ok(true)) {
+    let may_go = matches!(still(&aside), Ok(true));
+    if is_gone(&aside) {
+        return Ok(true);
+    }
+    if may_go {
         let gone = crate::sys::before_replace(&aside).and_then(|()| fs::remove_file(&aside));
         if gone.is_ok() {
             return Ok(true);
@@ -934,6 +946,44 @@ mod tests {
         );
         assert!(!written.unwrap());
         assert_eq!(all(&dir), ["plan.md: one and theirs"]);
+    }
+
+    /// Another program cleans the folder while a file is replaced or removed, and takes the old one
+    /// away under its new name. The change is made, and the caller is told so.
+    #[test]
+    fn a_change_whose_old_file_somebody_takes_away_is_made() {
+        let dir = TestDir::new("replace-swept");
+        let sweep = |dir: &TestDir| {
+            for e in fs::read_dir(dir.path()).unwrap().flatten() {
+                if e.file_name().to_string_lossy().ends_with(".tmp") {
+                    fs::remove_file(e.path()).unwrap();
+                }
+            }
+        };
+        let file = dir.path().join("plan.md");
+        fs::write(&file, b"one").unwrap();
+        if swaps(&dir) {
+            let written = replace_if(
+                &file,
+                b"ours",
+                |old| holds(old, Some(b"one")),
+                |path| {
+                    sweep(&dir);
+                    sync_parent(path)
+                },
+            );
+            assert!(written.unwrap());
+            assert_eq!(all(&dir), ["plan.md: ours"]);
+        }
+        fs::write(&file, b"one").unwrap();
+        let removed = remove_file_if(&file, |old| {
+            if old != file {
+                sweep(&dir);
+            }
+            holds(old, Some(b"one"))
+        });
+        assert!(removed.unwrap());
+        assert!(all(&dir).is_empty());
     }
 
     /// The same for a writer that knows the file by the bytes it read, twice in a row.
