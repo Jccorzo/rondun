@@ -22,6 +22,12 @@ use std::time::{Duration, Instant};
 /// How long [`replace_file`] retries a busy file.
 const BUSY_RETRY: Duration = Duration::from_secs(1);
 
+/// The longest name of a file that every disk takes.
+const NAME_BYTES: usize = 255;
+
+/// How many times [`replace_file_if`] looks at a file that comes or goes right then.
+const LOOKS: usize = 10;
+
 /// Whether an error means the file was busy: in use by another program, or locked by another
 /// rondun process for longer than the caller waited.
 pub fn is_busy(err: &io::Error) -> bool {
@@ -140,6 +146,16 @@ fn move_where_nothing_is(from: &Path, to: &Path) -> io::Result<bool> {
     }
 }
 
+/// Swaps the new file at `tmp` with the one at `path`. `Ok(false)` when the disk or the system can't.
+///
+/// The order of the two names counts. Linux tells the programs that watch the folder of two moves,
+/// and the second is the one to the first name: they hear last that a file came to `path`. The
+/// other way round it is that `path` went away, and some then say nothing of the change
+/// (@parcel/watcher, which VS Code uses).
+fn swap_in(tmp: &Path, path: &Path) -> io::Result<bool> {
+    crate::sys::exchange(path, tmp)
+}
+
 /// Puts the new file at `tmp` where `path` is, if `still` allows it. `None`: something came or went
 /// there meanwhile, so it has to look again.
 fn take_place(
@@ -163,7 +179,7 @@ fn take_place(
         return Ok(move_where_nothing_is(tmp, path)?.then_some(true));
     }
     let ours = number_at(tmp);
-    match crate::sys::exchange(tmp, path) {
+    match swap_in(tmp, path) {
         // Now the file that was there is at `tmp`, with whatever somebody saved since the look.
         Ok(true) => {}
         // The disk or the system can't: what is saved between the look and this is lost.
@@ -171,7 +187,10 @@ fn take_place(
             crate::sys::before_replace(path)?;
             return fs::rename(tmp, path).map(|()| Some(true));
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        // Nothing is at `path` any more. Without the new file there is nothing to put there.
+        Err(e) if e.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(tmp).is_ok() => {
+            return Ok(None);
+        }
         Err(e) => return Err(e),
     }
     let is_folder = fs::symlink_metadata(tmp).is_ok_and(|m| m.is_dir());
@@ -190,7 +209,7 @@ fn give_back(tmp: &Path, path: &Path, ours: Held) -> io::Result<()> {
     let mut there = ours;
     loop {
         let theirs = held_at(tmp);
-        match crate::sys::exchange(tmp, path) {
+        match swap_in(tmp, path) {
             Ok(true) => {}
             // They removed the file, perhaps to save a new one.
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -234,13 +253,15 @@ pub fn replace_file_if(
 ) -> io::Result<bool> {
     let tmp = write_beside(path, bytes, false)?;
     let ours = number_at(&tmp);
-    let written = loop {
-        match retry_busy(path, || take_place(&tmp, path, bytes, &mut still)) {
-            Ok(None) => {}
-            Ok(Some(written)) => break Ok(written),
-            Err(e) => break Err(e),
+    let mut written = Ok(None);
+    for _ in 0..LOOKS {
+        written = retry_busy(path, || take_place(&tmp, path, bytes, &mut still));
+        if !matches!(written, Ok(None)) {
+            break;
         }
-    };
+    }
+    // A file that came or went each time is left as it is.
+    let written = written.map(|w| w.unwrap_or(false));
     if matches!(written, Ok(true)) {
         sync_parent(path)?;
     } else if number_at(&tmp) == ours {
@@ -255,7 +276,8 @@ pub fn replace_file_if(
 /// and the answer is `false`.
 ///
 /// It is asked twice. After the first look the file moves aside, where nobody saves to it by its
-/// name, and what is there now is looked at again: what somebody saved in between goes back.
+/// name, and what is there now is looked at again: what somebody saved in between goes back. With a
+/// name so long that none fits beside it, it is asked once.
 pub fn remove_file_if(
     path: &Path,
     mut still: impl FnMut(&Path) -> io::Result<bool>,
@@ -264,6 +286,10 @@ pub fn remove_file_if(
         return Ok(false);
     }
     let aside = temporary_beside(path)?;
+    if aside.file_name().is_some_and(|n| n.len() > NAME_BYTES) {
+        crate::sys::before_replace(path)?;
+        return fs::remove_file(path).map(|()| true);
+    }
     fs::rename(path, &aside)?;
     if matches!(still(&aside), Ok(true)) {
         let gone = crate::sys::before_replace(&aside).and_then(|()| fs::remove_file(&aside));
@@ -888,6 +914,116 @@ mod tests {
         }
     }
 
+    /// The new file went away before it could take the place, as when somebody clears out temporary
+    /// files. That is an error, and not a reason to look for ever.
+    #[test]
+    fn a_new_file_that_went_away_ends_the_replacing() {
+        let dir = TestDir::new("replace-tmp-gone");
+        let file = dir.path().join("plan.md");
+        fs::write(&file, b"one").unwrap();
+        let mut looks = 0;
+        let written = replace_file_if(&file, b"ours", |_| {
+            looks += 1;
+            for e in fs::read_dir(dir.path()).unwrap() {
+                let path = e.unwrap().path();
+                if path.extension().is_some_and(|e| e == "tmp") {
+                    fs::remove_file(path).unwrap();
+                }
+            }
+            if looks > 100 {
+                return Err(io::Error::other("it never ends"));
+            }
+            Ok(true)
+        });
+        assert_eq!(written.unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(all(&dir), ["plan.md: one"]);
+    }
+
+    /// The file comes and goes each time it is looked at: another pass has to do it.
+    #[test]
+    fn a_file_that_comes_and_goes_is_left_alone_in_the_end() {
+        let dir = TestDir::new("replace-restless");
+        if !swaps(&dir) {
+            return;
+        }
+        let file = dir.path().join("plan.md");
+        let mut looks = 0;
+        let written = replace_file_if(&file, b"ours", |_| {
+            looks += 1;
+            if looks > 100 {
+                return Err(io::Error::other("it never ends"));
+            }
+            if file.exists() {
+                fs::remove_file(&file).unwrap();
+            } else {
+                fs::write(&file, b"theirs").unwrap();
+            }
+            Ok(true)
+        });
+        assert!(!written.unwrap());
+        assert!(all(&dir).iter().all(|f| f == "plan.md: theirs"));
+    }
+
+    /// What happened to the names in `dir` while `act` ran, as the kernel tells the programs that
+    /// watch the folder.
+    #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
+    fn told_of(dir: &Path, act: impl FnOnce()) -> Vec<(String, u32)> {
+        use std::io::Read;
+        use std::os::fd::FromRawFd;
+        use std::os::unix::ffi::OsStrExt as _;
+        let folder = std::ffi::CString::new(dir.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a new descriptor that only this `File` has, and a NUL-terminated path.
+        let mut events = unsafe {
+            let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
+            assert!(fd >= 0, "{}", io::Error::last_os_error());
+            let what = libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVE;
+            assert!(libc::inotify_add_watch(fd, folder.as_ptr(), what) >= 0);
+            File::from_raw_fd(fd)
+        };
+        act();
+        let mut out = Vec::new();
+        let mut bytes = [0; 4096];
+        while let Ok(n) = events.read(&mut bytes) {
+            let mut rest = &bytes[..n];
+            // `struct inotify_event`: wd, mask, cookie and len, 4 bytes each, then the name.
+            while !rest.is_empty() {
+                let number = |at: usize| u32::from_ne_bytes(rest[at..at + 4].try_into().unwrap());
+                let (mask, end) = (number(4), 16 + number(12) as usize);
+                let name = String::from_utf8_lossy(&rest[16..end]);
+                out.push((name.trim_end_matches('\0').to_owned(), mask));
+                rest = &rest[end..];
+            }
+        }
+        out
+    }
+
+    /// Programs that watch the folder go by the last thing they hear of a name. After a swap that
+    /// must be that a file came there, not that one went away.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_watcher_hears_last_that_the_replaced_file_came() {
+        let dir = TestDir::new("replace-watched");
+        let file = dir.path().join("plan.md");
+        for theirs in [false, true] {
+            fs::write(&file, b"one").unwrap();
+            let mut looks = 0;
+            let told = told_of(dir.path(), || {
+                replace_file_if(&file, b"two", |old| {
+                    looks += 1;
+                    let known = fs::read(old)? == b"one";
+                    if theirs && looks == 1 {
+                        save(&file, "theirs");
+                    }
+                    Ok(known)
+                })
+                .unwrap();
+            });
+            let last = told.iter().rfind(|(name, _)| name == "plan.md");
+            assert_eq!(last.unwrap().1, libc::IN_MOVED_TO, "{theirs}: {told:?}");
+        }
+    }
+
     /// The same for a file that is to go: what somebody saves after the last look stays, and what
     /// they save while that one goes back.
     #[test]
@@ -920,6 +1056,17 @@ mod tests {
         assert_eq!(all(&dir), ["plan.md: two"]);
         fs::remove_file(&file).unwrap();
         assert!(remove_file_if(&file, |_| Ok(true)).is_err());
+        assert!(all(&dir).is_empty());
+    }
+
+    /// A file whose name is so long that none fits beside it goes after the first look.
+    #[test]
+    fn a_file_with_the_longest_name_is_removed() {
+        let dir = TestDir::new("remove-long-name");
+        let file = long_path(&dir.path().join("n".repeat(NAME_BYTES)));
+        fs::write(&file, b"one").unwrap();
+        assert!(!remove_file_if(&file, |old| Ok(fs::read(old)? == b"two")).unwrap());
+        assert!(remove_file_if(&file, |old| Ok(fs::read(old)? == b"one")).unwrap());
         assert!(all(&dir).is_empty());
     }
 
