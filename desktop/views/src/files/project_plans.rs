@@ -144,9 +144,11 @@ fn link(
         .cursor_pointer()
         .rounded(brand::RADIUS_MARK)
         .when(held, |el| el.focus_ring_style(window, cx))
-        .on_click(move |_, window, cx| {
+        .on_click(move |ev, window, cx| {
             cx.stop_propagation();
-            cb.emit(open.clone(), window, cx);
+            if parts::is_first(ev) {
+                cb.emit(open.clone(), window, cx);
+            }
         })
         .child(text.to_owned())
         .into_any_element()
@@ -228,7 +230,11 @@ fn box_button(b: &PlanButtonProps, cb: &UiCallback<Action>) -> Button {
         .h(px(28.))
         .px_3()
         .disabled(!b.enabled)
-        .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx))
+        .on_click(move |ev, window, cx| {
+            if parts::is_first(ev) {
+                cb.emit(action.clone(), window, cx);
+            }
+        })
         .child(
             h_flex()
                 .gap_1()

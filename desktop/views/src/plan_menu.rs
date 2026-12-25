@@ -14,6 +14,7 @@ use gpui_kit::{
 
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::UiCallback;
+use crate::parts;
 use crate::plan_keys::focus_of;
 
 /// "…" of a plan.
@@ -67,9 +68,11 @@ pub(crate) fn more(
                 .hover(|st| st.bg(ground))
                 .cursor_pointer()
                 .when(ring, |el| el.focus_ring_style(window, cx))
-                .on_click(move |_, window, cx| {
+                .on_click(move |ev, window, cx| {
                     cx.stop_propagation();
-                    cb.emit(action.clone(), window, cx);
+                    if parts::is_first(ev) {
+                        cb.emit(action.clone(), window, cx);
+                    }
                 })
                 .children([dot(), dot(), dot()]),
         )
@@ -84,8 +87,8 @@ pub(crate) fn more(
 pub(crate) const UNDER_MORE: f32 = 34.;
 
 /// What is open for a plan, over all else in the window: `top` below the upper edge of what it
-/// is drawn in, with its right edge at that one's. A press beside it closes it, and nothing
-/// behind it moves meanwhile.
+/// is drawn in, with its right edge at that one's. A press beside it closes it, but not the second
+/// one of the double click that opened it. Nothing behind it moves meanwhile.
 pub(crate) fn under(
     top: f32,
     open: AnyElement,
@@ -107,10 +110,12 @@ pub(crate) fn under(
                         .w(screen.width)
                         .h(screen.height)
                         .occlude()
-                        .on_any_mouse_down(move |_, window, cx| {
+                        .on_any_mouse_down(move |press, window, cx| {
                             cx.stop_propagation();
                             window.prevent_default();
-                            beside.emit(Action::DismissOverlay, window, cx);
+                            if press.click_count < 2 {
+                                beside.emit(Action::DismissOverlay, window, cx);
+                            }
                         }),
                 ),
             )
@@ -213,9 +218,9 @@ fn line(
             true => el.cursor_pointer().hover(move |st| st.bg(ground)),
             false => el.opacity(0.5),
         })
-        .on_click(move |_, window, cx| {
+        .on_click(move |ev, window, cx| {
             cx.stop_propagation();
-            if enabled {
+            if enabled && parts::is_first(ev) {
                 cb.emit(action.clone(), window, cx);
             }
         })

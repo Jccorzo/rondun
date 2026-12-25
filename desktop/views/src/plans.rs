@@ -172,9 +172,9 @@ pub(crate) fn button(
             }
         })
         .when(ring, |el| el.focus_ring_style(window, cx))
-        .on_click(move |_, window, cx| {
+        .on_click(move |ev, window, cx| {
             cx.stop_propagation();
-            if enabled {
+            if enabled && parts::is_first(ev) {
                 cb.emit(action.clone(), window, cx);
             }
         })
@@ -413,7 +413,11 @@ fn row(
         .when(keys.ring, |el| {
             el.shadow(vec![ring(3., ink.opacity(0.5)), ring(1., ink)])
         })
-        .on_click(move |_, window, cx| open_cb.emit(open.clone(), window, cx))
+        .on_click(move |ev, window, cx| {
+            if parts::is_first(ev) {
+                open_cb.emit(open.clone(), window, cx);
+            }
+        })
         .child(
             h_flex()
                 .min_h(px(56.))

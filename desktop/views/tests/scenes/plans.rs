@@ -432,6 +432,15 @@ pub fn plans_order_box(file: &str) -> Scene {
     s
 }
 
+/// A plan that waits for two things its reader does, opened.
+pub fn plans_order_two_things() -> Scene {
+    let plan = "reader | shop | personal/plans/reader.md | Pay with a card | | claude-code | | 118 \
+                | Waits for: the owner: buy the card reader / Waits for: the owner: sign the contract";
+    let mut s = with(plan, (1180., 760.));
+    open_plan(&mut s, "shop", "reader");
+    s
+}
+
 /// The mail now waits for the order: the line says so, with Undo.
 pub fn plans_order_told() -> Scene {
     let mut s = plans_order_free();

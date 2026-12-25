@@ -239,9 +239,9 @@ fn line(
         .when(l.can, |el| {
             el.cursor_pointer().hover(move |st| st.bg(ground))
         })
-        .on_click(move |_, window, cx| {
+        .on_click(move |ev, window, cx| {
             cx.stop_propagation();
-            if let Some(action) = &action {
+            if let Some(action) = action.as_ref().filter(|_| parts::is_first(ev)) {
                 cb.emit(action.clone(), window, cx);
             }
         })

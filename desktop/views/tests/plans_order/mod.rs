@@ -11,7 +11,9 @@ use desktop_model::plans::{
 };
 use desktop_model::props::ScreenProps;
 use gpui_kit::test::ElementSnapshot;
-use gpui_kit::{ElementId, Role};
+use gpui_kit::{
+    ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Role,
+};
 use testkit::core::OrderFailure;
 
 fn props(scene: &Scene) -> PlansProps {
@@ -208,6 +210,41 @@ impl Live {
             })
             .unwrap();
         self.settle();
+    }
+
+    /// A double click on the middle of an element. The second click falls on whatever the first
+    /// one put there.
+    fn double_click(&mut self, id: &str) {
+        let position = self.find(id).bounds().center();
+        for click_count in [1, 2] {
+            let (button, modifiers) = (MouseButton::Left, Default::default());
+            let to = MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers,
+            };
+            let down = MouseDownEvent {
+                button,
+                position,
+                modifiers,
+                click_count,
+                first_mouse: false,
+            };
+            let up = MouseUpEvent {
+                button,
+                position,
+                modifiers,
+                click_count,
+            };
+            self.cx
+                .update_window(self.window, |_, window, cx| {
+                    window.dispatch_event(PlatformInput::MouseMove(to), cx);
+                    window.dispatch_event(PlatformInput::MouseDown(down), cx);
+                    window.dispatch_event(PlatformInput::MouseUp(up), cx);
+                })
+                .unwrap();
+            self.settle();
+        }
     }
 
     fn hover(&mut self, id: &str) {
@@ -486,6 +523,42 @@ pub fn plans_order_did_it() {
     let label = row(&live.plans(), "typeface").button.unwrap().label;
     assert_eq!(label, "Start");
     assert_eq!(live.focus(), "plan-typeface");
+}
+
+/// A double click does what one click does: nothing that comes in the place of what was pressed
+/// is pressed too.
+pub fn plans_order_double_click() {
+    // "I did it", where Start comes, and what comes then is one terminal.
+    let mut live = Live::open(scenes::plans_order());
+    live.double_click("plan-button-typeface");
+    let label = row(&live.plans(), "typeface").button.unwrap().label;
+    assert_eq!(label, "Start");
+    assert_eq!(live.scene.borrow().terminals, 0);
+    live.double_click("plan-button-typeface");
+    assert_eq!(live.scene.borrow().terminals, 1);
+
+    // "Do this first", where the row of another plan comes.
+    let mut live = Live::open(scenes::plans_order_circle());
+    live.double_click("plan-button-shelf");
+    assert_eq!(live.group("shelf"), "Can start");
+    let changed = |live: &Live, file: &str| live.text(file).contains("Waits for: nothing");
+    assert!(changed(&live, "shelf") && !changed(&live, "print"));
+
+    // A line of the menu, where the picker opens, and "…".
+    let mut live = Live::open(scenes::plans_order_small());
+    live.double_click("plan-more-mail");
+    assert!(live.plans().gesture.is_some());
+    let add = "plan-menu-1";
+    assert_eq!(live.find(add).label(), Some("Add a wait…"));
+    live.double_click(add);
+    assert!(live.picker().is_some(), "no plan was picked");
+
+    // In the box of the opened plan the button of the next wait comes.
+    let mut live = Live::open(scenes::plans_order_two_things());
+    live.double_click("plan-box-I did it: buy the card reader");
+    let text = live.text("reader");
+    assert!(!text.contains("buy the card reader"), "{text}");
+    assert!(text.contains("the owner: sign the contract"), "{text}");
 }
 
 /// "N can start" leads to the first plan that can, and brings it into view.

@@ -34,6 +34,8 @@ pub struct Scene {
     pub wide: bool,
     /// The size of its window, where it is neither of the two.
     pub window: Option<(f32, f32)>,
+    /// How many terminals were opened.
+    pub terminals: usize,
 }
 
 /// Who had a hand in a plan of the fake core, which knows only the file.
@@ -651,6 +653,7 @@ impl Scene {
             account: api::local::AccountAnswer::SignedOut,
             wide: false,
             window: None,
+            terminals: 0,
         };
         s.send(Msg::Connected {
             core_version: "0.1.0".into(),
@@ -685,6 +688,9 @@ impl Scene {
                     failed: None,
                 }));
                 continue;
+            }
+            if matches!(out, Out::OpenTerminal { .. }) {
+                self.terminals += 1;
             }
             if let Out::Ask(Ask {
                 id,

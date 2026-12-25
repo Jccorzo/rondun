@@ -9,7 +9,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, FontWeight, IntoElement, ParentElement as _, Role,
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, IntoElement, ParentElement as _, Role,
     SharedString, Styled as _, TestSupportExt as _, Window, div, prelude::*, px,
 };
 
@@ -231,6 +231,12 @@ pub fn primary(
         .small()
         .label(label)
         .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx))
+}
+
+/// Whether this is not the second click of a double click. What the first one did may have put
+/// something else in the place of what was pressed.
+pub fn is_first(click: &ClickEvent) -> bool {
+    click.click_count() < 2
 }
 
 /// Any other button: an outline.

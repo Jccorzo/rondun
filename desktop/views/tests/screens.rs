@@ -2970,6 +2970,10 @@ const TESTS: &[(&str, fn())] = &[
         plans_order::plans_order_menu_pressed,
     ),
     ("plans_order_did_it", plans_order::plans_order_did_it),
+    (
+        "plans_order_double_click",
+        plans_order::plans_order_double_click,
+    ),
     ("plans_order_can_start", plans_order::plans_order_can_start),
     ("plans_order_long", plans_order::plans_order_long),
     ("plans_order_told", plans_order::plans_order_told),
