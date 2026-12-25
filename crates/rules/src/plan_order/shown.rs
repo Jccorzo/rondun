@@ -206,7 +206,7 @@ fn works_on(order: &Order, stands: &[Stand], plan: usize) -> Option<usize> {
 }
 
 /// The sentence of a plan that has not begun and has no open wait of its own.
-fn free(order: &Order, stand: &Stand, plan: usize) -> Option<Sentence> {
+pub(super) fn free(order: &Order, stand: &Stand, plan: usize) -> Option<Sentence> {
     let at = &order.placed[plan];
     let under = |template, whole| {
         let name = called(order, whole, None);
@@ -260,7 +260,7 @@ pub(super) fn first_said(at: &Placed) -> Option<&OpenWait> {
 /// "Waits for Order online, 2 of 6 done", from the lines of the plan's own file. `None` when
 /// nothing in it is open. `whole`: the sentence stands under this plan, whose name its parts lose.
 /// A circle is always said: a person must choose, whatever else the plan waits for.
-fn waits_for(
+pub(super) fn waits_for(
     order: &Order,
     stands: &[Stand],
     plan: usize,
@@ -820,9 +820,16 @@ fn beside(order: &Order, stands: &[Stand], plan: usize) -> Vec<usize> {
 /// Where a plan stands, as the picker and the box say it under its name: "In progress, 2 of 6
 /// done". Only in progress it says how far.
 pub fn state(order: &Order, stands: &[Stand], plan: usize) -> String {
-    let (p, stand) = (&order.plans[plan], &stands[plan]);
-    let group = stand.place.label();
-    if stand.place != Place::InProgress || p.done == 0 {
+    match stands[plan].place {
+        Place::InProgress => in_progress(order, plan),
+        place => place.label().to_owned(),
+    }
+}
+
+/// "In progress, 2 of 6 done"
+pub(super) fn in_progress(order: &Order, plan: usize) -> String {
+    let group = Place::InProgress.label();
+    if order.plans[plan].done == 0 {
         return group.to_owned();
     }
     fill(

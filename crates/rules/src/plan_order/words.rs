@@ -207,6 +207,8 @@ sentences! {
 // What an agent is told of the text it saved: the answer of sync_file_write and of `rondun files
 // put` ([`super::told`]). No screen shows these, so the lists have none of them. Names come from
 // files that others may have written: fill with `Sentence::of`, and read with `Sentence::quoted`.
+// `ITS_OWNER` is the only one for the list of files ([`super::listed`]): the rest of its words are
+// those of the screen.
 constants! {
     TOLD_WAITS "It {waits}.", "A new wait; {waits} is its sentence, in small letters";
     TOLD_OWNER "It waits for the owner of the plan: {what}. Don't do it yourself.", "A new wait for the person whose plan it is";
@@ -226,6 +228,7 @@ constants! {
     TOLD_PART "It is part of {name}.", "A new whole";
     TOLD_PART_WAITS "It is part of {name}, which {waits}, so it waits too.", "A new whole that waits and has not begun; {waits} is its sentence, in small letters";
     TOLD_ITS_OWNER "waits for its owner: {what}", "Inside TOLD_PART_WAITS: the person whose plan that is does something";
+    ITS_OWNER "its owner", "In the list of files: the person whose agent reads it, where the screen says \"you\"";
     TOLD_NO_WHOLE "`Part of:` {written} is not the path of a plan here, so the line counts for nothing.", "A line Part of: that names no plan";
     TOLD_WHOLE_IS_PART "`Part of:` {written} counts for nothing: that plan is a part of this one.", "Two plans that say they are parts of each other";
     TOLD_DONE_DAY "A line `Done:` counts for nothing without a day. It says that the whole plan is finished, as in `Done: 2026-12-24`.", "A line Done: without a day";

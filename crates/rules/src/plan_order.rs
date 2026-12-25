@@ -19,12 +19,14 @@ use crate::{ClosedList, closed_list};
 mod cases;
 mod files;
 mod graph;
+mod listed;
 mod shown;
 mod told;
 pub(crate) mod words;
 pub use files::{
     may, may_each, names_private, new_private_name, person_as_written, person_does, plan_order,
 };
+pub use listed::{Listed, listed};
 pub use shown::{groups, header, menu, opened, row, state, then};
 pub use told::{told, told_elsewhere};
 pub use words::*;
@@ -462,12 +464,17 @@ impl Sentence {
     /// The sentence for an agent: names come from files that others may have written, so they
     /// stand in quotes, on one line and cut ([`crate::message::one_line`]).
     pub fn quoted(&self) -> String {
+        self.quoted_by(cut)
+    }
+
+    /// The same, with each name in quotes as `name` gives it.
+    fn quoted_by(&self, name: impl Fn(&str) -> String) -> String {
         self.0
             .iter()
             .map(|p| match p {
                 Piece::Plain(t) | Piece::Warning(t) => t.clone(),
                 Piece::Person(t) => cut(t),
-                Piece::Name(t) | Piece::WarningName(t) => format!("“{}”", cut(t)),
+                Piece::Name(t) | Piece::WarningName(t) => format!("“{}”", name(t)),
             })
             .collect()
     }

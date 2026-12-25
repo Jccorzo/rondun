@@ -1728,6 +1728,35 @@ fn worked_off(plans: &[Made]) -> Vec<Made> {
     }
 }
 
+/// What an agent is told of each plan beside the group that the screen puts it in: it can start
+/// where the screen says so and nowhere else, and what somebody has begun is in progress.
+fn check_the_list_of_an_agent(plans: &[Made]) {
+    let (order, stands) = both(plans);
+    let told = listed(&facts(plans), ME, |p| plans[p].session.clone());
+    for (p, (stand, told)) in stands.iter().zip(&told).enumerate() {
+        let state = &told.state;
+        let says = |place: Place| state.starts_with(place.label());
+        let why = format!("{state}\n{}", shown_list(&order, &stands, None));
+        let part = order.placed[p].note && !stand.begun && stand.place != Place::Done;
+        assert_eq!(
+            says(Place::CanStart),
+            stand.place == Place::CanStart && !part,
+            "{why}"
+        );
+        assert_eq!(says(Place::Done), stand.place == Place::Done, "{why}");
+        assert_eq!(
+            says(Place::InProgress),
+            stand.begun && stand.place != Place::Done,
+            "{why}"
+        );
+        if stand.place == Place::Waits && !stand.begun {
+            assert!(says(Place::Waits), "{why}");
+        }
+        // Nobody but the person is "you", and the state is never left out.
+        assert!(!state.is_empty() && !state.contains("you"), "{why}");
+    }
+}
+
 /// What the rows, the titles of the groups and the boxes say, held against the files.
 fn check_the_words(plans: &[Made]) {
     let (order, stands) = both(plans);
@@ -1964,6 +1993,7 @@ fn many_made_up_groups_come_to_an_end_and_say_nothing_false() {
         assert_eq!(answers(&[mixed, other].concat()), both_projects);
 
         check_the_words(&plans);
+        check_the_list_of_an_agent(&plans);
         check_without_lines(&plans);
         check_the_changes(&mut dice, &plans, &mut allowed);
         check_a_picker(&mut dice, &plans);

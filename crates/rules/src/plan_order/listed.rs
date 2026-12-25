@@ -1,0 +1,273 @@
+//! What an agent that lists the project files is told of each plan.
+
+use std::collections::HashSet;
+
+use super::shown::{Far, free, in_progress, joined, waits_for};
+use super::*;
+
+/// One plan in the list of files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    /// As the screen has it, on one line and cut.
+    pub title: String,
+    /// "Can start", "In progress, 2 of 6 done", "Waits for “plans/stock.md”".
+    pub state: String,
+}
+
+/// Where each plan stands, for an agent of the person `me`: the place that the screen gives it and
+/// the sentence of its row. `on_it`: as for [`Order::stands`].
+///
+/// A plan has its path in the place of its name, since an agent reads it by that, and never cut.
+pub fn listed(
+    plans: &[PlanFacts<'_>],
+    me: Option<&str>,
+    on_it: impl Fn(usize) -> Option<OnIt>,
+) -> Vec<Listed> {
+    let order = plan_order(plans, me);
+    let stands = order.stands(on_it);
+    let told = for_an_agent(plans, &order);
+    let paths: HashSet<&str> = plans.iter().map(|p| p.path).collect();
+    let name = |name: &str| match paths.contains(name) {
+        true => name.to_owned(),
+        false => cut(name),
+    };
+    let one = |plan| Listed {
+        title: cut(order.title(plan)),
+        state: state(&told, &stands, plan).quoted_by(name),
+    };
+    (0..plans.len()).map(one).collect()
+}
+
+/// The same order with the plans called by their paths. The reader's part is its owner's, whose
+/// agent is somebody else, and their private plan is nobody's.
+fn for_an_agent(plans: &[PlanFacts<'_>], order: &Order) -> Order {
+    let mut order = order.clone();
+    for (plan, facts) in order.plans.iter_mut().zip(plans) {
+        (plan.title, plan.told_by) = (facts.path.to_owned(), None);
+    }
+    for at in &mut order.placed {
+        // As another person it would come behind those who stand before it.
+        at.waits.sort_by_key(|w| !matches!(w.on, On::You(_)));
+        for wait in &mut at.waits {
+            match &mut wait.on {
+                On::You(what) => {
+                    let (who, what) = (ITS_OWNER.to_owned(), std::mem::take(what));
+                    wait.on = On::Person { who, what };
+                }
+                On::Private { mine, .. } => *mine = false,
+                _ => {}
+            }
+        }
+    }
+    order
+}
+
+/// The place, then what the row says of it. "Waits for …" and "Part of …" are the place already.
+fn state(order: &Order, stands: &[Stand], plan: usize) -> Sentence {
+    let (at, stand) = (&order.placed[plan], &stands[plan]);
+    let plain = |text: String| Sentence::from(Piece::Plain(text));
+    if stand.place == Place::Done {
+        return plain(stand.place.label().to_owned());
+    }
+    let waits = waits_for(order, stands, plan, Far::Said, None);
+    let with_its_whole = at.whole.is_some() && stand.place == Place::Waits;
+    let place = if stand.begun {
+        Some(in_progress(order, plan))
+    } else if waits.is_some() || with_its_whole || at.note {
+        None
+    } else {
+        Some(stand.place.label().to_owned())
+    };
+    let why = waits.or_else(|| free(order, stand, plan));
+    joined(place.map(plain).into_iter().chain(why), ". ").unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan_lines::{PlanLines, lines, read};
+
+    /// A plan: path, title, steps (done, being done, left), lines.
+    type Shop<'a> = (&'a str, &'a str, (u32, u32, u32), &'a str);
+
+    const STOCK: Shop<'_> = ("plans/stock.md", "shop: count the stock", (0, 0, 2), "");
+    const ONLINE: Shop<'_> = ("plans/order-online.md", "Order online", (2, 1, 3), "");
+
+    /// What an agent of Sam Reed is told of the plans; `on_it`: the group of the session on each.
+    fn told(plans: &[Shop<'_>], on_it: &[Option<SessionGroup>]) -> Vec<Listed> {
+        let lines: Vec<PlanLines> = plans
+            .iter()
+            .map(|p| read(&lines(&format!("# Title\n\n{}\n", p.3))))
+            .collect();
+        let facts = plans.iter().zip(&lines).map(|(p, lines)| PlanFacts {
+            project: "p1",
+            project_name: "shop",
+            folder: "shop",
+            path: p.0,
+            title: p.1,
+            done: p.2.0,
+            doing: p.2.1,
+            left: p.2.2,
+            lines,
+        });
+        let facts: Vec<PlanFacts<'_>> = facts.collect();
+        listed(&facts, Some("Sam Reed"), |plan| {
+            let group = on_it.get(plan).copied().flatten()?;
+            Some(OnIt { group, who: None })
+        })
+    }
+
+    /// The state of the first plan, beside [`STOCK`] and [`ONLINE`].
+    fn state(path: &str, steps: (u32, u32, u32), lines: &str) -> String {
+        let this = (path, "This one", steps, lines);
+        told(&[this, STOCK, ONLINE], &[]).swap_remove(0).state
+    }
+
+    const TILL: &str = "plans/till.md";
+    const READER: &str = "personal/plans/card-reader.md";
+    const LEFT: (u32, u32, u32) = (0, 0, 2);
+    const NO_STEPS: (u32, u32, u32) = (0, 0, 0);
+
+    #[test]
+    fn an_agent_reads_where_a_plan_stands_and_the_path_of_what_holds_it() {
+        #[rustfmt::skip]
+        let cases = [
+            (TILL, LEFT, "Waits for: nothing", "Can start"),
+            (TILL, LEFT, "Waits for: plans/stock.md", "Waits for “plans/stock.md”"),
+            (TILL, LEFT, "Waits for: order-online.md",
+                "Waits for “plans/order-online.md”, 2 of 6 done"),
+            (TILL, LEFT, "Waits for: stock.md, order-online.md",
+                "Waits for “plans/stock.md” and “plans/order-online.md”"),
+            (TILL, LEFT, "Waits for: @ana: send the font", "Waits for @ana: “send the font”"),
+            (TILL, LEFT, "Waits for: the permit", "Waits for “the permit”"),
+            (TILL, (1, 1, 2), "", "In progress, 1 of 4 done"),
+            (TILL, (0, 1, 2), "Waits for: plans/stock.md",
+                "In progress. Waits for “plans/stock.md”"),
+            (TILL, (3, 0, 0), "Waits for: plans/stock.md", "Done"),
+            (TILL, NO_STEPS, "Done: 2026-12-24", "Done"),
+            (TILL, LEFT, "Waits for: plans/gone.md",
+                "Can start. Should wait for “plans/gone.md”, which is not there"),
+            (TILL, LEFT, "Waits for: nothing\nPart of: plans/stock.md",
+                "Can start. Part of “plans/stock.md”"),
+            (TILL, (1, 0, 1), "Part of: plans/stock.md",
+                "In progress, 1 of 2 done. Part of “plans/stock.md”"),
+            // A part without steps has no start of its own.
+            (TILL, NO_STEPS, "Part of: plans/stock.md", "Part of “plans/stock.md”"),
+        ];
+        for (path, steps, lines, says) in cases {
+            assert_eq!(state(path, steps, lines), says, "{lines}");
+        }
+    }
+
+    /// The screen speaks to the person: "Waits for you". The agent is somebody else.
+    #[test]
+    fn the_person_is_the_owner_of_the_plan() {
+        let lines = "Waits for: @ana: send the font\nWaits for: the owner: buy a lamp";
+        let owner = "Waits for its owner: “buy a lamp”";
+        assert_eq!(state(READER, LEFT, lines), owner, "its own person first");
+        let lines = "Waits for: plans/stock.md\nWaits for: @sam: buy a lamp";
+        let and = format!("{owner}, and for “plans/stock.md”");
+        assert_eq!(state(TILL, LEFT, lines), and);
+        let begun = format!("In progress, 1 of 2 done. {owner}");
+        let lines = "Waits for: the owner: buy a lamp";
+        assert_eq!(state(READER, (1, 0, 1), lines), begun);
+    }
+
+    #[test]
+    fn a_plan_that_waits_with_another_one_says_so() {
+        let shop = [
+            ("plans/till.md", "Till", LEFT, "Waits for: plans/stock.md"),
+            ("plans/mails.md", "Mails", LEFT, "Part of: plans/till.md"),
+            STOCK,
+            // Only its parts say how far it is.
+            ("plans/launch.md", "Launch", NO_STEPS, "Waits for: gone.md"),
+            (
+                "plans/poster.md",
+                "Poster",
+                LEFT,
+                "Part of: plans/launch.md\nWaits for: plans/stock.md",
+            ),
+        ];
+        let states = told(&shop, &[]).into_iter().map(|p| p.state);
+        assert_eq!(
+            states.collect::<Vec<_>>(),
+            [
+                "Waits for “plans/stock.md”",
+                "Waits with “plans/till.md”",
+                "Can start",
+                "Waits. Should wait for “gone.md”, which is not there",
+                "Waits for “plans/stock.md”",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_plan_that_a_session_works_on_does_not_start_again() {
+        let of = |group| {
+            let with = [None, Some(group)];
+            let till = (TILL, "Till", LEFT, "Waits for: plans/stock.md");
+            let states = told(&[till, STOCK], &with).into_iter().map(|p| p.state);
+            states.collect::<Vec<_>>()
+        };
+        let begun = ["Waits for “plans/stock.md”, in progress", "In progress"];
+        assert_eq!(of(SessionGroup::Working), begun);
+        // It stopped, so on the screen it needs the person. Its work is begun all the same.
+        assert_eq!(of(SessionGroup::NeedsYou), begun);
+        assert_eq!(
+            of(SessionGroup::Quiet),
+            ["Waits for “plans/stock.md”", "Can start"]
+        );
+    }
+
+    #[test]
+    fn without_an_order_nothing_is_said_to_start() {
+        let states = told(&[STOCK, ONLINE], &[]).into_iter().map(|p| p.state);
+        assert_eq!(
+            states.collect::<Vec<_>>(),
+            ["Not started", "In progress, 2 of 6 done"]
+        );
+    }
+
+    #[test]
+    fn a_path_is_whole_and_the_words_of_others_are_one_short_line() {
+        let long = format!("plans/{}.md", "the-shop-in-spring-".repeat(6));
+        let title = format!("shop: {}", "a title without an end ".repeat(9));
+        let words = "do this ".repeat(20);
+        let shop = [
+            (long.as_str(), title.as_str(), LEFT, ""),
+            (TILL, "Till", LEFT, &format!("Waits for: {long}")),
+            (
+                "plans/b.md",
+                "B",
+                LEFT,
+                &format!("Waits for: @ana: {words}"),
+            ),
+        ];
+        let all = told(&shop, &[]);
+        assert_eq!(all[1].state, format!("Waits for “{long}”"));
+        for text in [&all[0].title, &all[2].state] {
+            assert!(text.contains('…') && text.chars().count() < 90, "{text}");
+        }
+        assert!(all[0].title.starts_with("A title"), "{}", all[0].title);
+        assert_eq!(all[1].title, "Till");
+    }
+
+    /// The agent may write what it is told of a shared plan into it.
+    #[test]
+    fn a_private_plan_has_no_name_in_the_state_of_a_shared_one() {
+        for line in [
+            "Waits for: personal/plans/card-reader.md",
+            "Waits for: @ana: a private plan",
+            "Waits for: the owner: read personal/plans/card-reader.md",
+        ] {
+            let private = (READER, "What we paid", LEFT, "Waits for: plans/till.md");
+            let all = told(&[(TILL, "Till", LEFT, line), private], &[]);
+            let state = &all[0].state;
+            assert!(state.contains("a private plan"), "{state}");
+            assert!(!state.contains("your"), "{state}");
+            for name in ["card-reader", "personal", "What we paid"] {
+                assert!(!state.contains(name), "{state}");
+            }
+        }
+    }
+}
