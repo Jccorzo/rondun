@@ -83,8 +83,10 @@ fn other_words(plans: &[PlanFacts<'_>], plan: usize, was: &str, is: &str, out: &
             Found::Other => false,
             Found::Plan(_) | Found::Several(_) => true,
         });
-        let named = named.map(|path| name(&files.for_a_screen(plan, path)));
-        if let Some(paths) = joined(named, ", ") {
+        let named = named.map(|path| files.for_a_screen(plan, path));
+        let mut seen = HashSet::new();
+        let named = named.filter(|path| seen.insert(key_of(path)));
+        if let Some(paths) = joined(named.map(|path| name(&path)), ", ") {
             let values = [
                 ("words", plain(words)),
                 ("line", plain(line)),
@@ -793,6 +795,12 @@ mod tests {
             (
                 "plans/stock.md, personal/plans/prices.md, order-online.md",
                 &[of_two, private],
+            ),
+            // One path that is written in several ways is named once.
+            (
+                "plans/stock.md, ./plans/stock.md, order-online.md, plans/Stock.md, \
+                 ~/rondun/projects/shop/plans/stock.md",
+                &[of_two],
             ),
         ] {
             let line = format!("Depends on: {line}");
