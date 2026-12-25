@@ -370,29 +370,36 @@ impl PlanList<'_> {
         Some((name, open.find(|w| has(&w.written)).map(|w| &w.on)))
     }
 
-    /// Why a plan can't be chosen for another one, if so.
+    /// Why each of `others` can't be chosen for a plan, if so.
     fn why_not(
         &self,
-        facts: &[PlanFacts],
         me: Option<&str>,
         plan: usize,
         pick: PickFor,
-        other: usize,
-    ) -> Option<WhyNot> {
-        let path = self.plans[other].path.as_str();
-        let wait = Waited::Path(path.to_owned());
-        let change = match pick {
-            PickFor::Wait => LineChange::Wait(&wait),
-            PickFor::Whole => LineChange::PartOf(path),
-        };
+        others: &[usize],
+    ) -> Vec<Option<WhyNot>> {
         let lines = self.plans[plan]
             .order
             .as_ref()
             .map_or(&[][..], |o| &o.lines);
-        let new = rules::plan_lines::change(&lines.join("\n"), change);
-        let new = new.map(|text| rules::plan_lines::read(&rules::plan_lines::lines(&text)));
-        let new = new.as_ref().unwrap_or(&self.lines[plan]);
-        plan_order::may(facts, me, plan, new, Some(other)).err()
+        let text = lines.join("\n");
+        let with = |other: &usize| {
+            let path = self.plans[*other].path.as_str();
+            let wait = Waited::Path(path.to_owned());
+            let change = match pick {
+                PickFor::Wait => LineChange::Wait(&wait),
+                PickFor::Whole => LineChange::PartOf(path),
+            };
+            let new = rules::plan_lines::change(&text, change);
+            new.map(|text| rules::plan_lines::read(&rules::plan_lines::lines(&text)))
+        };
+        let new: Vec<Option<PlanLines>> = others.iter().map(with).collect();
+        let changes = new.iter().zip(others).map(|(new, other)| {
+            let new = new.as_ref().unwrap_or(&self.lines[plan]);
+            (new, Some(*other))
+        });
+        let answers = plan_order::may_each(&self.facts(), me, plan, changes);
+        answers.into_iter().map(Result::err).collect()
     }
 }
 
@@ -406,32 +413,14 @@ fn they_do(who: &str, what: &str) -> String {
     fill(plan_order::BOX_PERSON, &[("who", who), ("what", what)])
 }
 
-/// How a line names a person: `@Ana`, or `@Ana-Garcia` where two of the team are called Ana or
-/// nobody knows who is in it, without any sign that ends a name in a line. `None`: nothing is left
-/// of the name.
+/// How a line names a person ([`plan_order::person_as_written`]).
 fn at_name(name: &str, team: &Load<Vec<PersonRef>>) -> Option<String> {
-    let words = |name: &str| -> Vec<String> {
-        let words = name.split_whitespace().map(|word| {
-            let mut word = word.to_owned();
-            word.retain(|c| c.is_alphanumeric() || matches!(c, '-' | '\''));
-            word
-        });
-        words.filter(|w| !w.is_empty()).collect()
+    let team: Option<Vec<&str>> = match team {
+        // Nobody else is in it.
+        Load::Idle => Some(Vec::new()),
+        team => (team.data()).map(|all| all.iter().map(|p| p.name.as_str()).collect()),
     };
-    let mine = words(name);
-    let first = mine.first()?;
-    let is_so_called = |p: &&PersonRef| {
-        let first_of = words(&p.name).into_iter().next();
-        first_of.is_some_and(|f| f.to_lowercase() == first.to_lowercase())
-    };
-    let alone = match team {
-        Load::Idle => true,
-        team => (team.data()).is_some_and(|all| all.iter().filter(is_so_called).count() < 2),
-    };
-    Some(match alone {
-        true => format!("@{first}"),
-        false => format!("@{}", mine.join("-")),
-    })
+    plan_order::person_as_written(name, team.as_deref())
 }
 
 impl AppModel {
@@ -613,12 +602,10 @@ impl AppModel {
         };
         let all: Vec<usize> = (0..list.plans.len()).filter(|p| *p != at).collect();
         let groups = plan_order::groups(&list.order, &list.stands, Some(&all));
-        let facts = list.facts();
-        let rows = groups.iter().flat_map(|g| &g.rows).map(|other| {
-            let why = list.why_not(&facts, self.my_name(), at, picker.pick, *other);
-            (list.plans[*other].file.clone(), why)
-        });
-        let mut plans: Vec<(ProjectFileId, Option<WhyNot>)> = rows.collect();
+        let others: Vec<usize> = groups.iter().flat_map(|g| &g.rows).copied().collect();
+        let why = list.why_not(self.my_name(), at, picker.pick, &others);
+        let files = others.iter().map(|other| list.plans[*other].file.clone());
+        let mut plans: Vec<(ProjectFileId, Option<WhyNot>)> = files.zip(why).collect();
         let drawn = |file: &ProjectFileId| picker.plans.iter().position(|(f, _)| f == file);
         plans.sort_by_key(|(file, _)| drawn(file).unwrap_or(usize::MAX));
         if let Some(picker) = self.picker_mut() {
@@ -1208,7 +1195,7 @@ impl AppModel {
         let lines: Vec<PickLineProps> = lines.collect();
         let message = match &picker.at {
             PickAt::Gone => Some(plan_order::PICKED_IS_GONE),
-            _ if lines.is_empty() => Some(plan_order::NO_PLAN_FOUND),
+            _ if lines.is_empty() && !picker.search.is_empty() => Some(plan_order::NO_PLAN_FOUND),
             _ => None,
         };
         PickPlanProps {
@@ -1258,7 +1245,9 @@ impl AppModel {
             },
         });
         let why = plan_order::may(&list.facts(), self.my_name(), plan, &new, None).err();
-        let can_save = why.is_none() && !what.is_empty() && self.can_change_plans();
+        let does = plan_order::person_does(who.as_deref(), &what);
+        let can_save = why.is_none() && does.is_ok() && self.can_change_plans();
+        let not_one_line = does.err().filter(|_| !what.is_empty());
         let ask = match (&form.who, who) {
             (None, who) => Some(PlanAsk::WaitForYou { who, what }),
             (Some(_), who) => who.map(|who| PlanAsk::WaitForPerson { who, what }),
@@ -1286,9 +1275,10 @@ impl AppModel {
                 .collect(),
             what_label: plan_order::WHAT.to_owned(),
             what: form.what.clone(),
-            message: match &why {
-                Some(why) => Some(why.refusal(None)),
-                None => picker.people.failure().map(|f| f.message.clone()),
+            message: match (&why, not_one_line) {
+                (Some(why), _) => Some(why.refusal(None)),
+                (None, Some(why)) => Some(why.to_owned()),
+                (None, None) => picker.people.failure().map(|f| f.message.clone()),
             },
             back: "Back".to_owned(),
             save: "Save".to_owned(),

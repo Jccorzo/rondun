@@ -513,6 +513,11 @@ fn the_keys_go_through_the_menu_and_the_picker() {
     assert_eq!(s.picks(), ["Something a person does…"]);
     assert_eq!(s.plans().message.as_deref(), Some(words::NO_PLAN_FOUND));
     assert_eq!(s.picker().unwrap().on_return, None);
+    // The only plan of a project: nothing was looked for.
+    let mut alone = shop(&SHOP[..1]);
+    alone.choose("f1", "Add a wait…");
+    assert_eq!(alone.picks(), ["Something a person does…"]);
+    assert_eq!(alone.plans().message, None);
 
     // "…" again and Escape close it.
     s.press(Action::DismissOverlay);
@@ -1033,6 +1038,24 @@ fn something_a_person_does_is_waited_for() {
 }
 
 #[test]
+fn what_a_person_does_that_is_too_long_can_not_be_saved() {
+    let mut s = shop(&[("f1", "personal/plans/own.md", "# My own\n")]);
+    s.choose("f1", "Add a wait…");
+    s.press(Action::PickPerson { open: true });
+    let form = |s: &mut Shop, what: String| {
+        s.press(Action::SetPlanPickWhat(what));
+        let form = s.person();
+        (form.message, form.on_save.is_some())
+    };
+    assert_eq!(form(&mut s, "  ".into()), (None, false));
+    assert_eq!(form(&mut s, "é".repeat(200)), (None, true));
+    let too_long = (Some(words::ONE_LINE_ONLY.to_owned()), false);
+    assert_eq!(form(&mut s, "é".repeat(201)), too_long);
+    assert_eq!(form(&mut s, "buy\nbags".into()), too_long);
+    assert_eq!(form(&mut s, "buy bags".into()), (None, true));
+}
+
+#[test]
 fn a_line_names_a_person_so_that_nobody_else_is_meant() {
     // Two of the team are called Ana.
     let mut s = shop_in(&SHOP, team());
@@ -1055,6 +1078,16 @@ fn a_line_names_a_person_so_that_nobody_else_is_meant() {
     };
     let all = [0, 1, 2].map(|at| named(&mut s, at).expect("a name"));
     assert_eq!(all, ["@Ana-Ruiz", "@ana-Mora", "@Luis"]);
+
+    // Signs over a letter make no other name: `@Jose` would be read as José too.
+    let mut s = shop_in(&SHOP, team());
+    let out = s.choose("f2", "Add a wait…");
+    let names = ["Ana Ruiz", "José Mora", "Jose Rojas"];
+    answer(&mut s.m, &ask_for(&out, "/members"), members(&names));
+    s.press(Action::PickPerson { open: true });
+    s.press(Action::SetPlanPickWhat("count".into()));
+    let all = [0, 1, 2].map(|at| named(&mut s, at).expect("a name"));
+    assert_eq!(all, ["@Ana", "@José-Mora", "@Jose-Rojas"]);
 
     // While nobody knows who is in the team, the line has the whole name.
     let mut s = shop_in(&SHOP, team());
