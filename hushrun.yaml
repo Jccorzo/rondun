@@ -1,9 +1,10 @@
 # hushrun.yaml: which files each check reads, and where its result counts.
 version: 1
-# A placeholder until the repository has its name and host (docs/open-questions.md). `backend` is
-# written by `hushrun init`, which only the owner runs. Until then results stay on each machine,
-# and CI runs every check.
-repository: localhost/rondun/rondun
+# `hushrun init`, the owner's step, wrote the URL, the backend and the log key: machines, agents
+# and CI share results through the backend.
+repository: github.com/Jccorzo/rondun
+repository_url: https://api.hushrun.com/l/jccorzot/rondun
+backend: https://api.hushrun.com/o/jccorzot
 
 # Each Rust scope is: the crates its checks test, whole; of each crate they depend on, only what
 # a build reads (Cargo.toml, src/**, build.rs); and the root files. `cargo xtask scopes` writes
@@ -267,3 +268,7 @@ checks:
   desktop-clippy-macos:   {counts_from: {os: macos}}
   desktop-clippy-windows: {counts_from: {os: windows}}
   desktop-clippy-linux:   {counts_from: {os: linux}}
+
+transparency_log:   # the server's log key
+  origin: api.hushrun.com/l/jccorzot/rondun
+  key: "ed25519:J+YtlM8sUheVqHEr61+q87vFBJGiClBnpkcxdXj30CE="
