@@ -2717,7 +2717,7 @@ made on several branches. What was decided where they meet:
 ## Messages in a cloud session (2026-12-24)
 
 A Claude Code cloud session has no core: its hook asks the team server for the session's messages
-itself (`local_core::cloud_pair`). Five things made them come late or twice, and a sixth still can.
+itself (`local_core::cloud_pair`). Six things made them come late or twice, or be said not to have come, and one (6) still can.
 
 1. **Settled: a conversation that opens again gets only what it wasn't given.** When a sandbox
    sleeps, Claude Code ends the session, and the next message opens the conversation again. That is a
@@ -2782,6 +2782,23 @@ itself (`local_core::cloud_pair`). Five things made them come late or twice, and
    sends nothing. Its events wait in the queue, and the next hook sends them with the report. A
    request that names no session is no way out: with the end of its only session in it, that server
    takes it for "everything is told" too.
+
+7. **Settled: a report that never arrived is made by the conversation's next session.** A hook reports
+   what it gave with the next event's request. When none of them reached the team server until the
+   sandbox slept, nobody said that the message was heard, and its sender read that it wasn't. Now
+   the next session's first request has it (`store::Store::reports_due`). It says so in its own name,
+   as it does for a message to the session before (1), and the server takes that. A report in the
+   name of the session before would be taken too, but the same request then reads a list for that
+   session. After that the server may no longer be sure that nobody heard what was sent to it while
+   it slept, and lists that to nobody. Only what a hook noted as printed is reported, so nothing
+   counts as heard that wasn't. **Open:** a server that doesn't have (1) yet leaves out such a report
+   of a message by name, and so does every server when a session on a computer took the work over in
+   between. A sandbox that is made anew has an empty store, and reports nothing. **Also open:** a
+   message by name that came with the list after a tool, when the sandbox stops before the next step
+   gives it and before the session's end is sent. The end then goes with the next session's request,
+   and the server can't tell that the old one gave nothing. So it lists the message to nobody. To
+   do: when that one had nothing to report, the next session first sends its end in a request of its
+   own that names no session. The server takes that for "everything is told".
 
 **Open: nothing wakes an idle cloud session.** A message that comes then waits for the next prompt.
 Claude Code has one way that needs no sign-in: a hook that runs in the background (`async` with

@@ -51,6 +51,9 @@ struct Messages {
     waiting: Option<Vec<Message>>,
     /// `(session, id)`, in the order of the reports.
     shown: Vec<(String, String)>,
+    /// Messages by name that a session may have heard which didn't tell everything: they are listed
+    /// to no other one.
+    unsure: Vec<&'static str>,
     /// The next requests get no answer.
     lose_answers: usize,
     /// The next requests that report something get no answer, and the report is lost.
@@ -87,9 +90,12 @@ impl Messages {
                 .iter()
                 .any(|(by, id)| *id == m.id && (by_name_to_another || by == session))
         };
+        let is_sure = |m: &&Message| {
+            m.to.as_ref().is_none_or(|to| to == session) || !self.unsure.contains(&m.id.as_str())
+        };
         let listed = waiting
             .iter()
-            .filter(|m| !was_shown(m))
+            .filter(|m| !was_shown(m) && is_sure(m))
             // The oldest, as the real server does.
             .take(LISTED_MAX)
             .map(|m| {
@@ -378,6 +384,17 @@ impl World {
             [],
         );
         assert_eq!(changed.unwrap(), 1);
+    }
+
+    /// A missed request makes the hook wait before it asks again. That wait is over.
+    fn asks_again(&self) {
+        let file = format!("home/.rondun/cloud/pair-{CLOUD_SESSION}.state");
+        let file = self.dir.join(file);
+        let text = std::fs::read_to_string(&file).unwrap();
+        let mut state: Value = serde_json::from_str(&text).unwrap();
+        assert!(state["quiet_until"].is_i64(), "{state}");
+        state["quiet_until"] = Value::Null;
+        std::fs::write(&file, state.to_string()).unwrap();
     }
 
     /// Sends a saved Claude Code event in a cloud sandbox of `fake`; returns stdout.
@@ -704,15 +721,7 @@ fn a_lost_answer_or_report_gives_the_message_once() {
     assert_eq!(told_count(&out, "> And the docs."), 1, "{out}");
     assert_eq!(w.send(&fake, BATCH), "");
     assert!(fake.shown().is_empty());
-    // The missed request makes the hook wait before it asks again; the wait is over.
-    let state = w
-        .dir
-        .join(format!("home/.rondun/cloud/pair-{CLOUD_SESSION}.state"));
-    let text = std::fs::read_to_string(&state).unwrap();
-    let mut file: Value = serde_json::from_str(&text).unwrap();
-    assert!(file["quiet_until"].is_i64(), "{file}");
-    file["quiet_until"] = Value::Null;
-    std::fs::write(&state, file.to_string()).unwrap();
+    w.asks_again();
     let out = w.send(&fake, PROMPT);
     assert!(!out.contains("And the docs"), "{out}");
     assert_eq!(fake.shown(), ["m-2"]);
@@ -892,6 +901,46 @@ fn a_message_to_the_session_before_is_heard_once() {
         let by_second = |id: &str| (second.clone(), id.to_owned());
         assert_eq!(shown, [by_second("m-1"), by_second("m-2")], "{before}");
     }
+}
+
+/// The agent got two messages by name, and then no request reached the team server until the sandbox
+/// slept. The conversation's next session says what it was given, once, and hears nothing twice.
+#[test]
+fn the_next_session_reports_what_the_one_before_could_not() {
+    const START: &str = "claude-code/session-start";
+    const STOP: &str = "claude-code/stop";
+    const END: &str = "claude-code/session-end";
+    let fake = Fake::with_messages(&[]);
+    let w = World::new();
+    w.send(&fake, START);
+    let first = fake.last_to_ask();
+    fake.message_to(&first, "notice", "m-1", "The tests moved.");
+    fake.message_to(&first, "question", "m-2", "Which port?");
+    let mut given = w.send(&fake, PROMPT);
+    fake.inbox(|m| {
+        m.lose_reports = usize::MAX;
+        m.unsure = vec!["m-1", "m-2"];
+    });
+    for event in [BATCH, STOP, END] {
+        given.push_str(&w.send(&fake, event));
+    }
+    assert!(fake.shown().is_empty());
+    fake.inbox(|m| m.lose_reports = 0);
+    w.asks_again();
+    for event in [START, PROMPT, BATCH, STOP, END, START, PROMPT] {
+        given.push_str(&w.send(&fake, event));
+        assert_eq!(
+            fake.shown().len(),
+            2,
+            "with the first request after {event}"
+        );
+    }
+    assert_eq!(told_count(&given, "> The tests moved."), 1, "{given}");
+    assert_eq!(told_count(&given, "> Which port?"), 1, "{given}");
+    let shown = fake.inbox(|m| m.shown.clone());
+    let ids: Vec<&str> = shown.iter().map(|(_, id)| id.as_str()).collect();
+    assert_eq!(ids, ["m-1", "m-2"], "each once");
+    assert!(shown.iter().all(|(session, _)| *session != first));
 }
 
 /// A message that comes while old ones still wait is in the very next answer.

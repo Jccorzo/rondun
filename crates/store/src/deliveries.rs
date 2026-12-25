@@ -116,6 +116,18 @@ fn settle(tx: &Transaction<'_>, session: &str, messages: &[MessageId]) -> Result
     Ok(())
 }
 
+/// SQL: what the agent of session `?1` was given and no report says yet: in this session, or in an
+/// earlier one of its conversation.
+fn unreported() -> String {
+    format!(
+        "state = 'given' AND (session_id = ?1 OR (for_session IS NULL AND session_id IN (
+           SELECT s.id FROM sessions n
+             JOIN sessions s ON {} AND s.generation < n.generation
+            WHERE n.id = ?1)))",
+        crate::session_links::same("s", "n")
+    )
+}
+
 /// The rows of `session` that are the message with `key`: its id and its state.
 pub(crate) fn same_message(
     tx: &Transaction<'_>,
@@ -843,8 +855,8 @@ fn no_longer_for<'a>(
 }
 
 impl Store {
-    /// Takes the team server's answer about one session: the reports it dealt with, and what the
-    /// session hasn't been shown.
+    /// Takes the team server's answer about one session: the reports it dealt with
+    /// ([`Store::reports_due`]), and what the session hasn't been shown.
     pub fn save_messages(
         &mut self,
         session: &str,
@@ -854,6 +866,15 @@ impl Store {
     ) -> Result<()> {
         self.write(now, |tx| {
             settle(tx, session, settled)?;
+            if let Some(to) = delivery_step(Some(DeliveryState::Given), DeliveryMove::Settled) {
+                let mut settles = tx.prepare_cached(&format!(
+                    "UPDATE message_deliveries SET state = ?3 WHERE message_id = ?2 AND {}",
+                    unreported()
+                ))?;
+                for m in settled {
+                    settles.execute(params![session, m.as_str(), to.as_str()])?;
+                }
+            }
             list(tx, session, listed, settled, now)
         })
     }
@@ -1015,15 +1036,18 @@ impl Store {
     }
 
     /// The messages given to `session`'s agent that the team server hasn't taken the report of,
-    /// at most [`SHOWN_MAX`].
+    /// at most [`SHOWN_MAX`]. Also what it was given in an earlier session of the conversation, one
+    /// that ended before any report of it arrived: then this one says it, in its own name, after its
+    /// own.
     pub fn reports_due(&mut self, session: &str, now: Millis) -> Result<Vec<MessageId>> {
         self.read(now, |tx| {
             Ok(tx
-                .prepare_cached(
-                    "SELECT message_id FROM message_deliveries
-                      WHERE session_id = ?1 AND state = 'given'
-                      ORDER BY given_at, message_id LIMIT ?2",
-                )?
+                .prepare_cached(&format!(
+                    "SELECT message_id FROM message_deliveries WHERE {}
+                      GROUP BY message_id
+                      ORDER BY max(session_id = ?1) DESC, min(given_at), message_id LIMIT ?2",
+                    unreported()
+                ))?
                 .query_map(params![session, SHOWN_MAX as i64], |r| {
                     r.get::<_, String>(0)
                 })?
@@ -1432,6 +1456,28 @@ mod tests {
             .unwrap();
         s.save_messages(&again, &[to_me], &[], now).unwrap();
         assert_eq!(pages(&mut s, &again, now).concat(), ids(&["m-005"]));
+    }
+
+    /// The session's reports never arrived. The conversation's next one makes them, after its own,
+    /// and nobody makes them again.
+    #[test]
+    fn the_next_session_makes_the_reports_that_never_arrived() {
+        let mut s = store();
+        let me = session(&mut s, "conv-1", 1);
+        let other = session(&mut s, "conv-2", 2);
+        s.save_messages(&me, &notices(2), &[], T0).unwrap();
+        assert_eq!(pages(&mut s, &me, T0).concat().len(), 2);
+        let again = open_again(&mut s, "conv-1", 10, after(1));
+        s.save_messages(&again, &[to(&again, FIRST)], &[], after(2))
+            .unwrap();
+        assert_eq!(pages(&mut s, &again, after(2)).concat(), ids(&[FIRST]));
+        let due = s.reports_due(&again, after(3)).unwrap();
+        assert_eq!(due, ids(&[FIRST, "m-000", "m-001"]));
+        assert_eq!(s.reports_due(&other, after(3)).unwrap(), []);
+        s.save_messages(&again, &[], &due, after(3)).unwrap();
+        for session in [&me, &again] {
+            assert_eq!(s.reports_due(session, after(4)).unwrap(), []);
+        }
     }
 
     /// The team server lists the 50 oldest messages a session hasn't been shown. A conversation's
