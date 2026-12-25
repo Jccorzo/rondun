@@ -10,7 +10,7 @@
 //! team for a big file already sent. A big file with changes not sent is never replaced.
 
 use super::blobs::{Blobs, sha256_hex};
-use super::local::{STALE_WRITE, hold_secret, write_bytes, write_of_agent};
+use super::local::{STALE_WRITE, hold_secret, write_of_agent, write_of_person};
 use super::{FilesError, bucket, folder_of, locked, ready_folder};
 use api::project_media::LocalFilePut;
 use rules::project_file::{self as pf, VersionSource};
@@ -121,7 +121,7 @@ pub fn plan(
     let size = match source {
         Source::Big(size) => size,
         Source::Small(bytes) => {
-            let row = write_bytes(
+            let row = write_of_person(
                 store,
                 folders,
                 project,
@@ -129,7 +129,6 @@ pub fn plan(
                 &bytes,
                 body.seen.as_deref(),
                 made_by,
-                None,
                 now,
             )?;
             return Ok(Put::Done(Box::new(row)));

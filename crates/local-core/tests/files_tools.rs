@@ -583,7 +583,27 @@ fn a_saved_plan_is_answered_with_how_its_order_was_read() {
     );
     // Only a plan has such lines.
     let note = "# A note\n\nWaits for: plans/order-online.md\n";
-    assert_eq!(s.says(&h, "notes/till.md", note), None);
+    let not_there = "“Waits for: plans/order-online.md” counts for nothing in this file. Such a \
+                     line is read only in a file under `plans/` or `personal/plans/`.";
+    assert_eq!(
+        s.says(&h, "notes/till.md", note).as_deref(),
+        Some(not_there)
+    );
+    let more = format!("{note}\nWe sell.\n");
+    assert_eq!(s.says(&h, "notes/till.md", &more), None);
+    assert_eq!(s.says(&h, "notes/till.txt", note), None);
+    // Words that are not read, alone in the text.
+    assert_eq!(
+        s.says(
+            &h,
+            till,
+            "# The till\n\nDepends on: plans/order-online.md\n"
+        )
+        .unwrap(),
+        "The text no longer says `Waits for:` “order-online.md”. If the plan still waits, write \
+         the line again. `Depends on:` is not read. Write `Waits for:` “plans/order-online.md” in \
+         its place, under the title."
+    );
 }
 
 #[test]

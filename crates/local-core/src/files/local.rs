@@ -96,6 +96,28 @@ pub(crate) fn write_bytes(
     .map(|(row, ())| row)
 }
 
+/// [`write_bytes`] for a file that a person makes or brings here: a shared plan takes no name of a
+/// private one (`order::names_no_private`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn write_of_person(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    path: &str,
+    bytes: &[u8],
+    seen: Option<&str>,
+    made_by: MadeBy,
+    now: Millis,
+) -> Result<FileRow, FilesError> {
+    let may = |store: &mut Store, p: &ProjectRow| {
+        super::order::names_no_private(store, folders, p, path, &String::from_utf8_lossy(bytes))
+    };
+    write_after(
+        store, folders, project, path, bytes, seen, made_by, None, now, may,
+    )
+    .map(|(row, ())| row)
+}
+
 /// [`write_bytes`] for an agent, with what it is told of the order in a plan's text
 /// (`order::told`).
 #[allow(clippy::too_many_arguments)]

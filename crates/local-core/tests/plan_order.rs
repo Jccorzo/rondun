@@ -643,6 +643,41 @@ fn a_change_that_can_not_be_recorded_is_not_in_the_file() {
     assert_eq!(p.text(PRICES), "# Prices\n\nTyped.\n");
 }
 
+/// Everybody who gets the file would read the name, whoever writes it and with what.
+#[test]
+fn a_person_saves_no_shared_plan_with_the_name_of_a_private_one() {
+    let p = Place::new();
+    p.plan(READER, "# Card reader\n");
+    let text = |line: &str| format!("# Launch\n\n{line}\n");
+    let from = p.folders.data().join("launch.md");
+    for line in [
+        "Waits for: personal/plans/card-reader.md",
+        "Part of: personal/plans/card-reader.md",
+        "Waits for: card-reader.md",
+    ] {
+        let body = json!({"path": LAUNCH, "content": text(line)});
+        let (status, answer) = p.ask("local_project_file_create", &[&p.project], &body);
+        let refused = (400, &json!("A shared plan can’t name a private one."));
+        assert_eq!((status, &answer["error"]["message"]), refused, "{line}");
+
+        std::fs::write(&from, text(line)).unwrap();
+        let body = api::project_media::LocalFilePut {
+            from: from.to_str().unwrap().to_owned(),
+            path: LAUNCH.to_owned(),
+            seen: None,
+        };
+        let by = VersionSource::Folder;
+        let put = p.with(|s| local_core::files::put::put(s, &p.folders, &p.project, &body, by, T0));
+        let refused = put.unwrap_err().refusal();
+        assert_eq!(refused.message, "A shared plan can’t name a private one.");
+        assert!(!p.at(LAUNCH).exists(), "{line}");
+    }
+    // The way it is said, and a private plan may name it.
+    p.plan(LAUNCH, &text("Waits for: @Ana: a private plan"));
+    let mine = text("Waits for: card-reader.md");
+    p.plan("personal/plans/launch.md", &mine);
+}
+
 /// A name that Windows can't hold comes from an editor, and rondun reads the file. So it is
 /// changed, and the change is taken back.
 #[tokio::test]

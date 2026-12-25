@@ -168,32 +168,89 @@ pub(super) fn told(
     path: &str,
     text: &str,
 ) -> Result<Vec<String>, FilesError> {
+    let saving = Saving::of(store, folders, p, path, text)?;
     if !pf::is_plan_path(path) {
-        return Ok(Vec::new());
+        let is_markdown = path.to_ascii_lowercase().ends_with(".md");
+        return Ok(match is_markdown {
+            true => order::told_elsewhere(&saving.was, text),
+            false => Vec::new(),
+        });
     }
-    let row = store.file_at(&p.id, path)?;
-    let path = row.as_ref().map_or(path, |f| &f.path);
-    let at = folder_of(folders, p).join(path);
-    let was = std::fs::read_to_string(platform::long_path(&at)).unwrap_or_default();
-    // Most plans say nothing of an order, and then the others need not be read.
-    let says_nothing = |text: &str| {
-        plan_lines::lines(text).is_empty() && plan_lines::out_of_place(text).is_empty()
-    };
-    if says_nothing(&was) && says_nothing(text) {
-        return Ok(Vec::new());
-    }
-    let mut others = plans_beside(store, folders, p, row.as_ref().map(|f| f.id.as_str()))?;
-    sort_as_listed(&mut others);
-    let (old, new) = (Plan::of(p, path, &was), Plan::of(p, path, text));
-    let others = others.iter().map(|(_, plan)| plan.facts());
-    let mut facts: Vec<PlanFacts<'_>> = [old.facts()].into_iter().chain(others).collect();
-    if let Some(name) = order::new_private_name(&facts, 0, &new.lines) {
+    if let Some(name) = saving.new_private_name() {
         let name = Piece::Name(name).into();
         let why = Sentence::of(order::TOLD_PRIVATE_REFUSED, &[("name", name)]);
         return Err(refused(Code::BadInput, why.quoted()));
     }
-    facts[0] = new.facts();
-    Ok(order::told(&facts, 0, &was, text))
+    let mut facts = saving.facts();
+    facts[0] = saving.new.facts();
+    Ok(order::told(&facts, 0, &saving.was, text))
+}
+
+/// The same refusal for a file that a person makes or brings here, in words for a person.
+pub(super) fn names_no_private(
+    store: &mut Store,
+    folders: &platform::Folders,
+    p: &ProjectRow,
+    path: &str,
+    text: &str,
+) -> Result<(), FilesError> {
+    let saving = Saving::of(store, folders, p, path, text)?;
+    match saving.new_private_name() {
+        Some(_) => Err(refused(
+            Code::BadInput,
+            order::WhyNot::OnlyYou.refusal(None),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The text of a file on its way to the disk, beside what is there.
+struct Saving<'a> {
+    was: String,
+    old: Plan<'a>,
+    new: Plan<'a>,
+    /// The other plans of the project. None when no text of this one says anything of an order:
+    /// most don't, and then the others need not be read.
+    others: Vec<(FileRow, Plan<'a>)>,
+}
+
+impl<'a> Saving<'a> {
+    fn of(
+        store: &mut Store,
+        folders: &platform::Folders,
+        p: &'a ProjectRow,
+        path: &str,
+        text: &str,
+    ) -> Result<Saving<'a>, FilesError> {
+        let row = store.file_at(&p.id, path)?;
+        let path = row.as_ref().map_or(path, |f| &f.path);
+        let at = folder_of(folders, p).join(path);
+        let was = std::fs::read_to_string(platform::long_path(&at)).unwrap_or_default();
+        let is_alone = !pf::is_plan_path(path)
+            || plan_lines::says_nothing(&was) && plan_lines::says_nothing(text);
+        let mut others = match is_alone {
+            true => Vec::new(),
+            false => plans_beside(store, folders, p, row.as_ref().map(|f| f.id.as_str()))?,
+        };
+        sort_as_listed(&mut others);
+        Ok(Saving {
+            old: Plan::of(p, path, &was),
+            new: Plan::of(p, path, text),
+            was,
+            others,
+        })
+    }
+
+    /// This plan as it was, then the others.
+    fn facts(&self) -> Vec<PlanFacts<'_>> {
+        let others = self.others.iter().map(|(_, plan)| plan.facts());
+        [self.old.facts()].into_iter().chain(others).collect()
+    }
+
+    /// The first private plan that only the new text of a shared one names.
+    fn new_private_name(&self) -> Option<String> {
+        order::new_private_name(&self.facts(), 0, &self.new.lines)
+    }
 }
 
 /// One plan, as its file says it.

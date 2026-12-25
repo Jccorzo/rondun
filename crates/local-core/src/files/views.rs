@@ -801,15 +801,14 @@ pub fn create_file(
             "Only a person creates project files from the app.",
         ));
     }
-    let row = super::local::write_text(
+    let row = super::local::write_of_person(
         store,
         folders,
         project,
         &body.path,
-        &body.content,
+        body.content.as_bytes(),
         None,
         VersionSource::Folder,
-        None,
         now,
     )?;
     Ok(file_view(store, &Blobs::new(folders), &row))
