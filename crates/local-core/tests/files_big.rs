@@ -840,6 +840,118 @@ async fn get_cancel_and_free() {
     assert_eq!(fake.count("project_file_delete"), 0);
 }
 
+/// The project with a big file of a teammate that isn't on Ana's machine: on its way, with the
+/// download cut (`coming`), or one that doesn't come by itself.
+async fn a_big_file_away(
+    fake: &FakeServer,
+    theirs: &[u8],
+    coming: bool,
+) -> (TestPerson, TeamId, ProjectId, Machine) {
+    let (ana, team, project) = team(fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(fake, &ana, &team, &project).await;
+    m.pass().await;
+    if coming {
+        fake.cut_next_bucket_get(1000);
+    } else {
+        let s = m.store.files_settings().unwrap();
+        m.store
+            .change_files_settings(s.version, rules::project_presence::FETCH_UP_TO_MIN)
+            .unwrap();
+    }
+    fake.save_big_file(&bo, &project, "a.mp4", theirs, 0);
+    m.pass().await;
+    let row = m.row("a.mp4");
+    let away = match coming {
+        true => Presence::Coming,
+        false => Presence::NotHere,
+    };
+    assert_eq!((row.presence, row.on_disk), (Some(away), false));
+    (ana, team, project, m)
+}
+
+/// Somebody saves a file where the team has a big one that never was on this machine. They never saw
+/// that one, so the two are kept side by side, as with a small file.
+#[tokio::test]
+async fn a_save_where_a_big_file_never_came_is_a_copy_beside_it() {
+    let (theirs, mine) = (big(60), big(61));
+    for coming in [false, true] {
+        for text in [&b"saved here"[..], &mine] {
+            let why = format!("coming {coming}, {} bytes", text.len());
+            let fake = FakeServer::start().await;
+            let (_, _, project, mut m) = a_big_file_away(&fake, &theirs, coming).await;
+            m.put("a.mp4", text);
+            for _ in 0..4 {
+                m.pass().await;
+            }
+            let there = on_server(&fake, &project, "a.mp4").unwrap();
+            assert_eq!(there.version, 1, "{why}");
+            assert!(there.content.as_deref() == Some(&theirs[..]), "{why}");
+            let copy = copy_of(&fake, &project, "a.mp4");
+            assert!(copy.content.as_deref() == Some(text), "{why}");
+            assert!(m.read(&copy.path).as_deref() == Some(text), "{why}");
+            let here = coming.then_some(&theirs[..]);
+            assert!(m.read("a.mp4").as_deref() == here, "{why}");
+            assert_eq!(fake.project_files(&project).len(), 2, "{why}");
+            let r = m.pass().await;
+            assert_eq!((r.sent, r.fetched, r.left), (0, 0, 0), "{why}: {r:?}");
+        }
+    }
+}
+
+/// A big file that isn't here is written over as any file by whoever knew it: a person who had it
+/// and gave its space back, or a tool that names the version it replaces. The same bytes put there
+/// are the team's file.
+#[tokio::test]
+async fn a_save_over_a_big_file_known_here_is_its_next_version() {
+    let theirs = big(62);
+    for how in ["freed", "named by a tool", "the same bytes"] {
+        let fake = FakeServer::start().await;
+        let (_, _, project, mut m) = a_big_file_away(&fake, &theirs, false).await;
+        let row = m.row("a.mp4");
+        match how {
+            "freed" => {
+                m.store.get_asked(&row.id).unwrap();
+                m.pass().await;
+                assert!(m.read("a.mp4").as_deref() == Some(&theirs[..]));
+                let p = m.store.project(&m.project.clone()).unwrap();
+                local_core::files::presence::free(&mut m.store, &m.folders, &p, &row.id).unwrap();
+                assert_eq!(m.read("a.mp4"), None);
+                m.put("a.mp4", b"the next one");
+            }
+            "named by a tool" => {
+                local_core::files::local::write_text(
+                    &mut m.store,
+                    &m.folders,
+                    &m.project,
+                    "a.mp4",
+                    "the next one",
+                    row.head_sha256.as_deref(),
+                    rules::project_file::VersionSource::Tool,
+                    None,
+                    rules::Millis(1_800_000_000_000),
+                )
+                .unwrap();
+            }
+            _ => m.put("a.mp4", &theirs),
+        }
+        for _ in 0..3 {
+            let r = m.pass().await;
+            assert_eq!(r.conflicts, 0, "{how}: {r:?}");
+        }
+        let there = fake.project_files(&project);
+        assert_eq!(there.len(), 1, "{how}: {there:?}");
+        let (version, text) = match how {
+            "the same bytes" => (1, &theirs[..]),
+            _ => (2, &b"the next one"[..]),
+        };
+        assert_eq!(there[0].version, version, "{how}");
+        assert!(there[0].content.as_deref() == Some(text), "{how}");
+        assert!(m.read("a.mp4").as_deref() == Some(text), "{how}");
+    }
+}
+
 #[tokio::test]
 async fn free_never_touches_a_file_with_changes_not_sent() {
     let fake = FakeServer::start().await;

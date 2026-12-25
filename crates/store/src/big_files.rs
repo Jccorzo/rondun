@@ -643,6 +643,50 @@ mod tests {
 
     /// A big file removed here while a teammate saved a newer version: its delete is dropped, and the
     /// file is one that this machine never had.
+    /// A big file of the team's that never was here, and somebody saves another text at its path: they
+    /// didn't see the team's, so the write goes on nothing. One that was here once and was freed, or
+    /// that is named by who writes, is written over as any file.
+    #[test]
+    fn a_save_found_where_a_big_file_never_was_goes_on_nothing() {
+        for (found, freed, sha, base) in [
+            (true, false, "mine", 0),
+            (true, true, "mine", 1),
+            (true, false, "s1", 1),
+            (false, false, "mine", 1),
+        ] {
+            let mut s = store();
+            let p = team_project(&mut s);
+            let v = big_view("f", "a.mp4", 1, 30 * MIB, "s1");
+            s.record_head(&p, &v, false).unwrap();
+            if freed {
+                s.get_asked("f").unwrap();
+                s.arrived("f", 1, &stat("s1", 30 * MIB), None, T0).unwrap();
+                s.free_asked("f").unwrap();
+                s.freed("f", T0).unwrap();
+            }
+            assert_eq!(s.file("f").unwrap().presence, Some(Presence::NotHere));
+            let change = DiskChange {
+                project: p.clone(),
+                path: "a.mp4".into(),
+                new_id: "f-new".into(),
+                content: Some(stat(sha, 3)),
+                seen: None,
+                made_by: VersionSource::Folder,
+                session: None,
+            };
+            let r = match found {
+                true => s.record_found(&change, T0),
+                false => s.record_change(&change, T0),
+            }
+            .unwrap();
+            let why = format!("{found} {freed} {sha}");
+            assert_eq!((r.id.as_str(), r.base_version), ("f", base), "{why}");
+            assert_eq!((r.presence, r.on_disk), (Some(Presence::Here), true));
+            let write = s.claim_write("f", "w-1").unwrap();
+            assert_eq!(write.map(|w| w.base_version), Some(base), "{why}");
+        }
+    }
+
     #[test]
     fn a_big_file_whose_delete_the_team_dropped_is_not_here() {
         for (size, there) in [(2, Presence::Coming), (100, Presence::NotHere)] {

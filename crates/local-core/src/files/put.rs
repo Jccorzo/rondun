@@ -292,7 +292,7 @@ fn finish_in_place(
                 if Some(&sha) != now_sha.as_ref() {
                     return Err(stale());
                 }
-                store.record_change(
+                store.record_found(
                     &DiskChange {
                         project: project.to_owned(),
                         path: path.clone(),
@@ -393,7 +393,7 @@ pub fn read_in_place(
     }
     let executable =
         platform::is_executable(&m).unwrap_or_else(|| row.as_ref().is_some_and(|r| r.executable));
-    let written = store.record_change(
+    let written = store.record_found(
         &DiskChange {
             project: project.to_owned(),
             path: row.as_ref().map_or(path.to_owned(), |r| r.path.clone()),

@@ -750,6 +750,37 @@ fn hold_row(tx: &Transaction<'_>, row: &FileRow, why: HeldBack) -> Result<()> {
     Ok(())
 }
 
+/// Whether this machine ever had the team's newest version of the file: a person who gave its space
+/// back had it, and one whose machine never fetched it can't know what is in it.
+fn had_the_head(tx: &Transaction<'_>, r: &FileRow) -> Result<bool> {
+    Ok(tx
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM project_file_versions WHERE file_id = ?1 AND sha256 = ?2)",
+        )?
+        .query_row(params![r.id, r.head_sha256], |r| r.get(0))?)
+}
+
+/// [`Store::record_found`].
+fn record_found(tx: &Transaction<'_>, c: &DiskChange, now: Millis) -> Result<FileRow> {
+    let away = at_path(tx, &c.project, &c.path)?.filter(|r| r.path == c.path && r.away());
+    let sha = c.content.as_ref().and_then(|d| d.sha256.as_deref());
+    if let Some(r) = away
+        && c.content.is_some()
+        && !r.on_disk
+        && clean(&r)
+        && r.write_id.is_none()
+        && sha != r.head_sha256.as_deref()
+        && !had_the_head(tx, &r)?
+    {
+        tx.execute(
+            "UPDATE project_files SET base_version = 0, base_sha256 = NULL
+             WHERE id = ?1 AND disk = 'gone' AND write_id IS NULL",
+            [&r.id],
+        )?;
+    }
+    record_change(tx, c, now)
+}
+
 fn record_change(tx: &Transaction<'_>, c: &DiskChange, now: Millis) -> Result<FileRow> {
     let project = crate::projects::get(tx, &c.project)?;
     let mut row = at_path(tx, &c.project, &c.path)?;
@@ -2111,6 +2142,14 @@ impl Store {
     /// of a read-only project are held back at once.
     pub fn record_change(&mut self, change: &DiskChange, now: Millis) -> Result<FileRow> {
         self.write(now, |tx| record_change(tx, change, now))
+    }
+
+    /// [`Store::record_change`] of what a scan found: somebody saved a file without a word of which
+    /// version it replaces. Where the team has a big file that isn't here and never was, they didn't
+    /// see that one. So the save goes on nothing of the team's, and the server keeps both, as it does
+    /// with a small file that has not arrived yet.
+    pub fn record_found(&mut self, change: &DiskChange, now: Millis) -> Result<FileRow> {
+        self.write(now, |tx| record_found(tx, change, now))
     }
 
     /// Holds a pending file back (a secret, found by the core). A write in flight is finished

@@ -1288,7 +1288,7 @@ impl Pass<'_> {
             }
         };
         self.at = Some(change.path.clone());
-        match self.store.record_change(&change, now()) {
+        match self.store.record_found(&change, now()) {
             Ok(row) => {
                 self.report.changed += 1;
                 if row.sync == FileSync::HeldBack {

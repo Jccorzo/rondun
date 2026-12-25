@@ -280,7 +280,7 @@ pub(super) fn write_locked(
         && bytes.len() <= pf::MAX_FILE_BYTES
     {
         blobs.put(bytes)?;
-        store.record_change(
+        store.record_found(
             &DiskChange {
                 project: project.to_owned(),
                 path: path.clone(),

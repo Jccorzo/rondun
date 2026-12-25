@@ -2423,6 +2423,11 @@ Left open, each with what the code does:
     keeps its text, and gets the new one only when that has more versions than the old one had there.
     This was so before 0.2.21. The store doesn't keep that a file was cleared. To do: keep it, say
     it, and let the new file take the place.
+28. **Somebody saves a file where the team has a big one that isn't here.** One that is still coming,
+    or that doesn't come by itself for its size, was never seen on this machine, so the save is a copy
+    beside it, as with a small file that has not arrived yet (`Store::record_found`). Up to 0.2.21 it
+    was the next version of the big file, whose text was then in nobody's folder. A person who had the
+    file and gave its space back, and a tool that names the version it replaces, still write over it.
 
 ## A message to a session that is over (2026-12-24)
 
