@@ -1372,6 +1372,70 @@ Not started 2
   Spring launch: the home page | - | Start
   Spring launch: photos of the products | - | Start
 
+== A shared plan waits for a private one of the reader
+# The private plan says what comes after it. The shared one says no title, and whoever else reads it
+# learns no more than its own words.
+Take cards online | personal/plans/cards.md | 2 0 3 | shop | -
+Points for each payment | plans/points.md | 0 0 4 | shop | -
+    Waits for: personal/plans/cards.md
+A letter to the neighbours | plans/letter.md | 0 0 1 | shop | -
+    Waits for: plans/points.md
+--
+3 plans · 1 in progress
+In progress 1
+  Take cards online | - | Continue
+    -> After this: **Points for each payment**, then 1 more
+Can start 0 | Nothing now.
+Waits 2
+  Points for each payment | Waits for your private plan | -
+    [!Everyone who gets this file can read the name of your private plan.]
+  A letter to the neighbours | Waits for **Points for each payment** | -
+-- personal/plans/cards.md
+Take cards online | In progress, 2 of 5 done
+  After this
+    **Points for each payment**
+-- plans/points.md
+Points for each payment | Waits
+  Waits for
+    **Your private plan** [Remove wait]
+  After this
+    **A letter to the neighbours**
+  -
+    [!Everyone who gets this file can read the name of your private plan.]
+
+== … and nobody has begun it
+# It has no steps and no line of its own. That a plan waits for it says that it can start.
+Take cards online | personal/plans/cards.md | 0 0 0 | shop | -
+Points for each payment | plans/points.md | 0 0 4 | shop | -
+    Waits for: personal/plans/cards.md
+--
+2 plans · [1 can start]
+Can start 1
+  Take cards online | - | Start
+    -> After this: **Points for each payment**
+Waits 1
+  Points for each payment | Waits for your private plan | -
+    [!Everyone who gets this file can read the name of your private plan.]
+
+== … and it is a part without steps
+# Who waits for such a part waits for its whole, also here.
+The new till | personal/plans/till.md | 1 0 2 | shop | -
+Ideas for the till | personal/plans/ideas.md | 0 0 0 | shop | -
+    Part of: personal/plans/till.md
+Print labels | plans/labels.md | 0 0 1 | shop | -
+    Waits for: personal/plans/ideas.md
+--
+2 plans · 1 in progress
+In progress 1
+  The new till | - | Continue
+    Part: **Ideas for the till**
+    -> After this: **Print labels**
+Can start 0 | Nothing now.
+Waits 1
+  Print labels | Waits for your private plan | -
+    [!Everyone who gets this file can read the name of your private plan.]
+  (Ideas for the till: In progress)
+
 == A private part of a shared whole
 # It never counts for "done", or two people would see two answers.
 Spring launch | plans/spring.md | 0 0 0 | shop | -

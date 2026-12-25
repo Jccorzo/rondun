@@ -110,6 +110,9 @@ struct Plan {
     ordered: bool,
     /// The plans among its open waits, each once.
     on: Vec<usize>,
+    /// The reader's own private plans among them. Only what is said of these uses it: the lines
+    /// of a shared plan never lead to one.
+    on_private: Vec<usize>,
     /// The plans that its waits name and that are its whole or its parts: they count for nothing.
     ignored: Vec<usize>,
 }
@@ -710,8 +713,11 @@ impl Order {
             .collect();
 
         // Who waits for each plan, the newest first.
-        let on: Vec<Vec<usize>> = self.plans.iter().map(|p| p.on.clone()).collect();
-        let waiting = graph::turned(&on);
+        let on = self
+            .plans
+            .iter()
+            .map(|p| [p.on.as_slice(), &p.on_private].concat());
+        let waiting = graph::turned(&on.collect::<Vec<_>>());
 
         // A whole without steps stands where its parts stand, and a note where its whole does.
         let mut in_turn: Vec<usize> = (0..self.placed.len()).collect();

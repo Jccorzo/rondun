@@ -255,7 +255,7 @@ fn wrong(text: &str) -> (usize, Vec<String>) {
 #[test]
 fn each_case_of_the_file_is_shown_as_it_says() {
     let (cases, wrong) = wrong(include_str!("cases.txt"));
-    assert_eq!(cases, 117);
+    assert_eq!(cases, 120);
     assert!(
         wrong.is_empty(),
         "{} are different.\n{}",
@@ -1962,7 +1962,11 @@ fn many_made_up_groups_come_to_an_end_and_say_nothing_false() {
 /// steps and the sessions.
 fn check_without_lines(plans: &[Made]) {
     let (order, stands) = both(plans);
-    let named: HashSet<usize> = order.plans.iter().flat_map(|p| p.on.clone()).collect();
+    let named = order
+        .plans
+        .iter()
+        .flat_map(|p| p.on.iter().chain(&p.on_private));
+    let named: HashSet<usize> = named.copied().collect();
     let mut bare = plans.to_vec();
     bare.iter_mut().for_each(|p| p.say(&[]));
     let (bare_order, bare_stands) = both(&bare);

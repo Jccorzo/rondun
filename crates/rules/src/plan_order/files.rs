@@ -35,6 +35,7 @@ pub fn plan_order(plans: &[PlanFacts<'_>], me: Option<&str>) -> Order {
             stays_done: false,
             ordered: false,
             on: Vec::new(),
+            on_private: Vec::new(),
             ignored: Vec::new(),
         });
     }
@@ -541,13 +542,17 @@ impl<'a> Files<'a> {
         }
     }
 
-    /// Whether a path that the shared plan `from` can't follow names a private plan that is on
-    /// this computer: what a private plan would find by it.
+    /// What a private plan would find by a path that the shared plan `from` can't follow.
+    fn privately(&self, from: usize, path: &str) -> Found {
+        match self.inside(from, path) {
+            Some(path) => self.look(from, &from_personal(path), false),
+            None => Found::NotThere,
+        }
+    }
+
+    /// Whether such a path names a private plan that is on this computer.
     fn is_mine(&self, from: usize, path: &str) -> bool {
-        let Some(path) = self.inside(from, path) else {
-            return false;
-        };
-        match self.look(from, &from_personal(path), false) {
+        match self.privately(from, path) {
             Found::Plan(plan) => is_private(self.plans[plan].path),
             Found::Several(_) => true,
             Found::Private | Found::NotThere | Found::Other => false,
@@ -819,6 +824,12 @@ fn add_waits(order: &mut Order, i: usize, files: &Files<'_>, lines: &PlanLines, 
     let (mut waits, mut missing): (Vec<OpenWait>, Vec<Missing>) = (Vec::new(), Vec::new());
     let (mut over, mut notes) = (Vec::new(), Vec::new());
     let mut ignored = Vec::new();
+    let mut on_private = Vec::new();
+    // Who waits for a note waits for its whole.
+    let meant = |named: usize| {
+        let whole = order.placed[named].whole;
+        whole.filter(|_| order.placed[named].note).unwrap_or(named)
+    };
     // Where each of them stands in its list.
     let mut seen: HashMap<Same, usize> = HashMap::new();
     let mut note = |note: Note| {
@@ -836,10 +847,7 @@ fn add_waits(order: &mut Order, i: usize, files: &Files<'_>, lines: &PlanLines, 
                     continue;
                 }
                 Found::Plan(named) => {
-                    // Who waits for a note waits for its whole.
-                    let its_whole = order.placed[named].whole;
-                    let its_whole = its_whole.filter(|_| order.placed[named].note);
-                    let to = its_whole.unwrap_or(named);
+                    let to = meant(named);
                     if to == i || whole == Some(to) || order.placed[to].whole == Some(i) {
                         note(Note::WholeAndPart);
                         ignored.push(named);
@@ -859,6 +867,14 @@ fn add_waits(order: &mut Order, i: usize, files: &Files<'_>, lines: &PlanLines, 
                     (On::Several { name, count }, same)
                 }
                 Found::Private => {
+                    if let Found::Plan(named) = files.privately(i, path) {
+                        let to = meant(named);
+                        let other = &order.placed[to];
+                        let holds = order.plans[to].private && !other.done;
+                        if holds && other.whole != Some(i) && !on_private.contains(&to) {
+                            on_private.push(to);
+                        }
+                    }
                     let mine = files.is_mine(i, path);
                     (On::Private { who: None, mine }, same)
                 }
@@ -897,9 +913,11 @@ fn add_waits(order: &mut Order, i: usize, files: &Files<'_>, lines: &PlanLines, 
     at.says_order = nothing || !(waits.is_empty() && over.is_empty() && missing.is_empty());
     if at.done {
         waits.clear();
+        on_private.clear();
     }
-    order.plans[i].on = waits.iter().filter_map(OpenWait::plan).collect();
-    order.plans[i].ignored = ignored;
+    let plan = &mut order.plans[i];
+    plan.on = waits.iter().filter_map(OpenWait::plan).collect();
+    (plan.on_private, plan.ignored) = (on_private, ignored);
     (at.waits, at.over, at.missing, at.notes) = (waits, over, missing, notes);
 }
 
