@@ -563,7 +563,8 @@ fn a_decision_run_by_an_agent_is_refused() {
 }
 
 /// `rondun files put` copies a plan as the tool writes one: an agent reads how its order was read,
-/// and a shared plan with the name of a private one is not saved. A person is asked nothing.
+/// and a shared plan with the name of a private one is not saved. A person is told nothing of the
+/// order, and is refused the same.
 #[test]
 fn an_agent_that_puts_a_plan_is_told_how_its_order_was_read() {
     let place = Place::new();
@@ -574,13 +575,17 @@ fn an_agent_that_puts_a_plan_is_told_how_its_order_was_read() {
     };
     let private = "# The till\n\nWaits for: personal/plans/prices.md\n";
     let out = put(private, "plans/by-a-person.md");
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stdout).lines().count(),
-        1,
-        "{}",
-        text(&out.stdout)
+    assert_eq!(out.status.code(), Some(2));
+    let said = text(&out.stderr);
+    assert!(
+        said.contains("A shared plan can’t name a private one."),
+        "{said}"
     );
+    let unknown = "# The till\n\nWaits for: plans/gone.md\n";
+    let out = put(unknown, "plans/by-a-person.md");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let said = text(&out.stdout);
+    assert_eq!(said.lines().count(), 1, "{said}");
 
     session_above(&place, "conv-1", HookEvent::Start, 1);
     let out = put("# Order online\n", "plans/order-online.md");
