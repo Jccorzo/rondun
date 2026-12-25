@@ -1,7 +1,7 @@
 //! The Plans screen where the plans have an order: the made-up plans of a shop. Their files are
 //! in the fake core, so what a person changes there is read back by the same rules.
 
-use desktop_model::plans::PlanAsk;
+use desktop_model::plans::{PickFor, PlanAsk};
 use testkit::core::OrderFailure;
 
 use super::*;
@@ -98,6 +98,34 @@ parcel | warehouse | plans/returns/check.md | Returns desk: who checks the parce
 stock | warehouse | plans/levels.md | Show the stock in the shop | 0 0 6 Ask for the number once a minute | | | 1520 |
 ";
 
+/// The plans of one person's shop, one of them with parts that have no steps of their own.
+const SPRING: &str = "
+typeface | shop | personal/plans/typeface.md | Choose the typeface | | claude-code | | 1370 | Waits for: the owner: write the chosen typeface into this plan
+orders | shop | personal/plans/order-online.md | Order online | 52 1 48 Keep the basket when the page closes | claude-code | | 609 |
+refunds | shop | personal/plans/refunds.md | Refunds from the phone | | | | 620 | Part of: personal/plans/order-online.md
+prices | shop | personal/plans/price-table.md | Move the prices to one table | 8 1 14 Copy the old prices over | codex | 7 | 94 |
+rounding | shop | personal/plans/rounding.md | How prices are rounded | | | | 99 | Part of: personal/plans/price-table.md
+icons | shop | personal/plans/icons.md | Icons as one set | 1 0 10 Draw the parcel | antigravity | | 8940 |
+spring | shop | personal/plans/spring.md | Spring launch, from the first letter to the open door | | claude-code | | 12 | Waits for: personal/plans/order-online.md
+photos | shop | personal/plans/spring-photos.md | Photos of the products | | | | 40 | Part of: personal/plans/spring.md
+letter | shop | personal/plans/spring-letter.md | A letter to the neighbours | | | | 41 | Part of: personal/plans/spring.md
+words | shop | personal/plans/words.md | Words we use in the shop | | | | 2157 |
+summer | shop | personal/plans/summer.md | Ideas for the summer: ice cream, chairs outside and music | | | | 6679 |
+";
+
+/// The plans of a team's warehouse. One waits for a plan that only another person sees.
+const STOCK: &str = "
+count | warehouse | plans/count.md | Count the stock with a phone | 3 1 4 Read a barcode in bad light | claude-code | 9 | 16 |
+stock | warehouse | plans/levels.md | Show the stock in the shop | 0 0 6 Ask for the number once a minute | | | 1520 | Waits for: @Ana: a private plan
+scanners | warehouse | plans/scanners.md | Move to the new scanners | | | | 4500 | Waits for: @Luis: order two scanners
+print | warehouse | plans/labels.md | Print labels from the browser | 0 0 5 Choose the size of the label | codex | | 1240 | Waits for: plans/barcodes.md
+shelf | warehouse | plans/barcodes.md | A barcode on every shelf | 0 0 4 Number the shelves | claude-code | | 1259 | Waits for: plans/labels.md
+refund | warehouse | plans/refunds.md | Refunds in one step | 0 0 4 Find the first payment | claude-code | | 2800 | Waits for: plans/returns/check.md
+desk | warehouse | plans/returns/README.md | Returns desk | 0 0 2 Agree on the days | | | 2820 | Waits for: plans/refunds.md
+parcel | warehouse | plans/returns/check.md | Returns desk: who checks the parcel | 0 0 3 List what can be wrong | | | 2815 | Part of: plans/returns/README.md
+night | warehouse | plans/night-report.md | Stock report every night | 5 0 0 | codex | | 5388 |
+";
+
 /// Projects and sessions of the scenes here, by the words of the tables.
 const PROJECTS: [&str; 4] = ["shop", "brand", "warehouse", "cafe"];
 
@@ -180,6 +208,7 @@ pub fn plans_order() -> Scene {
             (id_of(SESSION, "9"), "Luis".into()),
             (id_of(SESSION, "6"), "Ben".into()),
         ];
+        f.members = Some(testkit::example("members"));
     }
     s.account = ana_signed_in();
     s.read_account();
@@ -252,15 +281,155 @@ pub fn plans_order_menu() -> Scene {
 }
 
 pub fn open_menu(s: &mut Scene, file: &str) {
-    let now = s.now;
-    s.send(
+    act(
+        s,
         Action::OpenPlanMenu {
             project: project_id("cafe"),
             file: file.into(),
-        }
-        .msg(now, String::new)
-        .expect("a message"),
+        },
     );
+}
+
+/// What a press does.
+fn act(s: &mut Scene, action: Action) {
+    let now = s.now;
+    s.send(action.msg(now, String::new).expect("a message"));
+}
+
+pub fn open_pick(s: &mut Scene, project: &str, file: &str, pick: PickFor) {
+    act(
+        s,
+        Action::OpenPlanPicker {
+            project: project_id(project),
+            file: file.into(),
+            pick,
+        },
+    );
+}
+
+/// "What must be done first?" for the mail.
+pub fn plans_order_picker() -> Scene {
+    let mut s = plans_order_free();
+    open_pick(&mut s, "cafe", "mail", PickFor::Wait);
+    s
+}
+
+/// "Which plan does it belong to?"
+pub fn plans_order_picker_part() -> Scene {
+    let mut s = plans_order_free();
+    open_pick(&mut s, "cafe", "mail", PickFor::Whole);
+    s
+}
+
+/// Something the person does, typed.
+pub fn plans_order_picker_person() -> Scene {
+    let mut s = plans_order_picker();
+    act(&mut s, Action::PickPerson { open: true });
+    let what = "write the sender’s address into this plan";
+    act(&mut s, Action::SetPlanPickWhat(what.into()));
+    s
+}
+
+/// In a list of 392 the picker is narrower too.
+pub fn plans_order_picker_narrow() -> Scene {
+    let mut s = plans_order_picker();
+    s.window = Some((620., 660.));
+    s
+}
+
+/// Sixty plans to choose from, for one in the middle of the list.
+pub fn plans_order_picker_long() -> Scene {
+    let mut s = plans_order_long();
+    open_pick(&mut s, "shop", "shelf-4", PickFor::Wait);
+    s
+}
+
+/// The only plan of a project.
+pub fn plans_order_picker_alone() -> Scene {
+    let one = "\
+hours | cafe | personal/plans/opening-hours.md | Opening hours on holidays | 0 0 3 List the holidays of 2027 | codex | | 132 |";
+    let mut s = with(one, (1000., 660.));
+    open_pick(&mut s, "cafe", "hours", PickFor::Wait);
+    s
+}
+
+/// A plan of these, opened from the Plans screen in the tab of its project.
+fn open_plan(s: &mut Scene, project: &str, file: &str) {
+    act(s, Action::OpenPlanFile(project_id(project), file.into()));
+}
+
+/// A plan that waits and has parts, beside the plans of its project.
+pub fn plans_order_opened() -> Scene {
+    let mut s = with(SPRING, (1180., 760.));
+    s.files.lock().unwrap().more_sessions = vec![("7", "codex", "Move the prices to one table")];
+    let text = s.core.plan_text("spring");
+    let more = "The shop opens again on 20 March. This plan says what is ready that morning, in \
+                which order, and who opens the door: the photos and the letter first, the \
+                discount codes the day before.\n";
+    let at = api::Time(api::examples::NOW.0 - 12 * 60_000);
+    let shop = project_id("shop");
+    let path = "personal/plans/spring.md";
+    s.core
+        .put_plan((&shop, "shop"), "spring", path, &(text + more), at);
+    show(&mut s);
+    s.feed(api::feed::FeedKind::Session, &id_of(SESSION, "7"));
+    open_plan(&mut s, "shop", "spring");
+    s
+}
+
+/// The same in a narrow window: the plan stands under its row.
+pub fn plans_order_opened_narrow() -> Scene {
+    let mut s = plans_order_opened();
+    s.window = Some((620., 1100.));
+    s
+}
+
+/// "…" of the opened plan.
+pub fn plans_order_opened_menu() -> Scene {
+    let mut s = plans_order_opened();
+    act(
+        &mut s,
+        Action::OpenPlanMenu {
+            project: project_id("shop"),
+            file: "spring".into(),
+        },
+    );
+    s
+}
+
+/// The picker over the opened plan.
+pub fn plans_order_opened_picker() -> Scene {
+    let mut s = plans_order_opened();
+    open_pick(&mut s, "shop", "spring", PickFor::Wait);
+    s
+}
+
+/// A shared plan that waits for one which only Ana sees, read by somebody else.
+pub fn plans_order_shared() -> Scene {
+    let mut s = with(STOCK, (1180., 760.));
+    {
+        let mut f = s.files.lock().unwrap();
+        f.more_sessions = vec![("9", "claude-code", "Count the stock with a phone")];
+        f.people = vec![(id_of(SESSION, "9"), "Luis".into())];
+    }
+    s.account = ana_signed_in();
+    if let api::local::AccountAnswer::SignedIn { me, .. } = &mut s.account {
+        me.person.name = "Sam".into();
+        me.teams[0].name = "Sam's Workspace".into();
+    }
+    s.read_account();
+    show(&mut s);
+    s.feed(api::feed::FeedKind::Session, &id_of(SESSION, "9"));
+    open_plan(&mut s, "warehouse", "stock");
+    s
+}
+
+/// Any plan of the table with every state, opened in a high window.
+pub fn plans_order_box(file: &str) -> Scene {
+    let mut s = plans_order_states();
+    s.window = Some((1180., 900.));
+    open_plan(&mut s, "shop", file);
+    s
 }
 
 /// The mail now waits for the order: the line says so, with Undo.
@@ -286,11 +455,12 @@ pub fn plans_order_not_saved_narrow() -> Scene {
 }
 
 fn wait_for_orders(s: &mut Scene) {
-    let now = s.now;
-    let change = Action::ChangePlan {
-        project: project_id("cafe"),
-        file: "mail".into(),
-        ask: PlanAsk::WaitForPlan("orders".into()),
-    };
-    s.send(change.msg(now, String::new).expect("a message"));
+    act(
+        s,
+        Action::ChangePlan {
+            project: project_id("cafe"),
+            file: "mail".into(),
+            ask: PlanAsk::WaitForPlan("orders".into()),
+        },
+    );
 }

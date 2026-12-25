@@ -12,20 +12,20 @@ use desktop_model::style::Tone;
 use gpui_kit::component::{ThemeStyled as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AvailableSpace, BoxShadow, Div, FocusHandle, FontWeight, HighlightStyle,
-    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Role, ScrollHandle, SharedString,
-    Styled as _, StyledText, TestSupportExt as _, TextRun, Window, canvas, div, font, point,
-    prelude::*, px, relative,
+    IntoElement, ParentElement as _, Pixels, Role, ScrollHandle, SharedString, Styled, StyledText,
+    TestSupportExt as _, TextRun, Window, canvas, div, font, point, prelude::*, px, relative,
 };
 
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
 use crate::parts;
-use crate::plan_keys::{ListKeys, RowKeys, Stop, focus_of};
-use crate::plan_menu;
+use crate::plan_keys::{ListKeys, RowKeys, Stop, focus_of, step_plans};
+use crate::plan_menu::{self, More};
+use crate::plan_picker;
 use crate::widgets::{PlanBar, ProviderAvatar, ProviderIcon, UiIcon};
 
 /// A small word in a tinted box: the session's state, "@Ana", "Only you".
-fn tag(text: String, tone: Tone, pal: &Palette) -> AnyElement {
+pub(crate) fn tag(text: String, tone: Tone, pal: &Palette) -> AnyElement {
     let s = pal.signal(tone);
     div()
         .flex_none()
@@ -83,9 +83,10 @@ fn words(pal: &Palette) -> Div {
 }
 
 /// The height of a line in a sentence.
-const LINE: f32 = 19.5;
+pub(crate) const LINE: f32 = 19.5;
 
-fn said(pieces: &[PieceProps], pal: &Palette) -> Div {
+/// A sentence about order, or the words beside the title of a group.
+pub(crate) fn said(pieces: &[PieceProps], pal: &Palette) -> Div {
     let (text, looks) = sentence(pieces, pal);
     words(pal).child(StyledText::new(text).with_highlights(looks))
 }
@@ -305,6 +306,8 @@ struct RowLook<'a> {
     keys: &'a RowKeys,
     /// Its menu, when that is open.
     menu: Option<&'a PlanMenuProps>,
+    /// Its picker, when that is open.
+    picker: Option<AnyElement>,
     narrow: bool,
     dim: bool,
 }
@@ -314,19 +317,26 @@ struct RowLook<'a> {
 /// lines under it are one block.
 fn row(
     r: &PlanRowProps,
-    look: &RowLook,
+    look: RowLook,
     pal: &Palette,
     on_action: &UiCallback<Action>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let RowLook { keys, narrow, .. } = *look;
+    let RowLook { keys, narrow, .. } = look;
     let (open_cb, open) = (on_action.clone(), r.open.clone());
     let block = SharedString::from(format!("plan-{}", r.file));
     // "…" is always there for a screen reader.
     let shown = r.marked || keys.within;
     let more = r.more.as_ref().map(|m| {
-        let more = plan_menu::more(&r.file, m, look.menu, &keys.more, on_action, window, cx);
+        let more = More {
+            file: &r.file,
+            props: m,
+            menu: look.menu,
+            quiet: false,
+            focus: &keys.more,
+        };
+        let more = plan_menu::more(more, on_action, window, cx);
         div()
             .when(!shown, |el| el.opacity(0.))
             .group_hover(block.clone(), |st| st.opacity(1.))
@@ -379,6 +389,12 @@ fn row(
             )
             .child(h_flex().w(px(98.)).flex_none().justify_end().child(button))
     };
+    // Its right edge is that of the row's button.
+    let side = side.children(look.picker.map(|picker| {
+        // In a narrow list "…" stands in the middle of 34.
+        let top = plan_menu::UNDER_MORE + if narrow { 3. } else { 0. };
+        plan_menu::under(top, picker, on_action, window)
+    }));
     let ink = c(pal.ink);
     let ring = |spread, color| BoxShadow::new(px(0.), px(0.), color).spread_radius(px(spread));
     v_flex()
@@ -432,7 +448,12 @@ fn row(
 }
 
 /// The heading of a group: how many, and what holds or frees them.
-fn group_heading(g: &PlanGroupProps, narrow: bool, dim: bool, pal: &Palette) -> AnyElement {
+pub(crate) fn group_heading(
+    g: &PlanGroupProps,
+    narrow: bool,
+    dim: bool,
+    pal: &Palette,
+) -> impl IntoElement + Styled {
     h_flex()
         .id(SharedString::from(format!("plans-group-{}", g.title)))
         .test_support()
@@ -444,7 +465,8 @@ fn group_heading(g: &PlanGroupProps, narrow: bool, dim: bool, pal: &Palette) -> 
         .pb_1()
         .gap_2()
         .items_baseline()
-        .when(narrow, |el| el.flex_wrap().gap_y_0())
+        .flex_wrap()
+        .gap_y_0()
         .when_some(g.agent.clone(), |el, a| {
             el.child(div().self_center().child(ProviderIcon::new(a, 14.)))
         })
@@ -459,7 +481,6 @@ fn group_heading(g: &PlanGroupProps, narrow: bool, dim: bool, pal: &Palette) -> 
         .when(!g.words.is_empty(), |el| {
             el.child(said(&g.words, pal).when(!narrow, |el| el.ml_1()))
         })
-        .into_any_element()
 }
 
 /// The room a text takes in the font of the app.
@@ -483,7 +504,7 @@ fn width_of(text: &str, window: &Window) -> Pixels {
 
 /// What the header says of the list, and the button that leads to the first plan that can
 /// start. The button is never left out; before it stands the longest sentence that has room.
-fn counts(
+pub(crate) fn counts(
     h: &PlansHeaderProps,
     lead: impl Fn(&mut Window, &mut App) + 'static,
     pal: &Palette,
@@ -573,15 +594,19 @@ fn counts(
 /// Under this width of the list, a row has no room for the project, the steps and the time.
 const NARROW: f32 = 700.;
 
-/// Whether the list has no room for the project, the steps and the time. The side of the window
-/// can be drawn wider and narrower, so the width is that of the list itself, as it was last drawn.
-fn is_narrow(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> bool {
+/// The width of a list as it was last drawn: the side of the window can be made wider and
+/// narrower.
+pub(crate) fn list_width(scroll: &ScrollHandle, window: &Window) -> Pixels {
     let drawn = scroll.bounds().size.width;
-    let width = match drawn > px(0.) {
+    match drawn > px(0.) {
         true => drawn,
         false => window.viewport_size().width - crate::shell::SIDE,
-    };
-    let narrow = width < px(NARROW);
+    }
+}
+
+/// Whether the list has no room for the project, the steps and the time.
+fn is_narrow(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> bool {
+    let narrow = list_width(scroll, window) < px(NARROW);
     let scroll = scroll.clone();
     window.defer(cx, move |window, _| {
         if (scroll.bounds().size.width < px(NARROW)) != narrow {
@@ -604,21 +629,28 @@ fn list(
     props: &PlansProps,
     keys: &ListKeys,
     narrow: bool,
-    pal: &Palette,
+    slots: &mut UiSlots,
     on_action: &UiCallback<Action>,
     window: &mut Window,
     cx: &mut App,
 ) -> (Vec<AnyElement>, Option<Lead>) {
+    let pal = &brand::palette(cx);
     let dim = props.look.stale_since.is_some();
-    let menu = match &props.gesture {
-        Some(PlanGestureProps::Menu(m)) => Some(m),
-        _ => None,
-    };
+    let (mut menu, mut picker) = (None, None);
+    match &props.gesture {
+        Some(PlanGestureProps::Menu(m)) => menu = Some(m),
+        Some(PlanGestureProps::Picker(p)) => {
+            let width = list_width(&keys.scroll, window);
+            let open = plan_picker::picker(p, width, slots, on_action, window, cx);
+            picker = Some((&p.file, open));
+        }
+        None => {}
+    }
     let free = props.header.can_start.as_ref().map(|b| &b.file);
     let (mut items, mut rows, mut lead, mut stop) = (Vec::new(), Vec::new(), None, None);
     for g in &props.groups {
         let heading = items.len();
-        items.push(group_heading(g, narrow, dim, pal));
+        items.push(group_heading(g, narrow, dim, pal).into_any_element());
         for r in &g.rows {
             let at = props.stop.as_ref() == Some(&r.file);
             let label = r.button.as_ref().map(|b| b.label.as_str());
@@ -637,10 +669,11 @@ fn list(
             let look = RowLook {
                 keys: &row_keys,
                 menu: menu.filter(|m| m.file == r.file),
+                picker: (picker.take_if(|(file, _)| **file == r.file)).map(|(_, open)| open),
                 narrow,
                 dim,
             };
-            items.push(row(r, &look, pal, on_action, window, cx));
+            items.push(row(r, look, pal, on_action, window, cx));
         }
     }
     items.push(div().h_4().into_any_element());
@@ -751,7 +784,7 @@ pub fn render_plans(
             .into_any_element();
         vec![empty]
     } else {
-        let (items, lead) = list(props, &keys, narrow, pal, &on_action, window, cx);
+        let (items, lead) = list(props, &keys, narrow, slots, &on_action, window, cx);
         leads = lead;
         items
     };
@@ -766,7 +799,6 @@ pub fn render_plans(
     };
     let undo = props.undo.as_ref();
     let undo = undo.map(|u| crate::now::undo_line(u, pal, &on_action, window, cx));
-    let (step, choosing) = (on_action.clone(), props.gesture.is_some());
     v_flex()
         .id("plans")
         .size_full()
@@ -811,18 +843,7 @@ pub fn render_plans(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                // From plan to plan. No row moves while a menu or a picker is open.
-                .on_key_down(move |ev: &KeyDownEvent, window, cx| {
-                    let down = match ev.keystroke.key.as_str() {
-                        "down" => true,
-                        "up" => false,
-                        _ => return,
-                    };
-                    if !choosing && !ev.keystroke.modifiers.modified() {
-                        cx.stop_propagation();
-                        step.emit(Action::StepPlan { down }, window, cx);
-                    }
-                })
+                .on_key_down(step_plans(props.gesture.is_some(), &on_action))
                 .children(items),
         )
         .children(undo)

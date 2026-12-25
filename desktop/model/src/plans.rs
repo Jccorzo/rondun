@@ -343,6 +343,18 @@ impl PlanList<'_> {
         facts(&self.plans, &self.lines)
     }
 
+    /// The row of a plan among these: its own, or that of the plan it is a part of.
+    fn row_of<'a>(&self, groups: &'a [PlanGroupProps], plan: &ProjectFileId) -> Option<&'a String> {
+        let row = |file: &ProjectFileId| {
+            let mut rows = groups.iter().flat_map(|g| &g.rows);
+            Some(&rows.find(|r| r.file == file.as_str())?.file)
+        };
+        row(plan).or_else(|| {
+            let plan = self.plans.iter().position(|p| &p.file == plan)?;
+            row(&self.plans[self.order.placed[plan].whole?].file)
+        })
+    }
+
     /// Whether an order is written in the project of a plan.
     fn is_ordered(&self, plan: usize) -> bool {
         self.ordered.contains(self.plans[plan].project.id.as_str())
@@ -680,15 +692,9 @@ impl AppModel {
     /// The row that Tab leads to: that of the plan the keys were at last, or of the plan it is a
     /// part of; else the first one.
     fn plan_stop(&self, list: &PlanList, groups: &[PlanGroupProps]) -> Option<String> {
-        let rows = || groups.iter().flat_map(|g| &g.rows).map(|r| &r.file);
-        let row_of = |file: &str| rows().find(|f| *f == file);
-        let at = self.plan_at.as_ref().and_then(|at| {
-            row_of(at.as_str()).or_else(|| {
-                let plan = list.plans.iter().position(|p| &p.file == at)?;
-                row_of(list.plans[list.order.placed[plan].whole?].file.as_str())
-            })
-        });
-        at.or_else(|| rows().next()).cloned()
+        let at = self.plan_at.as_ref().and_then(|at| list.row_of(groups, at));
+        at.or_else(|| Some(&groups.iter().flat_map(|g| &g.rows).next()?.file))
+            .cloned()
     }
 
     /// The groups by tool or by project: every plan has a row.

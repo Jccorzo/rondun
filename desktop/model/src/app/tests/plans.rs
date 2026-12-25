@@ -744,12 +744,21 @@ fn the_opened_plan_says_how_it_stands_and_leads_to_the_others() {
     First Order online<f1>
 "
     );
+    assert_eq!(
+        ask.rows[0].spoken,
+        "Waits for. Send a mail when the order is ready. Waits. First Order online."
+    );
     // A name opens that plan in the same place, and the way back stays.
     let home = opened(&mut m, "f5");
     assert_eq!(home.back.label, "← Plans");
     let home = home.plans.opened.unwrap();
     assert_eq!(home.title, "Spring launch: the home page");
     assert_eq!(home.state.words, "In progress");
+    // A part without a row of its own is drawn under its whole.
+    assert_eq!(
+        (ask.row.as_deref(), home.row.as_deref()),
+        (Some("f3"), Some("f4"))
+    );
     assert_eq!(
         boxed(&home),
         "Beside it
@@ -769,6 +778,70 @@ Part of
     let online = opened(&mut m, "f1").plans.opened.unwrap();
     assert_eq!(online.title, "shop: order online");
     assert_eq!(online.button.expect("Continue").label, "Continue");
+}
+
+/// Beside its state stands only what starts an agent. What ends a wait stands at that wait.
+#[test]
+fn a_button_that_ends_a_wait_is_in_the_box_alone() {
+    let mut plans = the_shop();
+    let card = plan(
+        9,
+        "personal/plans/card.md",
+        "Pay with a card",
+        (0, 0, 0),
+        None,
+    );
+    plans.push(says(card, &["Waits for: the owner: buy the card reader"]));
+    let shelf = plan(10, "plans/shelf.md", "Number the shelves", (0, 0, 4), None);
+    plans.push(says(shelf, &["Waits for: plans/labels.md"]));
+    let labels = plan(11, "plans/labels.md", "Print labels", (0, 0, 5), None);
+    plans.push(says(labels, &["Waits for: plans/shelf.md"]));
+    let mut m = shop_with(&plans);
+    for (file, label) in [("f9", "I did it"), ("f10", "Do this first")] {
+        let list = m.plans_props(T0).groups;
+        let row = list.iter().flat_map(|g| &g.rows).find(|r| r.file == file);
+        let in_list = row.and_then(|r| r.button.as_ref()).map(|b| &*b.label);
+        assert_eq!(in_list, Some(label));
+        let p = opened(&mut m, file).plans.opened.unwrap();
+        assert_eq!(p.button, None);
+        let in_box = p.rows[0].items[0].button.as_ref().map(|b| &*b.label);
+        assert_eq!(in_box, Some(label));
+        press(&mut m, Action::BackToPlans);
+    }
+}
+
+#[test]
+fn the_panel_leaves_out_the_lines_that_its_box_says() {
+    let mut m = shop_with(&the_shop());
+    let open = |m: &mut AppModel, text: &str| {
+        let out = press(m, Action::OpenPlanFile("p1".into(), "f3".into()));
+        let mut body = testkit::example("local.file_versions");
+        body["text"] = text.into();
+        body["size"] = text.len().into();
+        answer(m, &ask_for(&out, "/content"), body);
+        let p = tab(m);
+        let whole = p.history.expect("the file").content.text;
+        assert_eq!(whole.as_deref(), Some(text), "the full plan has them");
+        p.plans.opened.expect("the plan").text
+    };
+    assert_eq!(
+        open(
+            &mut m,
+            "# Ask\n\nWaits for: plans/mail.md\r\n  Part of: plans/launch/README.md\n\nOne question.\n\n\
+             ## Later\n\nWaits for: plans/mail.md\n"
+        )
+        .as_deref(),
+        Some("# Ask\n\n\nOne question.\n\n## Later\n\nWaits for: plans/mail.md\n")
+    );
+    let plain = "# Ask\n\nIt waits for: nobody.\n";
+    assert_eq!(open(&mut m, plain).as_deref(), Some(plain));
+
+    // A core that knows no order sends a plan without a box, so nothing is taken away.
+    let mut plans = the_shop();
+    plans[2].as_object_mut().unwrap().remove("order");
+    read(&mut m, &plans);
+    let text = "# Ask\n\nWaits for: plans/mail.md\n";
+    assert_eq!(open(&mut m, text).as_deref(), Some(text));
 }
 
 #[test]

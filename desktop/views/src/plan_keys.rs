@@ -4,7 +4,9 @@
 //! what had it is gone.
 
 use desktop_model::props::Action;
-use gpui_kit::{App, Entity, FocusHandle, ScrollHandle, SharedString, Window, point, px};
+use gpui_kit::{
+    App, Entity, FocusHandle, KeyDownEvent, ScrollHandle, SharedString, Window, point, px,
+};
 
 use crate::hot_bridge::UiCallback;
 
@@ -63,6 +65,25 @@ pub(crate) fn focus_of(
 ) -> FocusHandle {
     let kept = window.use_keyed_state(name.into(), cx, |_, cx| cx.focus_handle());
     kept.read(cx).clone()
+}
+
+/// Up and Down in a list, from plan to plan. No row moves while a menu or a picker is open.
+pub(crate) fn step_plans(
+    choosing: bool,
+    on_action: &UiCallback<Action>,
+) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static {
+    let cb = on_action.clone();
+    move |ev, window, cx| {
+        let down = match ev.keystroke.key.as_str() {
+            "down" => true,
+            "up" => false,
+            _ => return,
+        };
+        if !choosing && !ev.keystroke.modifiers.modified() {
+            cx.stop_propagation();
+            cb.emit(Action::StepPlan { down }, window, cx);
+        }
+    }
 }
 
 impl ListKeys {
@@ -161,6 +182,10 @@ impl ListKeys {
         let followed = moved && was_in_view && window.last_input_was_keyboard();
         let (first, keys, cb) = (before.is_none(), self.clone(), on_action.clone());
         window.defer(cx, move |window, cx| {
+            // Another frame was drawn since, and the keys are at another plan.
+            if keys.kept.read(cx).stop.as_ref() != Some(&stop) {
+                return;
+            }
             // What had the focus is gone, or it is only what the list stands in.
             let nowhere = window.focused(cx).is_none_or(|focused| {
                 !focused.is_rendered(window) || focused.contains(&keys.list, window)

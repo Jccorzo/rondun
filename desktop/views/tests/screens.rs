@@ -2976,6 +2976,45 @@ const TESTS: &[(&str, fn())] = &[
     ("undo_line_return", plans_order::undo_line_return),
     ("plans_order_not_saved", plans_order::plans_order_not_saved),
     ("plans_order_narrow", plans_order::plans_order_narrow),
+    ("plans_order_picker", plans_order::plans_order_picker),
+    (
+        "plans_order_wait_by_keys",
+        plans_order::plans_order_wait_by_keys,
+    ),
+    (
+        "plans_order_wait_pressed",
+        plans_order::plans_order_wait_pressed,
+    ),
+    ("plans_order_person", plans_order::plans_order_person),
+    (
+        "plans_order_picker_long",
+        plans_order::plans_order_picker_long,
+    ),
+    (
+        "plans_order_picker_narrow",
+        plans_order::plans_order_picker_narrow,
+    ),
+    ("plans_order_refused", plans_order::plans_order_refused),
+    (
+        "plans_order_do_this_first",
+        plans_order::plans_order_do_this_first,
+    ),
+    ("project_plans_order", plans_order::project_plans_order),
+    ("plans_order_opened", plans_order::plans_order_opened),
+    ("plans_order_shared", plans_order::plans_order_shared),
+    (
+        "plans_order_opened_narrow",
+        plans_order::plans_order_opened_narrow,
+    ),
+    (
+        "plans_order_person_of_the_team",
+        plans_order::plans_order_person_of_the_team,
+    ),
+    ("plans_order_boxes", plans_order::plans_order_boxes),
+    (
+        "plans_order_box_buttons",
+        plans_order::plans_order_box_buttons,
+    ),
     ("now_loop_warning", now_loop_warning),
     ("list_search_keys", list_search_keys),
     ("history_no_match", history_no_match),

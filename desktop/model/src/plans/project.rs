@@ -35,6 +35,9 @@ pub struct ProjectPlansProps {
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct PlanOpenedProps {
     pub file: String,
+    /// The row it is drawn under where the window is narrow: its own, or that of the plan it is a
+    /// part of.
+    pub row: Option<String>,
     /// The lock; else the sign of the team.
     pub private: bool,
     /// The full title.
@@ -48,6 +51,8 @@ pub struct PlanOpenedProps {
     pub path: String,
     /// How it stands to the others. Empty: no box.
     pub rows: Vec<PlanBoxRowProps>,
+    /// Its text below, without the lines about order: the box says them.
+    pub text: Option<String>,
 }
 
 /// One row of the box.
@@ -58,6 +63,8 @@ pub struct PlanBoxRowProps {
     pub items: Vec<PlanBoxItemProps>,
     /// The sentences below the items.
     pub says: Vec<Vec<PieceProps>>,
+    /// All of it, for a screen reader.
+    pub spoken: String,
 }
 
 /// One plan or one wait in the box.
@@ -101,7 +108,11 @@ impl AppModel {
         let opened = self.files.history.as_ref().and_then(|h| {
             let mut plans = list.plans.iter();
             let plan = plans.position(|p| p.file == h.file && p.project.id == h.project)?;
-            Some(self.opened_plan(&list, plan))
+            let text = h.content.data().and_then(|c| c.text.as_deref());
+            Some(PlanOpenedProps {
+                row: list.row_of(&groups, &h.file).cloned(),
+                ..self.opened_plan(&list, plan, text)
+            })
         });
         ProjectPlansProps {
             files: list.plans.iter().map(|p| p.file.0.clone()).collect(),
@@ -148,26 +159,47 @@ impl AppModel {
         }
     }
 
-    fn opened_plan(&self, list: &PlanList, plan: usize) -> PlanOpenedProps {
+    fn opened_plan(&self, list: &PlanList, plan: usize, text: Option<&str>) -> PlanOpenedProps {
         let p = list.plans[plan];
         let can_change = list.can_change(plan);
         let row = plan_order::row(&list.order, &list.stands, plan, can_change);
         let rows = plan_order::opened(&list.order, &list.stands, plan, can_change);
-        let box_row = |row: &BoxRow| PlanBoxRowProps {
-            title: row.title.map(str::to_owned),
-            items: (row.items.iter().map(|item| self.box_item(list, plan, item))).collect(),
-            says: row.says.iter().map(pieces).collect(),
+        let box_row = |row: &BoxRow| {
+            let title = row.title.map(str::to_owned);
+            let items = row.items.iter().map(|item| self.box_item(list, plan, item));
+            let items: Vec<PlanBoxItemProps> = items.collect();
+            let says: Vec<Vec<PieceProps>> = row.says.iter().map(pieces).collect();
+            let lines = items
+                .iter()
+                .flat_map(|i| std::iter::once(&i.words).chain(&i.under))
+                .chain(&says);
+            let spoken = read_aloud(title.clone().into_iter().chain(lines.map(|l| text_of(l))));
+            PlanBoxRowProps {
+                title,
+                items,
+                says,
+                spoken,
+            }
         };
         PlanOpenedProps {
             file: p.file.0.clone(),
+            row: None,
             private: is_private(p),
             title: p.title.clone(),
             state: state_of(list, plan),
             progress: progress(&p.summary),
-            button: self.plan_button(list, plan, &row.button),
+            button: match &row.button {
+                // It stands in the box, at the wait it ends.
+                Button::DidIt(_) | Button::DoThisFirst(_) => None,
+                button => self.plan_button(list, plan, button),
+            },
             more: self.plan_more(list, plan),
             path: p.path.clone(),
             rows: rows.iter().map(box_row).collect(),
+            text: text.map(|text| match p.order {
+                Some(_) => without_order(text),
+                None => text.to_owned(),
+            }),
         }
     }
 
@@ -253,6 +285,17 @@ impl AppModel {
                 .any(|p| &p.project.id == project && file.is_none_or(|f| f == &p.file))
         })
     }
+}
+
+/// The text of a plan without its lines about order.
+fn without_order(text: &str) -> String {
+    let lines = rules::plan_lines::lines(text);
+    let mut lines = lines.iter().peekable();
+    let stays = |line: &&str| {
+        let line = line.trim_end_matches(['\r', '\n']);
+        lines.next_if(|order| *order == line).is_none()
+    };
+    text.split_inclusive('\n').filter(stays).collect()
 }
 
 /// Where a plan stands, where no title of a group says it.

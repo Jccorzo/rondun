@@ -2,6 +2,7 @@
 //! after every model update; `Root` also owns the few live GPUI text input states and passes
 //! them into pure `#[hot_ui]` views through `UiSlots`.
 
+use desktop_model::plans::{PlanGestureProps, PlanPickerBody, PlanPickerProps};
 use desktop_model::props::{Action, ScreenProps, ShellProps};
 use desktop_model::sessions::SessionsKey;
 use gpui_kit::component::Sizable as _;
@@ -30,6 +31,26 @@ fn is_covered(shell: &ShellProps) -> bool {
         || shell.link_picker.is_some()
 }
 
+/// The picker that is open for a plan, in the list or at the opened plan.
+fn plan_picker(screen: &ScreenProps) -> Option<&PlanPickerProps> {
+    let gesture = match screen {
+        ScreenProps::Plans(p) => &p.gesture,
+        ScreenProps::Files(p) => &p.open.as_ref()?.plans.gesture,
+        _ => return None,
+    };
+    match gesture {
+        Some(PlanGestureProps::Picker(p)) => Some(&**p),
+        _ => None,
+    }
+}
+
+/// The field of that picker which is drawn: its search, or what a person does.
+#[derive(Clone, Copy, PartialEq)]
+enum PlanPick {
+    Search,
+    What,
+}
+
 /// Draws one screen's view.
 pub fn render_screen(
     screen: &ScreenProps,
@@ -45,7 +66,7 @@ pub fn render_screen(
         ScreenProps::Now(p) => now::render_now(p, pal, slots, on_action, window, cx),
         ScreenProps::History(p) => history::render_history(p, pal, slots, on_action, window, cx),
         ScreenProps::Plans(p) => plans::render_plans(p, covered, pal, slots, on_action, window, cx),
-        ScreenProps::Files(p) => files::render_files(p, pal, slots, on_action, window, cx),
+        ScreenProps::Files(p) => files::render_files(p, covered, pal, slots, on_action, window, cx),
         ScreenProps::Tools(p) => tools::render_tools(p, pal, slots, on_action, window, cx),
         ScreenProps::Settings(p) => settings::render_settings(p, pal, slots, on_action, window, cx),
         ScreenProps::Review(p) => review::render_review(p, pal, slots, on_action, window, cx),
@@ -117,6 +138,8 @@ struct LastSynced {
     new_project_name: String,
     new_project_search: String,
     link_search: String,
+    plan_pick_search: String,
+    plan_pick_what: String,
     /// One for each field of `Inputs::launch_models`.
     launch_models: Vec<String>,
 }
@@ -138,12 +161,15 @@ struct Inputs {
     new_project_name: Entity<InputState>,
     new_project_search: Entity<InputState>,
     link_search: Entity<InputState>,
+    plan_pick_search: Entity<InputState>,
+    plan_pick_what: Entity<InputState>,
     /// The field for each provider's model: the provider's word and its field.
     launch_models: Vec<(String, Entity<InputState>)>,
     last_synced: LastSynced,
     was_new_plan_open: bool,
     was_new_project_open: bool,
     was_link_picker_open: bool,
+    plan_pick: Option<PlanPick>,
     _subs: Vec<Subscription>,
 }
 
@@ -221,6 +247,8 @@ impl Root {
         let new_project_name = make("e.g. Mobile App", window, cx);
         let new_project_search = make("Search repositories…", window, cx);
         let link_search = make("Search sessions…", window, cx);
+        let plan_pick_search = make("", window, cx);
+        let plan_pick_what = make("", window, cx);
         let launch_models: Vec<(String, Entity<InputState>)> =
             desktop_model::launch::model_fields()
                 .into_iter()
@@ -432,6 +460,24 @@ impl Root {
             window,
             cx,
         );
+        bind(
+            &mut subs,
+            &plan_pick_search,
+            Action::SetPlanPickSearch,
+            None,
+            self.on_action.clone(),
+            window,
+            cx,
+        );
+        bind(
+            &mut subs,
+            &plan_pick_what,
+            Action::SetPlanPickWhat,
+            None,
+            self.on_action.clone(),
+            window,
+            cx,
+        );
 
         for (tool, field) in &launch_models {
             let cb = self.on_action.clone();
@@ -466,6 +512,8 @@ impl Root {
             new_project_name,
             new_project_search,
             link_search,
+            plan_pick_search,
+            plan_pick_what,
             last_synced: LastSynced {
                 launch_models: vec![String::new(); launch_models.len()],
                 ..LastSynced::default()
@@ -474,6 +522,7 @@ impl Root {
             was_new_plan_open: false,
             was_new_project_open: false,
             was_link_picker_open: false,
+            plan_pick: None,
             _subs: subs,
         });
     }
@@ -677,6 +726,49 @@ impl Root {
             window,
             cx,
         );
+        let picker = plan_picker(&self.screen).map(|p| &p.body);
+        let (search, what) = match picker {
+            Some(PlanPickerBody::Plans(b)) => (b.search.as_str(), ""),
+            Some(PlanPickerBody::Person(b)) => ("", b.what.as_str()),
+            None => ("", ""),
+        };
+        sync(
+            &inputs.plan_pick_search,
+            &mut inputs.last_synced.plan_pick_search,
+            search,
+            window,
+            cx,
+        );
+        sync(
+            &inputs.plan_pick_what,
+            &mut inputs.last_synced.plan_pick_what,
+            what,
+            window,
+            cx,
+        );
+        let pick = picker.map(|body| match body {
+            PlanPickerBody::Plans(_) => PlanPick::Search,
+            PlanPickerBody::Person(_) => PlanPick::What,
+        });
+        if inputs.plan_pick != pick {
+            inputs.plan_pick = pick;
+            if let Some(PlanPickerBody::Plans(b)) = picker {
+                let hint = b.search_hint.clone();
+                inputs
+                    .plan_pick_search
+                    .update(cx, |s, cx| s.set_placeholder(hint, window, cx));
+            }
+            // The picker opens at its field. Closed, the focus goes back to the plan.
+            let field = pick.map(|pick| match pick {
+                PlanPick::Search => inputs.plan_pick_search.clone(),
+                PlanPick::What => inputs.plan_pick_what.clone(),
+            });
+            if let Some(field) = field {
+                window.defer(cx, move |window, cx| {
+                    field.update(cx, |s, cx| s.focus(window, cx));
+                });
+            }
+        }
         // A model's field follows the model only where its provider's picks are in view.
         for (i, (tool, field)) in inputs.launch_models.iter().enumerate() {
             if let Some(want) = launch_model_text(&self.shell, &self.screen, tool) {
@@ -888,6 +980,28 @@ impl Render for Root {
                         .into_any_element(),
                 );
         }
+        if let Some(inputs) = &self.inputs
+            && let Some(picker) = plan_picker(&self.screen)
+        {
+            slots = match &picker.body {
+                PlanPickerBody::Plans(_) => slots.with(
+                    "plan-pick-search",
+                    Input::new(&inputs.plan_pick_search)
+                        .min_h(gpui_kit::px(30.))
+                        .cleanable(true)
+                        .w_full()
+                        .into_any_element(),
+                ),
+                PlanPickerBody::Person(b) => slots.with(
+                    "plan-pick-what",
+                    Input::new(&inputs.plan_pick_what)
+                        .aria_label(b.what_label.clone())
+                        .min_h(gpui_kit::px(30.))
+                        .w_full()
+                        .into_any_element(),
+                ),
+            };
+        }
         if let Some(inputs) = &self.inputs {
             // The New plan dialog draws the field while it is open; the screen under it
             // shows the text and can't change it.
@@ -921,6 +1035,13 @@ impl Render for Root {
                 Some((i.link_search.clone(), Action::SetLinkSearch(String::new())))
             }
             _ if is_covered(shell) => None,
+            screen if plan_picker(screen).is_some() => match i.plan_pick {
+                Some(PlanPick::Search) => Some((
+                    i.plan_pick_search.clone(),
+                    Action::SetPlanPickSearch(String::new()),
+                )),
+                _ => None,
+            },
             ScreenProps::Plans(p) if !p.groups.is_empty() || !p.search.is_empty() => Some((
                 i.plans_search.clone(),
                 Action::SetPlansSearch(String::new()),
@@ -954,6 +1075,8 @@ impl Render for Root {
                 i.new_project_name.read(cx).focus_handle(cx),
                 i.new_project_search.read(cx).focus_handle(cx),
                 i.link_search.read(cx).focus_handle(cx),
+                i.plan_pick_search.read(cx).focus_handle(cx),
+                i.plan_pick_what.read(cx).focus_handle(cx),
             ];
             fields.extend(
                 i.launch_models

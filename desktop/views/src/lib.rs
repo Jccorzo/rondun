@@ -18,6 +18,7 @@ pub mod now;
 pub mod people;
 mod plan_keys;
 mod plan_menu;
+mod plan_picker;
 pub mod plans;
 pub mod review;
 pub mod settings;

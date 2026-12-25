@@ -693,6 +693,7 @@ impl Scene {
                 body,
             }) = out
             {
+                let read = self.plan_read(&path);
                 let files = self
                     .files
                     .lock()
@@ -706,6 +707,10 @@ impl Scene {
                         body,
                     })
                 });
+                if let Some(text) = read {
+                    body["size"] = text.len().into();
+                    body["text"] = text.into();
+                }
                 self.files.lock().unwrap().add_hands(&mut body);
                 // A board's sessions that are a teammate's carry that person.
                 if let Some(sessions) = body.get_mut("sessions").and_then(Value::as_array_mut) {
@@ -747,6 +752,14 @@ impl Scene {
                 }));
             }
         }
+    }
+
+    /// The text of a plan of the fake core, where this path asks for it.
+    fn plan_read(&self, path: &str) -> Option<String> {
+        let (_, file) = path.strip_suffix("/content")?.rsplit_once('/')?;
+        let files = self.files.lock().unwrap();
+        let plan = files.hands.iter().find(|h| h.plan == file)?;
+        Some(self.core.plan_text(&plan.plan))
     }
 
     /// Tells the model what the core's feed would.
@@ -2554,6 +2567,17 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("plans-order-long", plans_order_long()),
         ("plans-order-menu", plans_order_menu()),
         ("plans-order-told", plans_order_told()),
+        ("plans-order-picker", plans_order_picker()),
+        ("plans-order-picker-part", plans_order_picker_part()),
+        ("plans-order-picker-person", plans_order_picker_person()),
+        ("plans-order-picker-narrow", plans_order_picker_narrow()),
+        ("plans-order-picker-long", plans_order_picker_long()),
+        ("plans-order-picker-alone", plans_order_picker_alone()),
+        ("plans-order-opened", plans_order_opened()),
+        ("plans-order-opened-narrow", plans_order_opened_narrow()),
+        ("plans-order-opened-menu", plans_order_opened_menu()),
+        ("plans-order-opened-picker", plans_order_opened_picker()),
+        ("plans-order-shared", plans_order_shared()),
         ("plans-order-not-saved", plans_order_not_saved()),
         (
             "plans-order-not-saved-narrow",
