@@ -557,6 +557,23 @@ pub fn conflict_path(path: &str, who: &str, at: Millis, taken: impl Fn(&str) -> 
     unreachable!("some number is free")
 }
 
+/// Whether [`conflict_path`] gave this path. A file keeps its path, so this tells that it began as a
+/// conflict copy also once a person kept it as a file of its own ([`ResolveAction::KeepBoth`]).
+pub fn is_conflict_path(path: &str) -> bool {
+    let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
+    let inside = name.rsplit_once(" (conflict, ").map(|(_, rest)| rest);
+    let inside = inside.and_then(|rest| rest.split_once(')'));
+    let Some((_, date)) = inside.and_then(|(inside, _)| inside.rsplit_once(", ")) else {
+        return false;
+    };
+    let mut parts = date.split(' ');
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let day = parts.next().unwrap_or_default();
+    let is_day = day.len() == 10 && day.split('-').count() == 3 && day.split('-').all(digits);
+    let is_minute = parts.next().is_some_and(|t| t.len() == 4 && digits(t));
+    is_day && is_minute && parts.next().is_none_or(digits) && parts.next().is_none()
+}
+
 /// The name a session's plan gets when the session holds a work item: `<number>-<title>` for an
 /// item with a number, else the title; the title cleaned by [`crate::project::name_from`] and cut
 /// to 40 characters. The core gives it to [`plan_path`].
@@ -2457,7 +2474,8 @@ mod tests {
                     "{input} -> {c}: {:?}",
                     check_path(&c)
                 );
-                assert!(c.contains("(conflict, "), "{c}");
+                assert!(is_conflict_path(&c), "{c}");
+                assert!(!is_conflict_path(input), "{input}");
                 assert_eq!(visibility(&c), visibility(input), "{input} -> {c}");
             }
         }
@@ -2470,6 +2488,15 @@ mod tests {
             conflict_path("personal/plans/a.md", "cloud", at, |_| false),
             "personal/plans/a (conflict, cloud, 2026-12-13 1415).md"
         );
+        for other in [
+            "notes (conflict, ana, 2026-12-13 1415).md/a.md",
+            "notes (conflict, ana, 2026-12-13).md",
+            "notes (conflict, ana).md",
+            "notes (conflict, ana, 2026-12-13 1415 2 3).md",
+            "conflict, ana, 2026-12-13 1415.md",
+        ] {
+            assert!(!is_conflict_path(other), "{other}");
+        }
     }
 
     #[test]
