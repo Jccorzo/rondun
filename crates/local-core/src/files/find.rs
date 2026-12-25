@@ -13,6 +13,7 @@ use rules::project::{Found, Reach, agent_reach, item_label};
 use rules::project_file::{self as pf, first_heading, mentions_item};
 use rules::{Code, Millis, Refusal};
 use std::io::Read as _;
+use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 use store::{FileRow, ProjectRow, Store};
@@ -22,6 +23,9 @@ pub const FIND_WAIT: Duration = Duration::from_millis(300);
 
 /// How many of a project's newest files are looked at for a mention of the item.
 pub const MENTION_SCAN: usize = 200;
+
+/// How many are looked at when most of those are gone from the folder.
+const GONE_SCAN: usize = 2_000;
 
 /// The start of a file's content, as the blob folder keeps it: at most
 /// [`pf::HEADING_READ_BYTES`], read without the rest.
@@ -37,16 +41,44 @@ fn start_of(blobs: &Blobs, sha256: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// Whether the file is in the project's folder now. The store knows it from the last scan, and has
+/// the files that somebody removed for as long as a person is asked about them.
+fn is_there(folder: &Path, f: &FileRow) -> bool {
+    let path = platform::long_path(&folder.join(&f.path));
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+}
+
+/// The project's files that are in its folder, changed last first, at most [`MENTION_SCAN`]: those of
+/// its newest ones, or of [`GONE_SCAN`] when these are too few to name.
+fn newest_there(
+    store: &mut Store,
+    folder: &Path,
+    project: &str,
+) -> Result<Vec<FileRow>, FilesError> {
+    let mut there = Vec::new();
+    for limit in [MENTION_SCAN, GONE_SCAN] {
+        there = store.recent_files(project, limit)?;
+        let is_all = there.len() < limit;
+        there.retain(|f| is_there(folder, f));
+        if is_all || there.len() > rules::project::FOUND_LIST_MAX {
+            break;
+        }
+    }
+    there.truncate(MENTION_SCAN);
+    Ok(there)
+}
+
 /// What the line names besides the folder, for a session of `project` that holds `item` (the
-/// store's id), or none. Every path is in `project`'s folder.
+/// store's id), or none. Every path is in `project`'s folder, and the file is there.
 pub fn found(
     store: &mut Store,
-    blobs: &Blobs,
+    folders: &platform::Folders,
     project: &str,
     item: Option<&str>,
     now: Millis,
 ) -> Result<Found, FilesError> {
-    let files = store.recent_files(project, MENTION_SCAN)?;
+    let folder = super::folder_of(folders, &store.project(project)?);
+    let files = newest_there(store, &folder, project)?;
     let recent = files
         .iter()
         .take(rules::project::FOUND_LIST_MAX + 1)
@@ -60,11 +92,12 @@ pub fn found(
     };
     // A plan pulled or written since the last pass is read now, so it is found by its item
     // before that pass ends. Best effort: the pass reads it otherwise.
+    let blobs = &Blobs::new(folders);
     let _ = read_plan_items(store, blobs, project);
     let plan = store
         .item_plans(project, &item.id)?
         .into_iter()
-        .next()
+        .find(|f| is_there(&folder, f))
         .map(|f| f.path);
     let mut mentions = Vec::new();
     for f in &files {
@@ -148,14 +181,7 @@ pub fn found_in_time(
     found_within(
         move || {
             let mut store = Store::open(&folders.data().join(store::FILE_NAME)).ok()?;
-            found(
-                &mut store,
-                &Blobs::new(&folders),
-                &project,
-                item.as_deref(),
-                now,
-            )
-            .ok()
+            found(&mut store, &folders, &project, item.as_deref(), now).ok()
         },
         wait,
     )

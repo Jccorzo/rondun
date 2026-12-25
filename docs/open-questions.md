@@ -1204,6 +1204,16 @@ PF55. **What the line lists, and how long it looks (files-findable).** Up to 5 f
     through by then, or one that fails, gives the line without the plan and lists, and the
     fetch goes on to the step's deadline. A pass cut by its deadline now reads as late
     (`Stopped::Late`), so a cut send isn't recorded as a send.
+    *2026-12-25:* it names only files that are in the project's folder at that moment. The store
+    knows the files from the last scan. While a person is asked whether many removed files are meant
+    to be gone, it still has them all, and the line named five of those as changed lately. While a
+    project waits for that answer, or its folder isn't where it was, the line also says that nothing
+    is sent or fetched until the person answers, and where they do that
+    (`rules::project::folder_waits_line`). The agent can't answer. **Open:** a session that is
+    already open when the project begins to wait hears it only when it starts again (a compaction, or
+    `continue`), when it takes another work item, or when a `sync_file_write` is refused. An agent
+    that saves with its own tools goes on without a word. To tell it at its next step, the store has
+    to keep which session was told, as it does for a work item (`sessions.files_line_item`).
 
 PF56. **What `sync_files_search` reads (files-findable).** The content the store last recorded
     for a file (its blob), not the folder now: what the scan saw is what was checked for

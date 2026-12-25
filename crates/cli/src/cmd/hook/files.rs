@@ -186,7 +186,8 @@ fn sync_checkout(
 /// The line on a laptop (plan 07, 4.5): names `<repo>/.rondun/files/<project>/` (hidden via
 /// `.git/info/exclude`, never touching `.gitignore`) when `beside` finds it, so desktop IDEs can
 /// open and edit plans inside the session's workspace, and `~/rondun/projects/<project>/`
-/// otherwise. Then appends what `find` gives for the project. No network request of any kind.
+/// otherwise. Then appends what `find` gives for the project, and that the project waits for its
+/// person when it does. No network request of any kind.
 fn laptop_line(
     store: &mut Store,
     folders: &Folders,
@@ -221,7 +222,7 @@ fn laptop_line(
             .collect();
         (folder, ro)
     };
-    Some(rules::project::briefing(
+    let line = rules::project::briefing(
         &shown(&folder),
         &project.name,
         &read_only,
@@ -229,7 +230,12 @@ fn laptop_line(
         false,
         project.sending,
         &found,
-    ))
+    );
+    let waits = rules::project::folder_waits_line(project.folder_state);
+    Some(match waits {
+        Some(waits) => format!("{line}\n{waits}"),
+        None => line,
+    })
 }
 
 /// The folders below `<repo>/.rondun/files/` that an agent's edit wrote in.

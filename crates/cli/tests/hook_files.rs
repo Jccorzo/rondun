@@ -528,6 +528,77 @@ fn no_plan_means_no_plan_sentence_but_the_files_to_look_at() {
     );
 }
 
+/// Somebody removed most files of the project, and a person is asked about it. The store has them
+/// until then, but an agent can't read a file that isn't there: the line names the ones that are.
+/// And it says that the project waits, which nothing else tells an agent that starts.
+#[test]
+fn a_start_names_only_files_that_are_there_and_says_that_the_project_waits() {
+    use rules::project::{FolderMove, FolderState};
+    let w = World::new();
+    let session = on_issue_42(&w, "conv-gone");
+    let (mut store, folders) = local(&w);
+    let repo = store.repositories(now()).unwrap().remove(0).id;
+    let project = store.project_of(&repo).unwrap().expect("the project");
+    let folder = local_core::files::folder_of(&folders, &project);
+    let plan = local_core::files::save_session_plan(
+        &mut store,
+        &folders,
+        &session,
+        "# Plan\n\n1. Write the CSV writer.\n",
+        now(),
+    )
+    .unwrap()
+    .expect("the plan is saved");
+    // More than the line looks at in one go, all newer than the ones that stay.
+    let later = rules::Millis(now().0 + 60_000);
+    let gone: Vec<String> = (0..220).map(|i| format!("kept/{i}-of-#42.md")).collect();
+    for path in &gone {
+        local_core::files::write_text(
+            &mut store,
+            &folders,
+            &project.id,
+            path,
+            "# Kept for #42\n",
+            None,
+            rules::project_file::VersionSource::Tool,
+            None,
+            later,
+        )
+        .unwrap();
+    }
+    let told = |event: &str| w.send(event, "conv-gone").out.replace("\\n", "\n");
+    let before = told(START);
+    assert!(before.contains("Changed lately: kept/"), "{before}");
+    let waits = rules::project::folder_waits_line(FolderState::ManyMissing).unwrap();
+    assert!(!before.contains(waits), "{before}");
+
+    std::fs::remove_dir_all(folder.join("kept")).unwrap();
+    std::fs::remove_file(folder.join(&plan.path)).unwrap();
+    store
+        .folder_move(&project.id, FolderMove::ManyGone, FolderState::Ok)
+        .unwrap();
+    let after = told(START);
+    assert!(after.contains(LINE), "{after}");
+    assert!(
+        !after.contains("kept/") && !after.contains(&plan.path),
+        "{after}"
+    );
+    assert!(
+        after.contains("Files that mention #42: notes/ideas.md"),
+        "{after}"
+    );
+    assert!(
+        after.contains("Changed lately: notes/rollout.md"),
+        "{after}"
+    );
+    assert!(after.contains(waits), "{after}");
+
+    store
+        .folder_move(&project.id, FolderMove::PutBack, FolderState::ManyMissing)
+        .unwrap();
+    assert!(!told(START).contains(waits));
+}
+
 #[test]
 fn a_new_session_that_takes_an_item_is_told_of_the_plan_made_for_it_elsewhere() {
     let w = World::new();
