@@ -2436,15 +2436,26 @@ Left open, each with what the code does:
     machine is told that it didn't arrive, and one from the web app is heard by nobody. A question
     that was passed on and heard here isn't given to the linked session too. A message to the
     session that has the link, also one that another machine passes on to it, follows the link.
-11. **A hook that is stopped, and work that goes on within ten seconds.** On a person's machine a
-    notice by name that a hook has taken counts as heard, also when the hook is stopped before it
-    prints (`store::deliveries::was_given`). When the conversation is opened again, or taken over,
-    in those ten seconds (`rules::message::GIVING_FOR`), nobody gets the notice, and it reads
-    "Shown". To do: wait until the hook noted it or its time is over.
-12. **An open question that comes back with the work is heard twice.** A conversation hears a
+11. **Settled: a hook that is stopped, and work that goes on within ten seconds.** While a hook has
+    a message to print, nobody knows whether its agent gets it (`rules::message::Hearing`). Until
+    the hook notes that it printed it, or its time is over (`rules::message::GIVING_FOR`), a notice
+    or an answer goes to nobody else, an open question to no other session of that conversation, and
+    nobody is told that it was heard. After that each round sees to it, also when nothing else
+    happens in the team (`store::deliveries::times_ran_out`). So whoever goes on with the work hears
+    the message some seconds later, once. What a hook printed counts for its own conversation, also
+    when it notes that after the session's end. **Open:** a hook that printed a message and can't
+    note it, because the store is busy until its deadline, counts as stopped, and the message is
+    heard twice. That is better than lost.
+12. **Settled: an open question that comes back with the work is heard once.** A conversation hears a
     question, another one takes the work over, and the first takes it back and is closed and opened
-    again before its next prompt. The notice that passes the question on isn't compared with what
-    the conversation was given before. To do: `hand_on_one` asks `question_goes_on` for a notice too.
+    again before its next prompt. The notice that passes the question on is now compared with what
+    the conversation was given before, and with what a hook is giving it now
+    (`store::sent::heard_by_conversation`). It then counts as shown.
+13. **An answer from somebody else to a question that the next session was asked itself.** A session
+    asks another one and is over, and that other one goes on with its work. When a third one answers
+    the question, the one that goes on doesn't hear the answer. The answer has the id of the
+    question, which that session has already, so the answer counts as given. It is on the board. To
+    do: tell the delivery of an answer from the one of its question.
 
 ## Links between sessions (2026-12-24)
 
