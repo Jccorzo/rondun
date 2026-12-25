@@ -36,7 +36,7 @@ impl Limits {
                 latest: Some(Duration::from_millis(4500)),
             },
             // The tools stop this one after 5 seconds (`settings_writer`) and discard what it
-            // printed: a message in it would be lost, and counted as given.
+            // printed: a message in it would come only later.
             HookEvent::AfterTools => Limits {
                 answer: Duration::from_millis(2000),
                 latest: Some(Duration::from_millis(4500)),

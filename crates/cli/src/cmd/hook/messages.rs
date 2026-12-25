@@ -157,16 +157,11 @@ impl Messages {
     }
 
     /// One try of [`Messages::printed`] as the last thing this process does: whether the store has
-    /// the note. The store isn't closed. Closing the last connection writes the log back into the
-    /// file, which takes longer than the note, and a tool that stops the hook then would drop a
-    /// message that is noted. The next hook reads the log, as after any hook that was stopped.
+    /// the note.
     fn note_last(&self, taken: &TakenMessages) -> bool {
-        let Ok(mut store) = Store::open(&self.file) else {
-            return false;
-        };
-        let noted = store.messages_printed(&self.session, &taken.messages, system_now());
-        std::mem::forget(store);
-        noted.is_ok()
+        Store::open(&self.file)
+            .and_then(|s| s.messages_printed_last(&self.session, &taken.messages, system_now()))
+            .is_ok()
     }
 
     /// The session's agent sent these notices through the connector: they aren't given back to it.
