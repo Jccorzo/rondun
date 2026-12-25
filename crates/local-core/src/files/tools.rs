@@ -101,6 +101,7 @@ fn entry(
         conflict_of,
         seen,
         stored: stored::entry(&Blobs::new(folders), Some(&disk), f),
+        plan: None,
     }
 }
 

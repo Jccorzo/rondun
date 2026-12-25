@@ -725,8 +725,11 @@ mod tests {
         let back: crate::requests::One<crate::project::Projects> =
             serde_json::from_value(old).unwrap();
         assert!(back.view.team.is_none());
-        let old = strip(example("files_list"), &["stored"]);
-        let _: crate::project::FilesList = serde_json::from_value(old).unwrap();
+        let new: crate::project::FilesList = serde_json::from_value(example("files_list")).unwrap();
+        assert!(new.files.iter().any(|f| f.plan.is_some()));
+        let old = strip(example("files_list"), &["stored", "plan"]);
+        let back: crate::project::FilesList = serde_json::from_value(old).unwrap();
+        assert!(back.files.iter().all(|f| f.plan.is_none()));
         let old = strip(example("file_read"), &["not_text"]);
         let back: crate::project::FileRead = serde_json::from_value(old).unwrap();
         assert!(back.not_text.is_none());

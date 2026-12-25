@@ -100,7 +100,9 @@ pub const REMOTE_TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sync_files_list",
-        description: "List one project's files. Paths under personal/ are only yours. Save a plan or document with sync_file_write.",
+        description: "List one project's files. Paths under personal/ are only yours. Save a plan or document with sync_file_write.\n\
+It doesn't say which plan is next: read the plans for that. A line `Waits for: <path of a plan>` under a plan's title says that it can't begin before that plan is done, and `Part of:` that it goes with that plan.\n\
+Before you begin a plan, save its first step as `- [ ] (doing) <step>` with sync_file_write and the `version` of your last read. If that is refused as stale, read the plan again: when somebody else began it, take another one.",
         input: "RemoteFilesListInput",
         answer: "ProjectFilesAnswer",
     },

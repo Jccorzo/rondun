@@ -60,7 +60,7 @@ Before you begin a plan, save its first step as `- [ ] (doing) <step>`. If that 
     /// `rondun mcp`, on a machine. The repository's project is found by the server (made the
     /// first time if the repository has none), so the tools take no project.
     pub const LOCAL: &str = concat!(
-        "Coordinate with other agents and people on this repository. Pass your session handle from the briefing to every tool. Project files are plans and documents kept outside git, in this repository's project: sync_files_list, sync_file_read, sync_files_search. ",
+        "Coordinate with other agents and people on this repository. Pass your session handle from the briefing to every tool. Project files are plans and documents kept outside git, in this repository's project: sync_files_list, sync_file_read, sync_files_search. Asked what is next, or which plans can go on side by side, call sync_files_list: it says where each plan stands. ",
         save!(),
         "\n",
         order!()
@@ -144,7 +144,15 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sync_files_list",
-        description: "List the project files: plans, documents and scripts kept outside git for this repository's project. Also lists read-only files from other projects. Save a plan or document with sync_file_write.",
+        description: "List the project files: plans, documents and scripts kept outside git for this repository's project. Also lists read-only files from other projects. Save a plan or document with sync_file_write.\n\
+Call it when you are asked what is next, or which plans can go on side by side. Each plan of this repository's project has `plan`: its title, and in `state` where it stands, as its person sees it.\n\
+`Can start`: nothing that is written holds it. These can go on side by side, also beside those in progress, if they don't change the same files: read them to know.\n\
+`In progress`: somebody began it. Leave it, unless you are told to go on with it.\n\
+`Waits for …`: that comes first. `its owner` is your person: don't do it yourself.\n\
+`Waits with …`, `Part of …`: it goes with that plan.\n\
+`Not started`: nothing is written about its order, so read it.\n\
+A plan without `state`: read it. A line `Waits for: <path of a plan>` under its title says that it can't begin before that plan is done.\n\
+Before you begin a plan, save its first step as `- [ ] (doing) <step>` with sync_file_write and the `seen` of your last read. If that is refused as stale, read the plan again: when somebody else began it, take another one.",
         input: "FilesListInput",
         answer: "FilesList",
     },
@@ -359,8 +367,11 @@ pub fn input_schema(tool: &str) -> Option<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rules::ClosedList;
     use rules::plan_lines::{PlanLines, Waited, lines, read};
-    use rules::plan_order::{On, PlanFacts, plan_order};
+    use rules::plan_order::{
+        ITS_OWNER, On, PART_OF, Place, PlanFacts, WAITS_FOR, WAITS_WITH, plan_order,
+    };
     use rules::project_file::parse_plan_steps;
 
     #[test]
@@ -479,6 +490,40 @@ mod tests {
         assert_eq!(parse_plan_steps(begun).counts().in_progress, 1);
         let write = TOOLS.iter().find(|t| t.name == "sync_file_write").unwrap();
         assert!(write.description.contains("`Waits for: <path of a plan>`"));
+    }
+
+    #[test]
+    fn an_agent_that_is_asked_what_is_next_knows_what_to_call_and_what_to_do_first() {
+        assert!(instructions::LOCAL.contains("Asked what is next"));
+        let list = |tools: &[Tool]| {
+            let tool = tools.iter().find(|t| t.name == "sync_files_list");
+            tool.unwrap().description
+        };
+        let here = list(TOOLS);
+        assert!(here.contains("asked what is next"), "{here}");
+        // The words of the answer, as the rules have them.
+        let places = [Place::CanStart, Place::InProgress, Place::NotStarted];
+        let places = places.map(|p| format!("`{}`", p.label()));
+        let held = [WAITS_FOR, WAITS_WITH, PART_OF].map(|text| {
+            let (words, _) = text.split_once('{').unwrap();
+            format!("`{words}…`")
+        });
+        let owner = format!("`{ITS_OWNER}`");
+        for says in places.iter().chain(&held).chain([&owner]) {
+            assert!(here.contains(says), "{says}: {here}");
+        }
+        // The server's list has no state of a plan, so its agent reads the lines.
+        let there = list(crate::connector::REMOTE_TOOLS);
+        for (text, state) in [(here, true), (there, false)] {
+            assert_eq!(text.contains("`state`"), state, "{text}");
+            assert!(text.contains("`Waits for: <path of a plan>`"), "{text}");
+            // What keeps two agents from one plan.
+            assert!(
+                text.contains("save its first step as `- [ ] (doing) <step>`"),
+                "{text}"
+            );
+            assert!(text.contains("refused as stale"), "{text}");
+        }
     }
 
     #[test]

@@ -1675,6 +1675,18 @@ fn file_entry() -> FileEntry {
             preview_path: None,
             fetch_failed: None,
         }),
+        plan: None,
+    }
+}
+
+fn plan_entry() -> FileEntry {
+    FileEntry {
+        path: "plans/card-reader.md".into(),
+        plan: Some(EntryPlan {
+            title: "Card reader".into(),
+            state: "Waits for “plans/order-online.md”, 2 of 6 done".into(),
+        }),
+        ..file_entry()
     }
 }
 
@@ -1926,7 +1938,7 @@ fn project_examples(out: &mut Vec<Example>) {
         &FilesList {
             project: project_ref(),
             folder: Some("/Users/ana/rondun/projects/shop/".into()),
-            files: vec![file_entry()],
+            files: vec![file_entry(), plan_entry()],
             read_only: vec![ReadOnlyPlace {
                 project: "brand".into(),
                 prefix: "design/".into(),
@@ -2129,6 +2141,7 @@ fn picture_entry(presence: rules::project_presence::Presence) -> FileEntry {
             preview_path: (presence != Presence::Going).then(preview_path),
             fetch_failed: None,
         }),
+        plan: None,
     }
 }
 

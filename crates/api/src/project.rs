@@ -772,6 +772,19 @@ pub struct FileEntry {
     /// What the file is, and whether its bytes are on this machine. `None` from an older core.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stored: Option<EntryStored>,
+    /// For a plan of this repository's project in `sync_files_list`. `None` for every other file
+    /// and in every other answer, and from an older core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<EntryPlan>,
+}
+
+/// A plan among the others of its project, as `rules::plan_order::listed` says it to an agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EntryPlan {
+    /// On one line, and cut when it is long.
+    pub title: String,
+    /// Where it stands: "Can start", "In progress, 2 of 6 done", "Waits for “plans/stock.md”".
+    pub state: String,
 }
 
 /// What `sync_files_list` answers.
