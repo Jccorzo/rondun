@@ -2975,6 +2975,10 @@ const TESTS: &[(&str, fn())] = &[
         "plans_order_double_click",
         plans_order::plans_order_double_click,
     ),
+    (
+        "plans_order_full_screen",
+        plans_order::plans_order_full_screen,
+    ),
     ("plans_order_can_start", plans_order::plans_order_can_start),
     ("plans_order_long", plans_order::plans_order_long),
     ("plans_order_told", plans_order::plans_order_told),

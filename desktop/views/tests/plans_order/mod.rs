@@ -12,7 +12,8 @@ use desktop_model::plans::{
 use desktop_model::props::ScreenProps;
 use gpui_kit::test::ElementSnapshot;
 use gpui_kit::{
-    ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Role,
+    ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput,
+    Point, Role,
 };
 use testkit::core::OrderFailure;
 
@@ -216,35 +217,39 @@ impl Live {
     /// one put there.
     fn double_click(&mut self, id: &str) {
         let position = self.find(id).bounds().center();
-        for click_count in [1, 2] {
-            let (button, modifiers) = (MouseButton::Left, Default::default());
-            let to = MouseMoveEvent {
-                position,
-                pressed_button: None,
-                modifiers,
-            };
-            let down = MouseDownEvent {
-                button,
-                position,
-                modifiers,
-                click_count,
-                first_mouse: false,
-            };
-            let up = MouseUpEvent {
-                button,
-                position,
-                modifiers,
-                click_count,
-            };
-            self.cx
-                .update_window(self.window, |_, window, cx| {
-                    window.dispatch_event(PlatformInput::MouseMove(to), cx);
-                    window.dispatch_event(PlatformInput::MouseDown(down), cx);
-                    window.dispatch_event(PlatformInput::MouseUp(up), cx);
-                })
-                .unwrap();
-            self.settle();
-        }
+        self.click_of_two(1, position);
+        self.click_of_two(2, position);
+    }
+
+    /// The first or the second click of a double click.
+    fn click_of_two(&mut self, click_count: usize, position: Point<Pixels>) {
+        let (button, modifiers) = (MouseButton::Left, Default::default());
+        let to = MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers,
+        };
+        let down = MouseDownEvent {
+            button,
+            position,
+            modifiers,
+            click_count,
+            first_mouse: false,
+        };
+        let up = MouseUpEvent {
+            button,
+            position,
+            modifiers,
+            click_count,
+        };
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.dispatch_event(PlatformInput::MouseMove(to), cx);
+                window.dispatch_event(PlatformInput::MouseDown(down), cx);
+                window.dispatch_event(PlatformInput::MouseUp(up), cx);
+            })
+            .unwrap();
+        self.settle();
     }
 
     fn hover(&mut self, id: &str) {
@@ -577,6 +582,58 @@ pub fn plans_order_double_click() {
     let text = live.text("reader");
     assert!(!text.contains("buy the card reader"), "{text}");
     assert!(text.contains("the owner: sign the contract"), "{text}");
+}
+
+/// A double click on a row of a project's tab shows the plan full screen, if both clicks fell on
+/// that row.
+pub fn plans_order_full_screen() {
+    let opened = |live: &Live| {
+        let file = live.tab().history.expect("an opened plan");
+        (file.file, file.full_screen)
+    };
+    // A row of the big list opens its plan in the tab. There the second click falls on the row of
+    // another plan, or on nothing.
+    let mut on_others = 0;
+    let rows = props(&scenes::plans_order()).groups;
+    for file in rows.iter().flat_map(|g| &g.rows).map(|r| &r.file) {
+        let mut live = Live::open(scenes::plans_order());
+        let at = live.find(&format!("plan-{file}")).bounds().center();
+        if !live.find("plans-list").bounds().contains(&at) {
+            continue;
+        }
+        live.double_click(&format!("plan-{file}"));
+        assert_eq!(opened(&live), (file.clone(), false));
+        let all = live.elements();
+        on_others += usize::from(all.iter().any(|e| {
+            let Some(ElementId::Name(id)) = e.path().last() else {
+                return false;
+            };
+            let other = id.strip_prefix("project-plan-");
+            other.is_some_and(|o| o != "list" && o != file) && e.bounds().contains(&at)
+        }));
+    }
+    assert!(on_others > 2, "{on_others}");
+
+    // Both on one row, whatever was clicked before.
+    let mut live = Live::open(scenes::plans_order_opened());
+    let mut files = live.tab().plans.groups.into_iter().flat_map(|g| g.rows);
+    let [one, two] = [(); 2].map(|()| files.next().expect("two plans").file);
+    let row = |file: &str| format!("project-plan-{file}");
+    live.click(&row(&one));
+    live.double_click(&row(&two));
+    assert_eq!(opened(&live), (two.clone(), true));
+
+    // The first on something else, after a click on that row.
+    let mut live = Live::open(scenes::plans_order_opened());
+    live.click(&row(&one));
+    let above = live.find("plans-count").bounds().center();
+    let [first, second] = [&one, &two].map(|file| live.find(&row(file)).bounds().center());
+    live.click_of_two(1, above);
+    live.click_of_two(2, first);
+    assert_eq!(opened(&live), (one.clone(), false));
+    live.click_of_two(1, first);
+    live.click_of_two(2, second);
+    assert_eq!(opened(&live), (one, false));
 }
 
 /// "N can start" leads to the first plan that can, and brings it into view.
