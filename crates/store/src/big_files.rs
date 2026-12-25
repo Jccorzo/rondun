@@ -120,8 +120,9 @@ pub(crate) fn note_stored(tx: &Transaction<'_>, id: &str, v: &ProjectFileView) -
 /// Puts a file's presence in step with its newest version, after the head moved:
 ///
 /// - newest in the bucket: a file with a presence keeps it (`NewVersion`); one on disk is
-///   `here`; one that never was is `coming` or `not_here` (`first_presence`). One not in the
-///   folder takes the team's newest as its base;
+///   `here`; one that never was, or that went with a delete which the team dropped for this
+///   version, is `coming` or `not_here` (`first_presence`). One not in the folder takes the
+///   team's newest as its base;
 /// - newest in the database, or a delete: no presence. One that was not in the folder is then
 ///   a file that never was here (to fetch as any), or one deleted.
 pub(crate) fn settle_presence(tx: &Transaction<'_>, id: &str, sandbox: bool) -> Result<()> {
@@ -133,7 +134,8 @@ pub(crate) fn settle_presence(tx: &Transaction<'_>, id: &str, sandbox: bool) -> 
     // A version newer than one whose fetch failed for good: that failure no longer counts.
     let failure_passed = r.fetch_failed_version.is_some()
         && fetches_again_by_itself(r.fetch_failed_version, r.head_version);
-    let next = match r.presence {
+    let went = r.presence == Some(Presence::Here) && !r.on_disk && clean(&r);
+    let next = match r.presence.filter(|_| !went) {
         Some(p) if failure_passed => {
             let p = presence_step(p, PresenceMove::NewVersion)?;
             let by_itself = fetches_by_itself(
@@ -627,6 +629,39 @@ mod tests {
             size,
             mtime_ns: 7,
             executable: false,
+        }
+    }
+
+    /// A big file removed here while a teammate saved a newer version: its delete is dropped, and the
+    /// file is one that this machine never had.
+    #[test]
+    fn a_big_file_whose_delete_the_team_dropped_is_not_here() {
+        for (size, there) in [(2, Presence::Coming), (100, Presence::NotHere)] {
+            let mut s = store();
+            let p = team_project(&mut s);
+            s.record_head(&p, &big_view("f", "a.mp4", 1, 2 * MIB, "aa"), false)
+                .unwrap();
+            s.arrived("f", 1, &stat("aa", 2 * MIB), None, T0).unwrap();
+            let removed = DiskChange {
+                project: p.clone(),
+                path: "a.mp4".into(),
+                new_id: "other".into(),
+                content: None,
+                seen: Some("aa".into()),
+                made_by: VersionSource::Folder,
+                session: None,
+            };
+            s.record_change(&removed, T0).unwrap();
+            s.claim_write("f", "w-1").unwrap().unwrap();
+            let newer = big_view("f", "a.mp4", 2, size * MIB, "bb");
+            let dropped = SyncMove::DeleteDropped {
+                disk_is_what_was_sent: true,
+            };
+            let answer = crate::project_files::tests::stale_without_copy(&newer);
+            let r = s.settle_write("w-1", dropped, &answer).unwrap();
+            assert_eq!((r.presence, r.on_disk), (Some(there), false));
+            assert_eq!((r.base_version, r.head_version), (2, 2));
+            assert_eq!(r.sync, FileSync::Synced);
         }
     }
 

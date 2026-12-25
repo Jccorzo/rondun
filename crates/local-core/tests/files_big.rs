@@ -1109,6 +1109,99 @@ async fn a_big_file_not_here_under_an_id_of_its_own_takes_the_teams() {
     }
 }
 
+/// This machine's store, opened a second time, to make the rows that an earlier rondun left.
+fn rows_of(m: &Machine) -> rusqlite::Connection {
+    let db = m.folders.data().join(store::FILE_NAME);
+    rusqlite::Connection::open(db).unwrap()
+}
+
+/// A person removes a big file here while a teammate saves a newer version of it. The team's stays,
+/// and comes here as a file does that this machine never had: by itself up to the setting. Also when
+/// the team's server didn't take the delete at first, and this machine heard of the newer version
+/// meanwhile, or when the answer to the delete was lost, and the file saved again after it.
+#[tokio::test]
+async fn a_big_file_removed_here_that_the_team_saved_again_comes_back() {
+    for (by_itself, first) in [
+        (true, "taken"),
+        (false, "taken"),
+        (true, "busy"),
+        (false, "busy"),
+        (true, "lost"),
+        (false, "lost"),
+    ] {
+        let fake = FakeServer::start().await;
+        let (ana, team, project) = team(&fake).await;
+        let mut m = Machine::of(&fake, &ana, &team, &project).await;
+        fake.save_big_file(&ana, &project, "a.mp4", &big(25), 0);
+        m.pass().await;
+        assert!(m.read("a.mp4").is_some());
+        if !by_itself {
+            let s = m.store.files_settings().unwrap();
+            let least = rules::project_presence::FETCH_UP_TO_MIN;
+            m.store.change_files_settings(s.version, least).unwrap();
+        }
+        std::fs::remove_file(m.folder().join("a.mp4")).unwrap();
+        let mut seen = 1;
+        if first == "lost" {
+            fake.lose_answer_once("project_file_delete");
+            m.pass().await;
+            seen = 2;
+        }
+        fake.save_big_file(&ana, &project, "a.mp4", &big(26), seen);
+        if first == "busy" {
+            let busy = rules::Refusal::new(rules::Code::Unavailable);
+            fake.refuse_once("project_file_delete", busy);
+            m.pass().await;
+            let row = m.row("a.mp4");
+            assert!(row.write_id.is_some() && row.head_version == 2, "{row:?}");
+        }
+        for _ in 0..2 {
+            m.pass().await;
+        }
+        let row = m.row("a.mp4");
+        let why = format!("by itself {by_itself}, the delete {first}: {row:?}");
+        let versions = (row.base_version, row.head_version);
+        assert_eq!(versions, (seen + 1, seen + 1), "{why}");
+        assert_eq!(row.sync, FileSync::Synced);
+        if !by_itself {
+            let there = (row.presence, row.on_disk);
+            assert_eq!(there, (Some(Presence::NotHere), false), "{why}");
+            m.store.get_asked(&row.id).unwrap();
+            m.pass().await;
+        }
+        assert_eq!(m.row("a.mp4").presence, Some(Presence::Here), "{why}");
+        assert!(m.read("a.mp4").as_deref() == Some(big(26).as_slice()));
+        let again = m.pass().await;
+        assert_eq!((again.sent, again.fetched, again.left), (0, 0, 0));
+    }
+}
+
+/// An earlier rondun left such a file as one that is here, with nothing in the folder. It comes when
+/// the team's list is read again.
+#[tokio::test]
+async fn a_big_file_said_to_be_here_that_is_not_comes_back() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    fake.save_big_file(&ana, &project, "a.mp4", &big(27), 0);
+    m.pass().await;
+    std::fs::remove_file(m.folder().join("a.mp4")).unwrap();
+    rows_of(&m)
+        .execute_batch(
+            "UPDATE project_files SET disk = 'gone', disk_sha256 = NULL, disk_size = NULL,
+               disk_mtime_ns = NULL, base_version = 0, base_sha256 = NULL;",
+        )
+        .unwrap();
+    let row = m.row("a.mp4");
+    assert_eq!(
+        (row.presence, row.sync),
+        (Some(Presence::Here), FileSync::Synced)
+    );
+    m.store.reset_cursor(&m.project).unwrap();
+    m.pass().await;
+    assert!(m.read("a.mp4").as_deref() == Some(big(27).as_slice()));
+}
+
 /// A PNG of `w` × `h`.
 fn png(w: u32, h: u32) -> Vec<u8> {
     let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([x as u8, y as u8, 90]));

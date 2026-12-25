@@ -1246,6 +1246,8 @@ fn settle_write(
                     "Only a delete answered stale with no conflict copy is dropped.",
                 ));
             }
+            // The list may have said it already, so nothing else tells whether the file comes here.
+            stored = Some(&now.file);
             let (version, deleted, sha) = head_of(&now.file);
             // Decided here, under the lock: still gone, or a new file at the path meanwhile,
             // which goes on its old base and meets the team's version as a conflict.
@@ -3194,7 +3196,7 @@ pub(crate) mod tests {
         assert_eq!(s.files(&p).unwrap(), vec![]);
     }
 
-    fn stale_without_copy(team: &ProjectFileView) -> WriteAnswer {
+    pub(crate) fn stale_without_copy(team: &ProjectFileView) -> WriteAnswer {
         WriteAnswer::Refused(ErrorBody {
             error: api::error::ErrorDetail {
                 code: Code::Stale.into(),
