@@ -380,6 +380,13 @@ C11. **Uploads to the team (2026-12-13).** Each checkpoint of a team repository 
     events. To do, one of the two: hold a session's end back until its waiting checkpoint is
     settled; or let the server take one checkpoint of a closed session for a short time after its
     last event, when it has no newer one. The second changes `crates/rules` and the server.
+    *Looked at again 2026-12-25:* it should be the second. Holding the end back is no small change
+    and makes worse what happens more often. The end frees the session's work item. A row that
+    another session queued after it, such as its claim of that item, would have to wait too, or the
+    server refuses it. The team would see the session open for as long as the upload takes, or the
+    network is away. A checkpoint is sent only when its repository has no row left to send, so the
+    two would wait for each other. And with an end 300 ms after the turn the checkpoint often isn't
+    on the shelf yet when the end is queued: nothing would say that there is something to wait for.
 C12. **Deleting saved work deletes it on the team server too.** `rondun checkpoint delete`
     deletes here at once and leaves `<seq>.withdraw.json` (`withdrawing`) for each checkpoint
     that was sent or may be in flight; the core's next pass sends the server's delete first,
@@ -2581,9 +2588,13 @@ Left open, each with what the code does:
     nobody is told that it was heard. After that each round sees to it, also when nothing else
     happens in the team (`store::deliveries::times_ran_out`). So whoever goes on with the work hears
     the message some seconds later, once. What a hook printed counts for its own conversation, also
-    when it notes that after the session's end. **Open:** a hook that printed a message and can't
+    when it notes that after the session's end. When the answer to a question took the question's
+    place by then, because the computer slept between the print and the note, the note says nothing
+    of the answer: it still waits. **Open:** a hook that printed a message and can't
     note it, because the store is busy until its deadline, counts as stopped, and the message is
-    heard twice. That is better than lost.
+    heard twice. That is better than lost. **Also open:** a hook in a fence says only the ids of
+    what it printed, so there such a late note still takes the answer for heard. To do: it says for
+    which session each message was, too (`api::local::FenceMessagesPrinted`).
 12. **Settled: an open question that comes back with the work is heard once.** A conversation hears a
     question, another one takes the work over, and the first takes it back and is closed and opened
     again before its next prompt. The notice that passes the question on is now compared with what
@@ -2598,6 +2609,13 @@ Left open, each with what the code does:
     server knows that it was shown. **Open:** a session that sends a question to itself. When it is
     over, whoever goes on with its work doesn't hear somebody else's answer: both are for the
     session that asked.
+14. **Settled: the sender goes on with the work itself.** It took the work over from the session it
+    wrote to, or a person linked the two. It isn't given its own words, also not when it was closed
+    and opened again since, or when another machine passes them on (`store::sent::Own`). Nobody else
+    heard the message, so it doesn't count as heard: it is still followed. The answer to a question
+    comes to the one who asked, or to whoever goes on after it. A notice goes to the session it was
+    sent to when that one works again, or to the next one that goes on with the work. After a day it
+    counts as not arrived, and its sender isn't told: it knows.
 
 ## Links between sessions (2026-12-24)
 
@@ -2866,7 +2884,7 @@ made on several branches. What was decided where they meet:
 ## Messages in a cloud session (2026-12-24)
 
 A Claude Code cloud session has no core: its hook asks the team server for the session's messages
-itself (`local_core::cloud_pair`). Five things made them come late or twice.
+itself (`local_core::cloud_pair`). Six things made them come late or twice, or be said not to have come, and one (6) still can.
 
 1. **Settled: a conversation that opens again gets only what it wasn't given.** When a sandbox
    sleeps, Claude Code ends the session, and the next message opens the conversation again. That is a
@@ -2876,10 +2894,15 @@ itself (`local_core::cloud_pair`). Five things made them come late or twice.
    the new session has those messages. It is the same on a person's machine. Only what a hook
    printed counts. **Open:** a sandbox that is made anew has an empty store, so there everything of
    the last day comes once more. Only the server can close that ("A message to a session that is
-   over", 8). **Also open:** a message sent to the session by its name that waited when the sandbox
-   went to sleep isn't given to the new session, and one sent to it while it sleeps isn't either (the
-   same section, 3). A message to everyone is. One to an item reaches no cloud session at all: on the
-   server a cloud session holds no item.
+   over", 8). **Also open, server:** a message sent to the session by its name that waited when the
+   sandbox went to sleep isn't given to the new session, and one sent to it while it sleeps isn't
+   either (the same section, 3). To do: the server lists it to the conversation's next session, as it
+   is, when it is sure that no other session of the conversation heard it. The rule for that is
+   `rules::message::surely_unheard`. The hook needs nothing new: it gives what it is listed, whoever
+   it was sent to, and reports it for its own session. That must stay so, and
+   `a_message_to_the_session_before_is_heard_once` in `crates/cli/tests/hook_cloud_pair.rs` sees to
+   it. A message to everyone is given to the new session. One to an item reaches no cloud session at
+   all: on the server a cloud session holds no item.
 2. **Settled: the newest message is given first.** An answer holds about 10,000 characters. Messages
    were given from the oldest on, so a new one waited behind every old one. Now the newest that fit
    go in, in the order they were sent, each with how long ago that was, and a last line says how
@@ -2917,6 +2940,32 @@ itself (`local_core::cloud_pair`). Five things made them come late or twice.
    them. Since 0.2.20 every step with tools does, on the session's main thread. The request that
    follows one step brings a message, and the next step gives it. In 0.2.19 the start that Claude
    Code sends when a subagent compacts gave it to the subagent, and it counted as the session's.
+6. **Open: a hook that can't read its store says that it has nothing to report** (`Messages::hears`
+   in `cmd/hook/messages.rs`), also when its agent was given a message. A server that lists a
+   message to the conversation's next session (1) takes that, at the end of a turn, for "everything
+   is told". The request with the session's end would still bring the report. When that one gets
+   lost too, the next session is listed the message. A sandbox with 0.2.19 or 0.2.20 then gives it a
+   second time. Since 0.2.21 the store knows that the session before was given it. To do: such a hook
+   sends nothing. Its events wait in the queue, and the next hook sends them with the report. A
+   request that names no session is no way out: with the end of its only session in it, that server
+   takes it for "everything is told" too.
+
+7. **Settled: a report that never arrived is made by the conversation's next session.** A hook reports
+   what it gave with the next event's request. When none of them reached the team server until the
+   sandbox slept, nobody said that the message was heard, and its sender read that it wasn't. Now
+   the next session's first request has it (`store::Store::reports_due`). It says so in its own name,
+   as it does for a message to the session before (1), and the server takes that. A report in the
+   name of the session before would be taken too, but the same request then reads a list for that
+   session. After that the server may no longer be sure that nobody heard what was sent to it while
+   it slept, and lists that to nobody. Only what a hook noted as printed is reported, so nothing
+   counts as heard that wasn't. **Open:** a server that doesn't have (1) yet leaves out such a report
+   of a message by name, and so does every server when a session on a computer took the work over in
+   between. A sandbox that is made anew has an empty store, and reports nothing. **Also open:** a
+   message by name that came with the list after a tool, when the sandbox stops before the next step
+   gives it and before the session's end is sent. The end then goes with the next session's request,
+   and the server can't tell that the old one gave nothing. So it lists the message to nobody. To
+   do: when that one had nothing to report, the next session first sends its end in a request of its
+   own that names no session. The server takes that for "everything is told".
 
 **Open: nothing wakes an idle cloud session.** A message that comes then waits for the next prompt.
 Claude Code has one way that needs no sign-in: a hook that runs in the background (`async` with

@@ -25,10 +25,10 @@
 use crate::error::word;
 use crate::sent::{self, Heard, Lines};
 use crate::{Result, Store, sessions};
-use api::MessageId;
 use api::delivery::{LISTED_MAX, SHOWN_MAX, SessionMessages, SessionShown};
 use api::requests::Board;
 use api::views::MessageView;
+use api::{MessageId, SessionId};
 use rules::message::{
     DeliveryMove, DeliveryState, GIVING_FOR, Hearing, MessageKind, MessageWord, NEWS_FOR, Passing,
     Reach, SentState, answer_id, delivery_now, delivery_step, heard_before, message_key,
@@ -48,6 +48,18 @@ const KEEP: Millis = Millis::days(30);
 pub struct TakenMessages {
     pub text: String,
     pub messages: Vec<MessageId>,
+    /// Those of them that were handed on, each with the session it is for. An answer has the id of
+    /// its question, and may take its place meanwhile ([`answer_there`]): this tells them apart.
+    pub handed: Vec<(MessageId, SessionId)>,
+}
+
+impl TakenMessages {
+    /// The session `message` is for, when that is another one than the one that took it.
+    fn for_session(&self, message: &MessageId) -> Option<&str> {
+        let mut handed = self.handed.iter();
+        let (_, to) = handed.find(|(id, _)| id == message)?;
+        Some(to.as_str())
+    }
 }
 
 /// What the core has to tell and ask the team server about a repository's messages.
@@ -102,6 +114,18 @@ fn settle(tx: &Transaction<'_>, session: &str, messages: &[MessageId]) -> Result
         }
     }
     Ok(())
+}
+
+/// SQL: what the agent of session `?1` was given and no report says yet: in this session, or in an
+/// earlier one of its conversation.
+fn unreported() -> String {
+    format!(
+        "state = 'given' AND (session_id = ?1 OR (for_session IS NULL AND session_id IN (
+           SELECT s.id FROM sessions n
+             JOIN sessions s ON {} AND s.generation < n.generation
+            WHERE n.id = ?1)))",
+        crate::session_links::same("s", "n")
+    )
 }
 
 /// The rows of `session` that are the message with `key`: its id and its state.
@@ -189,6 +213,24 @@ pub(crate) fn heard_for(
     let rows = rows_of(tx, whose, session, key, now)?;
     let heard = rows.iter().map(|(_, state)| state.heard());
     Ok(heard.max().unwrap_or_default())
+}
+
+/// Whether the answer to the question `id` that `session` asked was heard for it. The answer has the
+/// id of its question, which a session on the way may have been asked itself, or passed on to the one
+/// who asked: only a row with that id for the one who asked is the answer's.
+fn answer_heard(tx: &Transaction<'_>, session: &str, id: &str, now: Millis) -> Result<Hearing> {
+    let rows: Vec<(String, Option<i64>)> = tx
+        .prepare_cached(
+            "SELECT state, giving_until FROM message_deliveries
+              WHERE message_id = ?2 AND coalesce(for_session, session_id) = ?1",
+        )?
+        .query_map([session, id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut heard = Hearing::No;
+    for (state, until) in rows {
+        heard = heard.max(delivery_now(word(&state)?, until.map(Millis), now).heard());
+    }
+    Ok(heard)
 }
 
 /// What a hook took and didn't note in its time waits again ([`delivery_now`]). An open session's
@@ -311,18 +353,23 @@ fn list(
     }
     // Its own messages aren't given back to it, nor reported: nobody else heard them because of
     // that. But they keep their places in the server's list until they are reported, and a full list
-    // leaves newer messages out. So then its notices count as given. Its questions don't: under a
-    // question's id its answer comes.
+    // leaves newer messages out. So then its notices count as given. One to a session doesn't: it
+    // would count as heard by that one. Nor do its questions: under a question's id its answer comes.
     let own = sent::Own::of(tx, session)?;
     let full = listed.len() >= LISTED_MAX;
+    let makes_room = |m: &MessageView| full && m.is_notice() && m.to_session.is_none();
     let listed: Vec<&MessageView> = listed
         .iter()
-        .filter(|m| (full && m.is_notice()) || !own.has(m))
+        .filter(|m| makes_room(m) || !own.has(m))
         .collect();
     // What an earlier session's hook has to print now may never reach the agent: it is given here.
     let before = given_before(tx, session, now)?;
-    let has_before =
-        |m: &MessageView| before.get(&message_key(m.id.as_str(), session)) == Some(&Hearing::Yes);
+    // An answer is one to the session's own question, and its id is the question's. So what was
+    // given under that id before, or passed it on, was the question.
+    let has_before = |m: &MessageView| {
+        m.answer.is_none()
+            && before.get(&message_key(m.id.as_str(), session)) == Some(&Hearing::Yes)
+    };
     // What waits and isn't listed any more: answered or withdrawn, or shown by another report.
     let mut waiting: Vec<String> = tx
         .prepare_cached(
@@ -348,7 +395,11 @@ fn list(
                 let key = message_key(m.id.as_str(), session);
                 let mut has_it = has_before(m) || own.has(m);
                 let mut being_given = false;
-                for (id, state) in same_message(tx, session, &key, now)? {
+                let same = match m.answer {
+                    Some(_) => Vec::new(),
+                    None => same_message(tx, session, &key, now)?,
+                };
+                for (id, state) in same {
                     match state {
                         DeliveryState::Waiting => drop_row(tx, session, &id)?,
                         DeliveryState::Giving => being_given = true,
@@ -647,10 +698,9 @@ fn hand_on_one(
     if notice && followed == Some(SentState::Heard) && !open.contains_key(&key) {
         by_any = Hearing::Yes;
     }
-    // Only this machine gives or sends an answer. It has the id of its question, which a session on
-    // the way may have been asked itself: only a row for the one who asked is the answer's.
+    // Only this machine gives or sends an answer.
     if m.answer.is_some() {
-        by_any = by_any.max(heard_for(tx, to, &key, now)?);
+        by_any = by_any.max(answer_heard(tx, to, id, now)?);
     }
     // Of a notice too: it may pass on a question that this conversation was given before.
     let by_conversation = match way.reach.goes_on() {
@@ -697,8 +747,7 @@ fn hand_on_one(
     for session in &way.through {
         one_is_here |= lines.here(tx, session)?;
     }
-    let own_words =
-        m.answer.is_none() && m.from_session.as_ref().is_some_and(|s| s.as_str() == next);
+    let own_words = sent::Own::of(tx, &next)?.has(m);
     let answer_followed = m.answer.is_some() && followed.is_some();
     if own_words || !one_is_here || answer_followed {
         return Ok(true);
@@ -779,6 +828,31 @@ fn give(tx: &Transaction<'_>, m: &MessageView, to: &str, next: &str, now: Millis
     Ok(())
 }
 
+/// The hook of `session` printed `message`, which is for `to` when that is another session.
+fn printed(
+    tx: &Transaction<'_>,
+    session: &str,
+    message: &MessageId,
+    to: Option<&str>,
+    now: Millis,
+) -> Result<()> {
+    let from = state(tx, session, message.as_str(), now)?;
+    if let Some(given) = delivery_step(from, DeliveryMove::Printed) {
+        // The session may be over by now. Its own agent got it all the same, and a time after the
+        // end says that another one did ([`BY_ITS_AGENT`]).
+        tx.execute(
+            "UPDATE message_deliveries
+                SET state = ?3, view = NULL, giving_until = NULL,
+                    given_at = min(?4, coalesce(
+                      (SELECT ended_at FROM sessions WHERE id = ?1), ?4))
+              WHERE session_id = ?1 AND message_id = ?2 AND for_session IS ?5
+                AND state IN ('waiting', 'giving')",
+            params![session, message.as_str(), given.as_str(), now.0, to],
+        )?;
+    }
+    Ok(())
+}
+
 /// Of the sessions `handed` whose messages were handed on to `session`, those whose work goes on
 /// elsewhere by now, or whose link was taken back.
 fn no_longer_for<'a>(
@@ -806,8 +880,8 @@ fn no_longer_for<'a>(
 }
 
 impl Store {
-    /// Takes the team server's answer about one session: the reports it dealt with, and what the
-    /// session hasn't been shown.
+    /// Takes the team server's answer about one session: the reports it dealt with
+    /// ([`Store::reports_due`]), and what the session hasn't been shown.
     pub fn save_messages(
         &mut self,
         session: &str,
@@ -817,6 +891,15 @@ impl Store {
     ) -> Result<()> {
         self.write(now, |tx| {
             settle(tx, session, settled)?;
+            if let Some(to) = delivery_step(Some(DeliveryState::Given), DeliveryMove::Settled) {
+                let mut settles = tx.prepare_cached(&format!(
+                    "UPDATE message_deliveries SET state = ?3 WHERE message_id = ?2 AND {}",
+                    unreported()
+                ))?;
+                for m in settled {
+                    settles.execute(params![session, m.as_str(), to.as_str()])?;
+                }
+            }
             list(tx, session, listed, settled, now)
         })
     }
@@ -870,7 +953,7 @@ impl Store {
                             now,
                         ) =>
                     {
-                        views.push((m, for_session.map(api::SessionId::new)));
+                        views.push((m, for_session.map(SessionId::new)));
                     }
                     _ => {
                         tx.execute(
@@ -891,7 +974,8 @@ impl Store {
                 return Ok(None);
             };
             let mut messages = Vec::with_capacity(n);
-            for (m, _) in &views[..n] {
+            let mut handed = Vec::new();
+            for (m, to_another) in &views[..n] {
                 let from = state(tx, session, m.id.as_str(), now)?;
                 let Some(to) = delivery_step(from, DeliveryMove::Take) else {
                     continue;
@@ -910,14 +994,35 @@ impl Store {
                     ],
                 )?;
                 messages.push(m.id.clone());
+                handed.extend(to_another.clone().map(|to| (m.id.clone(), to)));
             }
-            Ok(Some(TakenMessages { text, messages }))
+            Ok(Some(TakenMessages {
+                text,
+                messages,
+                handed,
+            }))
         })
     }
 
     /// The hook printed the messages it took: the agent has them, and the report is due. Their
-    /// text is forgotten.
+    /// text is forgotten. What took the place of one of them since waits as before.
     pub fn messages_printed(
+        &mut self,
+        session: &str,
+        taken: &TakenMessages,
+        now: Millis,
+    ) -> Result<()> {
+        self.write(now, |tx| {
+            for m in &taken.messages {
+                printed(tx, session, m, taken.for_session(m), now)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The same for a fenced hook, which says only the ids: what is there under them counts as what
+    /// it printed.
+    pub fn messages_printed_by_id(
         &mut self,
         session: &str,
         messages: &[MessageId],
@@ -925,20 +1030,15 @@ impl Store {
     ) -> Result<()> {
         self.write(now, |tx| {
             for m in messages {
-                let from = state(tx, session, m.as_str(), now)?;
-                if let Some(to) = delivery_step(from, DeliveryMove::Printed) {
-                    // The session may be over by now. Its own agent got it all the same, and a time
-                    // after the end says that another one did ([`BY_ITS_AGENT`]).
-                    tx.execute(
-                        "UPDATE message_deliveries
-                            SET state = ?3, view = NULL, giving_until = NULL,
-                                given_at = min(?4, coalesce(
-                                  (SELECT ended_at FROM sessions WHERE id = ?1), ?4))
-                          WHERE session_id = ?1 AND message_id = ?2
-                            AND state IN ('waiting', 'giving')",
-                        params![session, m.as_str(), to.as_str(), now.0],
-                    )?;
-                }
+                let to: Option<Option<String>> = tx
+                    .query_row(
+                        "SELECT for_session FROM message_deliveries
+                          WHERE session_id = ?1 AND message_id = ?2",
+                        params![session, m.as_str()],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                printed(tx, session, m, to.flatten().as_deref(), now)?;
             }
             Ok(())
         })
@@ -952,24 +1052,27 @@ impl Store {
     pub fn messages_printed_last(
         self,
         session: &str,
-        messages: &[MessageId],
+        taken: &TakenMessages,
         now: Millis,
     ) -> Result<()> {
         let mut store = std::mem::ManuallyDrop::new(self);
         store.conn.execute_batch("PRAGMA synchronous = NORMAL;")?;
-        store.messages_printed(session, messages, now)
+        store.messages_printed(session, taken, now)
     }
 
     /// The messages given to `session`'s agent that the team server hasn't taken the report of,
-    /// at most [`SHOWN_MAX`].
+    /// at most [`SHOWN_MAX`]. Also what it was given in an earlier session of the conversation, one
+    /// that ended before any report of it arrived: then this one says it, in its own name, after its
+    /// own.
     pub fn reports_due(&mut self, session: &str, now: Millis) -> Result<Vec<MessageId>> {
         self.read(now, |tx| {
             Ok(tx
-                .prepare_cached(
-                    "SELECT message_id FROM message_deliveries
-                      WHERE session_id = ?1 AND state = 'given'
-                      ORDER BY given_at, message_id LIMIT ?2",
-                )?
+                .prepare_cached(&format!(
+                    "SELECT message_id FROM message_deliveries WHERE {}
+                      GROUP BY message_id
+                      ORDER BY max(session_id = ?1) DESC, min(given_at), message_id LIMIT ?2",
+                    unreported()
+                ))?
                 .query_map(params![session, SHOWN_MAX as i64], |r| {
                     r.get::<_, String>(0)
                 })?
@@ -1143,7 +1246,7 @@ mod tests {
         // A second hook at the same moment gets nothing, and it isn't reported yet.
         assert_eq!(s.take_messages(&me, 10_000, T0).unwrap(), None);
         assert!(s.reports_due(&me, T0).unwrap().is_empty());
-        s.messages_printed(&me, &taken.messages, T0).unwrap();
+        s.messages_printed(&me, &taken, T0).unwrap();
         assert_eq!(s.reports_due(&me, T0).unwrap(), ids(&["m-1"]));
         let kept: Option<String> = s
             .conn()
@@ -1201,7 +1304,7 @@ mod tests {
             .unwrap();
         let taken = s.take_messages(&me, 10_000, T0).unwrap().unwrap();
         assert_eq!(taken.messages, ids(&["m-2"]));
-        s.messages_printed(&me, &taken.messages, T0).unwrap();
+        s.messages_printed(&me, &taken, T0).unwrap();
         // A notice to everyone, read a day later.
         let everyone = MessageView {
             to_session: None,
@@ -1245,7 +1348,7 @@ mod tests {
     fn pages(s: &mut Store, session: &str, now: Millis) -> Vec<Vec<MessageId>> {
         let mut out = Vec::new();
         while let Some(taken) = s.take_messages(session, 10_000, now).unwrap() {
-            s.messages_printed(session, &taken.messages, now).unwrap();
+            s.messages_printed(session, &taken, now).unwrap();
             out.push(taken.messages);
         }
         out
@@ -1259,14 +1362,14 @@ mod tests {
         s.save_messages(&me, &notices(40), &[], now).unwrap();
         let first = s.take_messages(&me, 10_000, now).unwrap().unwrap();
         assert_eq!(first.messages[0].as_str(), "m-039");
-        s.messages_printed(&me, &first.messages, now).unwrap();
+        s.messages_printed(&me, &first, now).unwrap();
         // One more is sent while 30 old ones still wait.
         let given = first.messages.len();
         s.save_messages(&me, &notices(41), &first.messages, now)
             .unwrap();
         let next = s.take_messages(&me, 10_000, now).unwrap().unwrap();
         assert_eq!(next.messages[0].as_str(), "m-040");
-        s.messages_printed(&me, &next.messages, now).unwrap();
+        s.messages_printed(&me, &next, now).unwrap();
         // The old ones follow, each once.
         let mut all: Vec<MessageId> = pages(&mut s, &me, now).concat();
         all.extend(first.messages);
@@ -1290,7 +1393,7 @@ mod tests {
         let now = after(3_600_000);
         s.save_messages(&me, &notices(3), &[], now).unwrap();
         let given = s.take_messages(&me, 10_000, now).unwrap().unwrap();
-        s.messages_printed(&me, &given.messages, now).unwrap();
+        s.messages_printed(&me, &given, now).unwrap();
         // Two more come: a hook took one of them, and was stopped before it printed it.
         s.save_messages(&me, &notices(4), &given.messages, now)
             .unwrap();
@@ -1305,7 +1408,7 @@ mod tests {
         let mut due = s.reports_due(&again, now).unwrap();
         due.sort();
         assert_eq!(due, ids(&["m-000", "m-001", "m-002"]));
-        s.messages_printed(&again, &taken.messages, now).unwrap();
+        s.messages_printed(&again, &taken, now).unwrap();
 
         // Another conversation gets everything, and a third opening of this one nothing.
         let other = session(&mut s, "conv-2", 20);
@@ -1370,14 +1473,33 @@ mod tests {
         s.save_messages(&again, &[answered], &[], now).unwrap();
         assert_eq!(pages(&mut s, &again, now).concat(), ids(&["m-004"]));
         // An id that the hook was told in error hides only what the connector could have sent.
-        let to_me = MessageView {
-            to_session: Some(api::SessionId::new(&again)),
-            ..notices(6).remove(5)
-        };
-        s.sent_through_connector(&again, &ids(&["m-005"]), now)
+        let to_me = to(&again, FIRST);
+        s.sent_through_connector(&again, &ids(&[FIRST]), now)
             .unwrap();
         s.save_messages(&again, &[to_me], &[], now).unwrap();
-        assert_eq!(pages(&mut s, &again, now).concat(), ids(&["m-005"]));
+        assert_eq!(pages(&mut s, &again, now).concat(), ids(&[FIRST]));
+    }
+
+    /// The session's reports never arrived. The conversation's next one makes them, after its own,
+    /// and nobody makes them again.
+    #[test]
+    fn the_next_session_makes_the_reports_that_never_arrived() {
+        let mut s = store();
+        let me = session(&mut s, "conv-1", 1);
+        let other = session(&mut s, "conv-2", 2);
+        s.save_messages(&me, &notices(2), &[], T0).unwrap();
+        assert_eq!(pages(&mut s, &me, T0).concat().len(), 2);
+        let again = open_again(&mut s, "conv-1", 10, after(1));
+        s.save_messages(&again, &[to(&again, FIRST)], &[], after(2))
+            .unwrap();
+        assert_eq!(pages(&mut s, &again, after(2)).concat(), ids(&[FIRST]));
+        let due = s.reports_due(&again, after(3)).unwrap();
+        assert_eq!(due, ids(&[FIRST, "m-000", "m-001"]));
+        assert_eq!(s.reports_due(&other, after(3)).unwrap(), []);
+        s.save_messages(&again, &[], &due, after(3)).unwrap();
+        for session in [&me, &again] {
+            assert_eq!(s.reports_due(session, after(4)).unwrap(), []);
+        }
     }
 
     /// The team server lists the 50 oldest messages a session hasn't been shown. A conversation's
@@ -1507,7 +1629,9 @@ mod tests {
 
     /// The session that goes on with the work was asked the question itself, and somebody else answers
     /// it. The answer has the id of the question. It is given once, whatever became of the question:
-    /// not yet while a hook is giving that one, or while it is to be reported.
+    /// not yet while a hook is giving that one, or while it is to be reported. A hook that notes the
+    /// question after the answer took its place, because the computer slept, notes nothing: nobody
+    /// has the answer by then.
     #[test]
     fn an_answer_takes_the_place_of_its_question() {
         #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1515,12 +1639,14 @@ mod tests {
             Waits,
             Printed,
             HookStopped,
+            NotedLate,
             Reported,
         }
         for case in [
             Question::Waits,
             Question::Printed,
             Question::HookStopped,
+            Question::NotedLate,
             Question::Reported,
         ] {
             let mut s = store();
@@ -1537,14 +1663,17 @@ mod tests {
             };
             s.save_messages(&next, std::slice::from_ref(&question), &[], T0)
                 .unwrap();
-            let mut taken = Vec::new();
-            if case != Question::Waits {
-                let took = s.take_messages(&next, 10_000, T0).unwrap().unwrap();
-                taken = took.messages;
-            }
+            let taken = match case {
+                Question::Waits => None,
+                _ => s.take_messages(&next, 10_000, T0).unwrap(),
+            };
+            let notes = |s: &mut Store, now| {
+                let taken = taken.as_ref().expect("the hook took it");
+                s.messages_printed(&next, taken, now).unwrap();
+            };
             if case == Question::Reported {
-                s.messages_printed(&next, &taken, T0).unwrap();
-                s.save_messages(&next, &[], &taken, T0).unwrap();
+                notes(&mut s, T0);
+                s.save_messages(&next, &[], &ids(&[FIRST]), T0).unwrap();
             }
             let answer = MessageView {
                 word: MessageWord::Answered.into(),
@@ -1555,11 +1684,11 @@ mod tests {
             s.write(after(1), |tx| wait_for(tx, &old, &answer)).unwrap();
             copy_comes(&mut s, &old, (vec![], vec![]), 1, after(1));
             let mut now = after(1);
-            if matches!(case, Question::Printed | Question::HookStopped) {
+            if !matches!(case, Question::Waits | Question::Reported) {
                 assert_eq!(s.take_messages(&next, 10_000, now).unwrap(), None);
             }
             if case == Question::Printed {
-                s.messages_printed(&next, &taken, now).unwrap();
+                notes(&mut s, now);
                 copy_comes(&mut s, &old, (vec![], vec![]), 2, now);
                 assert_eq!(s.take_messages(&next, 10_000, now).unwrap(), None);
                 let due = s.deliveries_due(&repository, now).unwrap().unwrap();
@@ -1567,16 +1696,21 @@ mod tests {
                 s.deliveries_answered(&repository, &due, Some((&[], now)), now)
                     .unwrap();
             }
-            if case == Question::HookStopped {
+            if matches!(case, Question::HookStopped | Question::NotedLate) {
                 now = after(GIVING_FOR.0);
                 s.follow_sent(&repository, &[], now).unwrap();
+            }
+            if case == Question::NotedLate {
+                notes(&mut s, now);
+                let due = s.deliveries_due(&repository, now).unwrap();
+                assert!(due.is_none_or(|due| due.shown.is_empty()), "nobody has it");
             }
             // A list of before the answer comes late.
             s.save_messages(&next, std::slice::from_ref(&question), &[], now)
                 .unwrap();
             let given = s.take_messages(&next, 10_000, now).unwrap().expect("it");
             assert!(given.text.contains("Port 8080."), "{case:?}: {given:?}");
-            s.messages_printed(&next, &given.messages, now).unwrap();
+            s.messages_printed(&next, &given, now).unwrap();
             assert_eq!(s.take_messages(&next, 10_000, now).unwrap(), None);
             let due = s.deliveries_due(&repository, now).unwrap().unwrap();
             assert_eq!(due.shown[0].session.as_str(), old, "{case:?}");
@@ -1606,7 +1740,7 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(passing(&mut s), Passing::On);
-        s.messages_printed(&next, &taken.messages, T0).unwrap();
+        s.messages_printed(&next, &taken, T0).unwrap();
         assert_eq!(passing(&mut s), Passing::Heard);
     }
 
@@ -1808,7 +1942,7 @@ mod tests {
         s.save_messages(&me, &[message("m-1", "Hi")], &[], T0)
             .unwrap();
         let taken = s.take_messages(&me, 10_000, T0).unwrap().unwrap();
-        s.messages_printed_last(&me, &taken.messages, T0).unwrap();
+        s.messages_printed_last(&me, &taken, T0).unwrap();
         let mut next = Store::open(&file).unwrap();
         assert_eq!(next.reports_due(&me, T0).unwrap(), ids(&["m-1"]));
         drop(next);

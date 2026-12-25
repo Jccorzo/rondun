@@ -40,7 +40,7 @@ use api::views::MessageView;
 use api::{MessageId, SessionId, Word};
 use rules::actions::Surface;
 use rules::message::{
-    Address, Fate, Followed, Hearing, Line, MessageKind, NotArrived, Passing, Reach, SentMove,
+    Fate, Followed, Hearing, Line, MessageKind, NEWS_FOR, NotArrived, Passing, Reach, SentMove,
     SentState, Way, answer_for_successor, answer_id, fate, for_successor, heard_after_all_line,
     heard_before, message_key, others_may_pass_on, passed_on, passed_on_id, passed_on_line, send,
     sent_step, unlisted_is_closed, waits_line, way,
@@ -336,10 +336,12 @@ fn under(id: &str, first_to: &str, session: &str) -> Option<String> {
 /// What a conversation sent itself, in any of its sessions: its agent has these words. The team
 /// server lists a message for every session but the one that sent it. So it lists them for the
 /// conversation's next session, and for every session when they were sent through the connector,
-/// which names none ([`Store::sent_through_connector`]).
+/// which names none ([`Store::sent_through_connector`]). And when the conversation goes on with the
+/// work of the one it wrote to, another machine may pass its own words on to it, from nobody.
 pub(crate) struct Own {
     sessions: HashSet<String>,
-    messages: HashSet<String>,
+    /// [`message_key`] of what this machine sent for them.
+    keys: HashSet<String>,
 }
 
 impl Own {
@@ -351,12 +353,15 @@ impl Own {
                 .query_map([session], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?)
         };
+        let mut sessions = read(&format!(
+            "SELECT s.id FROM sessions n JOIN sessions s ON {same} WHERE n.id = ?1"
+        ))?;
+        // Of one of another machine only that is known.
+        sessions.insert(session.to_owned());
         Ok(Own {
-            sessions: read(&format!(
-                "SELECT s.id FROM sessions n JOIN sessions s ON {same} WHERE n.id = ?1"
-            ))?,
-            messages: read(&format!(
-                "SELECT m.id FROM sessions n JOIN sessions s ON {same}
+            sessions,
+            keys: read(&format!(
+                "SELECT m.key FROM sessions n JOIN sessions s ON {same}
                    JOIN sent_messages m ON m.from_session = s.id
                   WHERE n.id = ?1 AND m.why = '{}'",
                 Followed::Sent
@@ -364,17 +369,21 @@ impl Own {
         })
     }
 
-    /// Whether `m` is one of them. The answer to an own question isn't. A message that names no
-    /// session is one only when the connector could have sent it as this conversation's notice.
+    /// Whether `m` is one of them. The answer to an own question isn't. One that names no session
+    /// is a notice that the connector sent for this conversation, or one that passes its words on.
     pub(crate) fn has(&self, m: &MessageView) -> bool {
-        match &m.from_session {
-            _ if m.answer.is_some() => false,
-            Some(session) => self.sessions.contains(session.as_str()),
-            None => {
-                m.is_notice()
-                    && m.address() == Address::Everyone
-                    && self.messages.contains(m.id.as_str())
-            }
+        let to = m.to_session.as_ref().map_or("", SessionId::as_str);
+        let from = m.from_session.as_ref().map(SessionId::as_str);
+        m.answer.is_none()
+            && (from.is_some() || m.is_notice())
+            && self.sent(from, &message_key(m.id.as_str(), to))
+    }
+
+    /// Whether the message with `key`, which names its sender as `from`, is one of them.
+    fn sent(&self, from: Option<&str>, key: &str) -> bool {
+        match from {
+            Some(session) => self.sessions.contains(session),
+            None => self.keys.contains(key),
         }
     }
 }
@@ -532,13 +541,18 @@ enum Next {
     Ask(Vec<String>),
     /// A notice that this one of the sessions on its way heard.
     Heard(String),
-    /// Nothing more to do: a question that is closed, a notice to nobody in particular, or one
-    /// whose sender goes on with the work itself.
+    /// Nothing more to do: a question that is closed, or a notice to nobody in particular.
     Done,
     /// The question of a session of this machine was answered.
     Answered(Box<MessageView>),
     PassOn(String),
-    GiveUp(NotArrived),
+    /// Its sender goes on with the work itself, so there is nothing to tell it. `gives_up`: a notice
+    /// that nobody heard for a day.
+    WithItsSender {
+        gives_up: bool,
+    },
+    /// Nobody heard it. `None`: its sender went on with the work, and knows it.
+    GiveUp(Option<NotArrived>),
 }
 
 /// What a move does with the line its sender is still to be told.
@@ -594,13 +608,16 @@ impl SentRow {
             }
         }
         let reach = lines.way(tx, &to.now)?.reach;
-        let fate = fate(self.kind, false, Some(reach), self.sent_at, now);
-        if let Fate::PassOn(next) | Fate::HandOn(next) = &fate
-            // Who sent it goes on with the work now, and knows it.
-            && self.from_session.as_ref() == Some(next)
+        // Who sent it goes on with the work now, and knows it. Nobody else heard it: the work may go
+        // on once more, or the session it was sent to come back. And a question has no answer yet.
+        if let Some(next) = reach.goes_on()
+            && self.is_from(tx, next)?
         {
-            return Ok(Next::Done);
+            let gives_up = self.kind == MessageKind::Notice
+                && now.0.saturating_sub(self.sent_at.0) >= NEWS_FOR.0;
+            return Ok(Next::WithItsSender { gives_up });
         }
+        let fate = fate(self.kind, false, Some(reach), self.sent_at, now);
         if let (MessageKind::Question, Fate::PassOn(next)) = (self.kind, &fate) {
             let key = message_key(&self.id, &to.first);
             let by_conversation = heard_by_conversation(tx, next, &key, now)?;
@@ -621,8 +638,22 @@ impl SentRow {
             }
             Fate::PassOn(_) | Fate::NotArrived(_) if !ask.is_empty() => Next::Ask(ask),
             Fate::PassOn(next) => Next::PassOn(next),
-            Fate::NotArrived(why) => Next::GiveUp(why),
+            Fate::NotArrived(why) => {
+                // Who would be told is who would have heard it.
+                let mut its_sender_went_on = false;
+                for later in through.iter().skip(1) {
+                    its_sender_went_on = its_sender_went_on || self.is_from(tx, later)?;
+                }
+                Next::GiveUp((!its_sender_went_on).then_some(why))
+            }
         })
+    }
+
+    /// Whether the conversation of `session` sent it.
+    fn is_from(&self, tx: &Transaction<'_>, session: &str) -> Result<bool> {
+        let first = self.to.as_ref().map_or("", |to| &to.first);
+        let key = message_key(&self.id, first);
+        Ok(Own::of(tx, session)?.sent(self.from_session.as_deref(), &key))
     }
 
     /// The sessions on its way, by what is known here: from the one it was sent to, from the one
@@ -684,6 +715,17 @@ impl SentRow {
         Ok(())
     }
 
+    /// Its sender goes on with the work itself, and isn't told what it wasn't told yet.
+    fn is_with_its_sender(&self, tx: &Transaction<'_>, gives_up: bool) -> Result<()> {
+        let mv = match self.state {
+            SentState::NotArrived if self.asker().is_some() => SentMove::Told,
+            SentState::UnderWay if gives_up => SentMove::GiveUp,
+            _ => return Ok(()),
+        };
+        self.moves(tx, mv, Says::Nothing)?;
+        Ok(())
+    }
+
     /// Of a question: what is to be done when it is closed, or not known to be open. `None`: it is
     /// open.
     ///
@@ -720,12 +762,13 @@ impl SentRow {
     }
 
     /// Moves it, guarded by the state and the message it was read with. Whether it moved. `says`:
-    /// what becomes of the line its sender wasn't given yet.
+    /// what becomes of the line its sender wasn't given yet. One that didn't arrive, with nothing to
+    /// tell its sender, is one that the sender knows of.
     ///
     /// While it is followed, it keeps since when, by this machine's clock, which says when a day
     /// has passed, and the feed number by then: only a copy of the board read later knows it.
     fn moves(&self, tx: &Transaction<'_>, mv: SentMove, says: Says<'_>) -> Result<bool> {
-        let Some(to) = sent_step(self.state, mv) else {
+        let Some(mut to) = sent_step(self.state, mv) else {
             return Ok(false);
         };
         let (new_line, line) = match says {
@@ -734,6 +777,9 @@ impl SentRow {
             Says::Nothing => (true, None),
             Says::This(line) => (true, Some(line)),
         };
+        if new_line && line.is_none() && self.asker().is_some() {
+            to = sent_step(to, SentMove::Told).unwrap_or(to);
+        }
         let n = tx.execute(
             "UPDATE sent_messages SET state = ?1,
                  sent_at = CASE WHEN ?7 THEN coalesce(sent_at, (SELECT now FROM temp.clock)) END,
@@ -1354,8 +1400,9 @@ impl Store {
                         row.pass_on(tx, &to, now)?;
                         queued = true;
                     }
+                    Next::WithItsSender { gives_up } => row.is_with_its_sender(tx, gives_up)?,
                     Next::GiveUp(why) => {
-                        let line = row.not_arrived(why);
+                        let line = why.and_then(|why| row.not_arrived(why));
                         let says = line.as_deref().map_or(Says::Nothing, Says::This);
                         row.moves(tx, SentMove::GiveUp, says)?;
                     }

@@ -184,7 +184,7 @@ impl Endpoint {
             let printed: FenceMessagesPrinted =
                 serde_json::from_value(req.body.ok_or_else(input)?).map_err(|_| input())?;
             self.local
-                .with(|s, now| s.messages_printed(session, &printed.messages, now))
+                .with(|s, now| s.messages_printed_by_id(session, &printed.messages, now))
                 .map_err(store_error)?;
         } else {
             let confirm: FenceConfirm =

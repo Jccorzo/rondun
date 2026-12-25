@@ -23,17 +23,21 @@ use rules::session::{Agent, HookEvent, PauseReason};
 use rules::session_link::LinkState;
 use rules::takeover::TakeoverReason;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use store::{Event, RepositorySpec, SessionRow, Store, TakenMessages};
 use testkit::server::{FakeServer, TestPerson, new_id};
 
-/// The machines' clock. Each test runs in a process of its own.
-static CLOCK: AtomicI64 = AtomicI64::new(0);
+thread_local! {
+    /// The machines' clock. A test and all that it starts run on a thread of its own, so each test
+    /// has its own clock, also when several run in one process.
+    static CLOCK: Cell<i64> = const { Cell::new(0) };
+}
 static SEQ: AtomicI64 = AtomicI64::new(1);
 
 fn now() -> Millis {
-    Millis(CLOCK.load(Ordering::SeqCst))
+    Millis(CLOCK.get())
 }
 
 struct Machine {
@@ -164,7 +168,7 @@ impl Machine {
     /// The second half: the hook printed it, and notes that.
     fn notes(&self, session: &str, taken: &TakenMessages) {
         self.local
-            .with(|s, now| s.messages_printed(session, &taken.messages, now))
+            .with(|s, now| s.messages_printed(session, taken, now))
             .unwrap();
     }
 
@@ -332,7 +336,7 @@ impl Machine {
 
 async fn world() -> World {
     let fake = FakeServer::start().await;
-    CLOCK.store(fake.clock.now().0, Ordering::SeqCst);
+    CLOCK.set(fake.clock.now().0);
     let person = fake.add_person("Ana");
     let team = fake.add_team(&person);
     let ana = Machine::joined(&fake, &person, &team, "ana-mac").await;
@@ -371,7 +375,7 @@ impl World {
     /// Time passes for the server and the machines.
     fn later(&self, by: Millis) {
         self.fake.clock.advance(by);
-        CLOCK.store(self.fake.clock.now().0, Ordering::SeqCst);
+        CLOCK.set(self.fake.clock.now().0);
     }
 }
 
@@ -844,6 +848,42 @@ async fn a_sender_that_goes_on_with_the_work_itself_hears_nothing_of_its_own() {
     assert_eq!(status, 409, "{answer}");
     let why = answer["error"]["message"].as_str().unwrap();
     assert!(why.contains("yourself"), "{why}");
+}
+
+/// Its conversation was closed and opened again before that, or wrote to itself: its own words
+/// don't come back to it as another one's, also when another machine passes them on.
+#[tokio::test]
+async fn a_conversation_never_hears_its_own_words_from_a_session_it_goes_on_with() {
+    for case in ["took over", "took over from a teammate", "wrote to itself"] {
+        let w = world().await;
+        let bob = w.bob().await;
+        let mut to = w.old.clone();
+        if case == "took over from a teammate" {
+            w.ana.stops("old").await;
+            to = bob.takes_over(&w.fake, &w.old, "second").await;
+            w.ana.round().await;
+        }
+        if case == "wrote to itself" {
+            to = w.other.clone();
+        }
+        let (status, answer) = w.ana.notice(&w.other, &to.handle, "The tests moved.");
+        assert_eq!(status, 202, "{case}: {answer}");
+        w.ana.round().await;
+        w.ana.event("other", HookEvent::End);
+        let mut all = w.ana.opens_again("other").await;
+        if to.id != w.other.id {
+            if case == "took over from a teammate" {
+                bob.stops("second").await;
+            }
+            w.ana.takes_over(&w.fake, &to, "other").await;
+        }
+        for _ in 0..3 {
+            bob.round().await;
+            all += &w.ana.listens("other").await;
+            w.later(OWN_MACHINE_FIRST);
+        }
+        assert_eq!(times(&all, "The tests moved."), 0, "{case}: {all}");
+    }
 }
 
 /// The network fails while the message is passed on: it is heard once all the same.
@@ -1812,6 +1852,112 @@ async fn an_answer_from_somebody_else_goes_to_the_asker_that_comes_back_first() 
     assert_eq!(times(&text, "> Port 8080."), 1, "{text}");
     let all = w.ana.listens("other").await;
     assert_eq!(times(&all, "Port 8080."), 0, "{all}");
+}
+
+/// The one who asked goes on with the work of the session it asked, and a third one answers. That is
+/// news for it: also when the question came to it with the work, and when it is closed at that
+/// moment and opened again.
+#[tokio::test]
+async fn an_answer_comes_to_an_asker_that_goes_on_with_the_work_itself() {
+    for (way, closed) in [
+        ("over a third session", false),
+        ("a takeover", true),
+        ("a link", true),
+    ] {
+        let why = format!("{way}, closed and opened again: {closed}");
+        let w = world().await;
+        let third = w.ana.start("third");
+        w.ana.question(&w.other, &w.old.handle, "Which port?");
+        w.ana.round().await;
+        let board =
+            |s: &mut Store, now| s.board(&w.ana.repo, rules::actions::Surface::Command, now);
+        let id = w.ana.local.with(board).unwrap().questions[0].id.clone();
+        match way {
+            "over a third session" => {
+                let middle = w.ana.takes_over(&w.fake, &w.old, "middle").await;
+                w.ana.round().await;
+                w.ana.takes_over(&w.fake, &middle, "other").await;
+            }
+            "a takeover" => {
+                w.ana.takes_over(&w.fake, &w.old, "other").await;
+            }
+            _ => {
+                w.ana.event("old", HookEvent::End);
+                w.later(Millis::SECOND);
+                w.ana.event("other", HookEvent::TurnDone);
+                w.ana.says(&w.old, &w.other, LinkState::Linked);
+            }
+        }
+        let mut all = w.ana.listens("other").await;
+        let answer = json!({"session": third.handle, "message": id, "answer": "Port 8080."});
+        let (status, answer) = w.ana.call("sync_answer", answer);
+        assert_eq!(status, 202, "{why}: {answer}");
+        w.ana.round().await;
+        if closed {
+            w.ana.event("other", HookEvent::End);
+            w.ana.round().await;
+            w.later(Millis::SECOND);
+            all += &w.ana.opens_again("other").await;
+        }
+        all += &w.ana.listens("other").await;
+        w.later(GIVING_FOR);
+        all += &w.ana.listens("other").await;
+        assert_eq!(times(&all, "> Port 8080."), 1, "{why}: {all}");
+        assert!(w.fake.shown_to(&id).contains(&SessionId::new(&w.other.id)));
+    }
+}
+
+/// The one who wrote to a session goes on with its work for a while, and then the session works
+/// again: nobody heard the message until then, and no board says so.
+#[tokio::test]
+async fn a_message_whose_sender_went_on_with_the_work_for_a_while_is_heard_by_its_session() {
+    for taken_back in [false, true] {
+        let w = world().await;
+        w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+        w.ana.question(&w.other, &w.old.handle, "Which port?");
+        w.ana.round().await;
+        w.ana.event("old", HookEvent::End);
+        w.later(Millis::SECOND);
+        w.ana.event("other", HookEvent::TurnDone);
+        w.ana.says(&w.old, &w.other, LinkState::Linked);
+        let mut told = w.ana.listens("other").await;
+        assert_eq!(w.ana.word("The tests moved."), "passed_on");
+        if taken_back {
+            w.ana.says(&w.old, &w.other, LinkState::Dismissed);
+            told += &w.ana.listens("other").await;
+        }
+        w.later(Millis::MINUTE);
+        let all = w.ana.opens_again("old").await;
+        for body in ["The tests moved.", "Which port?"] {
+            assert_eq!(times(&all, body), 1, "{all}");
+        }
+        told += &w.ana.listens("other").await;
+        assert!(!told.contains("didn't arrive"), "{told}");
+        assert!(!told.contains("after all"), "{told}");
+        assert_eq!(w.ana.word("The tests moved."), "shown");
+    }
+}
+
+/// The same, and the session never works again: its sender did the work, so it isn't told that the
+/// message didn't arrive.
+#[tokio::test]
+async fn a_sender_that_went_on_with_the_work_is_not_told_that_its_message_did_not_arrive() {
+    let w = world().await;
+    w.ana.notice(&w.other, &w.old.handle, "The tests moved.");
+    w.ana.round().await;
+    w.ana.event("old", HookEvent::End);
+    w.later(Millis::SECOND);
+    w.ana.event("other", HookEvent::TurnDone);
+    w.ana.says(&w.old, &w.other, LinkState::Linked);
+    let mut told = w.ana.listens("other").await;
+    w.later(Millis::DAY);
+    told += &w.ana.listens("other").await;
+    w.ana.event("other", HookEvent::End);
+    w.ana.round().await;
+    w.later(rules::message::COMES_BACK);
+    w.ana.round().await;
+    told += &w.ana.opens_again("other").await;
+    assert_eq!(times(&told, "The tests moved."), 0, "{told}");
 }
 
 /// The conversation is opened again and works: the link is over with that, and the hook that runs

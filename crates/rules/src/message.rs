@@ -10,7 +10,7 @@
 //! machine reports that. Only the report makes the message "shown" ([`DeliveryState`]).
 
 use crate::refusal::{Code, Refusal, refuse};
-use crate::session::{HookEvent, Thread};
+use crate::session::{HookEvent, SessionState, Thread};
 use crate::{ClosedList, Millis, closed_list};
 
 closed_list! {
@@ -769,6 +769,65 @@ pub fn message_key(id: &str, to: &str) -> String {
     }
 }
 
+// ---- A message by name, and the next session of a cloud conversation ----
+
+/// What the team server notes of the messages it listed to a cloud session: with each list, and
+/// with each event of the session after that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Listed {
+    /// When the last list had been read, by the server's clock.
+    pub at: Millis,
+    /// Whether the session's last event is the end of a turn or of the session, and the server has
+    /// every report its hooks had to make by then.
+    pub all_told: bool,
+    /// The number of the session's event the note is from.
+    pub seq: i64,
+}
+
+/// What the team server knows of one session and one message, for [`surely_unheard`]. The message
+/// was sent by name to this session, or to another one of its conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnheardFacts {
+    /// When the message was sent, by the server's clock.
+    pub sent_at: Millis,
+    /// Whether it was sent to this very session.
+    pub by_name: bool,
+    /// Whether this session reported that its agent was given the message.
+    pub receipt: bool,
+    pub state: SessionState,
+    /// The number of the session's last event.
+    pub last_event_seq: i64,
+    /// `None`: no list to this session was noted. It ran on a computer, never got a list, or got
+    /// one from a server that notes none.
+    pub listed: Option<Listed>,
+}
+
+/// Whether the agent of a session surely didn't hear a message, by what the team server knows. The
+/// next session of a cloud conversation is given a message that was sent by name to an earlier one
+/// only when this holds for every other session from that one on. A session hears of a message by a
+/// list alone, and says so in a report, which can get lost. So without a report one of three things
+/// has to be known:
+///
+/// - The session was never listed the message: it was sent to another one, and no list to this one
+///   was noted. A server that keeps no notes lists a session only what is sent to that one itself.
+/// - The message was sent after the last list. One sent in the same millisecond may be in the list.
+/// - The session ended by itself and had told everything. One that a person stopped, or whose work
+///   was taken over, may still give what it was listed: its later events are refused.
+///
+/// A note counts only when it is from the session's last event. A server that keeps no notes took
+/// the later ones, and may have listed the message or dropped a report.
+pub fn surely_unheard(facts: &UnheardFacts) -> bool {
+    if facts.receipt {
+        return false;
+    }
+    let Some(listed) = facts.listed else {
+        return !facts.by_name;
+    };
+    let ended_by_itself = facts.state == SessionState::Ended;
+    listed.seq == facts.last_event_seq
+        && (facts.sent_at.is_after(listed.at) || (ended_by_itself && listed.all_told))
+}
+
 // ---- What an agent is told ----
 
 /// The first line of the messages a hook gives an agent: whose words they are.
@@ -1264,6 +1323,76 @@ mod tests {
         assert_ne!(message_key(&answer, a), key);
         assert_ne!(passed_on_id(&answer, first, a).unwrap(), id);
         assert_eq!(answer_id("m-1"), None);
+    }
+
+    #[test]
+    fn surely_unheard_needs_one_of_three_proofs() {
+        use SessionState::*;
+        let listed = |at: i64, all_told: bool| {
+            let at = Millis(at);
+            Some(Listed {
+                at,
+                all_told,
+                seq: 7,
+            })
+        };
+        // Sent to this session at 100, listed to it at 200. Then it ended without a word of it.
+        let not_known = UnheardFacts {
+            sent_at: Millis(100),
+            by_name: true,
+            receipt: false,
+            state: Ended,
+            last_event_seq: 7,
+            listed: listed(200, false),
+        };
+        let with = |state: SessionState, listed: Option<Listed>| UnheardFacts {
+            state,
+            listed,
+            ..not_known
+        };
+        let another = |listed: Option<Listed>| UnheardFacts {
+            by_name: false,
+            listed,
+            ..not_known
+        };
+        let sure = [
+            ("never listed to it", another(None)),
+            ("sent after the last list", with(Ended, listed(99, false))),
+            ("the same, stopped", with(Revoked, listed(99, false))),
+            ("the same, another one", another(listed(99, false))),
+            ("it told everything", with(Ended, listed(200, true))),
+            ("the same, another one", another(listed(200, true))),
+        ];
+        for (why, facts) in sure {
+            assert!(surely_unheard(&facts), "{why}: {facts:?}");
+            // It said that its agent has the message: that counts more than any proof.
+            let receipt = true;
+            let heard = UnheardFacts { receipt, ..facts };
+            assert!(!surely_unheard(&heard), "{why}: {heard:?}");
+            // Its last event isn't in the note: a server that keeps none took it.
+            let last_event_seq = 8;
+            let later = UnheardFacts {
+                last_event_seq,
+                ..facts
+            };
+            let noted = facts.listed.is_some();
+            assert_eq!(surely_unheard(&later), !noted, "{why}: {later:?}");
+        }
+        let not_sure = [
+            ("listed, and not told", not_known),
+            ("the same, another one", another(listed(200, false))),
+            ("sent to it, and no note", with(Ended, None)),
+            ("in the moment of the list", with(Ended, listed(100, false))),
+            // Told everything so far, but its hook may still give what it was listed.
+            ("it works", with(Working, listed(200, true))),
+            ("it rests", with(Idle, listed(200, true))),
+            ("it is paused", with(Paused, listed(200, true))),
+            ("a person stopped it", with(Revoked, listed(200, true))),
+            ("taken over", with(TakenOver, listed(200, true))),
+        ];
+        for (why, facts) in not_sure {
+            assert!(!surely_unheard(&facts), "{why}: {facts:?}");
+        }
     }
 
     #[test]

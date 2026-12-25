@@ -20,6 +20,7 @@ use rules::session::{Agent, HookEvent, PauseReason};
 use rules::session_link::LinkState;
 use rules::{Code, Millis};
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -27,11 +28,16 @@ use std::sync::{Arc, Mutex};
 use store::{SessionRow, Store};
 use testkit::server::{FakeServer, TestPerson};
 
-static CLOCK: AtomicI64 = AtomicI64::new(0);
+thread_local! {
+    /// The machines' clock. A test and all that it starts run on a thread of its own, so each test
+    /// has its own clock, also when several run in one process.
+    static CLOCK: Cell<i64> = const { Cell::new(0) };
+}
+
 static SEQ: AtomicI64 = AtomicI64::new(0);
 
 fn now() -> Millis {
-    Millis(CLOCK.load(Ordering::SeqCst))
+    Millis(CLOCK.get())
 }
 
 /// A person's machine. `signed_in`: the sign-in its core finds.
@@ -274,7 +280,7 @@ struct World {
 impl World {
     async fn new() -> World {
         let fake = FakeServer::start().await;
-        CLOCK.store(fake.clock.now().0, Ordering::SeqCst);
+        CLOCK.set(fake.clock.now().0);
         let (ana, bo) = (fake.add_person("Ana"), fake.add_person("Bo"));
         let team = fake.add_team(&bo);
         fake.add_member(&team, &ana, Role::Member);
@@ -288,7 +294,7 @@ impl World {
 
     fn minutes(&self, n: i64) {
         self.fake.clock.advance(Millis(n * 60_000));
-        CLOCK.store(self.fake.clock.now().0, Ordering::SeqCst);
+        CLOCK.set(self.fake.clock.now().0);
     }
 
     /// Ana moves the repository from her workspace to the team, in the web app.
