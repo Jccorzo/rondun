@@ -1003,6 +1003,51 @@ fn a_join_to_another_team_is_refused_and_a_refused_share_is_said() {
     assert!(body["projects"][0].get("share_refused").is_none(), "{body}");
 }
 
+/// A project of this machine whose repository is in a team is offered to that team while a file is
+/// in it. With none there is nothing to share, so nothing is offered; the next file brings the
+/// offer back.
+#[test]
+fn a_project_with_no_files_is_not_offered_to_the_team() {
+    let s = Setup::new();
+    let p = s.project.as_str();
+    let (status, body) = s.ask(
+        "local_repository_join",
+        &[&s.repository],
+        Some(json!({"team": "t1", "share_project": false})),
+    );
+    assert_eq!(status, 200, "{body}");
+    let offered = || {
+        let (status, body) = s.ask("local_projects", &[], None);
+        assert_eq!(status, 200, "{body}");
+        let view = &body["projects"][0];
+        assert_eq!(view["home"], "machine", "{body}");
+        (
+            view["counts"]["files"].as_i64().unwrap(),
+            view.get("share_to").map(|t| t["id"].clone()),
+        )
+    };
+    assert_eq!(offered(), (1, Some("t1".into())));
+
+    let (_, list) = s.ask("local_project_files", &[p], None);
+    let seen = list["files"][0]["seen"].clone();
+    let (status, body) = s.ask(
+        "local_project_files_delete",
+        &[p],
+        Some(json!({"files": [{"file": s.file_id(), "seen": seen}]})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(body["results"][0]["error"].is_null(), "{body}");
+    assert_eq!(offered(), (0, None));
+
+    let (status, body) = s.ask(
+        "local_project_file_create",
+        &[p],
+        Some(json!({"path": "plans/next.md", "content": "next"})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(offered(), (1, Some("t1".into())));
+}
+
 /// Several files deleted from the app at once (`local_project_files_delete`): each is removed
 /// from the folder and its delete recorded for the core to send; a file edited on disk since
 /// the person saw it stays, and says why; asking again deletes nothing twice.

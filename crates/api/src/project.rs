@@ -467,8 +467,8 @@ pub struct LocalProjectView {
     /// core.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sending: Option<OpenWord<Sending>>,
-    /// For a project of this machine one of whose repositories is in a team, and for one of a team
-    /// in which something waits for a person's yes: the team a share would go to.
+    /// For a project of this machine with files in it, one of whose repositories is in a team, and
+    /// for one of a team in which something waits for a person's yes: the team a share would go to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_to: Option<TeamRef>,
     /// For a project of this machine whose repository is in another project now, mostly one of

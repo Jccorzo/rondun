@@ -1758,6 +1758,47 @@ fn files_many_missing() {
     );
 }
 
+/// However many cards an opened project has, its files keep most of the window, and the cards
+/// scroll on their own up to the last one.
+fn files_open_many_needs() {
+    let scene = scenes::files_open_many_needs();
+    let last = format!(
+        "scripts/key-{:02}.sh wasn't sent: it holds an AWS access key.",
+        scenes::MANY_NEEDS - 1
+    );
+    let (_, h) = scene.size();
+    let mut cx = context();
+    let window = open(&mut cx, &scene);
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        shoot(&mut cx, window, "files-open-many-needs", mode);
+    }
+    let files = cx
+        .update_window(window, |_, w, _| w.find("tree-scroll").bounds())
+        .unwrap();
+    assert!(
+        files.size.height >= px(h * 0.3) && files.bottom() <= px(h),
+        "the files have no room: {files:?} in a window {h} high"
+    );
+    cx.update_window(window, |_, w, cx| {
+        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-5000.)));
+        w.scroll("project-notices", down, cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    let (cards, card) = cx
+        .update_window(window, |_, w, _| {
+            (
+                w.find("project-notices").bounds(),
+                w.find_by_label(&last).bounds(),
+            )
+        })
+        .unwrap();
+    assert!(
+        card.top() >= cards.top() && card.bottom() <= cards.bottom(),
+        "the last card is out of reach: card {card:?}, cards {cards:?}"
+    );
+}
+
 fn files_offline() {
     check("files-offline", scenes::files_offline(), &[]);
 }
@@ -3068,6 +3109,7 @@ const TESTS: &[(&str, fn())] = &[
     ("files_refused", files_refused),
     ("files_folder_missing", files_folder_missing),
     ("files_many_missing", files_many_missing),
+    ("files_open_many_needs", files_open_many_needs),
     ("files_offline", files_offline),
     ("files_share_offer", files_share_offer),
     ("files_sharing", files_sharing),

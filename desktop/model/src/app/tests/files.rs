@@ -703,6 +703,42 @@ fn the_share_offer_names_the_team_and_shares_there_once_the_core_says_so() {
     assert!(files_props(&m).needs.is_empty());
 }
 
+/// An opened project shows what needs the person in it, not what another project needs. The list
+/// of projects shows it all.
+#[test]
+fn an_opened_project_shows_only_its_own_needs() {
+    let offered = |id: &str, name: &str, repository: &str| {
+        let mut p = project(id, name, &[repository], "ok");
+        p["home"] = "machine".into();
+        p["team"] = Value::Null;
+        p["share_to"] = json!({"id": "t1", "name": "Acme"});
+        p
+    };
+    let calm = project("p3", "notes", &["r3"], "ok");
+    let list = [
+        offered("p1", "shop", "r1"),
+        offered("p2", "storefront", "r2"),
+        calm,
+    ];
+    let mut m = with_projects(&[], &list);
+    let needing = |m: &AppModel| -> Vec<String> {
+        let needs = files_props(m).needs;
+        needs.into_iter().map(|n| n.project).collect()
+    };
+    let open = |m: &mut AppModel, id: &str| {
+        m.update(Msg::OpenProject {
+            project: api::ProjectId::new(id),
+            now: T0,
+        });
+        assert_eq!(files_props(m).open.expect("it is open").project.id, id);
+    };
+    assert_eq!(needing(&m), ["p1", "p2"]);
+    open(&mut m, "p2");
+    assert_eq!(needing(&m), ["p2"]);
+    open(&mut m, "p3");
+    assert!(needing(&m).is_empty());
+}
+
 /// The team has the repository of files that are only here in another project: the offer says
 /// which files, and where a share brings them.
 #[test]

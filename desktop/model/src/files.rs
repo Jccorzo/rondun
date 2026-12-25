@@ -1336,7 +1336,7 @@ impl Files {
     }
 
     /// Files: the needs on top, then the projects (those that need the person first), or the
-    /// opened project.
+    /// opened project with its own needs on top.
     pub fn props(&self, now: Millis, offset: Offset, enabled: bool, look: LookProps) -> FilesProps {
         self.props_with_context(
             now,
@@ -1393,9 +1393,36 @@ impl Files {
             .as_ref()
             .and_then(|id| self.lists.get(id))
             .map(|l| crate::props::look_of(l, now, offset));
+        let open = self.open_props(
+            now,
+            offset,
+            enabled,
+            list_look.unwrap_or_default(),
+            activity,
+            open_sessions,
+            web_origin,
+            available_teams,
+            repo_manage_error,
+            start_providers,
+            linkable_repos,
+            file_move_error,
+            confirm_delete,
+            delete_busy,
+            delete_error,
+            plans,
+        );
+        // An opened project shows what needs the person in it; the list of projects shows it all.
+        let shown = needs
+            .iter()
+            .filter(|n| {
+                open.as_ref()
+                    .is_none_or(|o| o.project.id == n.project.as_str())
+            })
+            .cloned()
+            .collect();
         FilesProps {
             search: String::new(),
-            needs: self.need_rows(enabled, needs),
+            needs: self.need_rows(enabled, shown),
             projects: views
                 .into_iter()
                 .map(|v| {
@@ -1404,24 +1431,7 @@ impl Files {
                 })
                 .collect(),
             local_only_repos,
-            open: self.open_props(
-                now,
-                offset,
-                enabled,
-                list_look.unwrap_or_default(),
-                activity,
-                open_sessions,
-                web_origin,
-                available_teams,
-                repo_manage_error,
-                start_providers,
-                linkable_repos,
-                file_move_error,
-                confirm_delete,
-                delete_busy,
-                delete_error,
-                plans,
-            ),
+            open,
             empty: (self.projects.data().is_some_and(|p| p.projects.is_empty())).then(|| {
                 EmptyProps {
                     title: "No projects yet".into(),

@@ -7618,7 +7618,7 @@
               "type": "null"
             }
           ],
-          "description": "For a project of this machine one of whose repositories is in a team, and for one of a team\nin which something waits for a person's yes: the team a share would go to."
+          "description": "For a project of this machine with files in it, one of whose repositories is in a team, and\nfor one of a team in which something waits for a person's yes: the team a share would go to."
         },
         "shortcuts": {
           "items": {
@@ -7774,7 +7774,7 @@
               "type": "null"
             }
           ],
-          "description": "For a project of this machine one of whose repositories is in a team, and for one of a team\nin which something waits for a person's yes: the team a share would go to."
+          "description": "For a project of this machine with files in it, one of whose repositories is in a team, and\nfor one of a team in which something waits for a person's yes: the team a share would go to."
         },
         "shortcuts": {
           "items": {

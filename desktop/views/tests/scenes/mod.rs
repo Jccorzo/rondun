@@ -2165,6 +2165,23 @@ pub fn files_many_missing() -> Scene {
     files_with(vec![p], synced_files(), false)
 }
 
+/// How many files of [`files_open_many_needs`] weren't sent, each with a card of its own.
+pub const MANY_NEEDS: usize = 12;
+
+/// An opened project with more cards than the window is high.
+pub fn files_open_many_needs() -> Scene {
+    let mut p = project("ok");
+    p["counts"]["held_back"] = MANY_NEEDS.into();
+    let mut files = synced_files();
+    for i in 0..MANY_NEEDS {
+        let mut f = file(20 + i, &format!("scripts/key-{i:02}.sh"), "held_back", 1);
+        f["held"] = "secret".into();
+        f["secret"] = "an AWS access key".into();
+        files.push(f);
+    }
+    files_with(vec![p], files, true)
+}
+
 /// The core went away: the list stays, dimmed, and the buttons are off.
 pub fn files_offline() -> Scene {
     let mut s = files_waiting();
@@ -2600,6 +2617,7 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("files-folder-missing", files_folder_missing()),
         ("files-many-missing", files_many_missing()),
         ("files-offline", files_offline()),
+        ("files-open-many-needs", files_open_many_needs()),
         ("files-share-offer", files_share_offer()),
         ("files-sharing", files_sharing()),
         ("files-share-refused", files_share_refused()),

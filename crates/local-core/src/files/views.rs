@@ -208,7 +208,9 @@ fn project_facts(
         for s in store.shortcuts(&repository)? {
             shortcuts.push(shortcut_view(&s, surface));
         }
+        // With no file in it there is nothing to share yet.
         if p.home == Home::Machine
+            && counts.files > 0
             && share_to.is_none()
             && let Some(team) = &r.team_id
         {
