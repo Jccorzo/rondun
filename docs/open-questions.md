@@ -2395,6 +2395,9 @@ Left open, each with what the code does:
    that sees a takeover but not whether anybody passed the message on says "Sent" or "Waiting for an
    answer": of a question it may go on saying that, also after it was passed on, because the server
    doesn't list there the notice that did it.
+   And a notice by name to a session that is over, from the web app or the connector, is heard by
+   nobody when 50 newer notices come before its conversation is opened again: the board lists the 50
+   newest. To do: the machine keeps it for the old session as soon as it is on the board.
 4. **A sender that no machine follows isn't told.** In the web app and the connector nobody reads
    that a message didn't arrive. To do: the server's word, by `fate`.
 5. **Takeovers from before this version, or older than the team's feed.** Which session took over
