@@ -763,7 +763,11 @@ pub fn plans_order_narrow() {
         let b = e.bounds();
         assert!(b.left() >= px(0.) && b.right() <= px(620.), "{e:?}");
     }
-    assert_eq!(live.try_find("plans-count").map(|_| ()), None);
+    // How wide a text is differs a little between systems: the count is there only where it fits.
+    if let Some(count) = live.try_find("plans-count") {
+        let next = live.find("plans-can-start").bounds();
+        assert!(count.bounds().right() < next.left(), "{count:?} {next:?}");
+    }
     let [more, button] =
         ["plan-more-checkout", "plan-button-checkout"].map(|id| live.find(id).bounds());
     assert!(more.right() < button.left() && more.top() == button.top());
