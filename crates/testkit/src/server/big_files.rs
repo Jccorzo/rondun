@@ -845,12 +845,7 @@ pub(super) fn route(
             .get(&write)
             .is_some_and(|u| &u.project == project && &u.file == file && u.user == caller.user)
     };
-    let readable = |w: &World| {
-        w.files
-            .files
-            .get(file)
-            .is_some_and(|f| &f.project == project && w.reaches(caller, f))
-    };
+    let readable = |w: &World| w.finds(caller, project, file, now);
     // An upload and previews need the right to write the file: a cloud key that reaches it
     // only through a shortcut reads it.
     let writable = |w: &World| {

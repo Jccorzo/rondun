@@ -308,6 +308,20 @@ impl World {
             })
     }
 
+    /// Whether the caller finds this file of a project by its id. One that is gone for good answers
+    /// as one that never was: only the list of changes names it.
+    pub(super) fn finds(
+        &self,
+        caller: &Caller,
+        project: &ProjectId,
+        file: &ProjectFileId,
+        now: Millis,
+    ) -> bool {
+        self.files.files.get(file).is_some_and(|f| {
+            &f.project == project && f.status(now) != FileStatus::Gone && self.reaches(caller, f)
+        })
+    }
+
     /// The live file of a project at a path, for an audience.
     pub(super) fn live_at(
         &self,
@@ -1036,12 +1050,7 @@ pub(super) fn route(
     if let Some(a) = super::big_files::route(w, caller, &project, &file, m, body, now) {
         return Some(a);
     }
-    let visible = |w: &World, id: &ProjectFileId| {
-        w.files
-            .files
-            .get(id)
-            .is_some_and(|f| f.project == project && w.reaches(caller, f))
-    };
+    let visible = |w: &World, id: &ProjectFileId| w.finds(caller, &project, id, now);
     Some(match name {
         "project_changes" => {
             let last = w.files.projects[&project].last_seq;
@@ -1459,6 +1468,34 @@ impl super::FakeServer {
                 seen_version: head,
             };
             w.delete_file(&person.id, None, file, &req, Surface::Browser, now)
+        })
+    }
+
+    /// The server clears a personal file, as it does once its person was out of the team for longer
+    /// than their files are kept. It is no change that a list names: its version and place there stay.
+    pub fn clear_personal_file(&self, file: &ProjectFileId) {
+        let now = self.clock.now();
+        self.with(|w| {
+            let f = w.files.files.get_mut(file).expect("the file");
+            assert!(f.owner.is_some(), "a shared file is never cleared");
+            f.state = FileState::Purged;
+            f.deleted_at.get_or_insert(now);
+            for v in &mut f.versions {
+                v.content = None;
+                v.purged = true;
+            }
+        })
+    }
+
+    /// The server is put back to an earlier copy, from when the file was at `version`.
+    pub fn put_back_project_file(&self, file: &ProjectFileId, version: i64) {
+        self.with(|w| {
+            let f = w.files.files.get_mut(file).expect("the file");
+            f.versions.retain(|v| v.version <= version);
+            f.state = match f.head().kind {
+                VersionKind::Delete => FileState::Deleted,
+                _ => FileState::Live,
+            };
         })
     }
 
